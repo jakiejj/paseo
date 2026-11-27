@@ -2642,15 +2642,60 @@ export const en = {
       diagnostics: "Diagnostics",
       about: "About",
     },
+    connectedHosts: {
+      title: "Connected hosts",
+      managedBy:
+        "{{host}} opens and manages these connections. Apps paired with it can discover connected hosts.",
+      add: "Add connected host",
+      empty: "No connected hosts",
+      loading: "Loading connected hosts…",
+      loadError: "Could not load connected hosts",
+      changeError: "Could not save the connection. Check both daemons and try again.",
+      incoming: "Incoming connection",
+      enableReverse: "Enable reverse access",
+      disableReverse: "Disable reverse access",
+      remove: "Remove",
+      reverseStatus: "Reverse access · {{status}}",
+      reverseError: "Check the incoming approval on {{peer}}.",
+      status: {
+        connecting: "Connecting",
+        online: "Online",
+        offline: "Offline",
+        error: "Error",
+        disabled: "Disabled",
+      },
+      action: {
+        add: "Add connected host",
+        approve: "Enable reverse access",
+        revoke: "Disable reverse access",
+        remove: "Remove connected host",
+      },
+      address: "Connection address or pairing link",
+      password: "Paseo password (optional)",
+      nickname: "Name (optional)",
+      connectFrom:
+        "{{host}} opens this connection. Enter an SSH, Eternal Terminal, direct, or relay address.",
+      approveHint:
+        "Approve access on both daemons. {{peer}} can then discover {{host}} and open workspaces there.",
+      approveWriteHint:
+        "Approve access on both daemons. {{peer}} can then send prompts and type in terminals on {{host}}.",
+      revokeHint: "{{peer}} will lose reverse access. The forward connection stays available.",
+      removeHint: "Remove the connection to {{peer}} from this daemon.",
+      read: "Read workspaces",
+      write: "Read and write",
+      saving: "Saving…",
+    },
     clientHosts: {
-      title: "Saved hosts",
-      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
+      title: "Saved and discovered hosts",
+      info: "See the hosts saved in this app and the hosts it discovers through connected daemons.",
       backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
       routesInfo:
-        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+        "Connections saved in this app or discovered through a daemon. Paseo picks the fastest available route.",
       addRoute: "Add route",
       activeRoute: "Active",
+      savedInApp: "Saved in this app",
+      discoveredVia: "Discovered via {{host}}",
     },
     layout: {
       openInSidePane: {

@@ -78,6 +78,7 @@ export class DaemonLinkEndpoint {
       bufferedAmount(): number | null;
       delivery: SessionDelivery;
       admit(socket: VirtualHostSocket, permissions: readonly DaemonPermission[]): Promise<void>;
+      admitReverse?(socket: VirtualHostSocket, peerServerId: string): Promise<void>;
       onChannelsChanged?: () => void;
     },
   ) {}
@@ -114,6 +115,12 @@ export class DaemonLinkEndpoint {
         error("unsupported_capability", "Connected hosts support one hop");
         return;
       }
+      const reverse = message.purpose === "reverse";
+      const peerServerId = message.peerServerId;
+      if (reverse && (!this.parent.admitReverse || !peerServerId)) {
+        error("permission_denied", "Reverse host access has not been approved");
+        return;
+      }
       if (this.channels.size >= 128) {
         error("resource_limit", "Too many host channels");
         return;
@@ -137,7 +144,7 @@ export class DaemonLinkEndpoint {
       });
       const id = owner.id;
       // Capture actual authenticated authority. The caller hello can only reduce it.
-      const ceiling = [...this.parent.permissions()];
+      const ceiling = reverse ? [] : [...this.parent.permissions()];
       socket = new VirtualHostSocket(
         async (data) => {
           const output: SessionOutboundMessage | null =
@@ -193,6 +200,7 @@ export class DaemonLinkEndpoint {
         },
         () => this.parent.bufferedAmount() ?? 0,
         (data) => {
+          if (reverse) return data;
           const hello = JSON.parse(data);
           // WebSocketServer redeems the ticket under this channel's admitted ceiling.
           if (WSTunnelHelloMessageSchema.safeParse(hello).success) return data;
@@ -211,7 +219,8 @@ export class DaemonLinkEndpoint {
       this.channels.set(id, { scopeId: message.channelId, socket, flowControl });
       this.notifyChannelsChanged();
       try {
-        await this.parent.admit(socket, ceiling);
+        if (reverse) await this.parent.admitReverse!(socket, peerServerId!);
+        else await this.parent.admit(socket, ceiling);
         if (this.closed || socket.readyState !== 1) {
           socket.close();
           return;
