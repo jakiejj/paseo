@@ -151,9 +151,11 @@ describe("describeActiveConnection", () => {
 
 describe("describeHostConnectionSources", () => {
   const saved = {
-    id: "ssh:bakery",
-    type: "remoteSsh",
+    id: "et:bakery",
+    type: "remoteEt",
     host: "bakery",
+    etPort: 2022,
+    daemonPort: 6767,
   } as const;
   const viaBakery = { id: "via:srv_bakery", type: "routed", originServerId: "srv_bakery" } as const;
   const viaMac = { id: "via:srv_mac", type: "routed", originServerId: "srv_mac" } as const;

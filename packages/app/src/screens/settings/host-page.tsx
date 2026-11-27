@@ -68,6 +68,7 @@ import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
+import { ConnectedHostsSection } from "./connected-hosts-section";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
@@ -442,6 +443,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
       <RustDaemonSection serverId={serverId} />
 
       <HostAgentRuntimeSection serverId={serverId} />
+      <ConnectedHostsSection serverId={serverId} label={host.label} />
 
       <NtfyNotificationsSection serverId={serverId} />
 

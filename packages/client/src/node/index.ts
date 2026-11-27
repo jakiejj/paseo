@@ -1,4 +1,4 @@
-export { createHostChannelTransport } from "../hosts/index.js";
+export { createHostChannelTransport, createReverseHostChannelTransport } from "../hosts/index.js";
 export { HostTransportBudget } from "./buffering.js";
 export { parseHostTarget } from "@getpaseo/protocol/host-target";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
