@@ -4,6 +4,7 @@ export { parseHostTarget } from "@getpaseo/protocol/host-target";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+export { createEtTunnel, describeEtTunnelFailure } from "./transport.js";
 export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export { createLeanHostClient } from "./lean.js";

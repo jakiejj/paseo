@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { buildEtTunnelArgs, parseEtTransportUri, serializeEtTransportUri } from "./et-transport.js";
 import { localListenOfHostTarget, parseHostTarget } from "./host-target.js";
 
 test.each([
@@ -22,6 +23,33 @@ test("SSH daemon credentials are separate from SSH authentication and excluded f
     password: "secret",
     description: "ssh://build-box:2222 (daemon port 7777)",
   });
+});
+test("ET separates its ports and daemon credentials", () => {
+  expect(
+    parseHostTarget("et://deploy@build-box:2023?sshPort=2222&daemonPort=7777&password=secret"),
+  ).toMatchObject({
+    kind: "et",
+    et: { host: "deploy@build-box", etPort: 2023, sshPort: 2222, daemonPort: 7777 },
+    password: "secret",
+    description: "et://build-box:2023 (daemon port 7777)",
+  });
+});
+test("ET launches a single stdio forward with separate SSH bootstrap settings", () => {
+  expect(
+    buildEtTunnelArgs(
+      parseEtTransportUri("et://deploy@[2001:db8::1]:2023?sshPort=2222&daemonPort=7777"),
+    ),
+  ).toContain("127.0.0.1:7777");
+});
+test("ET target serialization preserves optional ports and brackets IPv6", () => {
+  expect(
+    serializeEtTransportUri({
+      host: "deploy@2001:db8::1",
+      etPort: 2023,
+      sshPort: 2222,
+      daemonPort: 7777,
+    }),
+  ).toBe("et://deploy@[2001:db8::1]:2023?sshPort=2222&daemonPort=7777");
 });
 test.each([
   "",

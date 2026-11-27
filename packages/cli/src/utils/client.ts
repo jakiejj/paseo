@@ -71,6 +71,8 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
     message === "Unexpected server response: 400" ? tlsUrlForBareHost(target.host.trim()) : null;
   if (tlsUrl)
     return `The endpoint returned HTTP 400 to a plaintext WebSocket request. If this endpoint uses TLS, use ${tlsUrl}.`;
+  if (target.host.trim().startsWith("et://"))
+    return "Check that et and etserver support stdio forwarding, the ET port is reachable, SSH authentication works without a prompt, and the remote Paseo daemon is running.";
   return "Check the selected endpoint and credentials. SSH transport does not install or start the daemon.";
 }
 

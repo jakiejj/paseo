@@ -16,7 +16,11 @@ import type {
   WebSocketLike,
 } from "../daemon-client-transport-types.js";
 import { HostTransportBudget } from "./buffering.js";
+import { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
+import type { ProcessTunnel } from "./process-tunnel.js";
 import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
+
+export { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
 
 export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
@@ -160,10 +164,18 @@ export function createHostTransportFactory(
   return (attemptOptions) =>
     deferredTransport(async (scope) => {
       let sshTunnel: SshTunnel | null = null;
+      let etTunnel: ProcessTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
         const tunnel = await createSshTunnel(target.ssh, { env: options.sshEnv });
         sshTunnel = tunnel;
+        scope.defer(() => tunnel.close());
+        socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;
+      } else if (target.kind === "et") {
+        const setup = new AbortController();
+        scope.defer(() => setup.abort());
+        const tunnel = await createEtTunnel(target.et, { signal: setup.signal });
+        etTunnel = tunnel;
         scope.defer(() => tunnel.close());
         socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;
       } else socketTarget = target;
@@ -171,12 +183,15 @@ export function createHostTransportFactory(
       const socketPath = socketTarget.socketPath?.replace(/^~(?=\/)/, homedir());
       let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
+        let agent: Agent | false | undefined;
+        if (target.kind === "et") agent = false;
+        else if (!socketPath) agent = options.webSocketAgent?.(url);
         const socket = new WebSocket(
           socketPath && url.startsWith("ws+unix:") ? `ws+unix://${socketPath}:/ws` : url,
           socketOptions?.protocols,
           {
             headers: socketOptions?.headers,
-            agent: socketPath ? undefined : options.webSocketAgent?.(url),
+            agent,
             ...(socketPath ? { socketPath } : {}),
             maxPayload: 100 * 1024 * 1024,
           },
@@ -243,6 +258,8 @@ export function createHostTransportFactory(
       return {
         transport: factory({ ...attemptOptions, url: socketTarget.url }),
         describeError: (error) => {
+          if (target.kind === "et")
+            return new Error(describeEtTunnelFailure(etTunnel?.failureDetail() ?? null));
           const detail = sshTunnel?.failureDetail() ?? "";
           return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
             detail,
