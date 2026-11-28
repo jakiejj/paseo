@@ -2274,6 +2274,17 @@ export const ar: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "اتصل عبر Eternal Terminal باستخدام مفتاح SSH.",
+        sshKey: "مفتاح SSH خاص",
+        chooseKey: "اختيار ملف المفتاح",
+        replaceKey: "استبدال ملف المفتاح",
+        hostKey: "مفتاح Ed25519 العام للمضيف بعد التحقق منه",
+        importFailed: "تعذّر استيراد المفتاح. اختر مفتاح OpenSSH خاصًا غير مشفّر.",
+        identityRequired: "اختر مفتاح SSH خاصًا للاتصال.",
+        invalidHostKey: "ألصق مفتاح Ed25519 العام لمضيف SSH بعد التحقق منه.",
+        usernameRequired: "أدرج اسم مستخدم SSH في عنوان et://.",
+      },
       fields: {
         target: "مضيف Eternal Terminal",
         password: "كلمة مرور Paseo",

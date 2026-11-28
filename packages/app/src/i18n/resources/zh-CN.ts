@@ -2250,6 +2250,17 @@ export const zhCN: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "使用 SSH 密钥通过 Eternal Terminal 连接。",
+        sshKey: "SSH 私钥",
+        chooseKey: "选择密钥文件",
+        replaceKey: "更换密钥文件",
+        hostKey: "已验证的 Ed25519 主机公钥",
+        importFailed: "无法导入此密钥。请选择未加密的 OpenSSH 私钥。",
+        identityRequired: "请选择用于连接的 SSH 私钥。",
+        invalidHostKey: "请粘贴已验证的 Ed25519 SSH 主机公钥。",
+        usernameRequired: "请在 et:// 地址中填写 SSH 用户名。",
+      },
       fields: {
         target: "Eternal Terminal 主机",
         password: "Paseo 密码",

@@ -8,6 +8,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { isFdroidBuild } from "@/constants/build-profile";
 import { getIsElectron, getSupportsDesktopEt, isNative } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { isNativeEtAvailable } from "@/hosts/native-et";
 
 const ThemedQrCode = withUnistyles(QrCode);
 const ThemedLink2 = withUnistyles(Link2);
@@ -99,7 +100,9 @@ export function AddHostMethodModal({
       </PressHighlight>
 
       {getIsElectron() ? <RemoteHostMethodRow method="ssh" onPress={onRemoteSsh} /> : null}
-      {getSupportsDesktopEt() ? <RemoteHostMethodRow method="et" onPress={onRemoteEt} /> : null}
+      {getSupportsDesktopEt() || isNativeEtAvailable() ? (
+        <RemoteHostMethodRow method="et" onPress={onRemoteEt} />
+      ) : null}
 
       {isNative && !isFdroidBuild ? (
         <PressHighlight
@@ -153,7 +156,11 @@ function RemoteHostMethodRow({ method, onPress }: { method: "ssh" | "et"; onPres
       <ThemedTerminal size={18} uniProps={foregroundIconMapping} />
       <View style={styles.optionBody}>
         <Text style={styles.optionText}>{title}</Text>
-        <Text style={styles.optionSubtext}>{t(`${translation}.description`)}</Text>
+        <Text style={styles.optionSubtext}>
+          {method === "et" && isNativeEtAvailable()
+            ? t("pairing.remoteEt.native.description")
+            : t(`${translation}.description`)}
+        </Text>
       </View>
     </PressHighlight>
   );

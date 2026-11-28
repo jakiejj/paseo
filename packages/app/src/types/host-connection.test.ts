@@ -307,6 +307,46 @@ describe("createRemoteEtHostConnection", () => {
     expect(createRemoteSshHostConnection(target).id).not.toBe(connection.id);
   });
 
+  it("persists only the Keychain reference and pinned public key for iOS ET", () => {
+    const target = { host: "deploy@build-box", etPort: 2022, daemonPort: 6767 };
+    const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
+    const nativeIdentity = {
+      sshKeyId: "identity-1",
+      hostKey: publicKey + " workstation",
+      privateKey: "private-key-must-not-be-persisted",
+    };
+    const connection = createRemoteEtHostConnection({ ...target, nativeIdentity });
+    expect(connection.id).toBe(createRemoteEtHostConnection(target).id);
+    expect(connection.nativeIdentity).toEqual({ sshKeyId: "identity-1", hostKey: publicKey });
+    const saved = normalizeStoredHostProfile({
+      ...makeHost("srv_et"),
+      connections: [connection],
+    });
+    expect(saved?.connections).toEqual([connection]);
+    expect(JSON.stringify(saved)).not.toContain("private-key-must-not-be-persisted");
+  });
+
+  it("replaces Keychain credentials on the same ET connection without duplicating the host", () => {
+    const target = { host: "deploy@build-box", etPort: 2022, daemonPort: 6767 };
+    const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
+    const connection = createRemoteEtHostConnection({
+      ...target,
+      nativeIdentity: { sshKeyId: "identity-old", hostKey },
+    });
+    const existing = { ...makeHost("srv_et"), connections: [connection] };
+    const replacement = createRemoteEtHostConnection({
+      ...target,
+      nativeIdentity: { sshKeyId: "identity-new", hostKey },
+    });
+    const next = upsertHostConnectionInProfiles({
+      profiles: [existing],
+      serverId: "srv_et",
+      connection: replacement,
+    });
+    expect(next).toHaveLength(1);
+    expect(next[0].connections).toEqual([replacement]);
+  });
+
   it("normalizes ET connections when reading saved hosts", () => {
     const target = { host: "deploy@build-box", etPort: 2220, sshPort: 22, daemonPort: 7777 };
     const saved = normalizeStoredHostProfile({

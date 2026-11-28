@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createAddHostFlow, parseRemoteHostInput } from "./model";
+import {
+  createAddHostFlow,
+  openRemoteHostForm,
+  parseNativeEtIdentity,
+  parseRemoteHostInput,
+} from "./model";
 
 describe("add host flow", () => {
   it("closes before notifying the consumer and ignores duplicate completion", () => {
@@ -70,5 +75,64 @@ describe("remote host form input", () => {
 
   it("keeps the ET password field separate from the address", () => {
     expect(() => parseRemoteHostInput("et", "et://build-box?password=secret", "")).toThrow();
+  });
+});
+
+describe("native ET authentication", () => {
+  const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
+  it("requires an explicit SSH user and returns only the imported key reference and pin", () => {
+    expect(parseNativeEtIdentity("deploy@build-box", "identity", hostKey)).toEqual({
+      sshKeyId: "identity",
+      hostKey,
+    });
+    expect(() => parseNativeEtIdentity("build-box", "identity", hostKey)).toThrow();
+    expect(() => parseNativeEtIdentity("deploy@build-box", null, hostKey)).toThrow();
+    expect(() =>
+      parseNativeEtIdentity("deploy@build-box", "identity", "ssh-rsa not-ed25519"),
+    ).toThrow();
+  });
+
+  it("discards an SSH key when its picker finishes after the form closes", async () => {
+    const removed: string[] = [];
+    let complete!: (id: string) => void;
+    const form = openRemoteHostForm({
+      method: "et",
+      nativeEt: true,
+      pickIdentity: () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+      deleteIdentity: async (id) => {
+        removed.push(id);
+      },
+    });
+    form.mount();
+    const pending = form.chooseIdentity();
+    form.close();
+    complete("unused-key");
+    await pending;
+    expect(removed).toEqual(["unused-key"]);
+  });
+
+  it("retains the selected identity for a saved host and discards a replaced identity", async () => {
+    const removed: string[] = [];
+    const identities = ["replaced-key", "saved-key"];
+    const form = openRemoteHostForm({
+      method: "et",
+      nativeEt: true,
+      pickIdentity: async () => identities.shift() ?? null,
+      deleteIdentity: async (id) => {
+        removed.push(id);
+      },
+    });
+    form.mount();
+    await form.chooseIdentity();
+    await form.chooseIdentity();
+    form.setTarget("et://deploy@build-box");
+    form.setHostKey(hostKey);
+    const save = form.submit(async (input) => input);
+    form.close();
+    await save;
+    expect(removed).toEqual(["replaced-key"]);
   });
 });

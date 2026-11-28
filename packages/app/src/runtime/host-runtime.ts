@@ -32,6 +32,7 @@ import {
   writeHostRegistry,
   type HostConnection,
   type HostProfile,
+  type NativeEtIdentity,
   type UnreadableHostEntries,
 } from "@/types/host-connection";
 import {
@@ -113,6 +114,12 @@ import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppWebSocketFactory } from "./websocket-factory";
+import {
+  createNativeEtTransportFactory,
+  deleteNativeEtIdentity,
+  NATIVE_ET_WEBSOCKET_URL,
+  storeNativeEtPassword,
+} from "@/hosts/native-et";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
@@ -565,6 +572,18 @@ function connectionNeedsNewClient(
   return !equal(previous, next);
 }
 
+function nativeEtIdentityIds(hosts: readonly HostProfile[]): Set<string> {
+  return new Set(
+    hosts.flatMap((host) =>
+      host.connections.flatMap((connection) =>
+        connection.type === "remoteEt" && connection.nativeIdentity
+          ? [connection.nativeIdentity.sshKeyId]
+          : [],
+      ),
+    ),
+  );
+}
+
 function findConnectionById(host: HostProfile, connectionId: string | null): HostConnection | null {
   if (!connectionId) {
     return null;
@@ -628,7 +647,9 @@ function createDefaultDeps(
         logger: createHostLogger(() => host.serverId),
         providerSnapshots: "wire",
         createPluginClientBundleStore: createHostPluginClientBundleStore,
-        ...(host.password ? { password: host.password } : {}),
+        ...((connection.type !== "remoteEt" || !connection.nativeIdentity) && host.password
+          ? { password: host.password }
+          : {}),
         localCredential: () =>
           readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
@@ -649,6 +670,13 @@ function createDefaultDeps(
             transportType: connection.type === "directSocket" ? "socket" : "pipe",
             transportPath: connection.path,
           }),
+        });
+      }
+      if (connection.type === "remoteEt" && connection.nativeIdentity) {
+        return new DaemonClient({
+          ...base,
+          url: NATIVE_ET_WEBSOCKET_URL,
+          transportFactory: createNativeEtTransportFactory(connection),
         });
       }
       if (isRemoteHostConnection(connection)) {
@@ -2528,12 +2556,20 @@ export class HostRuntimeStore {
   }
 
   async probeAndUpsertRemoteEtConnection(
-    input: EtTransportTarget & { password?: string; label?: string },
+    input: EtTransportTarget & {
+      password?: string;
+      label?: string;
+      nativeIdentity?: NativeEtIdentity;
+    },
   ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+    const connection = createRemoteEtHostConnection(input);
+    if (connection.nativeIdentity) {
+      await storeNativeEtPassword(connection.nativeIdentity.sshKeyId, input.password ?? "");
+    }
     return this.probeAndUpsertConnection({
       label: input.label,
-      password: input.password || undefined,
-      connection: createRemoteEtHostConnection(input),
+      password: connection.nativeIdentity ? undefined : input.password || undefined,
+      connection,
     });
   }
 
@@ -2836,10 +2872,12 @@ export class HostRuntimeStore {
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     this.onHostTrustReset(serverId);
-    const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
+    const previous = this.hosts;
+    const remaining = previous.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    await this.deleteUnusedNativeEtIdentities(previous);
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
@@ -2849,7 +2887,8 @@ export class HostRuntimeStore {
       return;
     }
     const now = new Date().toISOString();
-    const next = this.hosts
+    const previous = this.hosts;
+    const next = previous
       .map((daemon) => {
         if (daemon.serverId !== serverId) return daemon;
         const remaining = daemon.connections.filter((conn) => conn.id !== connectionId);
@@ -2870,6 +2909,16 @@ export class HostRuntimeStore {
       .filter((entry): entry is HostProfile => entry !== null);
     this.setHostsAndSync(next);
     await this.persistHosts();
+    await this.deleteUnusedNativeEtIdentities(previous);
+  }
+
+  private async deleteUnusedNativeEtIdentities(previous: HostProfile[]): Promise<void> {
+    const oldIdentities = nativeEtIdentityIds(previous);
+    if (oldIdentities.size === 0) return;
+    const current = nativeEtIdentityIds(this.hosts);
+    await Promise.allSettled(
+      [...oldIdentities].filter((id) => !current.has(id)).map(deleteNativeEtIdentity),
+    );
   }
 
   private async upsertHostConnection(input: {
@@ -2880,8 +2929,9 @@ export class HostRuntimeStore {
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
+    const previous = this.hosts;
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
-      profiles: this.hosts,
+      profiles: previous,
       serverId: input.serverId,
       label: input.label,
       connection: input.connection,
@@ -2890,6 +2940,15 @@ export class HostRuntimeStore {
     });
     if (identityReplaced) {
       this.onHostTrustReset(input.serverId);
+    }
+    const isNativeEt = input.connection.type === "remoteEt" && input.connection.nativeIdentity;
+    if (isNativeEt) {
+      try {
+        await this.persistHosts(next);
+      } catch (error) {
+        await input.existingClient?.close().catch(() => undefined);
+        throw error;
+      }
     }
     this.setHostsAndSync(next, {
       initialConnectionByServerId: input.existingClient
@@ -2904,9 +2963,13 @@ export class HostRuntimeStore {
           ])
         : undefined,
     });
-    void this.persistHosts().catch((error) =>
-      console.error("[HostRuntime] Failed to persist host registry", error),
-    );
+    if (isNativeEt) {
+      await this.deleteUnusedNativeEtIdentities(previous);
+    } else {
+      void this.persistHosts().catch((error) =>
+        console.error("[HostRuntime] Failed to persist host registry", error),
+      );
+    }
     const profile = next.find((daemon) => daemon.serverId === input.serverId);
     if (!profile) {
       throw new Error(`Host ${input.serverId} was not inserted`);

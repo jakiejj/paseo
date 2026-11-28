@@ -2329,6 +2329,18 @@ export const fr: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "Connectez-vous via Eternal Terminal avec une clé SSH.",
+        sshKey: "Clé SSH privée",
+        chooseKey: "Choisir un fichier de clé",
+        replaceKey: "Remplacer le fichier de clé",
+        hostKey: "Clé publique Ed25519 vérifiée de l’hôte",
+        importFailed:
+          "Impossible d’importer cette clé. Choisissez une clé privée OpenSSH non chiffrée.",
+        identityRequired: "Choisissez une clé SSH privée pour vous connecter.",
+        invalidHostKey: "Collez une clé publique Ed25519 vérifiée de l’hôte SSH.",
+        usernameRequired: "Indiquez le nom d’utilisateur SSH dans l’adresse et://.",
+      },
       fields: {
         target: "Hôte Eternal Terminal",
         password: "Mot de passe Paseo",

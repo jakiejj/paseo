@@ -6,7 +6,7 @@ Add **Eternal Terminal** to **Add host** for a running Paseo daemon on a remote 
 
 Support direct ET connections in the macOS and Linux desktop app, the CLI, and daemon-owned [connected hosts](connected-hosts.md). Install ET 7.1.1 or later on the machine that opens the connection and on the remote host. The remote host runs `etserver`, has working noninteractive SSH authentication, and runs Paseo on a loopback TCP port. If daemon A owns a registration for B, A runs `et`. Apps use the existing route through A.
 
-Native Windows, standalone browser web, and mobile have no direct ET connection in v1. ET 7.1.1 rejects `-W` on native Windows. When evaluating Windows support, start with a separate proof of `-N -L` with a loopback bind, reliable readiness, and port cleanup. [ET 7.1.1 release](https://github.com/MisterTea/EternalTerminal/releases/tag/et-v7.1.1) · [ET Windows restriction](https://github.com/MisterTea/EternalTerminal/blob/et-v7.1.1/src/terminal/TerminalClient.cpp#L247-L258)
+Native Windows, standalone browser web, and Android are outside this transport. Direct ET on iOS is available in builds that include the native transport. ET 7.1.1 rejects `-W` on native Windows. When evaluating Windows support, start with a separate proof of `-N -L` with a loopback bind, reliable readiness, and port cleanup. [ET 7.1.1 release](https://github.com/MisterTea/EternalTerminal/releases/tag/et-v7.1.1) · [ET Windows restriction](https://github.com/MisterTea/EternalTerminal/blob/et-v7.1.1/src/terminal/TerminalClient.cpp#L247-L258)
 
 ## Connection address
 
@@ -28,6 +28,34 @@ Use the same credential handling as Remote SSH. The desktop form has a separate 
 ET's `-W` carries the daemon WebSocket byte stream over ET stdin and stdout. Reuse the one-connection loopback proxy and child lifecycle used by SSH. Electron main owns the desktop process and keeps using its existing IPC transport. The Node connector owns CLI and daemon-to-daemon attempts. The WebSocket upgrade, Paseo authentication, and `server_info` remain the connection readiness criteria. The destination daemon receives its usual protocol and needs no new RPC or feature bit. [ET stdio forwarding](https://github.com/MisterTea/EternalTerminal/pull/849)
 
 During a network interruption, ET can resume the stream while its process and the Paseo WebSocket are still open. Paseo retains its existing startup and liveness deadlines initially. Once an attempt closes, its owner releases the proxy and process, then follows its existing retry policy. A new session goes through the ordinary identity and subscription recovery. Requests with unknown outcomes follow the [existing recovery contract](connected-hosts.md#connections-and-recovery).
+
+## iOS transport
+
+The iOS app embeds the ET client because its app sandbox cannot run the desktop `et` process. The native transport authenticates over SSH and feeds the Paseo WebSocket directly through a shell-free ET stream. The server uses its existing `etserver`, SSH server, and Paseo daemon. Build the Rust XCFramework with [the iOS native build script](../packages/app/modules/paseo-et/rust/build-framework.sh) before CocoaPods installation.
+
+Import an unencrypted OpenSSH private key and provide the server's verified Ed25519 host public key. The native module stores the SSH identity and optional Paseo password in Keychain. The saved app connection carries only the credential reference, public host key, and connection settings. Native ET builds use the same endpoint grammar and daemon identity checks as desktop.
+
+While the device can run, ET uses the existing session key and directional packet history to recover the byte stream after a network interruption. If the server loses the forward or the device stays suspended past the reconnect window, the WebSocket closes and the app opens a fresh session through its existing reconnect and subscription flow.
+
+### Portable SDK integration
+
+The standalone ET Tunnel SDK project owns SSH bootstrap, ET forwarding and recovery, and Swift and Kotlin packaging. Paseo owns the WebSocket, daemon authentication, host profiles, and iOS Keychain. The SDK supplies one ordered TCP byte stream to the configured loopback port on the daemon host. It reports when recovery has expired or the remote socket is gone. An unrecoverable tunnel closes the WebSocket and lets the existing host runtime reconnect and restore subscriptions.
+
+Keep the same native module and transport factory for host probing and normal access. The bridge has one WebSocket per connection and serializes writes. After a successful ET resume it continues reading the same WebSocket. Close must cancel setup, wake pending I/O, and produce one close event. Keep authentication in the first Paseo hello and preserve text and binary frames, headers, subprotocols, and existing frame and queue limits.
+
+The [Rust WebSocket adapter](../packages/app/modules/paseo-et/rust/src/lib.rs) uses bounded buffers and a connected Unix socket pair to adapt the SDK’s read and write calls. It gives the WebSocket client an injected byte stream with no local listening port. Run `cargo test --locked --manifest-path packages/app/modules/paseo-et/rust/Cargo.toml` to check handshake options, framing, limits, and cancellation. The iOS native build must measure the cost of the adapter and its workers with the complete SDK linked. Measure peak memory during recovery as well as normal traffic. The SDK’s application queues do not bound the upstream ET recovery buffer.
+
+iOS is the first Paseo consumer. Android can use the Kotlin package once its native build covers the supported ABIs or gates availability by the installed artifact. The routed-host path and desktop transport use their existing implementations.
+
+Write a failing behavioral test before each slice.
+
+- [x] **Prove the Rust WebSocket adapter.** Exercise text, binary, handshake options, size limits, and cancellation with an isolated peer. With official ET 7.1.1 on Linux, cut only the ET carrier and verify ordered text and binary delivery on the original WebSocket and destination socket. Repeat against a password-protected Paseo daemon and verify correlated pongs on the authenticated WebSocket before and after the cut. Compile the adapter for arm64 iPhone and simulator.
+- [x] **Wire the portable SDK.** Link the WebSocket adapter and ET Tunnel SDK revision `25a1b4ca22854bd35c8540c2467a556aafd3b067` into the [iOS native framework](../packages/app/modules/paseo-et/rust/build-framework.sh). Enable the Expo transport when the Rust framework is present. The standalone Swift package verifies the SDK API independently.
+- [x] **Cancel SSH and resolve the original ET hostname during recovery.** Carry one cancellation token from SSH through ET setup. In an isolated TCP fixture, close while waiting for the SSH banner and verify that the connection returns closed. With official ET, recover through a replacement IP and verify that the original destination socket survives. Verify Wi-Fi to cellular on iPhone separately.
+- [ ] **Bound mobile recovery memory.** Set an 8 MiB and 4,096-packet receive budget, including unread replay from earlier recoveries. Reject excess before allocating and verify that a rejected attempt leaves the sequence state intact. Measure the live frames, outbound replay, and WebSocket buffers separately.
+- [ ] **Verify the Expo path on isolated services.** Add a host through the shared form, reject a changed SSH host key and a wrong Paseo password, persist the credential reference, and reconnect on relaunch. Force loss of the ET TCP socket after opening a workspace and sending a terminal frame. Assert same-session delivery during recoverable loss and one subscription restore after an unrecoverable loss. Compare stripped linked builds with the same features.
+- [ ] **Verify on a physical iPhone.** The signed Rust probe launches on a wired iPhone XS Max with iOS 18.7.12. On-device key validation rejects malformed input and socket close is idempotent. Connect through real ET and exercise Wi-Fi to cellular, lock and wake, and suspension beyond the retry window. Verify signed builds before TestFlight.
+- [ ] **Wire and verify the Android consumer.** Reuse the same host connection, transport factory, and UI scope. Bind credentials to platform storage and test direct connections and network changes on a supported emulator and device.
 
 ## Implementation checklist
 

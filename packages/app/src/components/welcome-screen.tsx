@@ -23,6 +23,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { isFdroidBuild } from "@/constants/build-profile";
 import { getSupportsDesktopEt, isWeb, isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
+import { isNativeEtAvailable } from "@/hosts/native-et";
 
 interface WelcomeAction {
   key: "scan-qr" | "direct-connection" | "remote-ssh" | "remote-et" | "paste-pairing-link";
@@ -249,7 +250,7 @@ export function WelcomeScreen() {
       onPress: handleOpenRemoteSsh,
     });
   }
-  if (getSupportsDesktopEt()) {
+  if (getSupportsDesktopEt() || isNativeEtAvailable()) {
     actions.splice(2, 0, {
       key: "remote-et",
       label: t("pairing.connectionMethods.remoteEt.title"),
