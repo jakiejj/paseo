@@ -16,11 +16,15 @@ import type {
   WebSocketLike,
 } from "../daemon-client-transport-types.js";
 import { HostTransportBudget } from "./buffering.js";
-import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
+import { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
+import type { ProcessTunnel } from "./process-tunnel.js";
+import { createSshTunnel } from "./ssh-tunnel.js";
+
+export { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
 
 export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
-  /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
+  /** Environment for the `ssh` or `et` child of ssh:// and et:// hosts; defaults to this process's environment. */
   sshEnv?: NodeJS.ProcessEnv;
   /**
    * Reads the credential of the daemon on this machine listening on `listen`.
@@ -159,11 +163,18 @@ export function createHostTransportFactory(
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
   return (attemptOptions) =>
     deferredTransport(async (scope) => {
-      let sshTunnel: SshTunnel | null = null;
+      let processTunnel: ProcessTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
-      if (target.kind === "ssh") {
-        const tunnel = await createSshTunnel(target.ssh, { env: options.sshEnv });
-        sshTunnel = tunnel;
+      if (target.kind !== "socket") {
+        // Closing the attempt while the tunnel is starting stops the child process.
+        const setup = new AbortController();
+        scope.defer(() => setup.abort());
+        const tunnelOptions = { env: options.sshEnv, signal: setup.signal };
+        const tunnel =
+          target.kind === "ssh"
+            ? await createSshTunnel(target.ssh, tunnelOptions)
+            : await createEtTunnel(target.et, tunnelOptions);
+        processTunnel = tunnel;
         scope.defer(() => tunnel.close());
         socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;
       } else socketTarget = target;
@@ -176,7 +187,12 @@ export function createHostTransportFactory(
           socketOptions?.protocols,
           {
             headers: socketOptions?.headers,
-            agent: socketPath ? undefined : options.webSocketAgent?.(url),
+            // An ET tunnel is a local loopback port, so it never goes through a proxy agent.
+            agent: socketPath
+              ? undefined
+              : target.kind === "et"
+                ? false
+                : options.webSocketAgent?.(url),
             ...(socketPath ? { socketPath } : {}),
             maxPayload: 100 * 1024 * 1024,
           },
@@ -243,7 +259,8 @@ export function createHostTransportFactory(
       return {
         transport: factory({ ...attemptOptions, url: socketTarget.url }),
         describeError: (error) => {
-          const detail = sshTunnel?.failureDetail() ?? "";
+          const detail = processTunnel?.failureDetail() ?? "";
+          if (target.kind === "et") return new Error(describeEtTunnelFailure(detail || null));
           return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
             detail,
           )
