@@ -165,6 +165,7 @@ class FakeDaemonClient {
   }
 
   public connectedHosts = false;
+  public hostRouteAvailable?: boolean;
   public hostDirectory: Promise<HostDirectory> = Promise.resolve({
     self: { serverId: "srv_test", label: "test" },
     hosts: [],
@@ -200,6 +201,7 @@ class FakeDaemonClient {
       features: {
         ownedSubscriptions: this.ownedSubscriptions,
         connectedHosts: this.connectedHosts,
+        hostRouteAvailable: this.hostRouteAvailable,
       },
     };
   }
@@ -2859,52 +2861,34 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
 }
 
 describe("HostRuntimeStore", () => {
-  it("discards saved second-hop routes while keeping reachable and direct candidates", async () => {
-    const local = {
-      id: "direct:local:6767",
-      type: "directTcp",
-      endpoint: "local:6767",
-      useTls: false,
-    } as const;
-    const viaLocal = { id: "via:srv_local", type: "routed", originServerId: "srv_local" } as const;
+  it("keeps saved second-hop routes before a gateway advertises its directory", async () => {
+    const viaRoot = { id: "via:srv_root", type: "routed", originServerId: "srv_root" } as const;
     const viaGateway = {
       id: "via:srv_gateway",
       type: "routed",
       originServerId: "srv_gateway",
     } as const;
-    const directBackup = {
-      id: "direct:backup:6767",
-      type: "directTcp",
-      endpoint: "backup:6767",
-      useTls: false,
-    } as const;
-    const { store, storage } = await bootWithRegistry(
-      JSON.stringify([
-        makeHost({ serverId: "srv_local", connections: [local, viaGateway] }),
-        makeHost({ serverId: "srv_gateway", connections: [viaLocal] }),
-        makeHost({ serverId: "srv_ghost", connections: [viaGateway] }),
-        makeHost({
-          serverId: "srv_backup",
-          connections: [viaGateway, directBackup],
-          preferredConnectionId: viaGateway.id,
-        }),
-      ]),
-    );
-
+    const profiles = [
+      makeHost({
+        serverId: "srv_root",
+        connections: [{ ...directA, useTls: false }],
+        preferredConnectionId: directA.id,
+      }),
+      makeHost({
+        serverId: "srv_gateway",
+        connections: [viaRoot],
+        preferredConnectionId: viaRoot.id,
+      }),
+      makeHost({
+        serverId: "srv_destination",
+        connections: [viaGateway],
+        preferredConnectionId: viaGateway.id,
+      }),
+    ];
+    const { store, storage } = await bootWithRegistry(JSON.stringify(profiles));
     try {
-      expect(
-        store.getHosts().map(({ serverId, connections }) => ({ serverId, connections })),
-      ).toEqual([
-        { serverId: "srv_local", connections: [local] },
-        { serverId: "srv_gateway", connections: [viaLocal] },
-        { serverId: "srv_backup", connections: [directBackup] },
-      ]);
-      expect(
-        store.getHosts().find(({ serverId }) => serverId === "srv_backup")?.preferredConnectionId,
-      ).toBe(directBackup.id);
-      await vi.waitFor(async () => {
-        expect(await readRegistry(storage)).toEqual(store.getHosts());
-      });
+      expect(store.getHosts()).toEqual(profiles);
+      expect(await readRegistry(storage)).toEqual(profiles);
     } finally {
       store.syncHosts([]);
     }
@@ -3178,11 +3162,17 @@ describe("HostRuntimeStore", () => {
     }
   });
 
-  it.each(["directTcp", "routed"] as const)(
-    "uses the active %s connection to decide whether a host can advertise routes",
-    async (activeType) => {
+  it.each([
+    ["directTcp", undefined, true],
+    ["routed", undefined, false],
+    ["routed", true, true],
+    ["routed", false, false],
+  ] as const)(
+    "uses the active %s connection and route capability %s to discover hosts",
+    async (activeType, hostRouteAvailable, canDiscover) => {
       const gateway = makeConnectedProbeClient(5);
       gateway.connectedHosts = true;
+      gateway.hostRouteAvailable = hostRouteAvailable;
       gateway.hostDirectory = Promise.resolve({
         self: { serverId: "srv_gateway", label: "Gateway" },
         hosts: [
@@ -3237,7 +3227,7 @@ describe("HostRuntimeStore", () => {
         expect(store.getSnapshot("srv_gateway")?.activeConnectionId).toBe(
           activeType === "directTcp" ? "direct:gateway:6767" : "via:srv_root",
         );
-        if (activeType === "directTcp") {
+        if (canDiscover) {
           await waitForHostOnline(store, "srv_destination");
           expect(
             store.getHosts().find((host) => host.serverId === "srv_destination")?.connections,

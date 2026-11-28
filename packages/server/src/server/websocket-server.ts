@@ -27,6 +27,7 @@ import {
   DaemonLinkEndpoint,
   VirtualHostSocket,
   type ConnectReverseHost,
+  MAX_CONNECTED_HOST_HOPS,
 } from "./connected-hosts/index.js";
 import {
   buildConnectedClientsSnapshot,
@@ -208,11 +209,17 @@ export type SessionAuthMethod =
   | "plugin";
 
 export interface SessionAdmission {
+  fromHostLink?: boolean;
   reverseWorkspaceLifecycle?: boolean;
   principalId: string;
   permissions: readonly DaemonPermission[];
   authMethod?: SessionAuthMethod;
   hubExecutionAgents?: HubExecutionAgents;
+}
+
+function resolveHostRouteDepth(hello: WSHelloMessage, admission: SessionAdmission): number {
+  if (!hello.routed) return 0;
+  return (admission.fromHostLink ? hello.hostRouteDepth : undefined) ?? MAX_CONNECTED_HOST_HOPS;
 }
 
 interface PendingConnection {
@@ -2249,7 +2256,7 @@ export class VoiceAssistantWebSocketServer {
       identity: pending.identity,
     });
     connection.permissionCeiling = message.sessionPermissions;
-    connection.session.setRouted(message.routed === true);
+    connection.session.setHostRouteDepth(resolveHostRouteDepth(message, admitted));
     this.assignHostSource(connection, message, admitted.principalId, pluginId);
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
@@ -2406,7 +2413,7 @@ export class VoiceAssistantWebSocketServer {
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
     existing.session.setPermissions(pending.admission!.permissions);
-    existing.session.setRouted(message.routed === true);
+    existing.session.setHostRouteDepth(resolveHostRouteDepth(message, pending.admission!));
     this.assignHostSource(existing, message, pending.admission!.principalId);
     const newAppVersion = message.appVersion ?? null;
     if (newAppVersion && newAppVersion !== existing.appVersion) {
@@ -2477,6 +2484,7 @@ export class VoiceAssistantWebSocketServer {
         connectedHosts: true,
         hostMultiplexing: true,
         hostBidirectionalLinks: true,
+        hostRouteAvailable: session.getHostRouteDepth() < MAX_CONNECTED_HOST_HOPS,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,
         usageSetting: true,
@@ -3521,6 +3529,7 @@ export class VoiceAssistantWebSocketServer {
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
+            fromHostLink: true,
             reverseWorkspaceLifecycle: this.reverseCarrierSockets.has(ws),
           });
         },

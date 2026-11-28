@@ -127,7 +127,7 @@ export class DaemonLinkEndpoint {
         },
       });
     if (this.closed || this.parent.routed()) {
-      error("unsupported_capability", "Connected hosts support one hop");
+      error("unsupported_capability", "A routed session cannot open a physical host link");
       return;
     }
     const reverse = message.purpose === "reverse";

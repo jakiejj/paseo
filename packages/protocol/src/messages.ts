@@ -4284,6 +4284,7 @@ export const ServerInfoStatusPayloadSchema = z
         providersSnapshot: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
+        hostRouteAvailable: z.boolean().optional(),
         // COMPAT(hostBidirectionalLinks): added after v0.18.1. remove after 2027-05-27.
         hostBidirectionalLinks: z.boolean().optional(),
         // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
@@ -9033,6 +9034,7 @@ export const WSHelloMessageSchema = z.object({
   sessionPermissions: z.array(DaemonPermissionSchema).optional(),
   routed: z.boolean().optional(),
   hostLink: z.boolean().optional(),
+  hostRouteDepth: z.number().int().min(1).max(2).optional(),
   producer: z
     .object({ serverId: z.string().min(1).max(256), sourceId: z.string().min(1).max(1024) })
     .optional(),

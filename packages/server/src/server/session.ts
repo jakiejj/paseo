@@ -852,9 +852,12 @@ const pendingAgentRefreshes = new WeakMap<
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
-  private routed = false;
+  private hostRouteDepth = 0;
   isRouted(): boolean {
-    return this.routed;
+    return this.hostRouteDepth > 0;
+  }
+  getHostRouteDepth(): number {
+    return this.hostRouteDepth;
   }
   getHostSourceId(): string {
     return this.hostSourceId;
@@ -864,8 +867,8 @@ export class Session {
     this.hostSourceId = sourceId;
     this.connectedHostSession?.setSource(sourceId);
   }
-  setRouted(routed: boolean): void {
-    this.routed = routed;
+  setHostRouteDepth(depth: number): void {
+    this.hostRouteDepth = depth;
   }
   readonly delivery = new SessionDelivery(
     (source, message) => {
@@ -10904,7 +10907,7 @@ function createHostSession(options: SessionOptions, session: Session): Connected
     { sourceId: options.sourceId ?? "owner", manageSources: false },
     () => session.getPermissions(),
     (message) => session.publish(message),
-    () => session.isRouted(),
+    () => session.getHostRouteDepth(),
     session.getSessionId(),
     () => options.getConnectedHostBufferedAmount?.() ?? 0,
   );

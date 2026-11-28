@@ -592,6 +592,17 @@ function probeIntervalForConnection(
   return PROBE_MAX_BACKOFF_MS;
 }
 
+function supportsRoutesFrom(
+  client: DaemonClient,
+  connection: ActiveConnection | null | undefined,
+): boolean {
+  const features = client.getLastServerInfoMessage()?.features;
+  if (!features?.connectedHosts || !connection) return false;
+  // COMPAT(hostRouteAvailable): added in v0.18.1, remove after 2027-11-28.
+  // Older daemons support route discovery on direct sessions only.
+  return features.hostRouteAvailable ?? connection.type !== "routed";
+}
+
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
 ): HostRuntimeControllerDeps {
@@ -2108,11 +2119,15 @@ export class HostRuntimeStore {
     this.deps =
       input?.deps ??
       createDefaultDeps((serverId) => {
-        if (this.getSnapshot(serverId)?.activeConnection?.type === "routed") {
+        const client = this.getClient(serverId);
+        if (
+          client?.isConnected &&
+          !supportsRoutesFrom(client, this.getSnapshot(serverId)?.activeConnection)
+        ) {
           const label = this.hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-          throw new Error(`Connect directly to ${label} to reach its connected hosts.`);
+          throw new Error(`The connection to ${label} cannot open another host route.`);
         }
-        return this.getClient(serverId);
+        return client;
       });
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
@@ -2213,11 +2228,9 @@ export class HostRuntimeStore {
           shouldPersistHosts = true;
         }
       }
-      const reachableProfiles = this.pruneSecondHopRoutes(profiles);
-      shouldPersistHosts ||= reachableProfiles !== profiles;
-      projectIconCache.setHosts(reachableProfiles.map((profile) => profile.serverId));
+      projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
-      this.setHostsAndSync(reachableProfiles);
+      this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
     } finally {
@@ -2901,41 +2914,6 @@ export class HostRuntimeStore {
     return profile;
   }
 
-  private pruneSecondHopRoutes(hosts: HostProfile[]): HostProfile[] {
-    const routedOnlyOrigins = new Set(
-      hosts
-        .filter(
-          (host) =>
-            !this.unreadableHosts.connectionsByServerId.has(host.serverId) &&
-            host.connections.every((connection) => connection.type === "routed"),
-        )
-        .map((host) => host.serverId),
-    );
-    if (routedOnlyOrigins.size === 0) return hosts;
-    let changed = false;
-    const next = hosts.flatMap((host) => {
-      const connections = host.connections.filter(
-        (connection) =>
-          connection.type !== "routed" || !routedOnlyOrigins.has(connection.originServerId),
-      );
-      if (connections.length === host.connections.length) return [host];
-      if (connections.length === 0 && this.unreadableHosts.connectionsByServerId.has(host.serverId))
-        return [host];
-
-      changed = true;
-      if (connections.length === 0) return [];
-      const hasPreferredConnection = connections.some(
-        (connection) => connection.id === host.preferredConnectionId,
-      );
-      const preferredConnectionId =
-        host.preferredConnectionId && !hasPreferredConnection
-          ? (connections[0]?.id ?? null)
-          : host.preferredConnectionId;
-      return [{ ...host, connections, preferredConnectionId }];
-    });
-    return changed ? next : hosts;
-  }
-
   private setHostsAndSync(
     hosts: HostProfile[],
     options?: {
@@ -2945,8 +2923,8 @@ export class HostRuntimeStore {
       >;
     },
   ): void {
-    this.hosts = this.pruneSecondHopRoutes(hosts);
-    this.syncHosts(this.hosts, options);
+    this.hosts = hosts;
+    this.syncHosts(hosts, options);
     this.emitHostList();
   }
 
@@ -3068,10 +3046,7 @@ export class HostRuntimeStore {
     const snapshot = this.getSnapshot(serverId);
     const client = this.getClient(serverId);
     const canDiscover =
-      client?.isConnected &&
-      client.getLastServerInfoMessage()?.features?.connectedHosts === true &&
-      snapshot?.activeConnection != null &&
-      snapshot.activeConnection.type !== "routed";
+      client?.isConnected && supportsRoutesFrom(client, snapshot?.activeConnection);
     const previous = this.hostObservations.get(serverId);
     if (canDiscover && previous?.client === client) return;
     previous?.unsubscribe();
