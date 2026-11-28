@@ -5,6 +5,7 @@ import type {
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
 import { validateEtHost } from "@getpaseo/protocol/et-transport";
 import type { RemoteHostConnection } from "@/types/host-connection";
+import { decodeBase64ToBytes, encodeBinaryToBase64 } from "@/utils/base64-bytes";
 import type { DesktopDaemonTransportTarget } from "./desktop-daemon";
 import {
   defaultLocalDaemonTransportRpc,
@@ -13,24 +14,6 @@ import {
 } from "./local-daemon-transport-rpc";
 
 const DESKTOP_TRANSPORT_SCHEME = "paseo+desktop:";
-
-function encodeBinaryToBase64(data: Uint8Array | ArrayBuffer): string {
-  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 1) {
-    binary += String.fromCharCode(bytes[index]);
-  }
-  return globalThis.btoa(binary);
-}
-
-function decodeBase64ToBytes(base64: string): Uint8Array {
-  const binary = globalThis.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
 
 export function buildDesktopDaemonTransportUrl(target: DesktopDaemonTransportTarget): string {
   const url = new URL(`${DESKTOP_TRANSPORT_SCHEME}//${target.transportType}`);

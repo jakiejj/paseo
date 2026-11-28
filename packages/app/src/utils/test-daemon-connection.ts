@@ -9,9 +9,11 @@ import {
   isRemoteHostConnection,
   type HostConnection,
   type RemoteHostConnection,
+  type RemoteEtHostConnection,
 } from "@/types/host-connection";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
+import { createNativeEtTransportFactory, NATIVE_ET_WEBSOCKET_URL } from "@/hosts/native-et";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
 import {
@@ -39,6 +41,9 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   getClientId(): Promise<string>;
   resolveAppVersion(): string | null;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
+  createNativeEtTransportFactory?: (
+    connection: RemoteEtHostConnection,
+  ) => DaemonClientConfig["transportFactory"];
   buildDesktopTransportUrl(input: DesktopDaemonTransportTarget): string;
   createClient(config: DaemonClientConfig): TClient;
 }
@@ -56,8 +61,17 @@ function buildRemoteHostClientConfig(input: {
   connection: RemoteHostConnection;
   base: Omit<DaemonClientConfig, "url">;
   desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
+  createNativeEtTransportFactory?: DaemonConnectionDependencies<DaemonProbeClient>["createNativeEtTransportFactory"];
   buildDesktopTransportUrl: (target: DesktopDaemonTransportTarget) => string;
 }): DaemonClientConfig {
+  if (input.connection.type === "remoteEt" && input.connection.nativeIdentity) {
+    const createTransport = input.createNativeEtTransportFactory ?? createNativeEtTransportFactory;
+    return {
+      ...input.base,
+      url: NATIVE_ET_WEBSOCKET_URL,
+      transportFactory: createTransport(input.connection),
+    };
+  }
   if (!input.desktopTransportFactory) {
     const transport = input.connection.type === "remoteEt" ? "Eternal Terminal" : "Remote SSH";
     throw new Error(`${transport} is only available in the desktop app.`);
@@ -125,6 +139,7 @@ function resolveConnectionCredentials(
     | { password?: string; localCredential?: DaemonClientConfig["localCredential"] }
     | undefined,
 ): Pick<DaemonClientConfig, "password" | "localCredential"> {
+  if (connection.type === "remoteEt" && connection.nativeIdentity) return {};
   const password = options?.password;
   return {
     ...(password ? { password } : {}),
@@ -147,6 +162,7 @@ export async function buildClientConfig(
     | "getClientId"
     | "resolveAppVersion"
     | "createDesktopTransportFactory"
+    | "createNativeEtTransportFactory"
     | "buildDesktopTransportUrl"
   > = defaultDaemonConnectionDependencies,
 ): Promise<DaemonClientConfig> {
@@ -186,6 +202,7 @@ export async function buildClientConfig(
       connection,
       base,
       desktopTransportFactory,
+      createNativeEtTransportFactory: deps.createNativeEtTransportFactory,
       buildDesktopTransportUrl: deps.buildDesktopTransportUrl,
     });
   }

@@ -2190,6 +2190,17 @@ export const ko: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "SSH 키로 Eternal Terminal을 통해 연결합니다.",
+        sshKey: "SSH 개인 키",
+        chooseKey: "키 파일 선택",
+        replaceKey: "키 파일 교체",
+        hostKey: "검증된 Ed25519 호스트 공개 키",
+        importFailed: "키를 가져오지 못했습니다. 암호화되지 않은 OpenSSH 개인 키를 선택하세요.",
+        identityRequired: "연결할 SSH 개인 키를 선택하세요.",
+        invalidHostKey: "검증된 Ed25519 SSH 호스트 공개 키를 붙여넣으세요.",
+        usernameRequired: "et:// 주소에 SSH 사용자 이름을 포함하세요.",
+      },
       fields: {
         target: "Eternal Terminal 호스트",
         password: "Paseo 비밀번호",

@@ -2209,6 +2209,17 @@ export const en = {
       },
     },
     remoteEt: {
+      native: {
+        description: "Connect over Eternal Terminal with an SSH key.",
+        sshKey: "SSH private key",
+        chooseKey: "Choose key file",
+        replaceKey: "Replace key file",
+        hostKey: "Verified Ed25519 host public key",
+        importFailed: "Could not import this key. Choose an unencrypted OpenSSH private key.",
+        identityRequired: "Choose an SSH private key to connect.",
+        invalidHostKey: "Paste a verified Ed25519 SSH host public key.",
+        usernameRequired: "Include the SSH username in the et:// address.",
+      },
       fields: {
         target: "Eternal Terminal host",
         password: "Paseo password",

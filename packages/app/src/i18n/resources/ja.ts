@@ -2200,6 +2200,18 @@ export const ja: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "SSH キーを使って Eternal Terminal で接続します。",
+        sshKey: "SSH 秘密鍵",
+        chooseKey: "鍵ファイルを選択",
+        replaceKey: "鍵ファイルを置き換える",
+        hostKey: "確認済みの Ed25519 ホスト公開鍵",
+        importFailed:
+          "鍵をインポートできませんでした。暗号化されていない OpenSSH 秘密鍵を選択してください。",
+        identityRequired: "接続に使う SSH 秘密鍵を選択してください。",
+        invalidHostKey: "確認済みの Ed25519 SSH ホスト公開鍵を貼り付けてください。",
+        usernameRequired: "et:// アドレスに SSH ユーザー名を含めてください。",
+      },
       fields: {
         target: "Eternal Terminal ホスト",
         password: "Paseo パスワード",

@@ -2217,6 +2217,18 @@ export const ru: TranslationResources = {
       },
     },
     remoteEt: {
+      native: {
+        description: "Подключитесь через Eternal Terminal с ключом SSH.",
+        sshKey: "Закрытый ключ SSH",
+        chooseKey: "Выбрать файл ключа",
+        replaceKey: "Заменить файл ключа",
+        hostKey: "Проверенный открытый ключ Ed25519 хоста",
+        importFailed:
+          "Не удалось импортировать ключ. Выберите незашифрованный закрытый ключ OpenSSH.",
+        identityRequired: "Выберите закрытый ключ SSH для подключения.",
+        invalidHostKey: "Вставьте проверенный открытый ключ Ed25519 хоста SSH.",
+        usernameRequired: "Укажите имя пользователя SSH в адресе et://.",
+      },
       fields: {
         target: "Хост Eternal Terminal",
         password: "Пароль Paseo",

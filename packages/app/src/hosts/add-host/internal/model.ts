@@ -1,6 +1,9 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { parseEtTransportUri } from "@getpaseo/protocol/et-transport";
 import { parseSshTransportUri } from "@getpaseo/protocol/ssh-transport";
+import { normalizeNativeEtIdentity } from "@/types/host-connection";
+import type { NativeEtIdentity } from "@/types/host-connection";
+import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 
 export type RemoteHostMethod = "ssh" | "et";
 export type AddHostMethod = "direct" | RemoteHostMethod | "link" | "scan";
@@ -13,6 +16,154 @@ export function parseRemoteHostInput(method: RemoteHostMethod, address: string, 
   }
   return { method, target: { ...parseSshTransportUri(target), password: credential } };
 }
+export function parseNativeEtIdentity(host: string, sshKeyId: string | null, hostKey: string) {
+  return normalizeNativeEtIdentity(host, { sshKeyId: sshKeyId ?? "", hostKey });
+}
+
+type TargetError =
+  | { type: "targetRequired" | "invalidTarget" | "usernameRequired" | "unableToSave" }
+  | { type: "failedToConnect"; detail: string };
+
+interface RemoteHostFormState {
+  status: "idle" | "picking" | "saving";
+  hasSshKey: boolean;
+  targetError: TargetError | null;
+  identityError: "identityRequired" | "importFailed" | null;
+  hostKeyError: "invalidHostKey" | null;
+}
+
+export function openRemoteHostForm(options: {
+  method: RemoteHostMethod;
+  nativeEt: boolean;
+  pickIdentity: () => Promise<string | null>;
+  deleteIdentity: (id: string) => Promise<void>;
+}) {
+  const store = createStore<RemoteHostFormState>(() => ({
+    status: "idle",
+    hasSshKey: false,
+    targetError: null,
+    identityError: null,
+    hostKeyError: null,
+  }));
+  let mounted = false;
+  let target = "";
+  let password = "";
+  let hostKey = "";
+  let sshKeyId: string | null = null;
+
+  function deleteIdentity(id: string) {
+    void options.deleteIdentity(id).catch(() => undefined);
+  }
+
+  function releaseIdentity() {
+    if (sshKeyId) deleteIdentity(sshKeyId);
+    sshKeyId = null;
+  }
+
+  return {
+    store,
+    mount() {
+      mounted = true;
+    },
+    close() {
+      mounted = false;
+      target = "";
+      password = "";
+      hostKey = "";
+      if (store.getState().status !== "saving") releaseIdentity();
+    },
+    isBusy() {
+      return store.getState().status !== "idle";
+    },
+    setTarget(value: string) {
+      target = value;
+    },
+    setPassword(value: string) {
+      password = value;
+    },
+    setHostKey(value: string) {
+      hostKey = value;
+    },
+    async chooseIdentity() {
+      if (!mounted || !options.nativeEt || store.getState().status !== "idle") return;
+      store.setState({ status: "picking", identityError: null });
+      try {
+        const id = await options.pickIdentity();
+        if (!id) return;
+        if (!mounted) {
+          deleteIdentity(id);
+          return;
+        }
+        releaseIdentity();
+        sshKeyId = id;
+        store.setState({ hasSshKey: true });
+      } catch {
+        if (mounted) store.setState({ identityError: "importFailed" });
+      } finally {
+        store.setState({ status: "idle" });
+      }
+    },
+    async submit<T>(
+      save: (
+        input: ReturnType<typeof parseRemoteHostInput>,
+        nativeIdentity: NativeEtIdentity | undefined,
+      ) => Promise<T>,
+    ): Promise<T | null> {
+      if (!mounted || store.getState().status !== "idle") return null;
+      store.setState({ targetError: null, identityError: null, hostKeyError: null });
+      if (!target.trim()) {
+        store.setState({ targetError: { type: "targetRequired" } });
+        return null;
+      }
+      let input: ReturnType<typeof parseRemoteHostInput>;
+      try {
+        input = parseRemoteHostInput(options.method, target, password);
+      } catch {
+        store.setState({ targetError: { type: "invalidTarget" } });
+        return null;
+      }
+      let nativeIdentity: NativeEtIdentity | undefined;
+      if (options.nativeEt && input.method === "et") {
+        if (input.target.host.indexOf("@") <= 0) {
+          store.setState({ targetError: { type: "usernameRequired" } });
+          return null;
+        }
+        if (!sshKeyId) {
+          store.setState({ identityError: "identityRequired" });
+          return null;
+        }
+        try {
+          nativeIdentity = parseNativeEtIdentity(input.target.host, sshKeyId, hostKey);
+        } catch {
+          store.setState({ hostKeyError: "invalidHostKey" });
+          return null;
+        }
+      }
+      store.setState({ status: "saving" });
+      try {
+        const result = await save(input, nativeIdentity);
+        sshKeyId = null;
+        password = "";
+        return mounted ? result : null;
+      } catch (error) {
+        if (mounted) {
+          store.setState({
+            targetError:
+              error instanceof DaemonConnectionTestError
+                ? { type: "failedToConnect", detail: error.message }
+                : { type: "unableToSave" },
+          });
+        } else {
+          releaseIdentity();
+        }
+        return null;
+      } finally {
+        store.setState({ status: "idle" });
+      }
+    },
+  };
+}
+
 export interface AddHostOptions {
   method?: AddHostMethod;
   onAdded?: (serverId: string) => void;

@@ -48,9 +48,15 @@ export interface RemoteSshHostConnection {
   daemonPort?: number;
 }
 
+export interface NativeEtIdentity {
+  sshKeyId: string;
+  hostKey: string;
+}
+
 export interface RemoteEtHostConnection extends EtTransportTarget {
   id: string;
   type: "remoteEt";
+  nativeIdentity?: NativeEtIdentity;
 }
 
 export type RemoteHostConnection = RemoteSshHostConnection | RemoteEtHostConnection;
@@ -306,7 +312,13 @@ function hasProfileChanged(input: {
       const old = previous.connections[index];
       // Identity equality decides profile matching; the pin is policy on top of it.
       return (
-        !old || !hostConnectionEquals(candidate, old) || !relaySecurityPinEquals(candidate, old)
+        !old ||
+        !hostConnectionEquals(candidate, old) ||
+        !relaySecurityPinEquals(candidate, old) ||
+        (candidate.type === "remoteEt" &&
+          old.type === "remoteEt" &&
+          (candidate.nativeIdentity?.sshKeyId !== old.nativeIdentity?.sshKeyId ||
+            candidate.nativeIdentity?.hostKey !== old.nativeIdentity?.hostKey))
       );
     })
   );
@@ -547,7 +559,31 @@ export function createRemoteSshHostConnection(input: {
   };
 }
 
-export function createRemoteEtHostConnection(input: EtTransportTarget): RemoteEtHostConnection {
+export function normalizeNativeEtIdentity(
+  host: string,
+  identity: NativeEtIdentity,
+): NativeEtIdentity {
+  if (host.indexOf("@") <= 0) {
+    throw new Error("An explicit SSH username is required");
+  }
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(identity.sshKeyId)) {
+    throw new Error("An imported SSH key is required");
+  }
+  // OpenSSH encodes the algorithm and the 32-byte Ed25519 key in this blob.
+  // Strip the optional comment. Only the pinned public key belongs in the registry.
+  const key =
+    /^ssh-ed25519[ 	]+(AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})(?:[ 	]+[^\r\n]*)?$/u.exec(
+      identity.hostKey.trim(),
+    )?.[1];
+  if (!key) {
+    throw new Error("A verified Ed25519 SSH host public key is required");
+  }
+  return { sshKeyId: identity.sshKeyId, hostKey: `ssh-ed25519 ${key}` };
+}
+
+export function createRemoteEtHostConnection(
+  input: EtTransportTarget & { nativeIdentity?: NativeEtIdentity },
+): RemoteEtHostConnection {
   const host = validateEtHost(input.host);
   const etPort = validatePort(input.etPort, "ET port");
   const sshPort = input.sshPort === undefined ? undefined : validatePort(input.sshPort, "SSH port");
@@ -559,6 +595,9 @@ export function createRemoteEtHostConnection(input: EtTransportTarget): RemoteEt
     etPort,
     ...(sshPort === undefined ? {} : { sshPort }),
     daemonPort,
+    ...(input.nativeIdentity
+      ? { nativeIdentity: normalizeNativeEtIdentity(host, input.nativeIdentity) }
+      : {}),
   };
 }
 
@@ -595,6 +634,9 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     etPort: z.number(),
     sshPort: z.number().optional(),
     daemonPort: z.number(),
+    nativeIdentity: z
+      .strictObject({ sshKeyId: z.string().max(128), hostKey: z.string().max(4096) })
+      .optional(),
   }),
   z.strictObject({
     id: z.string().optional(),

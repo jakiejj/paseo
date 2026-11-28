@@ -4,6 +4,7 @@ import { DaemonAuthenticationError } from "@getpaseo/client/internal/daemon-clie
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
 import { buildDesktopDaemonTransportUrl } from "@/desktop/daemon/desktop-daemon-transport";
+import { createNativeEtTransportFactory, type NativeEtModule } from "@/hosts/native-et";
 
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
@@ -75,6 +76,68 @@ class FakeDaemonProbe {
     return this.createdClients.map((client) => client.config);
   }
 }
+
+describe("native ET daemon transport", () => {
+  it("bridges text and binary frames and releases the native socket and event subscription", async () => {
+    type OnEvent = Parameters<NativeEtModule["addListener"]>[1];
+    let emit!: OnEvent;
+    const remove = vi.fn();
+    const native = {
+      isAvailable: () => true,
+      pickAndImportIdentity: async () => null,
+      deleteIdentity: async () => {},
+      storeDaemonPassword: async () => {},
+      connect: vi.fn<NativeEtModule["connect"]>(async () => {}),
+      send: vi.fn<NativeEtModule["send"]>(async () => {}),
+      close: vi.fn<NativeEtModule["close"]>(async () => {}),
+      addListener: (_name: "onConnectionEvent", callback: OnEvent) => {
+        emit = callback;
+        return { remove };
+      },
+    };
+    const factory = createNativeEtTransportFactory(
+      {
+        type: "remoteEt",
+        id: "et:test",
+        host: "deploy@build-box",
+        etPort: 2022,
+        daemonPort: 6767,
+        nativeIdentity: { sshKeyId: "key", hostKey: "public-key" },
+      },
+      native,
+    );
+    const transport = factory({ url: "ws://native-et/ws" });
+    const open = vi.fn();
+    const receive = vi.fn();
+    transport.onOpen(open);
+    transport.onMessage(receive);
+    await Promise.resolve();
+    const [id, request] = native.connect.mock.calls[0]!;
+    expect(request).toEqual({
+      host: "build-box",
+      username: "deploy",
+      sshPort: 22,
+      etPort: 2022,
+      daemonPort: 6767,
+      sshKeyId: "key",
+      hostKey: "public-key",
+    });
+    emit({ id: "another-connection", type: "open" });
+    expect(open).not.toHaveBeenCalled();
+    emit({ id, type: "open" });
+    expect(open).toHaveBeenCalledOnce();
+    await Promise.all([transport.send("hello"), transport.send(Uint8Array.of(255))]);
+    expect(native.send.mock.calls).toEqual([
+      [id, "hello", false],
+      [id, "/w==", true],
+    ]);
+    emit({ id, type: "message", data: "/w==", isBinary: true });
+    expect(receive).toHaveBeenCalledWith(Uint8Array.of(255), true);
+    transport.close();
+    expect(native.close).toHaveBeenCalledWith(id);
+    expect(remove).toHaveBeenCalledOnce();
+  });
+});
 
 describe("test-daemon-connection connectToDaemon", () => {
   let probe: FakeDaemonProbe;
@@ -263,6 +326,35 @@ describe("test-daemon-connection connectToDaemon", () => {
       url: "paseo+desktop://et?host=deploy%40example.com&etPort=2023&port=2222&daemonPort=7777",
       transportFactory,
     });
+  });
+
+  it("uses the iOS ET adapter and keeps credentials out of the URL and JS auth config", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const transportFactory = vi.fn();
+    const createTransport = vi.fn(() => transportFactory);
+    const connection = {
+      id: "et:deploy%40example.com:2023:2222:7777",
+      type: "remoteEt",
+      host: "deploy@example.com",
+      etPort: 2023,
+      sshPort: 2222,
+      daemonPort: 7777,
+      nativeIdentity: { sshKeyId: "native-key-reference", hostKey: "verified-host-key" },
+    } as const;
+    const result = await connectToDaemon(
+      connection,
+      { password: "plaintext-password-from-another-connection" },
+      { ...probe.deps, createNativeEtTransportFactory: createTransport },
+    );
+    await result.client.close();
+
+    expect(createTransport).toHaveBeenCalledWith(connection);
+    expect(probe.createdConfigs()[0]).toMatchObject({
+      url: "ws://native-et/ws",
+      transportFactory,
+    });
+    expect(probe.createdConfigs()[0].password).toBeUndefined();
+    expect(probe.createdConfigs()[0].url).not.toContain("native-key-reference");
   });
 
   it("passes the host password into the client config", async () => {
