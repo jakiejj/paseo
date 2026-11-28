@@ -548,6 +548,7 @@ export interface SessionOptions {
   tunnelManager?: TunnelManager;
   sourceId?: string;
   routed?: boolean;
+  reverseWorkspaceLifecycle?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
   permissions: readonly DaemonPermission[];
@@ -1075,7 +1076,7 @@ export class Session {
     this.browserToolsBroker = options.browserToolsBroker;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
-    this.authorization = new SessionAuthorization(permissions);
+    this.authorization = new SessionAuthorization(permissions, options.reverseWorkspaceLifecycle);
 
     this.appVersion = appVersion ?? null;
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
@@ -8132,6 +8133,9 @@ export class Session {
       );
     if (request.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");
+    const restrictSource = !this.authorization.allowsPermission("workspace.manage");
+    if (restrictSource) await this.requireExistingProjectDirectory(request.source);
+
     let creationRequest = request;
     // Hooks belong to the operation: retries fingerprint the caller's input
     // and must not rerun hooks or compare their potentially changing output.
@@ -8139,6 +8143,7 @@ export class Session {
       const { type, requestId, ...input } = request;
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
       creationRequest = { ...transformed, type, requestId };
+      if (restrictSource) await this.requireExistingProjectDirectory(creationRequest.source);
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {
       // Attach derived naming data after the public workspace hook has validated its result.
@@ -8153,6 +8158,26 @@ export class Session {
     return creationRequest.source.kind === "directory"
       ? this.handleWorkspaceCreateLocal(creationRequest, workspaceId)
       : this.handleWorkspaceCreateWorktree(creationRequest, workspaceId);
+  }
+
+  private async requireExistingProjectDirectory(
+    source: Extract<SessionInboundMessage, { type: "workspace.create.request" }>["source"],
+  ): Promise<void> {
+    const project =
+      source.kind === "directory" && source.projectId
+        ? await this.projectRegistry.get(source.projectId)
+        : null;
+    if (
+      source.kind !== "directory" ||
+      !project ||
+      project.archivedAt ||
+      expandTilde(source.path) !== project.rootPath
+    ) {
+      throw new SessionRequestError(
+        "access_denied",
+        "Reverse access can only create directory workspaces in an existing project",
+      );
+    }
   }
 
   private async handleWorkspaceCreateLocal(
@@ -8917,6 +8942,24 @@ export class Session {
     );
   }
 
+  private async getWorkspaceForArchive(
+    workspaceId: string,
+  ): Promise<PersistedWorkspaceRecord | null> {
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    if (
+      workspace &&
+      !this.authorization.allowsPermission("workspace.manage") &&
+      !this.authorization.allowsPermission("hub.execute") &&
+      (workspace.kind !== "directory" || workspace.isPaseoOwnedWorktree)
+    ) {
+      throw new SessionRequestError(
+        "access_denied",
+        "Reverse access can only archive and restore directory workspaces",
+      );
+    }
+    return workspace;
+  }
+
   private async handleArchiveWorkspaceRequest(
     request: Extract<SessionInboundMessage, { type: "archive_workspace_request" }>,
   ): Promise<void> {
@@ -8926,7 +8969,7 @@ export class Session {
       const outcome = await this.workspaceArchiveOperations.archive(
         request.workspaceId,
         async (signal) => {
-          const existing = await this.workspaceRegistry.get(request.workspaceId);
+          const existing = await this.getWorkspaceForArchive(request.workspaceId);
           if (!existing) {
             throw new Error(`Workspace not found: ${request.workspaceId}`);
           }
@@ -8942,7 +8985,7 @@ export class Session {
               agentManager: this.agentManager,
               agentStorage: this.agentStorage,
               findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-              getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
+              getWorkspace: (workspaceId) => this.getWorkspaceForArchive(workspaceId),
               listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
               archiveWorkspaceRecord: (workspaceId, archivedAt) =>
                 this.archiveWorkspaceRecord(workspaceId, archivedAt),
@@ -9019,10 +9062,17 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "workspace.archive.undo.request" }>,
   ): Promise<void> {
     try {
+      if (
+        !this.authorization.allowsPermission("workspace.manage") &&
+        !this.authorization.allowsPermission("hub.execute")
+      ) {
+        await this.getWorkspaceForArchive(request.workspaceId);
+      }
       await this.workspaceArchiveOperations.undo(request.workspaceId, (input) =>
-        this.withWorkspaceCheckout(request.workspaceId, () =>
-          this.restoreArchivedWorkspaceAndAgents(request.workspaceId, input),
-        ),
+        this.withWorkspaceCheckout(request.workspaceId, async () => {
+          await this.getWorkspaceForArchive(request.workspaceId);
+          return this.restoreArchivedWorkspaceAndAgents(request.workspaceId, input);
+        }),
       );
       this.emit({
         type: "workspace.archive.undo.response",

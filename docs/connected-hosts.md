@@ -119,7 +119,7 @@ An ordinary registration stays one-way. Once the outbound identity is pinned, an
 
 On every new carrier, both sides prove possession of the token with fresh challenges bound to both server IDs and their roles. The carrier handshake does not send the token. A reported server ID is display and routing metadata. It cannot prove authority on its own.
 
-Each side controls the grants it issues and the visibility of its local directory entry. The reverse proof admits the accepting daemon under the dialer's separately configured grant. Reuse ordinary admission and intersect the remote caller's forwarded grants with the authenticated link's local permission ceiling in each direction. Revocation or disabled state survives reconnect. Removing an approved reverse entry requires explicit re-enrollment before it can return. Treat identity replacement as a new enrollment.
+Each side controls the grants it issues and the visibility of its local directory entry. A writable reverse session can create a directory workspace at the root of an existing project, archive directory workspaces, and undo their archive. New project registration and worktree workspace management require workspace management. The reverse proof admits the accepting daemon under the dialer's separately configured grant. Reuse ordinary admission and intersect the remote caller's forwarded grants with the authenticated link's local permission ceiling in each direction. Revocation or disabled state survives reconnect. Removing an approved reverse entry requires explicit re-enrollment before it can return. Treat identity replacement as a new enrollment.
 
 ### Transport and lifecycle
 
