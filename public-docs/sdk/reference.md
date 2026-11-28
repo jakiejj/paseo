@@ -251,7 +251,8 @@ try {
 
 `client(serverId)` returns a caller-owned `PaseoApi` bound to that destination through the selected
 daemon. The ordinary APIs keep their signatures. Paths and IDs belong to the destination. Selecting
-the local server ID returns a local scope. Routing supports one hop.
+the local server ID returns a local scope. Calling this on a routed scope can open one further hop
+when the managing daemon supports it and the scope has daemon read access.
 
 Disposing one scope releases its observations without closing siblings or deleting the saved host.
 Origin disposal cascades. Observations recover through the ordinary client lifecycle. While connecting,

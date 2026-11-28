@@ -4,7 +4,7 @@ import type {
   SessionOutboundMessage,
   DaemonPermission,
 } from "@getpaseo/protocol/messages";
-import { ConnectedHosts, HostError, type HostActor } from "./index.js";
+import { ConnectedHosts, HostError, MAX_CONNECTED_HOST_HOPS, type HostActor } from "./index.js";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
 
 type HostRequest<T extends SessionInboundMessage["type"]> = Extract<
@@ -31,7 +31,7 @@ export class ConnectedHostSession {
     private readonly actor: HostActor,
     private readonly permissions: () => DaemonPermission[],
     private readonly emit: (message: SessionOutboundMessage) => void,
-    private readonly routed: () => boolean,
+    private readonly routeDepth: () => number,
     private readonly originSessionId: string,
     private readonly bufferedAmount: (source: object) => number | null,
   ) {}
@@ -61,11 +61,6 @@ export class ConnectedHostSession {
   }
   private async handle(message: SessionInboundMessage): Promise<void> {
     try {
-      if (this.routed() && message.type.startsWith("hosts.route."))
-        throw new HostError(
-          "unsupported_capability",
-          "Connected hosts support one hop. Connect to the managing daemon to select a host.",
-        );
       await this.execute(message);
     } catch (error) {
       this.fail(message, error);
@@ -183,6 +178,19 @@ export class ConnectedHostSession {
     }
   }
   private async open(message: HostRequest<"hosts.route.open.request">): Promise<void> {
+    const depth = this.routeDepth();
+    if (depth >= MAX_CONNECTED_HOST_HOPS) {
+      throw new HostError(
+        "unsupported_capability",
+        "The connected-host route has reached its hop limit.",
+      );
+    }
+    if (depth > 0 && !this.permissions().includes("daemon.read")) {
+      throw new HostError(
+        "permission_denied",
+        "Daemon read access is required to open a further host route.",
+      );
+    }
     if (this.delivery.subscriptionIds(this.delivery.currentSource!, "host-route").length >= 32)
       throw new HostError("resource_limit", "Too many routed sessions for this caller");
     let close = () => {};
@@ -212,6 +220,7 @@ export class ConnectedHostSession {
         scopeId: message.scopeId,
         sourceId: this.actor.sourceId,
         originSessionId: this.originSessionId,
+        hostRouteDepth: depth + 1,
         permissions: this.permissions(),
         signal: owner.signal,
         frame: async (data) => {

@@ -37,7 +37,7 @@ test.each(["text", "binary"] as const)(
       { sourceId: "owner", manageSources: false },
       () => [],
       () => {},
-      () => false,
+      () => 0,
       "origin",
       () => 0,
     );

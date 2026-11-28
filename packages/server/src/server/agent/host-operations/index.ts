@@ -108,6 +108,7 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
             scopeId: randomUUID(),
             sourceId: "mcp",
             originSessionId: "mcp",
+            hostRouteDepth: 1,
             permissions: OWNER_PERMISSIONS,
             signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal,
             frame: (data) => {

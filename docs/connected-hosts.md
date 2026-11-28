@@ -21,7 +21,10 @@ routed API scope. Each scope owns an isolated virtual session on B. A derives it
 admitted origin session, producer, and logical SDK scope. B admits virtual sessions under the actual
 physical link principal, then intersects forwarded caller grants with that link's current authority.
 Changing or resuming a parent's grants closes its existing channels; reconnect re-admits demand with
-current authority. A routed API cannot select a second hop. Reverse access requires separate approval from both daemons.
+current authority. A routed session with daemon read access can open one further route. The second
+hop inherits the first hop’s effective permissions, then intersects them with the next link’s
+grants. The daemon stops forwarding after two hops. Reverse access requires separate approval from
+both daemons.
 
 A producer that registers a host through a routed API is qualified on B as
 `route:<B principal>:<A serverId>:<A producer>`, with each component percent-encoded. This namespace belongs to the authenticated link
@@ -125,7 +128,7 @@ Each side controls the grants it issues and the visibility of its local director
 
 Negotiate an optional `hostBidirectionalLinks` capability and establish one reverse carrier on the existing socket after enrollment. Reserve it through the existing host-link open flow with an explicit negotiated purpose. The acceptor runs a daemon client on the carrier and the dialer admits it under the reverse credential. This keeps the outer WebSocket roles unchanged and reuses the host-link RPCs and virtual session admission in both directions. Separate carrier and nested channel lifetimes. Forward and reverse channel IDs belong to independent channel tables. Close the carrier when the authenticated outer session ends or reverse access changes.
 
-A passive entry becomes discoverable to apps once reverse authentication and identity checks confirm its server ID. Until then it appears offline in host management. Enforce the existing one-hop rule for user sessions, including a reciprocal registration. Keep existing buffer budgets and binary payloads. Account for additional nesting against the physical frame limit, including relay encryption overhead. Closing a reverse route releases its subscriptions and buffers. Losing the physical session closes both directions, and the dialer alone reconnects. A reverse authentication failure is reported separately from forward health.
+A passive entry becomes discoverable to apps once reverse authentication and identity checks confirm its server ID. Until then it appears offline in host management. Preserve the two-hop limit and intersect the grants at each hop, including over reciprocal registrations. Keep existing buffer budgets and binary payloads. Account for additional nesting against the physical frame limit, including relay encryption overhead. Closing a reverse route releases its subscriptions and buffers. Losing the physical session closes both directions, and the dialer alone reconnects. A reverse authentication failure is reported separately from forward health.
 
 ### Tests-first implementation checklist
 

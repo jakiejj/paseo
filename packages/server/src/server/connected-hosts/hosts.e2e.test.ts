@@ -144,7 +144,7 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
   expect((await paseo.hosts.list()).hosts).toEqual([]);
 });
 
-test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origin disposal", async () => {
+test("ordinary routed APIs isolate scopes and respect disable and origin disposal", async () => {
   const b = await daemon();
   const wire = await hostWire(b);
   const a = await daemon();
@@ -164,7 +164,7 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
   expect(wire.active()).toBe(1);
   expect((await second.workspaces.list()).entries).toEqual([]);
   await expect(second.hosts.client(directory.self.serverId)).rejects.toMatchObject({
-    code: "unsupported_capability",
+    code: "host_unknown",
   });
   await paseo.hosts.update(saved.registrationId, { enabled: false });
   await expect(paseo.hosts.client(serverId)).rejects.toMatchObject({ code: "host_disabled" });
@@ -188,6 +188,63 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
   expect(wire.active()).toBe(1);
   await observation.release();
   await paseo.dispose();
+});
+
+test("connected hosts reuse each link's permissions across two hops", async () => {
+  const a = await daemon();
+  const b = await daemon();
+  const c = await daemon();
+  const origin = (await api(a)).paseo;
+  const gateway = (await api(b)).paseo;
+  const destination = (await api(c)).paseo;
+  const aId = (await origin.hosts.list()).self.serverId;
+  const bId = (await gateway.hosts.list()).self.serverId;
+  const cId = (await destination.hosts.list()).self.serverId;
+  const workspace = await destination.workspaces.create({
+    source: { kind: "directory", path: c.staticDir },
+  });
+  await origin.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  const gatewayRegistration = await gateway.hosts.add({ connection: `127.0.0.1:${c.port}` });
+  await destination.hosts.add({ connection: `127.0.0.1:${a.port}` });
+  await online(origin);
+  await online(gateway);
+  await online(destination);
+
+  const viewerClient = createHostClient(`127.0.0.1:${a.port}`, {
+    clientId: "two-hop-viewer",
+    sessionPermissions: ["daemon.read", "workspace.read"],
+    reconnect: { enabled: false },
+  });
+  cleanup.push(() => viewerClient.close());
+  await viewerClient.connect();
+  const viewer = createPaseoApi(viewerClient);
+  cleanup.push(() => viewer.dispose());
+  const first = await viewer.hosts.client(bId);
+  cleanup.push(() => first.dispose());
+  const second = await first.hosts.client(cId);
+  cleanup.push(() => second.dispose());
+  expect((await second.workspaces.list()).entries.map((entry) => entry.id)).toEqual([workspace.id]);
+  await expect(
+    second.workspaces.create({ source: { kind: "directory", path: c.staticDir } }),
+  ).rejects.toMatchObject({ code: "access_denied" });
+  await expect(second.hosts.client(aId)).rejects.toMatchObject({
+    code: "unsupported_capability",
+  });
+
+  await gateway.hosts.update(gatewayRegistration.registrationId, { enabled: false });
+  await expect(first.hosts.client(cId)).rejects.toMatchObject({ code: "host_disabled" });
+  expect((await first.workspaces.list()).entries).toEqual([]);
+  await gateway.hosts.update(gatewayRegistration.registrationId, { enabled: true });
+  await online(gateway);
+  await expect
+    .poll(
+      async () => {
+        const result = await second.workspaces.list().catch(() => null);
+        return result?.entries.map((entry) => entry.id);
+      },
+      { timeout: 15000 },
+    )
+    .toEqual([workspace.id]);
 });
 
 test("routed authority isolates simultaneous sessions and preserves ordinary permission RPC errors", async () => {

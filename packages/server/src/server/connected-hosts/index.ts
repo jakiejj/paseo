@@ -26,6 +26,8 @@ import {
 import type { DaemonPermission, WSHelloMessage } from "@getpaseo/protocol/messages";
 import { webSocketProxyAgent } from "../network/index.js";
 
+export const MAX_CONNECTED_HOST_HOPS = 2;
+
 export class HostError extends Error {
   constructor(
     readonly code: string,
@@ -693,6 +695,7 @@ export class ConnectedHosts {
     scopeId: string;
     sourceId: string;
     originSessionId: string;
+    hostRouteDepth: number;
     permissions: readonly DaemonPermission[];
     signal: AbortSignal;
     frame(data: string | Uint8Array): void | Promise<void>;
@@ -838,6 +841,7 @@ export class ConnectedHosts {
               ...hello,
               clientId,
               routed: true,
+              hostRouteDepth: input.hostRouteDepth,
               producer: { serverId: this.self.serverId, sourceId: input.sourceId },
               sessionPermissions: input.permissions,
               auth: undefined,
