@@ -2859,6 +2859,57 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
 }
 
 describe("HostRuntimeStore", () => {
+  it("discards saved second-hop routes while keeping reachable and direct candidates", async () => {
+    const local = {
+      id: "direct:local:6767",
+      type: "directTcp",
+      endpoint: "local:6767",
+      useTls: false,
+    } as const;
+    const viaLocal = { id: "via:srv_local", type: "routed", originServerId: "srv_local" } as const;
+    const viaGateway = {
+      id: "via:srv_gateway",
+      type: "routed",
+      originServerId: "srv_gateway",
+    } as const;
+    const directBackup = {
+      id: "direct:backup:6767",
+      type: "directTcp",
+      endpoint: "backup:6767",
+      useTls: false,
+    } as const;
+    const { store, storage } = await bootWithRegistry(
+      JSON.stringify([
+        makeHost({ serverId: "srv_local", connections: [local, viaGateway] }),
+        makeHost({ serverId: "srv_gateway", connections: [viaLocal] }),
+        makeHost({ serverId: "srv_ghost", connections: [viaGateway] }),
+        makeHost({
+          serverId: "srv_backup",
+          connections: [viaGateway, directBackup],
+          preferredConnectionId: viaGateway.id,
+        }),
+      ]),
+    );
+
+    try {
+      expect(
+        store.getHosts().map(({ serverId, connections }) => ({ serverId, connections })),
+      ).toEqual([
+        { serverId: "srv_local", connections: [local] },
+        { serverId: "srv_gateway", connections: [viaLocal] },
+        { serverId: "srv_backup", connections: [directBackup] },
+      ]);
+      expect(
+        store.getHosts().find(({ serverId }) => serverId === "srv_backup")?.preferredConnectionId,
+      ).toBe(directBackup.id);
+      await vi.waitFor(async () => {
+        expect(await readRegistry(storage)).toEqual(store.getHosts());
+      });
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   function gatewayRecoveryFixture() {
     const parent = new FakeDaemonClient();
     parent.connectedHosts = true;

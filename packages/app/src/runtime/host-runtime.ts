@@ -2213,9 +2213,11 @@ export class HostRuntimeStore {
           shouldPersistHosts = true;
         }
       }
-      projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
+      const reachableProfiles = this.pruneSecondHopRoutes(profiles);
+      shouldPersistHosts ||= reachableProfiles !== profiles;
+      projectIconCache.setHosts(reachableProfiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
-      this.setHostsAndSync(profiles);
+      this.setHostsAndSync(reachableProfiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
     } finally {
@@ -2899,6 +2901,41 @@ export class HostRuntimeStore {
     return profile;
   }
 
+  private pruneSecondHopRoutes(hosts: HostProfile[]): HostProfile[] {
+    const routedOnlyOrigins = new Set(
+      hosts
+        .filter(
+          (host) =>
+            !this.unreadableHosts.connectionsByServerId.has(host.serverId) &&
+            host.connections.every((connection) => connection.type === "routed"),
+        )
+        .map((host) => host.serverId),
+    );
+    if (routedOnlyOrigins.size === 0) return hosts;
+    let changed = false;
+    const next = hosts.flatMap((host) => {
+      const connections = host.connections.filter(
+        (connection) =>
+          connection.type !== "routed" || !routedOnlyOrigins.has(connection.originServerId),
+      );
+      if (connections.length === host.connections.length) return [host];
+      if (connections.length === 0 && this.unreadableHosts.connectionsByServerId.has(host.serverId))
+        return [host];
+
+      changed = true;
+      if (connections.length === 0) return [];
+      const hasPreferredConnection = connections.some(
+        (connection) => connection.id === host.preferredConnectionId,
+      );
+      const preferredConnectionId =
+        host.preferredConnectionId && !hasPreferredConnection
+          ? (connections[0]?.id ?? null)
+          : host.preferredConnectionId;
+      return [{ ...host, connections, preferredConnectionId }];
+    });
+    return changed ? next : hosts;
+  }
+
   private setHostsAndSync(
     hosts: HostProfile[],
     options?: {
@@ -2908,8 +2945,8 @@ export class HostRuntimeStore {
       >;
     },
   ): void {
-    this.hosts = hosts;
-    this.syncHosts(hosts, options);
+    this.hosts = this.pruneSecondHopRoutes(hosts);
+    this.syncHosts(this.hosts, options);
     this.emitHostList();
   }
 
