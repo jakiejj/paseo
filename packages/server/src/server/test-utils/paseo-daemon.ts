@@ -56,6 +56,8 @@ interface TestPaseoDaemonOptions {
   trustedProxies?: PaseoDaemonConfig["trustedProxies"];
   agentProfiles?: AgentProfile[];
   autoArchiveAfterMerge?: boolean;
+  idleRuntimeCleanupHook?: PaseoDaemonConfig["idleRuntimeCleanupHook"];
+  forceIdleRuntimeCleanup?: PaseoDaemonConfig["forceIdleRuntimeCleanup"];
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   pluginsEnabled?: PaseoDaemonConfig["pluginsEnabled"];
@@ -237,6 +239,8 @@ async function prepareTestDaemonConfig(
     downloadTokenTtlMs: options.downloadTokenTtlMs,
     agentProfiles: options.agentProfiles,
     autoArchiveAfterMerge: options.autoArchiveAfterMerge,
+    idleRuntimeCleanupHook: options.idleRuntimeCleanupHook,
+    forceIdleRuntimeCleanup: options.forceIdleRuntimeCleanup,
     resumeOnStartup: options.resumeOnStartup,
     resumePrompt: options.resumePrompt,
     pluginsEnabled: options.pluginsEnabled,

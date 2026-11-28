@@ -1,5 +1,6 @@
 import { z } from "zod";
 import pino from "pino";
+import { loadConfig } from "../config.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -3350,4 +3351,64 @@ test("writable reverse access can archive agents and manage a directory workspac
     }),
   ).rejects.toThrow("Reverse access can only create directory workspaces in an existing project");
   expect(wire.connections()).toBe(1);
+});
+
+test("a saved incoming approval reconnects after restarting with the idle release hook", async () => {
+  const root = await mkdtemp(join(tmpdir(), "incoming-host-idle-hook-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const dialer = await daemon();
+  const original = await daemon({ paseoHomeRoot: root, cleanup: false });
+  const { paseo: origin } = await api(dialer);
+  const { paseo: destination, client: destinationClient } = await api(original);
+  const dialerId = (await origin.hosts.list()).self.serverId;
+  const acceptorId = (await destination.hosts.list()).self.serverId;
+  const token = "ab".repeat(32);
+  const idleRuntimeCleanupHook = "printf isolated-idle-hook-test";
+
+  await destinationClient.patchDaemonConfig({
+    idleRuntimeCleanupHook,
+    forceIdleRuntimeCleanup: true,
+  });
+  const saved = await destination.hosts.add({
+    connection: `reverse://${dialerId}`,
+    incomingToken: token,
+  });
+
+  await destination.dispose();
+  await destinationClient.close();
+  await original.close();
+
+  const persisted = loadConfig(original.paseoHome, { env: {} });
+  const restarted = await daemon({
+    paseoHomeRoot: root,
+    cleanup: false,
+    idleRuntimeCleanupHook: persisted.idleRuntimeCleanupHook,
+    forceIdleRuntimeCleanup: persisted.forceIdleRuntimeCleanup,
+  });
+  const { paseo: recovered, client: recoveredClient } = await api(restarted);
+  expect(recoveredClient.getLastServerInfoMessage()?.features).toMatchObject({
+    hostBidirectionalLinks: true,
+    idleRuntimeCleanupHook: true,
+  });
+  expect((await recoveredClient.getDaemonConfig()).config).toMatchObject({
+    idleRuntimeCleanupHook,
+    forceIdleRuntimeCleanup: true,
+  });
+  const directory = await recovered.hosts.list();
+  expect(directory.self.serverId).toBe(acceptorId);
+  expect(directory.hosts).toMatchObject([
+    { registrationId: saved.registrationId, direction: "incoming", status: "offline" },
+  ]);
+
+  const outbound = await origin.hosts.add({ connection: `127.0.0.1:${restarted.port}` });
+  await online(origin);
+  await origin.hosts.update(outbound.registrationId, {
+    reverseOffer: { token, permissions: ["workspace.read"] },
+  });
+  expect((await online(recovered)).hosts).toMatchObject([
+    { registrationId: saved.registrationId, serverId: dialerId, direction: "incoming" },
+  ]);
+  const reverse = await recovered.hosts.client(dialerId);
+  cleanup.push(() => reverse.dispose());
+  expect((await reverse.workspaces.list()).entries).toEqual([]);
 });
