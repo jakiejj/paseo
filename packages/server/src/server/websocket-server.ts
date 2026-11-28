@@ -194,6 +194,7 @@ export interface ExternalSocketMetadata {
 }
 
 export interface SessionAdmission {
+  reverseWorkspaceLifecycle?: boolean;
   principalId: string;
   permissions: readonly DaemonPermission[];
   hubExecutionAgents?: HubExecutionAgents;
@@ -545,6 +546,7 @@ interface PluginSessionConnection extends SessionConnectionBase {
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
 interface SocketSessionOptions {
+  reverseWorkspaceLifecycle?: boolean;
   principalId: string;
   sourceId?: string;
   clientId: string;
@@ -1759,6 +1761,7 @@ export class VoiceAssistantWebSocketServer {
       appVersion,
       clientCapabilities,
       permissions: admission.permissions,
+      reverseWorkspaceLifecycle: admission.reverseWorkspaceLifecycle,
       sourceId:
         lifecycle.kind === "ephemeral-plugin"
           ? `plugin:${lifecycle.pluginId}`
@@ -1860,6 +1863,7 @@ export class VoiceAssistantWebSocketServer {
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
       permissions: options.permissions,
+      reverseWorkspaceLifecycle: options.reverseWorkspaceLifecycle,
       onMessage: options.onMessage,
       onMessageToSource: options.onMessageToSource,
       onBinaryMessage: options.onBinaryMessage,
@@ -3191,6 +3195,7 @@ export class VoiceAssistantWebSocketServer {
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
+            reverseWorkspaceLifecycle: this.reverseCarrierSockets.has(ws),
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),

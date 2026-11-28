@@ -25,16 +25,36 @@ export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
 
-  constructor(permissions: readonly DaemonPermission[]) {
+  constructor(
+    permissions: readonly DaemonPermission[],
+    private readonly reverseWorkspaceLifecycle = false,
+  ) {
     this.permissions = new Set(permissions);
   }
 
   allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
-    return this.allows(requiredPermissionForInbound(message.type));
+    return (
+      this.allows(requiredPermissionForInbound(message.type)) ||
+      ((message.type === "workspace.create.request" ||
+        message.type === "archive_workspace_request" ||
+        message.type === "workspace.archive.undo.request") &&
+        this.allowsReverseWorkspaceLifecycle())
+    );
   }
 
   allowsOutbound(message: SessionOutboundMessage): boolean {
-    return this.allows(requiredPermissionForOutbound(message));
+    return (
+      this.allows(requiredPermissionForOutbound(message)) ||
+      ((message.type === "workspace.create.response" ||
+        message.type === "workspace.create.update" ||
+        message.type === "archive_workspace_response" ||
+        message.type === "workspace.archive.undo.response") &&
+        this.allowsReverseWorkspaceLifecycle())
+    );
+  }
+
+  private allowsReverseWorkspaceLifecycle(): boolean {
+    return this.reverseWorkspaceLifecycle && this.allowsPermission("workspace.write");
   }
 
   replacePermissions(permissions: readonly DaemonPermission[]): void {

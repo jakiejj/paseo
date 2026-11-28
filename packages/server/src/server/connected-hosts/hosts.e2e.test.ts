@@ -3107,3 +3107,110 @@ test("bidirectional connected hosts share one physical link and can revoke rever
   expect((await forward.workspaces.list()).entries).toEqual([]);
   expect(wire.connections()).toBe(1);
 });
+
+test("writable reverse access can archive agents and manage a directory workspace", async () => {
+  const dialer = await daemon();
+  const acceptor = await daemon();
+  const wire = await hostWire(acceptor);
+  const origin = (await api(dialer)).paseo;
+  const { paseo: destination, client: destinationClient } = await api(acceptor);
+  const original = await origin.workspaces.create({
+    source: { kind: "directory", path: dialer.staticDir },
+  });
+  const existing = (await origin.workspaces.list()).entries.find(
+    (entry) => entry.id === original.id,
+  )!;
+  const repo = join(dialer.staticDir, "archive-guard-repo");
+  await mkdir(repo);
+  const git = promisify(execFile);
+  await git("git", ["init", "-b", "main", repo]);
+  await git("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=Paseo Test",
+    "-c",
+    "user.email=paseo@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "Initial commit",
+  ]);
+  const worktree = await origin.workspaces.create({
+    source: { kind: "worktree", cwd: repo, action: "branch-off", baseBranch: "refs/heads/main" },
+  });
+  const dialerId = (await origin.hosts.list()).self.serverId;
+  const outbound = await origin.hosts.add({ connection: wire.connection });
+  await online(origin);
+  const reverseToken = "cd".repeat(32);
+  await destination.hosts.add({
+    connection: `reverse://${dialerId}`,
+    incomingToken: reverseToken,
+  });
+  await origin.hosts.update(outbound.registrationId, {
+    reverseOffer: {
+      token: reverseToken,
+      permissions: ["daemon.read", "workspace.read", "workspace.write"],
+    },
+  });
+  await online(destination);
+
+  const reverse = await destination.hosts.client(dialerId);
+  cleanup.push(() => reverse.dispose());
+  const created = await reverse.workspaces.create({
+    source: { kind: "directory", path: dialer.staticDir, projectId: existing.projectId },
+    title: "Created through reverse access",
+  });
+  expect(created.id).not.toBe(original.id);
+  expect((await origin.workspaces.list()).entries).toContainEqual(
+    expect.objectContaining({ id: created.id, projectId: existing.projectId }),
+  );
+  const logical = new DaemonClient({
+    url: "ws://host-link/ws",
+    clientId: "writable-reverse-archive",
+    transportFactory: createHostChannelTransport(
+      destinationClient,
+      dialerId,
+      "writable-reverse-archive",
+      null,
+    ),
+    reconnect: { enabled: false },
+  });
+  cleanup.push(() => logical.close());
+  await logical.connect();
+  expect(logical.getLastServerInfoMessage()).toMatchObject({ serverId: dialerId });
+  const agent = await original.agents.create({
+    config: { provider: "claude/claude-test", modeId: "full-access" },
+    title: "Agent to archive from the other host",
+  });
+  const bulkAgent = await original.agents.create({
+    config: { provider: "claude/claude-test", modeId: "full-access" },
+    title: "Agent to archive in a batch",
+  });
+  await expect(logical.archiveAgent(agent.id)).resolves.toMatchObject({
+    archivedAt: expect.any(String),
+  });
+  await expect(
+    logical.closeItems({ agentIds: [bulkAgent.id], terminalIds: [] }),
+  ).resolves.toMatchObject({
+    agents: [expect.objectContaining({ agentId: bulkAgent.id, archivedAt: expect.any(String) })],
+  });
+  await reverse.workspaces.archive(created.id);
+  expect((await origin.workspaces.list()).entries.map((entry) => entry.id)).not.toContain(
+    created.id,
+  );
+  await logical.undoWorkspaceArchive(created.id);
+  expect(await reverse.workspaces.archive(worktree.id)).toMatchObject({
+    error: "Reverse access can only archive and restore directory workspaces",
+  });
+  await expect(logical.undoWorkspaceArchive(worktree.id)).rejects.toThrow(
+    "Reverse access can only archive and restore directory workspaces",
+  );
+  expect((await origin.workspaces.list()).entries.map((entry) => entry.id)).toContain(created.id);
+  await expect(
+    reverse.workspaces.create({
+      source: { kind: "directory", path: dialer.paseoHome, projectId: existing.projectId },
+    }),
+  ).rejects.toThrow("Reverse access can only create directory workspaces in an existing project");
+  expect(wire.connections()).toBe(1);
+});
