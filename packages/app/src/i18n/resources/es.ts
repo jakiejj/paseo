@@ -1478,6 +1478,8 @@ export const es: TranslationResources = {
       toasts: {
         hostDisconnected: "Hostno está conectado",
         removeFailed: "No se pudieron eliminar algunos espacios de trabajo",
+        managementAccessRequired:
+          "Para quitar este proyecto, necesitas permiso para gestionar espacios de trabajo en todos los hosts.",
         updateHostToRemove: "Actualiza el host para eliminar proyectos.",
       },
       empty: {

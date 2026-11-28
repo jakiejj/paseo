@@ -12,11 +12,12 @@ const project: ProjectRemoveProject = {
   ],
 };
 
-function createProjectRemoveClient() {
+function createProjectRemoveClient(permissions?: string[]) {
   const removedProjectKeys: string[] = [];
   return {
     removedProjectKeys,
     client: {
+      getLastServerInfoMessage: () => ({ permissions }),
       async removeProject(projectKey: string): Promise<{ removedWorkspaceIds: string[] }> {
         removedProjectKeys.push(projectKey);
         return { removedWorkspaceIds: [] };
@@ -66,6 +67,20 @@ describe("project remove policy", () => {
     expect(outcome).toEqual({ kind: "removed", serverIds: ["host-a", "host-b"] });
     expect(hostA.removedProjectKeys).toEqual(["prj_host_a"]);
     expect(hostB.removedProjectKeys).toEqual(["prj_host_b"]);
+  });
+
+  it("reports missing workspace management before removing from any connected host", async () => {
+    const owner = createProjectRemoveClient(["workspace.manage"]);
+    const reverse = createProjectRemoveClient(["daemon.read", "workspace.read", "workspace.write"]);
+
+    const outcome = await removeProjectFromHosts({
+      targets: project.hosts,
+      getClient: (serverId) => (serverId === "host-a" ? owner.client : reverse.client),
+    });
+
+    expect(outcome).toEqual({ kind: "access_denied", serverIds: ["host-b"] });
+    expect(owner.removedProjectKeys).toEqual([]);
+    expect(reverse.removedProjectKeys).toEqual([]);
   });
 
   it("reports disconnected hosts before sending any remove request", async () => {

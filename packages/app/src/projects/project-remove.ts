@@ -23,9 +23,12 @@ export type ProjectRemoveReadiness =
 export type ProjectRemoveOutcome =
   | { kind: "removed"; serverIds: string[] }
   | { kind: "host_disconnected"; serverIds: string[] }
+  | { kind: "access_denied"; serverIds: string[] }
   | { kind: "failed"; serverIds: string[] };
 
-type ProjectRemoveClient = Pick<DaemonClient, "removeProject">;
+type ProjectRemoveClient = Pick<DaemonClient, "removeProject"> & {
+  getLastServerInfoMessage: () => { permissions?: readonly string[] } | null;
+};
 
 export function getProjectRemoveReadiness(input: {
   project: ProjectRemoveProject;
@@ -80,6 +83,14 @@ export async function removeProjectFromHosts(input: {
 
   if (disconnectedServerIds.length > 0) {
     return { kind: "host_disconnected", serverIds: disconnectedServerIds };
+  }
+
+  const deniedServerIds = clients.flatMap(({ serverId, client }) => {
+    const permissions = client.getLastServerInfoMessage()?.permissions;
+    return permissions && !permissions.includes("workspace.manage") ? [serverId] : [];
+  });
+  if (deniedServerIds.length > 0) {
+    return { kind: "access_denied", serverIds: deniedServerIds };
   }
 
   const results = await Promise.allSettled(
