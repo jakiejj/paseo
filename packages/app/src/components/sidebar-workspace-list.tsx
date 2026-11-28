@@ -1783,6 +1783,10 @@ function ProjectBlock({
             toast.error(t("sidebar.project.toasts.hostDisconnected"));
             return null;
           }
+          if (outcome.kind === "access_denied") {
+            toast.error(t("sidebar.project.toasts.managementAccessRequired"));
+            return null;
+          }
           if (outcome.kind === "failed") {
             toast.error(t("sidebar.project.toasts.removeFailed"));
           }

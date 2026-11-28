@@ -1432,6 +1432,7 @@ export const zhCN: TranslationResources = {
       toasts: {
         hostDisconnected: "Host 未连接",
         removeFailed: "部分 workspace 移除失败",
+        managementAccessRequired: "移除此项目需要在每台主机上拥有工作区管理权限。",
         updateHostToRemove: "更新 host 以移除 projects。",
       },
       empty: {

@@ -1462,6 +1462,8 @@ export const ru: TranslationResources = {
       toasts: {
         hostDisconnected: "Хост не подключён",
         removeFailed: "Не удалось удалить некоторые рабочие пространства.",
+        managementAccessRequired:
+          "Чтобы удалить этот проект, нужны права на управление рабочими пространствами на каждом хосте.",
         updateHostToRemove: "Обновите хост, чтобы удалять проекты.",
       },
       empty: {

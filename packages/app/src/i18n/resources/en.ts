@@ -1453,6 +1453,8 @@ export const en = {
       toasts: {
         hostDisconnected: "Host is not connected",
         removeFailed: "Failed to remove some workspaces",
+        managementAccessRequired:
+          "Removing this project requires workspace management access on every host.",
         updateHostToRemove: "Update the host to remove projects.",
       },
       empty: {

@@ -1442,6 +1442,7 @@ export const ar: TranslationResources = {
       toasts: {
         hostDisconnected: "Host غير متصل",
         removeFailed: "فشل في إزالة بعض مساحات العمل",
+        managementAccessRequired: "تتطلب إزالة هذا المشروع إذن إدارة مساحات العمل على كل مضيف.",
         updateHostToRemove: "قم بتحديث Host لإزالة المشاريع.",
       },
       empty: {
