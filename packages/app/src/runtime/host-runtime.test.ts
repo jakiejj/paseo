@@ -163,8 +163,21 @@ class FakeDaemonClient {
     hosts: [],
   });
 
+  private hostDirectoryListeners = new Set<(message: SessionOutboundMessage) => void>();
+
   observeHosts() {
-    return subscriptionFixture(this.hostDirectory, () => () => {});
+    return subscriptionFixture(this.hostDirectory, (receive) => {
+      this.hostDirectoryListeners.add(receive);
+      return () => {
+        this.hostDirectoryListeners.delete(receive);
+      };
+    });
+  }
+
+  emitHostDirectory(directory: HostDirectory): void {
+    for (const listener of this.hostDirectoryListeners) {
+      listener({ type: "hosts.changed", payload: { directory, subscriptionId: "hosts-test" } });
+    }
   }
 
   public ownedSubscriptions = true;
@@ -3070,6 +3083,110 @@ describe("HostRuntimeStore", () => {
         });
         await waitForHostOnline(store, "srv_c");
         expect(store.getSnapshot("srv_c")?.connectionStatus).toBe("online");
+      } finally {
+        store.syncHosts([]);
+      }
+    },
+  );
+
+  it("retries a closed routed transport when its destination returns online", async () => {
+    useHostRuntimeClock();
+    const { store, parent, parentReady, child, healthy } = gatewayRecoveryFixture();
+    try {
+      parentReady.resolve();
+      await store.boot();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.getSnapshot("srv_child")?.connectionStatus).toBe("online");
+      const directory = await parent.hostDirectory;
+      parent.emitHostDirectory({
+        ...directory,
+        hosts: directory.hosts.map((host) =>
+          host.serverId === "srv_child" ? { ...host, status: "offline" } : host,
+        ),
+      });
+      child.setConnectionState({
+        status: "disconnected",
+        reason: "Transport closed",
+        nextRetryAt: new Date(Date.now() + 12000).toISOString(),
+      });
+      parent.emitHostDirectory(directory);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(child.ensureConnectedCalls).toBe(1);
+      expect(store.getSnapshot("srv_child")?.connectionStatus).toBe("online");
+      expect(healthy.ensureConnectedCalls).toBe(0);
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
+  it.each(["directTcp", "routed"] as const)(
+    "uses the active %s connection to decide whether a host can advertise routes",
+    async (activeType) => {
+      const gateway = makeConnectedProbeClient(5);
+      gateway.connectedHosts = true;
+      gateway.hostDirectory = Promise.resolve({
+        self: { serverId: "srv_gateway", label: "Gateway" },
+        hosts: [
+          {
+            registrationId: "reg_destination",
+            serverId: "srv_destination",
+            label: "Destination",
+            source: { id: "user", key: "destination" },
+            metadata: {},
+            enabled: true,
+            status: "online",
+            targetDescription: "destination:6767",
+            lastOnlineAt: null,
+            nextRetryAt: null,
+            error: null,
+          },
+        ],
+      });
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage({
+          "@paseo:e2e": "1",
+          "@paseo:daemon-registry": JSON.stringify([
+            makeHost({
+              serverId: "srv_gateway",
+              connections: [
+                { id: "direct:gateway:6767", type: "directTcp", endpoint: "gateway:6767" },
+                { id: "via:srv_root", type: "routed", originServerId: "srv_root" },
+              ],
+            }),
+          ]),
+        }),
+        deps: {
+          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+          connectToDaemon: async ({ host, connection }) => {
+            if (host.serverId === "srv_gateway" && connection.type !== activeType) {
+              throw new Error("Inactive candidate");
+            }
+            return {
+              client: (host.serverId === "srv_gateway"
+                ? gateway
+                : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          },
+          getClientId: async () => "cid_active_gateway_candidate",
+        },
+      });
+      try {
+        await store.boot();
+        await waitForHostOnline(store, "srv_gateway");
+        expect(store.getSnapshot("srv_gateway")?.activeConnectionId).toBe(
+          activeType === "directTcp" ? "direct:gateway:6767" : "via:srv_root",
+        );
+        if (activeType === "directTcp") {
+          await waitForHostOnline(store, "srv_destination");
+          expect(
+            store.getHosts().find((host) => host.serverId === "srv_destination")?.connections,
+          ).toEqual([{ id: "via:srv_gateway", type: "routed", originServerId: "srv_gateway" }]);
+        } else {
+          expect(store.getHosts().map((host) => host.serverId)).toEqual(["srv_gateway"]);
+        }
       } finally {
         store.syncHosts([]);
       }

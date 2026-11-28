@@ -1939,7 +1939,15 @@ export class HostRuntimeStore {
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
   }) {
-    this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
+    this.deps =
+      input?.deps ??
+      createDefaultDeps((serverId) => {
+        if (this.getSnapshot(serverId)?.activeConnection?.type === "routed") {
+          const label = this.hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+          throw new Error(`Connect directly to ${label} to reach its connected hosts.`);
+        }
+        return this.getClient(serverId);
+      });
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
@@ -2764,24 +2772,28 @@ export class HostRuntimeStore {
   }
 
   private syncHostDiscovery(serverId: string): void {
+    const snapshot = this.getSnapshot(serverId);
     const client = this.getClient(serverId);
+    const canDiscover =
+      client?.isConnected &&
+      client.getLastServerInfoMessage()?.features?.connectedHosts === true &&
+      snapshot?.activeConnection != null &&
+      snapshot.activeConnection.type !== "routed";
     const previous = this.hostObservations.get(serverId);
-    if (previous?.client === client) return;
+    if (canDiscover && previous?.client === client) return;
     previous?.unsubscribe();
     void previous?.observation.release();
     this.hostObservations.delete(serverId);
-    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
-    if (
-      !client?.isConnected ||
-      !client.getLastServerInfoMessage()?.features?.connectedHosts ||
-      host?.connections.some((connection) => connection.type === "routed")
-    )
-      return;
+    if (!client || !canDiscover) return;
     const observation = client.observeHosts();
+    let onlineTargets: Set<string> | null = null;
     const apply = (directory: HostDirectory) => {
-      if (this.hostObservations.get(serverId)?.client !== client) return;
+      if (this.hostObservations.get(serverId)?.observation !== observation) return;
+      const previouslyOnline = onlineTargets;
+      onlineTargets = new Set();
       for (const target of directory.hosts) {
         if (!target.serverId || target.serverId === serverId) continue;
+        if (target.status === "online") onlineTargets.add(target.serverId);
         const next = upsertHostConnectionInProfiles({
           profiles: this.hosts,
           serverId: target.serverId,
@@ -2801,16 +2813,23 @@ export class HostRuntimeStore {
             target.serverId,
             this.acquireDirectoryDemand(target.serverId),
           );
+        if (
+          previouslyOnline &&
+          target.status === "online" &&
+          !previouslyOnline.has(target.serverId)
+        )
+          void this.controllers.get(target.serverId)?.reconnectVia(serverId);
       }
     };
-    const unsubscribe = observation.subscribe({
+    const registration = { client, observation, unsubscribe: () => {} };
+    this.hostObservations.set(serverId, registration);
+    registration.unsubscribe = observation.subscribe({
       snapshot: apply,
       update: (message) => {
         if (message.type === "hosts.changed") apply(message.payload.directory);
       },
     });
-    this.hostObservations.set(serverId, { client, observation, unsubscribe });
-    void observation.ready.then(apply).catch(() => undefined);
+    void observation.ready.catch(() => undefined);
   }
 
   private syncSessionReplica(serverId: string, snapshot: HostRuntimeSnapshot): void {
