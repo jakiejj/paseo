@@ -61,10 +61,14 @@ rmSync(appCopy, { recursive: true, force: true });
 cpSync(path.join(products, bundle), appCopy, { recursive: true });
 run("ditto", ["-c", "-k", "--keepParent", appCopy, `${appCopy}.zip`], artifacts);
 
-const install = spawnSync("xcrun", ["simctl", "install", "booted", appCopy], { stdio: "inherit" });
+// With several simulators booted, "booted" picks one arbitrarily; IOS_SIMULATOR_UDID names the target.
+const simulator = process.env.IOS_SIMULATOR_UDID || "booted";
+const install = spawnSync("xcrun", ["simctl", "install", simulator, appCopy], { stdio: "inherit" });
 if (install.status === 0) {
-  spawnSync("xcrun", ["simctl", "launch", "booted", "sh.paseo.rs"], { stdio: "inherit" });
+  spawnSync("xcrun", ["simctl", "launch", simulator, "sh.paseo.rs"], { stdio: "inherit" });
 } else {
-  console.log("\nNo booted simulator. Boot one, then: xcrun simctl install booted " + appCopy);
+  console.log(
+    `\nCould not install on simulator "${simulator}". Boot one, then: xcrun simctl install ${simulator} ${appCopy}`,
+  );
 }
 console.log(`\nSimulator app: ${appCopy}\nZip: ${appCopy}.zip\n`);
