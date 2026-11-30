@@ -77,12 +77,15 @@ describe.skipIf(!existsSync(binary))("rust daemon manager", () => {
     );
     process.env.PASEO_RS_HOME = home;
     process.env.PASEO_RS_BIN = binary;
+    // Set for the TypeScript daemon (as `npm run dev:desktop` does); the Rust one must ignore it.
+    process.env.PASEO_LISTEN = `127.0.0.1:${await freePort()}`;
     const manager = await import("./rust-daemon-manager.js");
     handlers = manager.createRustDaemonCommandHandlers();
   });
 
   afterAll(async () => {
     await handlers?.stop_desktop_daemon({ reason: "quit" });
+    delete process.env.PASEO_LISTEN;
     rmSync(home, { recursive: true, force: true });
   });
 

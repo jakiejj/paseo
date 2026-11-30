@@ -75,6 +75,9 @@ function daemonEnv(home: string): NodeJS.ProcessEnv {
   // The CLI must reach this home's daemon, not one named by the user's shell.
   delete env.PASEO_URL;
   delete env.PASEO_TOKEN;
+  // The daemon and CLI read PASEO_LISTEN over `[server] listen`. A shell that sets it for the
+  // TypeScript daemon (or `npm run dev:desktop`) would put this one on that daemon's port.
+  delete env.PASEO_LISTEN;
   delete env.PASEO_DESKTOP_DAEMON;
   delete env.ELECTRON_RUN_AS_NODE;
   // With JOURNAL_STREAM the daemon also logs to stderr, which goes to the launch log.
