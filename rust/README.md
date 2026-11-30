@@ -249,12 +249,31 @@ launchd does not expand `~`, so write absolute paths.
 Keep the daemon on loopback and forward its port over [Eternal Terminal](https://eternalterminal.dev). ET reconnects after network changes and sleep, and the daemon has no public port.
 
 ```bash
-et -t 7767:7767 me@workstation         # local 7767 -> workstation's 127.0.0.1:7767
+et --tunnel 7767:7767 me@workstation   # local 7767 -> workstation's 127.0.0.1:7767; some ET builds read -t as a pty request
 ```
 
 Then point the app or CLI at `ws://127.0.0.1:7767/ws` with a token from that host. Any byte tunnel works the same way, including `ssh -L`.
 
 The daemon has no TLS: tokens cross the network in clear text. It logs a warning at startup when `listen` is not loopback, Tailscale (100.64.0.0/10) or a private LAN address.
+
+### Phone over ET
+
+The Paseo RS app on `rust-v1` has no ET or SSH transport of its own: it reaches the daemon with a Direct connection to a port that something else forwards. On Android, run ET in [Termux](https://termux.dev) and point the app at the phone's own loopback.
+
+On the host, once:
+
+```bash
+paseo daemon run                                   # or the systemd unit; listens on 127.0.0.1:7767
+paseo pair --name phone --address 127.0.0.1:7767   # QR code and link for the phone's loopback; ignore the loopback warning
+```
+
+On the phone:
+
+1. Install the APK: `npm run build:apk:rs` writes `artifacts/paseo-rs-arm64.apk`.
+2. In Termux, install OpenSSH (`pkg install openssh`) and Eternal Terminal, put your SSH key on the phone, then keep this running: `et --tunnel 7767:7767 jakie@136.117.111.85`. ET logs in over SSH (port 22), then talks to `etserver` on port 2022, so both ports must be open to the phone. Without ET, `ssh -N -L 7767:127.0.0.1:7767 jakie@136.117.111.85` gives the same forward but drops when the network changes.
+3. In Paseo RS, add a host with **Scan QR code** and scan the `pair` output, or use **Direct connection** with `127.0.0.1:7767` and the token from `pair` as the password.
+
+If the app cannot connect, check the forward from Termux with `curl http://127.0.0.1:7767/health`, which answers `ok`.
 
 ## Clusters
 
