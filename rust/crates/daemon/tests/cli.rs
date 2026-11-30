@@ -748,6 +748,44 @@ async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `daemon run --allow-origin` adds exact origins to `[server] allowed_origins`
+/// (the desktop app passes `paseo://app`); other foreign origins stay refused.
+#[tokio::test]
+async fn allow_origin_flag_admits_that_origin_only() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let port = free_port()?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[server]\nlisten = \"127.0.0.1:{port}\"\n[skills]\ntargets = []\n"),
+    )?;
+    let mut issue = paseo(home);
+    issue.args(["--json", "token", "issue", "--name", "desktop"]);
+    let (code, out, err) = output(issue).await?;
+    assert_eq!(code, 0, "{err}");
+    let token = serde_json::from_str::<Value>(&out)?["token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let child = run_daemon(home, &[], &["--allow-origin", "paseo://app"], &[port]).await?;
+    let upgrade = |origin: &'static str| {
+        reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/ws?token={token}"))
+            .header("Host", format!("localhost:{port}"))
+            .header("Origin", origin)
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+    };
+    assert_eq!(upgrade("paseo://app").await?.status().as_u16(), 101);
+    assert_eq!(upgrade("paseo://evil").await?.status().as_u16(), 403);
+    assert_eq!(upgrade("https://example.com").await?.status().as_u16(), 403);
+    stop_daemon(home, child).await?;
+    Ok(())
+}
+
 /// A misspelled key stops the daemon with an error naming it, in `[server]`,
 /// in a feature crate's section, and at the top level.
 #[tokio::test]

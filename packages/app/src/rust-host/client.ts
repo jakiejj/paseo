@@ -1,4 +1,3 @@
-import * as PaseoClient from "@getpaseo/client";
 import { z } from "zod";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -8,12 +7,7 @@ import { useSessionStore } from "@/stores/session-store";
 // PASEO_RS_ADAPTER=1. The real client does not have these methods, so the app finds them by name
 // and parses what they return.
 
-/**
- * True when this bundle was built with the Rust adapter in place of @getpaseo/client. The adapter
- * exports the marker; the real client does not.
- */
-export const isRustDaemonAdapterBuild: boolean =
-  Reflect.get(PaseoClient, "RUST_DAEMON_ADAPTER") === true;
+export { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 
 export type RustHostFeature = "ntfyNotifications" | "projectTrust";
 

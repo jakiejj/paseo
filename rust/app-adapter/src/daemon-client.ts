@@ -149,8 +149,8 @@ export interface PluginClientBundleStore {
 /**
  * The old client's config, so the app's `satisfies DaemonClientConfig` checks
  * keep their literal types. The adapter reads url, clientType, appVersion,
- * password/authHeader, the transport, logger, timeouts and reconnect; the rest
- * (e2ee, capabilities, localCredential, providerSnapshots, ...) is accepted
+ * password/authHeader, localCredential, the transport, logger, timeouts and reconnect;
+ * the rest (e2ee, capabilities, providerSnapshots, ...) is accepted
  * and ignored because the Rust protocol has no equivalent.
  */
 export interface DaemonClientConfig extends Omit<
@@ -642,6 +642,7 @@ class AdapterDaemonClient {
           config.transportFactory ??
           createWebSocketTransportFactory(config.webSocketFactory ?? defaultWebSocketFactory),
         token: tokenFrom(config),
+        credential: config.localCredential,
         clientName: config.clientId,
         connectTimeoutMs: config.connectTimeoutMs,
         reconnect: config.reconnect,

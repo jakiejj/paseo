@@ -83,6 +83,14 @@ const variants = {
       fallbackRelativePath: "./.secrets/GoogleService-Info.prod.plist",
     }),
   },
+  // The app against the Rust daemon (rust/). Its own ID and URL scheme so it installs next to
+  // Paseo, and no Firebase: the Rust daemon sends notifications through ntfy. Metro swaps in the
+  // Rust adapter for this variant (metro.config.cjs).
+  rust: {
+    name: "Paseo RS",
+    packageId: "sh.paseo.rs",
+    scheme: "paseo-rs",
+  },
   development: {
     name: "Paseo Debug",
     packageId: "sh.paseo.debug",
@@ -107,7 +115,7 @@ export default {
     version: nativeReleaseVersion.appVersion,
     orientation: "default",
     icon: "./assets/images/icon.png",
-    scheme: "paseo",
+    scheme: variant.scheme ?? "paseo",
     userInterfaceStyle: "automatic",
     newArchEnabled: true,
     ios: {

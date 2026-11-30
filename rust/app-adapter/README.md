@@ -85,6 +85,10 @@ For the web app in a browser, run `paseo token issue --name browser --web`. It p
 login URL that trades the code for a cookie, and the browser sends that cookie on the WebSocket
 upgrade, so you leave the password empty.
 
+The desktop app passes `localCredential` instead: the adapter calls it before every connection
+attempt, and a token it returns wins over the password. See "Desktop app (Paseo RS)" in
+[../README.md](../README.md).
+
 ## Test
 
 ```bash

@@ -9,6 +9,7 @@ import {
   uninstallCli,
   type InstallStatus,
 } from "@/desktop/daemon/desktop-daemon";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   useDesktopIpcErrorReporter,
   useDesktopIpcQueryErrorToast,
@@ -35,7 +36,8 @@ export function useCliInstall(): CliInstall {
   const queryClient = useQueryClient();
   const reportError = useDesktopIpcErrorReporter();
   const toast = useToast();
-  const available = shouldUseDesktopDaemon();
+  // A Rust-daemon build bundles the Rust `paseo`, which would shadow the TypeScript CLI.
+  const available = shouldUseDesktopDaemon() && !isRustDaemonAdapterBuild;
 
   const statusQuery = useQuery<InstallStatus, Error>({
     queryKey: CLI_INSTALL_STATUS_QUERY_KEY,

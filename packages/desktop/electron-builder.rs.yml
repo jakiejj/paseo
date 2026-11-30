@@ -1,0 +1,50 @@
+# Paseo RS: the desktop app with the Rust daemon (rust/, binary `paseo`) in place of the
+# TypeScript one. Build it with `npm run build:desktop:rs` from the repo root, which stages
+# build-rs/bin/paseo and dist/main-rs.js first. Installs next to Paseo: its own app ID, name and
+# Electron user data; the daemon keeps its state in ~/.paseo-rs.
+npmRebuild: false
+appId: sh.paseo.rs
+productName: Paseo RS
+executableName: Paseo RS
+afterPack: ./scripts/after-pack-rs.js
+directories:
+  output: release-rs
+# main-rs.js carries the main process with its dependencies inlined, so no node_modules ship.
+extraMetadata:
+  main: dist/main-rs.js
+files:
+  - dist/main-rs.js
+  - dist/preload.js
+  - dist/features/browser-keyboard/guest-preload.js
+  - "!node_modules/**"
+extraResources:
+  - from: ../app/dist
+    to: app-dist
+  - from: assets/editor-targets
+    to: editor-target-icons
+  - from: build-rs/bin
+    to: bin
+  - from: assets/icon.png
+    to: icon.png
+# No release feed: the published updates are the TypeScript app's.
+publish: null
+mac:
+  artifactName: "Paseo-RS-${version}-${arch}.${ext}"
+  minimumSystemVersion: "13.0.0"
+  category: public.app-category.developer-tools
+  icon: assets/icon.icns
+  # Unsigned for now. Gatekeeper blocks the first launch; see rust/README.md.
+  identity: null
+  hardenedRuntime: false
+  notarize: false
+  target:
+    - dmg
+    - zip
+linux:
+  category: Development
+  icon: assets
+  artifactName: "Paseo-RS-${version}-${arch}.${ext}"
+  maintainer: "Mohamed Boudra <hello@moboudra.com>"
+  vendor: "Paseo"
+  target:
+    - dir

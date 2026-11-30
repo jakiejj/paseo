@@ -122,6 +122,12 @@ import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
+import { isRustDesktopDaemon } from "./daemon/daemon-flavor.js";
+import {
+  createRustDaemonCommandHandlers,
+  isRustDaemonRunningSync,
+  stopRustDaemon,
+} from "./daemon/rust-daemon-manager.js";
 import {
   buildAgentDeepLinkRoute,
   parseAgentDeepLink,
@@ -133,7 +139,9 @@ const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
-const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
+// Paseo RS gets its own name, so its own userData, single-instance lock and logs (it installs next to Paseo).
+const APP_NAME =
+  process.env.PASEO_TEST_APP_NAME?.trim() || (isRustDesktopDaemon ? "Paseo RS" : "Paseo");
 const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
   platform: process.platform,
   override: process.env.PASEO_DESKTOP_WINDOW_CONTROLS,
@@ -1099,7 +1107,8 @@ async function bootstrap(): Promise<void> {
   } catch (error) {
     log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
   }
-  void startAppUpdatePacing();
+  // Paseo RS has no release feed of its own; the TypeScript app's would replace it.
+  if (!isRustDesktopDaemon) void startAppUpdatePacing();
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {
@@ -1137,7 +1146,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   ensureNotificationCenterRegistration();
-  registerDaemonManager();
+  registerDaemonManager(isRustDesktopDaemon ? createRustDaemonCommandHandlers() : {});
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
   registerNotificationHandlers();
@@ -1214,11 +1223,15 @@ const quitLifecycle = createQuitLifecycle({
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
-      isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
-      stopDaemon: () => stopDesktopDaemonViaCli("quit"),
+      isDesktopManagedDaemonRunning: isRustDesktopDaemon
+        ? isRustDaemonRunningSync
+        : isDesktopManagedDaemonRunningSync,
+      stopDaemon: () =>
+        isRustDesktopDaemon ? stopRustDaemon("quit") : stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,
     }),
   installAppUpdateOnQuit: async (signal) => {
+    if (isRustDesktopDaemon) return false;
     let releaseChannel: "stable" | "beta" = "stable";
     try {
       releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;

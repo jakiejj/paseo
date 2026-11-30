@@ -186,6 +186,10 @@ enum DaemonCmd {
         /// Overrides PASEO_LISTEN and `[server] listen`.
         #[arg(long, value_delimiter = ',')]
         listen: Vec<String>,
+        /// Also accept browsers from this exact `Origin`; repeat or comma-separate for several.
+        /// Adds to `[server] allowed_origins` (the desktop app passes its own origin).
+        #[arg(long = "allow-origin", value_delimiter = ',')]
+        allow_origin: Vec<String>,
     },
     /// Show daemon diagnostics (`daemon.status`).
     Status,
@@ -523,11 +527,20 @@ async fn real_main() -> anyhow::Result<i32> {
     // Commands that work without a running daemon.
     let local = match &cli.cmd {
         Cmd::Daemon {
-            cmd: DaemonCmd::Run { listen },
+            cmd:
+                DaemonCmd::Run {
+                    listen,
+                    allow_origin,
+                },
         } => {
             let mut config = config;
             if !listen.is_empty() {
                 config.server.listen = paseo_core::config::Listen::parse(&listen.join(","))?;
+            }
+            for origin in allow_origin {
+                if !config.server.allowed_origins.contains(origin) {
+                    config.server.allowed_origins.push(origin.clone());
+                }
             }
             // Lock before logging, so a second daemon never touches the log.
             let _lock = paseo_daemon::pidfile::acquire(&config.home)?;

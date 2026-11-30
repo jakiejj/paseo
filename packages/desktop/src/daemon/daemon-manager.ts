@@ -583,8 +583,9 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
   };
 }
 
-export function registerDaemonManager(): void {
-  const handlers = createDaemonCommandHandlers();
+/** `overrides` replaces handlers by command name (the Rust daemon's, see rust-daemon-manager.ts). */
+export function registerDaemonManager(overrides: Record<string, DesktopCommandHandler> = {}): void {
+  const handlers = { ...createDaemonCommandHandlers(), ...overrides };
 
   ipcMain.handle(
     "paseo:invoke",

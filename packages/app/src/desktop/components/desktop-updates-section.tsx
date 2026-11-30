@@ -11,6 +11,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   getCliDaemonStatus,
   shouldUseDesktopDaemon,
@@ -313,6 +314,11 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
   );
 }
 
+// The Rust daemon versions apart from the app, so their numbers never match.
+function showsVersionMismatch(appVersion: string | null, daemonVersion: string | null): boolean {
+  return !isRustDaemonAdapterBuild && isVersionMismatch(appVersion, daemonVersion);
+}
+
 export function LocalDaemonSection() {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
@@ -341,7 +347,7 @@ export function LocalDaemonSection() {
       .finally(() => setIsStopping(false));
   }, [setStatus, t]);
 
-  const daemonVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
+  const daemonVersionMismatch = showsVersionMismatch(appVersion, daemonVersion);
   const daemonStatusStateText =
     statusError ??
     (daemonStatus?.status === "running"

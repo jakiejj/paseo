@@ -155,6 +155,26 @@ describe("connection", () => {
     expect(c.authFailureReason).toBe("incorrect_password");
   });
 
+  it("connects with the local credential, which wins over the password", async () => {
+    let reads = 0;
+    const c = client({
+      password: "stale",
+      localCredential: async () => {
+        reads += 1;
+        return daemon.token;
+      },
+    });
+    await c.connect();
+    expect(c.getConnectionState().status).toBe("connected");
+    expect(reads).toBe(1);
+  });
+
+  it("falls back to the password when the local credential has none", async () => {
+    const c = client({ localCredential: () => undefined });
+    await c.connect();
+    expect(c.getConnectionState().status).toBe("connected");
+  });
+
   it("treats a 4003 close (token revoked) as an auth failure and stops reconnecting", async () => {
     const c = client();
     await c.connect();
@@ -2329,6 +2349,13 @@ describe("v1 mappings", () => {
     expect(await c.listPlugins()).toEqual([]);
     expect(await c.getPluginCatalog()).toEqual([]);
     expect(await c.listProviderUsage()).toMatchObject({ providers: [] });
+    // The desktop app registers its browser; the registration settles and no request follows.
+    const browser = c.registerBrowserHost({} as Parameters<DaemonClient["registerBrowserHost"]>[0]);
+    const snapshots: unknown[] = [];
+    browser.subscribe({ snapshot: (s) => snapshots.push(s), update: () => {} });
+    await expect(browser.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    expect(snapshots).toHaveLength(1);
+    await browser.release();
     // None of them reached the daemon.
     expect(
       daemon.received.filter((m) => typeof m.call === "string" && m.call !== "host.info"),

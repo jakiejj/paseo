@@ -60,6 +60,7 @@ import { settingsStyles } from "@/styles/settings";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
@@ -633,7 +634,9 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   );
 
   const appVersion = resolveAppVersion();
-  const hasVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
+  // The Rust daemon versions apart from the app, so their numbers never match.
+  const hasVersionMismatch =
+    !isRustDaemonAdapterBuild && isVersionMismatch(appVersion, daemonVersion);
 
   useEffect(() => {
     return () => {

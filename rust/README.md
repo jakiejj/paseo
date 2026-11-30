@@ -19,6 +19,7 @@ Hosts in a cluster must run the same build. A link to a host on another build is
 
 ```bash
 paseo daemon run [--listen ADDR]...    # foreground; one daemon per $PASEO_RS_HOME; --listen (repeat or comma list) beats PASEO_LISTEN and [server] listen
+paseo daemon run --allow-origin ORIGIN # also admit browsers from ORIGIN (repeat or comma list), on top of [server] allowed_origins
 paseo daemon stop [--timeout SECS]     # SIGTERM via $PASEO_RS_HOME/daemon.pid, waits for exit (default 30); Unix only
 paseo daemon status                    # daemon.status: version, uptime, pid, paths, counts, providers on PATH; says so when no daemon runs or it does not answer
 paseo daemon install [--print]         # systemd user unit / launchd agent (see "Running as a service")
@@ -345,6 +346,23 @@ paseo token issue --name browser --web       # open the URL with the host in EXP
 `EXPO_PUBLIC_LOCAL_DAEMON` is baked into the bundle, so set it to the address the browser uses for the daemon. The login cookie belongs to the host in the URL, so open it with the same host as the bundle. `--web` prints `localhost` for a loopback listen address, which matches `localhost` in the bundle.
 
 Files under `/_expo/static/` and hashed files under `/assets/` are served `immutable`; everything else is `no-cache`. Web files are gzipped for browsers that accept it, one compression at a time and only for plain paths (no `%` escapes, `//` or dot segments); content-hashed files up to 64 MB are compressed once and cached, others only up to 1 MB. A missing file under either directory is a 404. Any other unknown path gets `index.html`, for the app's routes.
+
+### Desktop app (Paseo RS)
+
+`npm run build:desktop:rs` (repo root) builds Paseo RS: the Electron app with this daemon in place of the TypeScript one. It builds `paseo` with `cargo build --release`, exports the renderer with the adapter, bundles the main process, and runs electron-builder with `packages/desktop/electron-builder.rs.yml`. Arguments go to electron-builder. On a Mac the default gives an unsigned dmg and zip in `packages/desktop/release-rs`; `-- --linux dir` gives an unpacked Linux app.
+
+Paseo RS has the app ID `sh.paseo.rs` and its own Electron user data, so it installs next to Paseo. It has no auto-update and does not install a `paseo` CLI. The bundled binary is in `Paseo RS.app/Contents/Resources/bin/paseo`.
+
+The app manages its daemon the way Paseo manages the TypeScript one, without launchd:
+
+- It starts `paseo daemon run` detached, with state in `~/.paseo-rs` (`PASEO_RS_HOME` overrides it). The daemon's own log is `daemon.log`; output from before that log opens goes to `desktop-launch.log`.
+- It issues a client token named `desktop` once and keeps it in `$PASEO_RS_HOME/desktop-token` (mode 0600). The renderer gets the token over IPC for the daemon's listen address and connects over TCP.
+- It passes `--allow-origin paseo://app`, the renderer's origin. A daemon you start yourself rejects the app with 403 unless `[server] allowed_origins` lists `paseo://app`.
+- It stops a daemon it started when you quit, unless Settings keeps the daemon running. A daemon it did not start (yours, or a service) is used as is and left running.
+
+The app is unsigned, so Gatekeeper blocks the first launch. Open it with right-click > Open, or run `xattr -dr com.apple.quarantine "/Applications/Paseo RS.app"`.
+
+To run it from source, start the Expo dev server with `PASEO_RS_ADAPTER=1`, then Electron from `packages/desktop` with `PASEO_DESKTOP_DAEMON=rust` and `PASEO_RS_BIN` set to a built `paseo`. The daemon also admits the dev server's origin (`EXPO_DEV_URL`, default `http://localhost:8081`) when the app is unpackaged.
 
 ## Development
 

@@ -72,6 +72,11 @@ export interface ConnectionOptions {
    * socket moves back when it answers and no call is in flight. `false` turns it off.
    */
   failover?: false | { afterAttempts?: number; returnProbeMs?: number };
+  /**
+   * Read before every attempt; a token it returns wins over `token`. The desktop app
+   * passes the token of the daemon it manages, which it may reissue between attempts.
+   */
+  credential?: () => string | null | undefined | Promise<string | null | undefined>;
 }
 
 export interface CallOptions {
@@ -195,6 +200,10 @@ export class Connection {
   welcome: Welcome | null = null;
   lastError: string | null = null;
   authFailure: DaemonAuthenticationError | null = null;
+  /** The last `credential()` result, when it gave one. */
+  private credentialToken: string | undefined;
+  /** Bumped by every attempt, so a credential that resolves late does not open a stale one. */
+  private openSeq = 0;
 
   constructor(private readonly opts: ConnectionOptions) {
     this.shouldReconnect = opts.reconnect?.enabled !== false;
@@ -322,11 +331,12 @@ export class Connection {
   private request(target: string): { url: string; headers: Record<string, string> } {
     const url = new URL(target);
     const headers: Record<string, string> = {};
-    if (this.opts.token) {
-      headers.Authorization = `Bearer ${this.opts.token}`;
+    const token = this.token();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
       // Browsers cannot set WebSocket headers, so they need `?token=`. Elsewhere the
       // header alone keeps the token out of proxy and access logs.
-      if (!this.tokenInHeaderOnly()) url.searchParams.set("token", this.opts.token);
+      if (!this.tokenInHeaderOnly()) url.searchParams.set("token", token);
     }
     return { url: url.toString(), headers };
   }
@@ -341,9 +351,38 @@ export class Connection {
     });
   }
 
+  private token(): string | undefined {
+    return this.credentialToken ?? this.opts.token;
+  }
+
   private open(): void {
     this.attempt += 1;
     this.setState({ status: "connecting", attempt: this.attempt });
+    const seq = ++this.openSeq;
+    const credential = this.opts.credential;
+    if (!credential) {
+      this.openSocket();
+      return;
+    }
+    void this.openWithCredential(seq, credential);
+  }
+
+  private async openWithCredential(
+    seq: number,
+    credential: NonNullable<ConnectionOptions["credential"]>,
+  ): Promise<void> {
+    let token: string | undefined;
+    try {
+      token = (await credential()) || undefined;
+    } catch {
+      token = undefined;
+    }
+    if (seq !== this.openSeq || this.state.status !== "connecting") return;
+    this.credentialToken = token;
+    this.openSocket();
+  }
+
+  private openSocket(): void {
     this.url = this.pickUrl();
     let transport: DaemonTransport;
     try {
@@ -608,7 +647,7 @@ export class Connection {
   private handleHelloError(err: ApiErrorBody): void {
     if (err.code === "unauthorized") {
       this.authFailure = new DaemonAuthenticationError(
-        this.opts.token ? "incorrect_password" : "password_required",
+        this.token() ? "incorrect_password" : "password_required",
       );
       // Retrying with the same token cannot succeed.
       this.shouldReconnect = false;

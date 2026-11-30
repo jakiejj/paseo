@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { isRustDesktopDaemon, resolveRustDaemonHome } from "../daemon/daemon-flavor.js";
 
 const ATTACHMENTS_DIRNAME = "desktop-attachments";
 const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -12,7 +13,8 @@ interface AttachmentFileResult {
 }
 
 function attachmentsDirPath(): string {
-  return path.join(resolvePaseoHome(process.env), ATTACHMENTS_DIRNAME);
+  const home = isRustDesktopDaemon ? resolveRustDaemonHome() : resolvePaseoHome(process.env);
+  return path.join(home, ATTACHMENTS_DIRNAME);
 }
 
 async function ensureAttachmentsDir(): Promise<string> {

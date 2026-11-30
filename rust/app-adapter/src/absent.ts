@@ -5,6 +5,7 @@
 // and not implemented by the adapter is installed by ./unsupported.
 
 import type { OldDaemonClient } from "./old-client";
+import { createOwned } from "./owned";
 
 let nextId = 0;
 function rid(requestId?: string): string {
@@ -57,6 +58,13 @@ const ABSENT: AbsentTable = {
     fetchedAt: now(),
     requestId: rid(options?.requestId),
   }),
+  // Browser automation: the desktop app offers its browser to every host it connects to. The
+  // Rust daemon has no browser tools, so the registration succeeds and no request ever comes.
+  registerBrowserHost: () => {
+    const owned = createOwned<{ requestId: string }>(() => undefined);
+    owned.snapshot({ requestId: rid() });
+    return owned.subscription as ReturnType<OldDaemonClient["registerBrowserHost"]>;
+  },
   listPlugins: async () => [],
   getPluginCatalog: async () => [],
   listProviderUsage: async (options) => ({
