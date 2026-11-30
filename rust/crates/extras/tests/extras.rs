@@ -381,7 +381,7 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     assert_eq!(header("title").as_deref(), Some("Agent finished"));
     assert_eq!(
         header("click"),
-        Some(format!("paseo://h/{}/agent/agt_u", ctx.host_id))
+        Some(format!("paseo-rs://h/{}/agent/agt_u", ctx.host_id))
     );
     ctx.cancel.cancel();
     Ok(())
@@ -460,7 +460,7 @@ async fn terminal_waiting_notifies_with_a_workspace_link() -> anyhow::Result<()>
     assert_eq!(
         header("click"),
         Some(format!(
-            "paseo://h/{}/workspace/wks_1?open=terminal%3Atrm_1",
+            "paseo-rs://h/{}/workspace/wks_1?open=terminal%3Atrm_1",
             ctx.host_id
         ))
     );
@@ -947,7 +947,7 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     let hit = find_agent(&got, "agt_b")?;
     assert_eq!(
         click_of(hit),
-        Some(format!("paseo://h/{}/agent/agt_b", b.ctx.host_id).as_str()),
+        Some(format!("paseo-rs://h/{}/agent/agt_b", b.ctx.host_id).as_str()),
         "the peer's notification opens the peer's agent"
     );
     assert!(find_agent(&got, "agt_early").is_err());

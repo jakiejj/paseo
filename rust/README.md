@@ -146,7 +146,7 @@ api_key_env = "GROQ_API_KEY"
 # enabled = true                       # unset: off until `notify.test` opts in; false forces off
 server = "https://ntfy.sh"
 # topic = "paseo-…"                    # default: the cluster's topic, else a random one kept in the DB
-scheme = "paseo"                       # deep link scheme in the notification's Click URL
+scheme = "paseo-rs"                    # deep link scheme in the notification's Click URL (the Paseo RS app's)
 
 [skills]                               # where `skill.select` installs the bundled skills
 targets = ["~/.agents/skills", "~/.claude/skills", "~/.gemini/config/skills"]  # the default
@@ -316,7 +316,7 @@ Both use Groq. Set the key from the app (`groq.key.set`, stored on this host and
 
 ## Notifications (ntfy)
 
-When an agent finishes, needs a permission or fails, or a terminal is waiting for input, and no client is watching it, the daemon posts to [ntfy](https://ntfy.sh). The body names the provider and the workspace (`Claude Code finished in Login page`). It never carries the agent's title (without an LLM key that is the prompt's first line) or the agent's output. Tapping the notification opens the agent (or the workspace with that terminal) in the app through a `paseo://h/<host>/…` link; `[notify] scheme` changes the scheme.
+When an agent finishes, needs a permission or fails, or a terminal is waiting for input, and no client is watching it, the daemon posts to [ntfy](https://ntfy.sh). The body names the provider and the workspace (`Claude Code finished in Login page`). It never carries the agent's title (without an LLM key that is the prompt's first line) or the agent's output. Tapping the notification opens the agent (or the workspace with that terminal) in the Paseo RS app through a `paseo-rs://h/<host>/…` link; `[notify] scheme` changes the scheme.
 
 ```bash
 paseo call notify.test                       # sends a test and prints {topic, server, subscribe_url, enabled}

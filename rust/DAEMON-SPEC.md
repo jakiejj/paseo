@@ -699,7 +699,7 @@ Shared plumbing:
 - **New design (decided 2026-11-29): ntfy, free.** No Expo push, no Apple or Firebase credentials.
   - The daemon POSTs to ntfy when an agent finishes, needs a permission or fails, or a terminal waits for input, unless a client is watching it. The phone runs the free ntfy app (iOS and Android) subscribed to the topic.
   - Hosts in a cluster share one topic, kept in the cluster record. Anyone who knows it can read it: send titles only, never prompt text, code or paths.
-  - Each notification carries a `Click` deep link into the app's routes (`paseo://h/<host>/agent/<id>`, or the workspace with the terminal open) so tapping it opens the target.
+  - Each notification carries a `Click` deep link into the app's routes (`paseo-rs://h/<host>/agent/<id>`, or the workspace with the terminal open) so tapping it opens the target.
   - **Built:** nothing is posted until you opt in (`notify.test` or `[notify] enabled`), and `notify.config.set` changes the topic, server and switch on every reachable host. README "Notifications (ntfy)" has the usage, API.md "extras" the rules.
 
 ---

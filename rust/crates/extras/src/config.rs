@@ -73,7 +73,9 @@ pub struct NotifyConfig {
     pub enabled: Option<bool>,
     /// Used when the host is in no cluster; else a random topic is generated and kept.
     pub topic: Option<String>,
-    /// App URL scheme for the `Click` deep link.
+    /// App URL scheme for the `Click` deep link. The default is the Paseo RS
+    /// app's (`packages/app/app.config.js`, variant `rust`): the Paseo app
+    /// registers `paseo`, but only Paseo RS can talk to this daemon.
     pub scheme: String,
 }
 
@@ -83,7 +85,7 @@ impl Default for NotifyConfig {
             server: "https://ntfy.sh".into(),
             enabled: None,
             topic: None,
-            scheme: "paseo".into(),
+            scheme: "paseo-rs".into(),
         }
     }
 }

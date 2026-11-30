@@ -11,9 +11,10 @@
 //!
 //! Tapping a notification opens its `Click` URL. It is an app deep link that
 //! expo-router maps onto the app's own routes (`packages/app/src/app/h/...`):
-//! `paseo://h/<host>/agent/<agent>` and
-//! `paseo://h/<host>/workspace/<workspace>?open=terminal:<terminal>`. The app
-//! adapter uses the host id as the app's `serverId`.
+//! `paseo-rs://h/<host>/agent/<agent>` and
+//! `paseo-rs://h/<host>/workspace/<workspace>?open=terminal:<terminal>`. The
+//! app adapter uses the host id as the app's `serverId`. `paseo-rs` is the
+//! Paseo RS app's scheme (`[notify] scheme`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -772,14 +773,19 @@ mod tests {
     async fn one_push_per_unread_item() -> anyhow::Result<()> {
         use paseo_core::attention;
         let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
-        let b = bodies.clone();
-        let app = axum::Router::new().fallback(move |body: bytes::Bytes| {
-            let b = b.clone();
-            async move {
-                lock(&b).push(String::from_utf8_lossy(&body).into_owned());
-                "{}"
-            }
-        });
+        let clicks: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (b, c) = (bodies.clone(), clicks.clone());
+        let app = axum::Router::new().fallback(
+            move |headers: axum::http::HeaderMap, body: bytes::Bytes| {
+                let (b, c) = (b.clone(), c.clone());
+                async move {
+                    lock(&b).push(String::from_utf8_lossy(&body).into_owned());
+                    let click = headers.get("click").and_then(|v| v.to_str().ok());
+                    lock(&c).push(click.unwrap_or_default().to_string());
+                    "{}"
+                }
+            },
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, app).await });
