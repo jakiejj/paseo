@@ -2278,6 +2278,38 @@ describe("v1 mappings", () => {
     await expect(c.setGroqKey("gsk_123")).rejects.toMatchObject({ code: "conflict" });
   });
 
+  it("reads skills held back by a same-named folder as installed, so reconcile succeeds", async () => {
+    // A host that already has `paseo*` skill folders the daemon does not manage (another Paseo
+    // install put them there): the daemon leaves them alone and reports `conflict`. Onboarding's
+    // Continue waits for reconcile to read as installed, so `not-installed` here stalled it.
+    const list = () => ({
+      selection: { mode: "all" },
+      targets: ["~/.claude/skills"],
+      skills: [
+        { name: "paseo", description: "", custom: false, selected: true, state: "conflict" },
+        {
+          name: "paseo-handoff",
+          description: "",
+          custom: false,
+          selected: true,
+          state: "conflict",
+        },
+      ],
+    });
+    daemon.methods.set("skill.list", list);
+    daemon.methods.set("skill.select", list);
+    const c = client();
+    await c.connect();
+    const status = await c.reconcileAgentSkills();
+    expect(status).toEqual({
+      state: "up-to-date",
+      ops: [],
+      available: ["paseo", "paseo-handoff"],
+      installed: [],
+      selection: { mode: "all" },
+    });
+  });
+
   it("maps skills status, save with confirmation and the legacy import", async () => {
     let selection: Json | null = { mode: "custom", skills: ["paseo", "old"] };
     const list = () => ({

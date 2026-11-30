@@ -2900,8 +2900,15 @@ class AdapterDaemonClient {
     const installed = list.skills
       .filter((s) => s.state === "installed" || s.state === "outdated")
       .map((s) => s.name);
+    // A `conflict` skill is a same-named folder the daemon leaves alone; agents still have that
+    // skill, and there is nothing to install. Counting it as absent made onboarding's Continue,
+    // which waits for reconcile to read as installed, do nothing on hosts with such folders.
+    const heldBack = list.skills.some((s) => s.selected && s.state === "conflict");
     return {
-      state: skillsState(list.selection === null || installed.length === 0, ops.length),
+      state: skillsState(
+        list.selection === null || (installed.length === 0 && !heldBack),
+        ops.length,
+      ),
       ops,
       available: list.skills.map((s) => s.name),
       installed,
