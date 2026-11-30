@@ -90,6 +90,18 @@ async fn results_are_objects() -> anyhow::Result<()> {
 }
 
 async fn boot(home: &Path, db: Db) -> anyhow::Result<Ctx> {
+    Ok(boot_watching(home, db).await?.0)
+}
+
+/// [`boot`], with a subscription to `ctx.events` taken before `start`, so
+/// events from restart recovery are seen.
+async fn boot_watching(
+    home: &Path,
+    db: Db,
+) -> anyhow::Result<(
+    Ctx,
+    tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
+)> {
     let config = Config::load(home)?;
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
@@ -97,8 +109,9 @@ async fn boot(home: &Path, db: Db) -> anyhow::Result<Ctx> {
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
+    let events = ctx.events.subscribe();
     paseo_agents::start(&ctx).await?;
-    Ok(ctx)
+    Ok((ctx, events))
 }
 
 async fn env() -> anyhow::Result<Env> {
@@ -612,7 +625,7 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(ctx1);
 
-    let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let (ctx2, mut events) = boot_watching(dir.path(), Db::open(&db_path)?).await?;
     let call = |m: &'static str, p: Value| {
         let ctx = ctx2.clone();
         async move { ctx.call_local(phone(), m, p, None, None).await }
@@ -653,6 +666,17 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
             .await?
             .contains(&(AttentionKind::AgentError, a.id.clone()))
     );
+    // And says so on `ctx.events`, which the notifier pushes from.
+    let mut errors = vec![];
+    loop {
+        use tokio::sync::broadcast::error::TryRecvError;
+        match events.try_recv() {
+            Ok(ev) if ev.kind == "agent.error" => errors.push(ev.data["agent_id"].clone()),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(errors, vec![json!(a.id)]);
     let before = items.len();
 
     // The next prompt uses the resumed session: no second load.

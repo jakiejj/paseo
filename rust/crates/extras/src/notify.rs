@@ -65,6 +65,9 @@ pub struct Notifier {
     settings: Mutex<Settings>,
     /// Held across `apply`'s read, patch and store.
     apply_lock: tokio::sync::Mutex<()>,
+    /// Subscribed in `register`, before other crates start: agent recovery
+    /// emits `agent.error` for turns a restart cut off before `spawn` runs.
+    rx: Mutex<Option<tokio::sync::broadcast::Receiver<Event>>>,
 }
 
 /// Overrides stored by `notify.config.set`. `None` falls back to `[notify]`.
@@ -151,6 +154,7 @@ pub fn register(
         opted_in: AtomicBool::new(opted_in),
         settings: Mutex::new(settings),
         apply_lock: tokio::sync::Mutex::new(()),
+        rx: Mutex::new(Some(ctx.events.subscribe())),
     });
     let st = n.clone();
     reg.method(
@@ -502,10 +506,12 @@ impl Notifier {
         Ok(())
     }
 
-    /// Listen for agent events until the daemon stops. Subscribes before
-    /// returning so no event emitted after `start` is missed.
+    /// Listen for agent events until the daemon stops, starting from those
+    /// emitted since `register`.
     pub fn spawn(self: Arc<Self>) {
-        let mut rx = self.ctx.events.subscribe();
+        let mut rx = lock(&self.rx)
+            .take()
+            .unwrap_or_else(|| self.ctx.events.subscribe());
         let cancel = self.ctx.cancel.clone();
         tokio::spawn(async move {
             loop {
@@ -845,6 +851,57 @@ mod tests {
         wait_for(4).await?;
         tokio::time::sleep(SEEN_GRACE + Duration::from_millis(500)).await;
         assert_eq!(lock(&bodies).len(), 4, "{:?}", lock(&bodies));
+        // The default scheme opens the Paseo RS app (scheme `paseo-rs` in
+        // packages/app/app.config.js), not the Paseo app.
+        for click in lock(&clicks).iter() {
+            assert!(click.starts_with("paseo-rs://h/"), "{click}");
+        }
+        ctx.cancel.cancel();
+        Ok(())
+    }
+
+    /// Agent recovery runs before `extras::start` and emits `agent.error`
+    /// for turns a restart cut off; the notifier must still push those.
+    #[tokio::test]
+    async fn pushes_events_emitted_before_spawn() -> anyhow::Result<()> {
+        use paseo_core::attention;
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
+        let b = bodies.clone();
+        let app = axum::Router::new().fallback(move |body: bytes::Bytes| {
+            let b = b.clone();
+            async move {
+                lock(&b).push(String::from_utf8_lossy(&body).into_owned());
+                "{}"
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!("[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = true\n"),
+        )?;
+        let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+        let mut reg = ctx.new_registry();
+        let n = register(&ctx, &mut reg, reqwest::Client::new())?;
+        ctx.install_registry(reg);
+        attention::raise(&ctx, AttentionKind::AgentError, "agt_1", "", "").await?;
+        ctx.events.emit("agent.error", json!({"agent_id": "agt_1"}));
+        n.clone().spawn();
+        for _ in 0..200 {
+            if !lock(&bodies).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(lock(&bodies).len(), 1, "{:?}", lock(&bodies));
+        assert!(
+            lock(&bodies)[0].contains("hit an error"),
+            "{:?}",
+            lock(&bodies)
+        );
         ctx.cancel.cancel();
         Ok(())
     }

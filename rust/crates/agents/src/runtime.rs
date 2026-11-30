@@ -1691,6 +1691,12 @@ impl AgentRt {
                 &a.title,
             )
             .await;
+            // The notifier pushes on the event, not the item: without it
+            // the phone never hears the turn was lost.
+            self.ctx.events.emit(
+                "agent.error",
+                json!({"agent_id": a.id, "message": "The daemon restarted during a turn; the turn was interrupted."}),
+            );
         }
     }
 
