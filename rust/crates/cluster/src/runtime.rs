@@ -543,7 +543,7 @@ impl Cluster {
     }
 
     /// Accept a host id or a unique member name.
-    fn resolve(&self, state: &ClusterState, target: &str) -> String {
+    pub(crate) fn resolve(&self, state: &ClusterState, target: &str) -> String {
         if state.member(target).is_some() {
             return target.to_string();
         }

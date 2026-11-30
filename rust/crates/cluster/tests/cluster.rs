@@ -386,14 +386,49 @@ async fn link_adds_a_direct_path() -> anyhow::Result<()> {
         let (a, c_id) = (&a, &c_id);
         move || async move { host_entry(a, c_id).await["hops"] == json!(n) }
     };
+    // A pair that was never linked has nothing to unlink.
+    let err = call(&a, "cluster.unlink", json!({"host": c_id}))
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code), Some("not_found".into()));
     let rec = call(&a, "cluster.link", json!({"address": c.url})).await?;
     assert_eq!(rec["links"].as_array().map(Vec::len), Some(3));
     eventually("C one hop from A", hops_to_c(1)).await?;
-    call(&a, "cluster.unlink", json!({"host": c_id})).await?;
+    // By member name, like `--host`.
+    call(&a, "cluster.unlink", json!({"host": "gamma"})).await?;
     eventually("C back to two hops", hops_to_c(2)).await?;
     // An unlinked pair can be linked again.
     call(&a, "cluster.link", json!({"address": c.url})).await?;
     eventually("C one hop from A again", hops_to_c(1)).await?;
+    Ok(())
+}
+
+/// C joined through B, so B minted C's link token. Removing B must not
+/// revoke it: C keeps its direct link to A in both directions.
+#[tokio::test]
+async fn removing_the_inviter_keeps_its_joiners_linked() -> anyhow::Result<()> {
+    let (a, b, c) = chain().await?;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    call(&a, "cluster.link", json!({"address": c.url})).await?;
+    eventually("C one hop from A", || async {
+        host_entry(&a, &c_id).await["hops"] == json!(1)
+    })
+    .await?;
+    // By member name, like `--host`.
+    call(&a, "cluster.remove_host", json!({"host": "beta"})).await?;
+    for (h, other) in [(&a, &c_id), (&c, &a_id)] {
+        eventually("A and C reach each other without B", || async {
+            let e = host_entry(h, other).await;
+            e["reachable"] == json!(true) && e["hops"] == json!(1) && gone(h, &b_id).await
+        })
+        .await?;
+    }
+    let info = c
+        .ctx
+        .call(&client(), Some(&a_id), "host.info", Value::Null)
+        .await?;
+    assert_eq!(info["id"], json!(a_id));
+    drop(b);
     Ok(())
 }
 

@@ -556,11 +556,22 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
         move |_req, p: UnlinkParams| {
             let c = cl.clone();
             async move {
-                info(&c.log.state())?;
-                let a = p.peer.unwrap_or_else(|| c.me().into());
-                c.log
-                    .propose(ClusterCmd::RemoveLink { a, b: p.host })
-                    .await?;
+                let state = c.log.state();
+                info(&state)?;
+                // Names resolve like `--host`; a pair that was never linked is
+                // `not_found` instead of a tombstone for a link nobody made.
+                let a = p
+                    .peer
+                    .map_or_else(|| c.me().into(), |h| c.resolve(&state, &h));
+                let b = c.resolve(&state, &p.host);
+                if !state
+                    .links()
+                    .iter()
+                    .any(|l| (l.a == a && l.b == b) || (l.a == b && l.b == a))
+                {
+                    return Err(ApiError::not_found(format!("no link between {a} and {b}")));
+                }
+                c.log.propose(ClusterCmd::RemoveLink { a, b }).await?;
                 info(&c.log.state())
             }
         },
@@ -570,11 +581,12 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     reg.method(
         "cluster.remove_host",
         MethodOpts::client("Remove a member for good; it cannot rejoin with the same host id"),
-        move |_req, p: RemoveHostParams| {
+        move |_req, mut p: RemoveHostParams| {
             let c = cl.clone();
             async move {
                 let state = c.log.state();
                 info(&state)?;
+                p.host = c.resolve(&state, &p.host);
                 if p.host == c.me() {
                     return Err(ApiError::bad_request(
                         "remove this host from another member",
@@ -597,6 +609,9 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 // Its link token and every client token it issued are revoked
                 // in the same commit: this call is often forwarded from the
                 // leaving host, whose disconnect may cancel it right after.
+                // Not the `link:` tokens it minted when it accepted other
+                // hosts' joins: those are theirs, and revoking them would cut
+                // every host that joined through it out of the cluster.
                 let link_name = format!("{LINK_TOKEN_PREFIX}{}", p.host);
                 let now = now_ms();
                 cmds.extend(
@@ -604,7 +619,11 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                         .tokens()
                         .into_values()
                         .filter(|t| t.revoked_at.is_none())
-                        .filter(|t| t.name == link_name || t.issuer.as_deref() == Some(&p.host))
+                        .filter(|t| {
+                            t.name == link_name
+                                || (t.issuer.as_deref() == Some(&p.host)
+                                    && !t.name.starts_with(LINK_TOKEN_PREFIX))
+                        })
                         .map(|mut t| {
                             t.revoked_at = Some(now);
                             ClusterCmd::PutToken(t)

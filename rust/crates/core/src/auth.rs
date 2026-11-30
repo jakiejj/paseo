@@ -329,10 +329,15 @@ impl Auth {
         Ok(n > 0)
     }
 
-    /// Revoke every token `host` issued (it was removed from the cluster).
-    /// Returns how many.
+    /// Revoke every client token `host` issued (it was removed from the
+    /// cluster). Returns how many. `link:` tokens are not the removed host's
+    /// own: the member that accepted a join mints the joiner's, so another
+    /// member's link token would die with the host it happened to join through.
     pub async fn revoke_issued_by(&self, host: &str) -> anyhow::Result<usize> {
-        let ids = self.revoke_where("issuer=?1", host).await?;
+        // `link:` is LINK_TOKEN_PREFIX; `revoke_where` takes a static condition.
+        let ids = self
+            .revoke_where("issuer=?1 AND name NOT LIKE 'link:%'", host)
+            .await?;
         if !ids.is_empty() {
             self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
         }
@@ -573,6 +578,23 @@ mod tests {
         assert_eq!(auth.revoke_issued_by("h2").await?, 1);
         assert_eq!(auth.verify("psk_h2").await?, None);
         assert!(auth.verify(&mine).await?.is_some(), "h1's tokens stay");
+        // A link token h2 minted for another host when it accepted that
+        // host's join belongs to that host and stays.
+        let (_, link) = auth.issue_link("hst_3").await?;
+        let mut rec = auth
+            .export_clients()
+            .await?
+            .into_iter()
+            .find(|r| r.name == "link:hst_3")
+            .expect("exported");
+        auth.revoke("link:hst_3").await?;
+        rec.id = "tok_h2_link".into();
+        rec.hash = hash("psk_h2_link");
+        rec.issuer = Some("h2".into());
+        auth.import_client(rec).await?;
+        assert_eq!(auth.revoke_issued_by("h2").await?, 0);
+        assert!(auth.verify("psk_h2_link").await?.is_some());
+        assert_eq!(auth.verify(&link).await?, None);
         assert_eq!(auth.verify(&theirs).await?, None);
         Ok(())
     }
