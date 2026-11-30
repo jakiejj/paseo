@@ -473,7 +473,9 @@ async function restartRustDaemon(): Promise<DesktopDaemonStatus> {
 // Credential
 // ---------------------------------------------------------------------------
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+// The wildcard addresses count too: the app turns a `0.0.0.0` or `[::]` listen into `localhost`
+// (`normalizeLoopbackToLocalhost`), so that is the target it asks with.
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0", "::", "[::]"]);
 
 function splitHostPort(address: string): { host: string; port: string } | null {
   const trimmed = address

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { isSameDaemonEndpoint } from "./rust-daemon-manager.js";
 
 // Drives the real Rust daemon through the IPC handlers. Needs a built binary: set PASEO_RS_BIN,
 // or run `npm run build:desktop:rs`, which stages it in build-rs/bin.
@@ -51,6 +52,16 @@ function upgrade(port: number, token: string, origin: string): Promise<number> {
     ws.once("error", reject);
   });
 }
+
+describe("isSameDaemonEndpoint", () => {
+  it("matches the app's localhost target to a wildcard listen address", () => {
+    expect(isSameDaemonEndpoint("localhost:7767", "127.0.0.1:7767")).toBe(true);
+    expect(isSameDaemonEndpoint("localhost:7767", "0.0.0.0:7767")).toBe(true);
+    expect(isSameDaemonEndpoint("localhost:7767", "[::]:7767")).toBe(true);
+    expect(isSameDaemonEndpoint("localhost:7768", "0.0.0.0:7767")).toBe(false);
+    expect(isSameDaemonEndpoint("example.com:7767", "0.0.0.0:7767")).toBe(false);
+  });
+});
 
 describe.skipIf(!existsSync(binary))("rust daemon manager", () => {
   let home: string;
