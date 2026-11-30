@@ -48,6 +48,7 @@ export const ja: TranslationResources = {
       search: "検索",
       select: "選択",
       selectAll: "すべて選択",
+      change: "変更",
     },
     placeholders: {
       search: "検索...",
@@ -3822,6 +3823,98 @@ export const ja: TranslationResources = {
         saved: "プロジェクトを保存しました",
         saving: "保存中...",
         cancel: "キャンセル",
+      },
+    },
+  },
+  rustHost: {
+    daemon: {
+      title: "デーモン",
+      loadFailed: "デーモンの状態を読み込めませんでした",
+      version: "バージョン",
+      uptime: "稼働時間",
+      listen: "待ち受けアドレス",
+      home: "ホームディレクトリ",
+      logFile: "ログファイル",
+      cluster: {
+        label: "クラスター",
+        solo: "クラスターに参加していません",
+        member: "{{hosts}} と参加中（{{total}} 台中 {{online}} 台がオンライン）",
+        unavailable: "クラスターのメンバーを読み込めませんでした",
+      },
+      dictation: {
+        label: "音声入力",
+        available: "利用可能",
+        unavailable: "未設定",
+      },
+      groqKey: {
+        label: "Groq API キー",
+        status: {
+          config: "設定済み (設定ファイル)",
+          set: "設定済み",
+          notSet: "未設定",
+        },
+        configHint:
+          "このホストの config.toml で設定されています。変更するにはファイルを編集してください。",
+        editHint: "このホストに保存され、音声入力に使われます",
+        set: "設定",
+        clear: "消去",
+        clearConfirmTitle: "Groq API キーを消去しますか？",
+        clearConfirmMessage: "このホストは音声入力にこのキーを使わなくなります。",
+        conflict:
+          "キーはこのホストの config.toml で設定されています。変更するにはファイルを編集してください。",
+        saveFailed: "Groq API キーを保存できませんでした",
+        unavailable: "キーの状態を読み込めませんでした",
+      },
+    },
+    ntfy: {
+      title: "スマートフォン通知",
+      enabled: {
+        label: "通知を送信",
+        hint: "エージェントが完了したとき、許可が必要なとき、失敗したとき、またはターミナルが入力を待っているときに、このホストが ntfy に投稿します。",
+      },
+      topic: {
+        label: "トピック",
+        hint: "トピックを知っている人は誰でもこれらの通知を読めます。",
+        invalid: "英字、数字、_、- を使って 64 文字以内で入力してください。",
+      },
+      server: {
+        label: "サーバー",
+        hint: "空欄にするとこのホストの既定のサーバーを使います。",
+        invalid: "? や # を含まない http:// または https:// の URL を入力してください。",
+      },
+      subscribe: {
+        label: "購読",
+        hint: "スマートフォンでコードをスキャンするか、ntfy アプリでトピックを開いてください。",
+        action: "ntfy で購読",
+        qrAccessibility: "ntfy トピックの QR コード",
+        qrUnavailable: "QR コードを利用できません",
+      },
+      unreachedTitle: "一部のホストは以前の設定のままです",
+      unreachedDescription:
+        "{{hosts}} に接続できませんでした。オンラインになったら再度保存してください。",
+      loadFailed: "通知設定を読み込めませんでした",
+      saveFailed: "通知設定を保存できませんでした",
+      pushReplacedTitle: "一部のホストは ntfy で通知します",
+      pushReplacedDescription:
+        "これらの設定はそれらのホストには適用されません。各ホストの設定で通知を設定してください。",
+    },
+    trust: {
+      title: "信頼されていないプロジェクト",
+      description:
+        "このプロジェクトの .paseo/config.toml にあるセットアップ、スクリプト、MCP サーバーは、信頼するまで実行されません。",
+      action: "プロジェクトを信頼",
+      confirmTitle: "{{name}} を信頼しますか？",
+      confirmMessage:
+        "プロジェクトの .paseo/config.toml の次の部分がこのホストで実行されます。内容が変わった場合は、再度確認されます。",
+      confirm: "信頼する",
+      failed: "プロジェクトを信頼できませんでした",
+      changed: "確認後にプロジェクトが変更されました。もう一度リストを確認してください。",
+      nothingToTrust: "このプロジェクトには信頼が必要な項目が残っていません。",
+      sections: {
+        setup: "セットアップコマンド",
+        teardown: "クリーンアップコマンド",
+        scripts: "スクリプト",
+        mcp: "MCP サーバー",
       },
     },
   },

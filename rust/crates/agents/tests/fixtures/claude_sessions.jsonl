@@ -1,0 +1,168 @@
+{"fn": "claudeDescriptorFromLines", "arg": [], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["😀", "é"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["key_name-1", "İstanbulhello world"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": [":.leading", "  padded  ", "hello"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["line1\nline2"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["﻿bom"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": [".leading", "😀", "{name} has {count} items"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["abcHello World", "a😀b😀c", "﻿bom"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["hello", "é", "trailing."], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["日本語のテキストa.b.c"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["İstanbul", "😀trailing.", "ns:key.path"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["hello world", "İstanbulkey_name-1"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["Hello World"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["é:"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["", "﻿bomhello", "src/a/b.ts"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["İstanbul", "{name} has {count} items", "ünïcödé"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["ünïcödéa", ".leading"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": [""], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["ns:key.path", ":a"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["  padded  {name} has {count} items", ":😀", "key_name-1"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["ünïcödé"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["a:b:c", "﻿bom", "é"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["  padded  ", "trailing."], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["é", "aHello World"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["emoji 👍🏽 mix", "日本語のテキスト"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["./x/**/*.json", "ahello world"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["﻿bom{name} has {count} items"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": [":"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["hello"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["{name} has {count} items", "hello world", "emoji 👍🏽 mix"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["a", "tab\tseparated"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["😀"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["ns:key.path"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["trailing."], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["a😀b😀c"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["a", "hello"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["straßetab\tseparated"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["﻿bom", "a", "Hello World"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["{name} has {count} items", "trailing.a.b.c", "hellons:key.path"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["hello", "hellons:key.path"], "expect": null}
+{"fn": "claudeDescriptorFromLines", "arg": ["b", "a", "B", "é", "10", "9", "a"], "expect": null}
+{"fn": "claudeUserText", "arg": ["a", 1], "expect": null}
+{"fn": "claudeUserText", "arg": "x", "expect": null}
+{"fn": "claudeUserText", "arg": 0, "expect": null}
+{"fn": "claudeUserText", "arg": {"a": {"b": "c"}}, "expect": null}
+{"fn": "claudeUserText", "arg": null, "expect": null}
+{"fn": "claudeUserText", "arg": [], "expect": null}
+{"fn": "claudeUserText", "arg": true, "expect": null}
+{"fn": "claudeUserText", "arg": {}, "expect": null}
+{"fn": "claudeUserText", "arg": {"a": "b"}, "expect": null}
+{"fn": "claudeUserText", "arg": {"2": 4, "10": 3, "zebra": 1, "apple": 2, "é": 5, "Apple": 6}, "expect": null}
+{"fn": "claudeUserText", "arg": {"n": 9007199254740992, "f": 1e+21, "t": 0.1, "neg": -7}, "expect": null}
+{"fn": "claudeUserText", "arg": [3, 1, 2], "expect": null}
+{"fn": "promptPreview", "arg": "straße", "expect": "straße"}
+{"fn": "promptPreview", "arg": "ΣΊΣΥΦΟΣ", "expect": "ΣΊΣΥΦΟΣ"}
+{"fn": "promptPreview", "arg": "a😀b😀c", "expect": "a😀b😀c"}
+{"fn": "promptPreview", "arg": "key_name-1", "expect": "key_name-1"}
+{"fn": "promptPreview", "arg": "hello", "expect": "hello"}
+{"fn": "promptPreview", "arg": "ΣΊΣΥΦΟΣab", "expect": "ΣΊΣΥΦΟΣab"}
+{"fn": "promptPreview", "arg": "Hello World", "expect": "Hello World"}
+{"fn": "promptPreview", "arg": "ünïcödé", "expect": "ünïcödé"}
+{"fn": "promptPreview", "arg": "😀", "expect": "😀"}
+{"fn": "promptPreview", "arg": "a:b:c", "expect": "a:b:c"}
+{"fn": "promptPreview", "arg": "line1\nline2", "expect": "line1 line2"}
+{"fn": "promptPreview", "arg": "hello world", "expect": "hello world"}
+{"fn": "promptPreview", "arg": "ab", "expect": "ab"}
+{"fn": "promptPreview", "arg": "abc", "expect": "abc"}
+{"fn": "promptPreview", "arg": "ΣΊΣΥΦΟΣé", "expect": "ΣΊΣΥΦΟΣé"}
+{"fn": "promptPreview", "arg": "a..b", "expect": "a..b"}
+{"fn": "promptPreview", "arg": "a日本語のテキスト", "expect": "a日本語のテキスト"}
+{"fn": "promptPreview", "arg": ":./x/**/*.json", "expect": ":./x/**/*.json"}
+{"fn": "promptPreview", "arg": "日本語のテキスト", "expect": "日本語のテキスト"}
+{"fn": "promptPreview", "arg": ":", "expect": ":"}
+{"fn": "promptPreview", "arg": "{name} has {count} items", "expect": "{name} has {count} items"}
+{"fn": "promptPreview", "arg": "a..b  padded  ", "expect": "a..b padded"}
+{"fn": "promptPreview", "arg": "a", "expect": "a"}
+{"fn": "promptPreview", "arg": "﻿bom", "expect": "bom"}
+{"fn": "promptPreview", "arg": "straßeemoji 👍🏽 mix", "expect": "straßeemoji 👍🏽 mix"}
+{"fn": "promptPreview", "arg": "😀key_name-1", "expect": "😀key_name-1"}
+{"fn": "promptPreview", "arg": "é", "expect": "é"}
+{"fn": "promptPreview", "arg": "trailing.", "expect": "trailing."}
+{"fn": "promptPreview", "arg": "a.b.c", "expect": "a.b.c"}
+{"fn": "promptPreview", "arg": "ns:key.path", "expect": "ns:key.path"}
+{"fn": "promptPreview", "arg": "ΣΊΣΥΦΟΣtrailing.", "expect": "ΣΊΣΥΦΟΣtrailing."}
+{"fn": "promptPreview", "arg": "tab\tseparatedline1\nline2", "expect": "tab separatedline1 line2"}
+{"fn": "promptPreview", "arg": "line1\nline2hello", "expect": "line1 line2hello"}
+{"fn": "promptPreview", "arg": ".leading", "expect": ".leading"}
+{"fn": "promptPreview", "arg": "src/a/b.ts", "expect": "src/a/b.ts"}
+{"fn": "promptPreview", "arg": "abcünïcödé", "expect": "abcünïcödé"}
+{"fn": "promptPreview", "arg": "{name} has {count} itemsa..b", "expect": "{name} has {count} itemsa..b"}
+{"fn": "promptPreview", "arg": "a:b:cline1\nline2", "expect": "a:b:cline1 line2"}
+{"fn": "promptPreview", "arg": "", "expect": null}
+{"fn": "promptPreview", "arg": "HELLO", "expect": "HELLO"}
+{"fn": "promptPreview", "arg": "héllo wörld", "expect": "héllo wörld"}
+{"fn": "promptPreview", "arg": "👍🏽 thumbs", "expect": "👍🏽 thumbs"}
+{"fn": "promptPreview", "arg": "日本語", "expect": "日本語"}
+{"fn": "promptPreview", "arg": "İstanbul", "expect": "İstanbul"}
+{"fn": "promptPreview", "arg": "ılık ırmak", "expect": "ılık ırmak"}
+{"fn": "promptPreview", "arg": "👨‍👩‍👧 family", "expect": "👨‍👩‍👧 family"}
+{"fn": "promptPreview", "arg": "a b", "expect": "a b"}
+{"fn": "promptPreview", "arg": "a😀b", "expect": "a😀b"}
+{"fn": "promptPreview", "arg": "a²b x½ y①", "expect": "a²b x½ y①"}
+{"fn": "promptPreview", "arg": "aⅠb Ⅻ", "expect": "aⅠb Ⅻ"}
+{"fn": "promptPreview", "arg": "a𐐀b 𝐀bc", "expect": "a𐐀b 𝐀bc"}
+{"fn": "promptPreview", "arg": "कि ٣٤", "expect": "कि ٣٤"}
+{"fn": "promptPreview", "arg": "Iı İi", "expect": "Iı İi"}
+{"fn": "promptPreview", "arg": "K K k", "expect": "K K k"}
+{"fn": "promptPreview", "arg": "ſ s S", "expect": "ſ s S"}
+{"fn": "promptPreview", "arg": "x‍y 👨‍👩‍👧", "expect": "x‍y 👨‍👩‍👧"}
+{"fn": "promptPreview", "arg": "a b c　d", "expect": "a b c d"}
+{"fn": "promptPreview", "arg": "١٢٣ ٤٥", "expect": "١٢٣ ٤٥"}
+{"fn": "promptPreview", "arg": "𝟘𝟙 ²³", "expect": "𝟘𝟙 ²³"}
+{"fn": "promptPreview", "arg": "snake_case foo-bar o'neil", "expect": "snake_case foo-bar o'neil"}
+{"fn": "promptPreview", "arg": "ǅungla Ǆ", "expect": "ǅungla Ǆ"}
+{"fn": "promptPreview", "arg": "one\r\ntwo threefour", "expect": "one two threefour"}
+{"fn": "promptPreview", "arg": "café café", "expect": "café café"}
+{"fn": "promptPreview", "arg": "ΣΑΣ σας ς", "expect": "ΣΑΣ σας ς"}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.20435428431985425\",\"message\":{\"role\":\"user\",\"content\":\"Fix the login bug\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.039390645452989204\",\"message\":{\"role\":\"user\",\"content\":\"now add a test\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Fix the login bug", "firstPromptPreview": "Fix the login bug", "lastPromptPreview": "now add a test"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.6605008353135747\",\"message\":{\"role\":\"user\",\"content\":\"<command-message>review</command-message>\\n<command-name>/review</command-name>\\n<command-args>PR 12</command-args>\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.1806822480911361\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>done</local-command-stdout>\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.9047482464419782\",\"message\":{\"role\":\"user\",\"content\":\"thanks\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "/review PR 12", "firstPromptPreview": "/review PR 12", "lastPromptPreview": "thanks"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.3535990209087896\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/clear</command-name>\\n<command-message>clear</command-message>\\n<command-args></command-args>\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.45865688121231274\",\"message\":{\"role\":\"user\",\"content\":\"start over: list files\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "/clear", "firstPromptPreview": "/clear", "lastPromptPreview": "start over: list files"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8913639541124552\",\"message\":{\"role\":\"user\",\"content\":\"Caveat: The messages below were generated by the user while running local commands.\"},\"isMeta\":true}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.4481614697144304\",\"message\":{\"role\":\"user\",\"content\":\"Real prompt here\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Real prompt here", "firstPromptPreview": "Real prompt here", "lastPromptPreview": "Real prompt here"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.6991478374434994\",\"message\":{\"role\":\"user\",\"content\":\"Refactor the parser\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"...\"}]}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.7691853068115189\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Refactor the parser", "firstPromptPreview": "Refactor the parser", "lastPromptPreview": "Refactor the parser"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8659603203371246\",\"message\":{\"role\":\"user\",\"content\":\"Do it\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.37422505325955957\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Do it", "firstPromptPreview": "Do it", "lastPromptPreview": "Do it"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.7406105101004137\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.4480127770895509\",\"message\":{\"role\":\"user\",\"content\":\"No response requested.\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "first", "firstPromptPreview": "first", "lastPromptPreview": "first"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.17817364759138643\",\"message\":{\"role\":\"user\",\"content\":\"run the tests\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.6434478739191615\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]},\"toolUseResult\":{\"stdout\":\"ok\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "run the tests", "firstPromptPreview": "run the tests", "lastPromptPreview": "run the tests"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8382052628747673\",\"message\":{\"role\":\"user\",\"content\":\"run the tests\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.5329830620281343\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"follow-up typed\"}]},\"toolUseResult\":\"\"}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "run the tests", "firstPromptPreview": "run the tests", "lastPromptPreview": "follow-up typed"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"side-0000\",\"cwd\":\"/elsewhere\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":true,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"subagent task\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8214102446269393\",\"message\":{\"role\":\"user\",\"content\":\"main prompt\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "main prompt", "firstPromptPreview": "main prompt", "lastPromptPreview": "main prompt"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/other\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"meta\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.6766296583261221\",\"message\":{\"role\":\"user\",\"content\":\"main prompt\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "main prompt", "firstPromptPreview": "main prompt", "lastPromptPreview": "main prompt"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.2525515853620781\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}", "{\"type\":\"custom-title\",\"customTitle\":\"My title\",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}", "{\"type\":\"custom-title\",\"customTitle\":\"   \",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "hello", "firstPromptPreview": "hello", "lastPromptPreview": "hello"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.40863198277074453\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}", "{\"type\":\"ai-title\",\"aiTitle\":\"  Fix login  \",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Fix login", "firstPromptPreview": "hello", "lastPromptPreview": "hello"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"type\":\"ai-title\",\"aiTitle\":\"AI\",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8002364509293096\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}", "{\"type\":\"custom-title\",\"customTitle\":\"Mine\",\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\"}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Mine", "firstPromptPreview": "hello", "lastPromptPreview": "hello"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"type\":\"summary\",\"summary\":\"x\",\"leafUuid\":\"l\"}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"system\",\"content\":\"init\"}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Claude session 5f1c2a9e", "firstPromptPreview": null, "lastPromptPreview": null}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.0648011811259559\",\"message\":{\"role\":\"user\",\"content\":\"<div> is not centered in the header, fix it\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "<div> is not centered in the header, fix it", "firstPromptPreview": "<div> is not centered in the header, fix it", "lastPromptPreview": "<div> is not centered in the header, fix it"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.8027211507829337\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>\"},{\"type\":\"text\",\"text\":\"the real ask\"}]}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "the real ask", "firstPromptPreview": "the real ask", "lastPromptPreview": "the real ask"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.24966059718328126\",\"message\":{\"role\":\"user\",\"content\":\"# AGENTS.md instructions for /home/u/proj\\n\\n<INSTRUCTIONS>...\"}}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.5693092807939194\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "# AGENTS.md instructions for /home/u/proj\n\n<INSTRUCTIONS>...", "firstPromptPreview": "# AGENTS.md instructions for /home/u/proj <INSTRUCTIONS>...", "lastPromptPreview": "go"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"text\":\"legacy text field\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "legacy text field", "firstPromptPreview": "legacy text field", "lastPromptPreview": "legacy text field"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.031345683298377836\",\"message\":{\"role\":\"user\",\"content\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀😀 tail yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀😀 tail yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", "firstPromptPreview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀", "lastPromptPreview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.43385493320480406\",\"message\":{\"role\":\"user\",\"content\":\"  Line one\\n\\n  line two\\twith tab  \"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "Line one\n\n  line two\twith tab", "firstPromptPreview": "Line one line two with tab", "lastPromptPreview": "Line one line two with tab"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.9275133062163273\",\"message\":{\"role\":\"user\",\"content\":\"a  b﻿c d\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "a  b﻿c d", "firstPromptPreview": "a b c d", "lastPromptPreview": "a b c d"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"type\":\"user\",\"sessionId\":\" 5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\" /home/u/proj \",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}"], "expect": {"providerHandleId": " 5f1c2a9e-1111-4222-8333-944455556666", "cwd": " /home/u/proj ", "title": "hi", "firstPromptPreview": "hi", "lastPromptPreview": "hi"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["", "not json", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.31839273305911553\",\"message\":{\"role\":\"user\",\"content\":\"survives\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "survives", "firstPromptPreview": "survives", "lastPromptPreview": "survives"}}
+{"fn": "claudeDescriptorFromLines", "arg": ["{\"type\":\"file-history-snapshot\",\"messageId\":\"m\"}", "{\"sessionId\":\"5f1c2a9e-1111-4222-8333-944455556666\",\"cwd\":\"/home/u/proj\",\"version\":\"2.1.332\",\"gitBranch\":\"main\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"u0.329898640613002\",\"message\":{\"role\":\"user\",\"content\":\"p\"}}"], "expect": {"providerHandleId": "5f1c2a9e-1111-4222-8333-944455556666", "cwd": "/home/u/proj", "title": "p", "firstPromptPreview": "p", "lastPromptPreview": "p"}}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "plain"}, "expect": "plain"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "   "}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "<command-name>review</command-name>"}, "expect": "<command-name>review</command-name>"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "<command-message>/deploy</command-message><command-args> prod </command-args>"}, "expect": "/deploy prod"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "<command-message></command-message>"}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "[Request interrupted by user]"}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "  No response requested.  "}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "<local-command-stdout>\nout\n</local-command-stdout>"}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "<b>bold</b> please"}, "expect": "<b>bold</b> please"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": "Caveat: keep this"}, "expect": "Caveat: keep this"}
+{"fn": "claudeUserText", "arg": {"role": "user", "text": "only text"}, "expect": "only text"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "  "}, {"type": "text", "text": "[Request interrupted by user]"}, {"type": "text", "text": "picked"}]}, "expect": "picked"}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}, "expect": null}
+{"fn": "claudeUserText", "arg": {"role": "user", "content": 42}, "expect": null}
+{"fn": "claudeUserText", "arg": null, "expect": null}
+{"fn": "claudeUserText", "arg": "string message", "expect": null}
+{"fn": "promptPreview", "arg": "a  b\n\tc", "expect": "a b c"}
+{"fn": "promptPreview", "arg": " ", "expect": null}
+{"fn": "promptPreview", "arg": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "expect": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"}
+{"fn": "promptPreview", "arg": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "expect": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"}
+{"fn": "promptPreview", "arg": "﻿hi", "expect": "hi"}
+{"fn": "promptPreview", "arg": "a b", "expect": "a b"}
+{"fn": "promptPreview", "arg": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀", "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"fn": "promptPreview", "arg": "ab", "expect": "ab"}
+{"fn": "promptPreview", "arg": "a​b", "expect": "a​b"}
+{"fn": "promptPreview", "arg": "a　b", "expect": "a b"}

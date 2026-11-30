@@ -29,7 +29,9 @@ import { checkoutStatusQueryKey } from "@/git/query-keys";
 import {
   HostRuntimeController,
   HostRuntimeStore,
+  parseDirectConnectionLink,
   readInitialDaemonConnectionHint,
+  stripConnectFragment,
   type HostRuntimeControllerDeps,
   type HostRuntimeStorage,
 } from "./host-runtime";
@@ -5333,7 +5335,7 @@ describe("HostRuntimeStore", () => {
     store.answerHostConfirmation(firstRequest.id, true);
 
     const secondRequest = requirePendingConfirmation(store);
-    expect(secondRequest.serverId).toBe("srv_second");
+    expect(secondRequest).toMatchObject({ serverId: "srv_second" });
     store.answerHostConfirmation(secondRequest.id, false);
     await expect(second).resolves.toEqual({ status: "cancelled" });
     expect(store.getHosts()).toEqual([]);
@@ -5384,6 +5386,89 @@ describe("HostRuntimeStore", () => {
       "srv_localhost:6767",
       "srv_10.0.0.5:6767",
     ]);
+    store.syncHosts([]);
+  });
+
+  it("pairs a direct tcp:// link from a QR code or a #connect= link after asking once", async () => {
+    const store = createPairingStore({
+      password: "psk_secret",
+      serverIdForHost: (host) =>
+        host.connections[0]?.type === "directTcp" ? "srv_direct" : host.serverId,
+    });
+    let approve = true;
+    const requests = answerHostConfirmations(store, () => approve);
+    const qrCode = "tcp://192.168.1.20:7767?password=psk_secret";
+
+    await expect(store.importConnectionLink(qrCode, "hostRoot")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_direct",
+    });
+    expect(requests).toEqual([
+      { id: expect.any(Number), kind: "directHost", endpoint: "192.168.1.20:7767" },
+    ]);
+    expect(store.getHosts()[0]).toMatchObject({
+      serverId: "srv_direct",
+      password: "psk_secret",
+      connections: [
+        { id: "direct:192.168.1.20:7767", type: "directTcp", endpoint: "192.168.1.20:7767" },
+      ],
+    });
+
+    // The same host as an app link, raw or percent-encoded: saved, so no question.
+    for (const link of [
+      `https://app.paseo.sh/#connect=${qrCode}`,
+      `https://app.paseo.sh/#connect=${encodeURIComponent(qrCode)}`,
+    ]) {
+      await expect(store.importConnectionLink(link, "openProject")).resolves.toEqual({
+        status: "connected",
+        serverId: "srv_direct",
+      });
+    }
+    expect(requests).toHaveLength(1);
+
+    // A new address asks, and Cancel adds nothing.
+    approve = false;
+    await expect(
+      store.importConnectionLink("tcp://[::1]:7767?password=psk_secret&ssl=true", "openProject"),
+    ).resolves.toEqual({ status: "cancelled" });
+    expect(requests[1]).toMatchObject({ kind: "directHost", endpoint: "[::1]:7767" });
+    expect(store.getHosts()).toHaveLength(1);
+    store.syncHosts([]);
+  });
+
+  it("connects a direct link without a password to a saved host with the saved password", async () => {
+    const store = createPairingStore({
+      password: "psk_secret",
+      serverIdForHost: () => "srv_direct",
+    });
+    const requests = answerHostConfirmations(store, true);
+    await store.importConnectionLink("tcp://10.0.0.9:7767?password=psk_secret", "hostRoot");
+
+    await expect(
+      store.importConnectionLink(
+        "https://app.paseo.sh/#connect=tcp://10.0.0.9:7767",
+        "openProject",
+      ),
+    ).resolves.toEqual({ status: "connected", serverId: "srv_direct" });
+    expect(requests).toHaveLength(1);
+    store.syncHosts([]);
+  });
+
+  it("asks for the password when a direct link has none, and retries without asking again", async () => {
+    const store = createPairingStore({
+      password: "psk_secret",
+      serverIdForHost: () => "srv_direct",
+    });
+    const requests = answerHostConfirmations(store, true);
+    const link = "tcp://10.0.0.9:7767";
+
+    const outcome = await store.importConnectionLink(link, "hostRoot");
+    expect(outcome).toMatchObject({ status: "password_required", link });
+    if (outcome.status !== "password_required") throw new Error("expected password_required");
+
+    await outcome.pairing.submit(outcome.link, "psk_secret");
+    expect(requests).toHaveLength(1);
+    expect(store.getHosts()[0]).toMatchObject({ serverId: "srv_direct", password: "psk_secret" });
     store.syncHosts([]);
   });
 
@@ -6378,5 +6463,57 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  });
+});
+
+describe("parseDirectConnectionLink", () => {
+  it("reads a raw #connect= URI as written and decodes an encoded one once", () => {
+    // A pre-encoded `+` stays `+` (decoding twice made it a space).
+    expect(
+      parseDirectConnectionLink("https://app.paseo.sh/#connect=tcp://h:7767?password=a%2Bb")
+        ?.password,
+    ).toBe("a+b");
+    // `paseo pair` encodes the token, then the whole URI.
+    expect(
+      parseDirectConnectionLink(
+        "https://app.paseo.sh/#connect=tcp%3A%2F%2F%5Bfd00%3A%3A1%5D%3A9000%3Fpassword%3Da%2520b%2526c",
+      ),
+    ).toEqual({ endpoint: "[fd00::1]:9000", useTls: false, password: "a b&c" });
+  });
+
+  it("does not throw on a stray %", () => {
+    expect(
+      parseDirectConnectionLink("https://app.paseo.sh/#connect=tcp://h:7767?password=50%off")
+        ?.password,
+    ).toBe("50%off");
+    expect(parseDirectConnectionLink("https://app.paseo.sh/#connect=tcp%3A%2F%2Fh%ZZ")).toBeNull();
+  });
+});
+
+describe("stripConnectFragment", () => {
+  function browser(href: string) {
+    const replaced: string[] = [];
+    return {
+      replaced,
+      location: { href, hash: href.includes("#") ? href.slice(href.indexOf("#")) : "" },
+      history: {
+        state: { idx: 0 },
+        replaceState: (_data: unknown, _unused: string, url?: string) => {
+          if (url !== undefined) replaced.push(url);
+        },
+      },
+    };
+  }
+
+  it("replaces the history entry with the address minus the #connect= fragment", () => {
+    const b = browser("https://app.paseo.sh/?x=1#connect=tcp%3A%2F%2Fh%3A1%3Fpassword%3Dp");
+    stripConnectFragment(b);
+    expect(b.replaced).toEqual(["https://app.paseo.sh/?x=1"]);
+  });
+
+  it("leaves other fragments alone", () => {
+    const b = browser("https://app.paseo.sh/#offer=abc");
+    stripConnectFragment(b);
+    expect(b.replaced).toEqual([]);
   });
 });

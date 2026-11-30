@@ -42,6 +42,7 @@ import {
   buildRelayWebSocketUrl,
   decodeOfferFragmentPayload,
   normalizeHostPort,
+  parseConnectionUri,
   parseRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "@/utils/daemon-endpoints";
@@ -50,7 +51,9 @@ import { resolveAppClientIdentity } from "@/devices/client-info";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isDev, isWeb } from "@/constants/platform";
+import { isRustDaemonAdapterBuild } from "@/rust-host/client";
+import { pageDaemonConnectionHint } from "@/rust-host/initial-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
@@ -1920,7 +1923,16 @@ export function readInitialDaemonConnectionHint(input?: {
   const result = InitialDaemonConnectionHintSchema.safeParse(
     Reflect.get(globalThis, INITIAL_DAEMON_CONNECTION_HINT_GLOBAL_KEY),
   );
-  return result.success ? result.data : null;
+  if (result.success) {
+    return result.data;
+  }
+  return pageDaemonConnectionHint({
+    isRustAdapter: isRustDaemonAdapterBuild,
+    isWeb: isWebRuntime,
+    isElectron: getIsElectron(),
+    isDev,
+    location: typeof window === "undefined" ? null : window.location,
+  });
 }
 
 function readConfiguredLocalDaemonOverride(): string | null {
@@ -1933,6 +1945,67 @@ function isSameLinkedConnection(left: ConnectionOffer, right: ConnectionOffer): 
     left.serverId === right.serverId &&
     equal(relayConnectionFromOffer(left), relayConnectionFromOffer(right))
   );
+}
+
+interface DirectConnectionLink {
+  endpoint: string;
+  useTls: boolean;
+  password?: string;
+}
+
+/**
+ * A direct-connection link: `tcp://host:port?password=…` (what `paseo pair`
+ * prints and puts in its QR code), or the same URI in a `#connect=` fragment,
+ * optionally percent-encoded. Anything else returns null.
+ */
+export function parseDirectConnectionLink(input: string): DirectConnectionLink | null {
+  const trimmed = input.trim();
+  const connectIndex = trimmed.indexOf("#connect=");
+  const uri =
+    connectIndex >= 0
+      ? directUriFromFragment(trimmed.slice(connectIndex + "#connect=".length).trim())
+      : trimmed;
+  if (!uri?.startsWith("tcp://")) return null;
+  const parsed = parseConnectionUri(uri);
+  const host = parsed.isIpv6 ? `[${parsed.host}]` : parsed.host;
+  return {
+    endpoint: normalizeHostPort(`${host}:${parsed.port}`),
+    useTls: parsed.useTls,
+    ...(parsed.password ? { password: parsed.password } : {}),
+  };
+}
+
+interface BrowserLocationHistory {
+  location: { href: string; hash: string };
+  history: { state: unknown; replaceState(data: unknown, unused: string, url?: string): void };
+}
+
+/**
+ * Drops a `#connect=` fragment from the web address bar and the current history entry
+ * once the app has read it: it may carry the host password, which would otherwise stay
+ * in browser history and on screen.
+ */
+export function stripConnectFragment(browser: BrowserLocationHistory): void {
+  if (!browser.location.hash.startsWith("#connect=")) return;
+  const href = browser.location.href;
+  const hashIndex = href.indexOf("#");
+  browser.history.replaceState(browser.history.state, "", href.slice(0, hashIndex));
+}
+
+/**
+ * The `tcp://` URI in a `#connect=` fragment. `paseo pair` encodes the whole URI once,
+ * so its query (the password) is still encoded after one decode. A raw `tcp://` fragment
+ * is used as written: decoding it too would turn a password's `%2B` into `+` and then
+ * the query parser's `+` into a space. A stray `%` is not a link.
+ */
+function directUriFromFragment(fragment: string): string | null {
+  if (fragment.startsWith("tcp://")) return fragment;
+  if (!/^tcp%3a%2f%2f/i.test(fragment)) return null;
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return null;
+  }
 }
 
 function parseOfferConnectionUrl(input: string): { offer: ConnectionOffer; password?: string } {
@@ -2439,6 +2512,33 @@ export class HostRuntimeStore {
     return this.hostConfirmations.confirmLink(offer, this.hosts);
   }
 
+  private async confirmDirectLink(link: DirectConnectionLink, password?: string): Promise<boolean> {
+    await this.loadRegistry();
+    return this.hostConfirmations.confirmDirectLink(
+      {
+        id: `direct:${link.endpoint}`,
+        type: "directTcp",
+        endpoint: link.endpoint,
+        useTls: link.useTls,
+      },
+      password,
+      this.hosts,
+    );
+  }
+
+  private async savedDirectPassword(link: DirectConnectionLink): Promise<string | undefined> {
+    await this.loadRegistry();
+    const saved = this.hosts.find((host) =>
+      host.connections.some(
+        (connection) =>
+          connection.type === "directTcp" &&
+          connection.endpoint === link.endpoint &&
+          (connection.useTls ?? false) === link.useTls,
+      ),
+    );
+    return saved?.password || undefined;
+  }
+
   getPendingHostConfirmation(): HostConfirmationRequest | null {
     return this.hostConfirmations.getPending();
   }
@@ -2458,8 +2558,31 @@ export class HostRuntimeStore {
    */
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
+    let approvedDirect: DirectConnectionLink | null = null;
     return {
       submit: async (link, password) => {
+        const direct = parseDirectConnectionLink(link);
+        if (direct) {
+          // A link without a password to a saved host connects with the saved one.
+          const directPassword =
+            password ?? direct.password ?? (await this.savedDirectPassword(direct));
+          if (
+            !approvedDirect ||
+            approvedDirect.endpoint !== direct.endpoint ||
+            approvedDirect.useTls !== direct.useTls
+          ) {
+            if (!(await this.confirmDirectLink(direct, directPassword))) {
+              return { status: "cancelled" };
+            }
+            approvedDirect = direct;
+          }
+          const result = await this.probeAndUpsertDirectConnection({
+            endpoint: direct.endpoint,
+            useTls: direct.useTls,
+            password: directPassword,
+          });
+          return { status: "connected", ...result };
+        }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
           if (!(await this.confirmLink(offer))) return { status: "cancelled" };
@@ -2475,7 +2598,9 @@ export class HostRuntimeStore {
     url: string,
     target: PairingNavigationTarget,
   ): Promise<ConnectionLinkImport> {
-    if (target === "openProject") {
+    // A direct link has no server id until the app connects, so it always
+    // goes through the probing flow below.
+    if (target === "openProject" && !parseDirectConnectionLink(url)) {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
       const profile = await this.upsertConnectionFromOffer(offer, undefined, password);

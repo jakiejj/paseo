@@ -48,6 +48,7 @@ export const es: TranslationResources = {
       search: "Buscar",
       select: "Seleccionar",
       selectAll: "Seleccionar todo",
+      change: "Cambiar",
     },
     placeholders: {
       search: "Buscar...",
@@ -3861,6 +3862,97 @@ export const es: TranslationResources = {
         saved: "Proyecto guardado",
         saving: "Guardando...",
         cancel: "Cancelar",
+      },
+    },
+  },
+  rustHost: {
+    daemon: {
+      title: "Daemon",
+      loadFailed: "No se pudo cargar el estado del daemon",
+      version: "Versión",
+      uptime: "Tiempo activo",
+      listen: "Dirección de escucha",
+      home: "Directorio principal",
+      logFile: "Archivo de registro",
+      cluster: {
+        label: "Clúster",
+        solo: "No está en un clúster",
+        member: "Con {{hosts}} ({{online}} de {{total}} en línea)",
+        unavailable: "No se pudieron cargar los miembros del clúster",
+      },
+      dictation: {
+        label: "Dictado",
+        available: "Disponible",
+        unavailable: "Sin configurar",
+      },
+      groqKey: {
+        label: "Clave de API de Groq",
+        status: {
+          config: "Configurada (archivo de configuración)",
+          set: "Configurada",
+          notSet: "Sin configurar",
+        },
+        configHint: "Configurada en config.toml en este host. Edita el archivo para cambiarla.",
+        editHint: "Se guarda en este host y se usa para el dictado",
+        set: "Configurar",
+        clear: "Borrar",
+        clearConfirmTitle: "¿Borrar la clave de API de Groq?",
+        clearConfirmMessage: "Este host dejará de usarla para el dictado.",
+        conflict:
+          "La clave está configurada en config.toml en este host. Edita el archivo para cambiarla.",
+        saveFailed: "No se pudo guardar la clave de API de Groq",
+        unavailable: "No se pudo cargar el estado de la clave",
+      },
+    },
+    ntfy: {
+      title: "Notificaciones en el teléfono",
+      enabled: {
+        label: "Enviar notificaciones",
+        hint: "Este host publica en ntfy cuando un agente termina, necesita permiso o falla, o cuando una terminal espera entrada.",
+      },
+      topic: {
+        label: "Tema",
+        hint: "Cualquiera que conozca el tema puede leer estas notificaciones.",
+        invalid: "Usa letras, dígitos, _ y -, hasta 64 caracteres.",
+      },
+      server: {
+        label: "Servidor",
+        hint: "Déjalo vacío para usar el servidor predeterminado de este host.",
+        invalid: "Usa una URL http:// o https:// sin ? ni #.",
+      },
+      subscribe: {
+        label: "Suscribirse",
+        hint: "Escanea el código con tu teléfono o abre el tema en la app de ntfy.",
+        action: "Suscribirse en ntfy",
+        qrAccessibility: "Código QR del tema de ntfy",
+        qrUnavailable: "Código QR no disponible",
+      },
+      unreachedTitle: "Algunos hosts conservaron su configuración anterior",
+      unreachedDescription:
+        "No se pudo conectar con {{hosts}}. Vuelve a guardar cuando estén en línea.",
+      loadFailed: "No se pudo cargar la configuración de notificaciones",
+      saveFailed: "No se pudo guardar la configuración de notificaciones",
+      pushReplacedTitle: "Algunos hosts notifican a través de ntfy",
+      pushReplacedDescription:
+        "Esta configuración no se aplica a ellos. Configura sus notificaciones en los ajustes de cada host.",
+    },
+    trust: {
+      title: "Proyecto no confiable",
+      description:
+        "La configuración inicial, los scripts y los servidores MCP del archivo .paseo/config.toml de este proyecto no se ejecutan hasta que confíes en él.",
+      action: "Confiar en el proyecto",
+      confirmTitle: "¿Confiar en {{name}}?",
+      confirmMessage:
+        "Estas partes del archivo .paseo/config.toml del proyecto se ejecutarán en este host. Si cambian, se te volverá a preguntar.",
+      confirm: "Confiar",
+      failed: "No se pudo confiar en el proyecto",
+      changed: "El proyecto cambió desde que lo revisaste. Revisa la lista de nuevo.",
+      nothingToTrust: "No queda nada que confiar en este proyecto.",
+      sections: {
+        setup: "Comandos de configuración",
+        teardown: "Comandos de limpieza",
+        scripts: "Scripts",
+        mcp: "Servidores MCP",
       },
     },
   },

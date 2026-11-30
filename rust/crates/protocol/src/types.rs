@@ -1,0 +1,238 @@
+//! Domain types shared by daemon crates and generated clients (D5).
+//!
+//! IDs are opaque strings with a kind prefix (`prj_`, `wks_`, `agt_`, `trm_`,
+//! `att_`). Across a cluster, an object is addressed by `(host, id)`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type Timestamp = i64; // unix millis
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Project {
+    pub id: String,
+    /// Absolute path of the main checkout or directory.
+    pub path: String,
+    pub name: String,
+    /// True when `path` is a git repository.
+    pub git: bool,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceKind {
+    /// The project's own directory (main checkout or plain directory).
+    Main,
+    /// A git worktree the daemon created.
+    Worktree,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Workspace {
+    pub id: String,
+    pub project_id: String,
+    pub kind: WorkspaceKind,
+    pub path: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub archived: bool,
+    /// True when the daemon created this worktree; archive deletes only those.
+    pub created_by_daemon: bool,
+    /// The ref a worktree branched from (what its changes compare against).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStatus {
+    Starting,
+    Idle,
+    Running,
+    /// Waiting for a permission answer.
+    Blocked,
+    Error,
+    Closed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Agent {
+    pub id: String,
+    pub workspace_id: String,
+    /// Provider id (`claude`, `codex`, or a configured ACP agent).
+    pub provider: String,
+    pub title: String,
+    pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Parent agent for child agents (may live on another host: `host/id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Capabilities the session supports: `set_option`, `set_mode`, `set_model`.
+    /// (`steer`, `rewind` and `background_tasks` are reserved for after v1.)
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// Provider's own session id, used to resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub archived: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// One entry in an agent timeline. `kind` is ours (provider-neutral, D3);
+/// `data` is the kind-specific payload. Items are upserted by `id` while
+/// streaming, so deltas are idempotent.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct TimelineItem {
+    pub id: String,
+    pub agent_id: String,
+    /// Position in the timeline; dense, starts at 0.
+    pub index: u64,
+    pub kind: TimelineKind,
+    pub data: Value,
+    /// False while the item is still streaming.
+    pub done: bool,
+    pub created_at: Timestamp,
+    /// Per-agent revision of this version, set on items the daemon returns.
+    /// Every saved item write takes the next one, so it only grows and
+    /// survives restarts; a streaming version between checkpoints repeats the
+    /// agent's latest. Resume `agent.timeline` with `since_rev` = the largest
+    /// `rev` applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineKind {
+    /// `{text, sender?}` — sender is the token name that sent it.
+    UserMessage,
+    /// `{text}`
+    AssistantMessage,
+    /// `{text}`
+    Thought,
+    /// `{tool_call_id, title, kind, status, input?, output?, content?, locations?,
+    /// tool_name?, detail?, error?}` — `detail` is the app's `ToolCallDetail`
+    /// with snake_case keys (`{type:"edit", file_path, old_string, new_string}`,
+    /// `shell`, `read`, `write`, `search`, `fetch`, `plan`, `plain_text`,
+    /// `unknown`); `error` is a message string, set only when `status` is
+    /// `failed`; `tool_name` is the agent's own tool name when it sends one.
+    ToolCall,
+    /// `{entries:[{content, status, priority}]}`
+    Plan,
+    /// `{request_id, title, tool_call_id, kind?, input?, content?, locations?,
+    /// tool_name?, detail?, options:[{id,name,kind}], answer?, answered_by?}` —
+    /// `detail` is the `ToolCallDetail` of the tool asking (as on `tool_call`):
+    /// `{type:"plan", text}` for ExitPlanMode, `plain_text` with `questions`
+    /// for AskUserQuestion; `answer` is the chosen option id, or `cancelled`;
+    /// `answered_by` is the answering caller's name.
+    ///
+    /// A question (an ACP form elicitation, such as AskUserQuestion) also has
+    /// `question: true`, `message?`, `fields` and `async?`, and its options
+    /// are `submit` and `dismiss`. `detail.questions` is `[{field, question,
+    /// header?, options:[{label, description?}], multi_select, allow_other}]`.
+    /// Answer `submit` with `answers` on `agent.permission.respond`
+    /// (`{[field, or question text, or header]: answer}`, multi-select labels
+    /// joined with `", "`, then any free text); the item then keeps them in
+    /// `answers`. `async: true` (codex-acp's async questions) does not block
+    /// the agent.
+    Permission,
+    /// `{text}`
+    System,
+    /// `{message, code?}`
+    Error,
+    /// `{reason, cancelled_by?}` turn boundary: `end_turn`, `cancelled`,
+    /// `max_tokens`, ... `cancelled_by` is the cancelling caller's name, set
+    /// only when `reason` is `cancelled`.
+    TurnEnd,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Terminal {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub running: bool,
+    /// Exit code once the process ended; `128 + signal` when a signal killed
+    /// it, as shells report it (`terminal.kill` sends SIGHUP: 129).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Script name when started from project config `scripts.<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    pub created_at: Timestamp,
+    /// What the shell is doing, when shell integration reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<TerminalActivity>,
+    /// Exit code of the last command the shell ran (shell integration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalActivity {
+    Idle,
+    Running,
+    NeedsInput,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionKind {
+    AgentFinished,
+    PermissionPending,
+    AgentError,
+    TerminalWaiting,
+    /// The repo's `.paseo/config.toml` has setup, teardown, scripts or MCP
+    /// servers that were skipped because the project is not trusted (or the
+    /// file changed since). `target` is the project path; `project.trust` clears it.
+    ProjectUntrusted,
+}
+
+/// Why a `terminal_waiting` item was raised.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionReason {
+    /// The shell reported the command finished (OSC 633 `D`).
+    Finished,
+    /// Quiet after input: a guess that the program waits for an answer.
+    NeedsInput,
+}
+
+/// "Something wants you" (D5). One table feeds the app badge, notifications and the CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Attention {
+    pub id: String,
+    pub kind: AttentionKind,
+    /// `agt_…` or `trm_…` (a project path for `project_untrusted`).
+    pub target: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub created_at: Timestamp,
+    /// Set on `terminal_waiting` items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AttentionReason>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct HostInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Reachable from this host right now (directly or by hops).
+    pub reachable: bool,
+    /// Hops from this host; 0 is this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hops: Option<u32>,
+}

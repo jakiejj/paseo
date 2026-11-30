@@ -1,0 +1,1294 @@
+//! Links, hop routing, token replication and the `hosts` topic.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use paseo_core::auth::{LINK_TOKEN_PREFIX, hash};
+use paseo_core::client::{Client, ClientEvent, SubHandle};
+use paseo_core::ids::{now_ms, secret};
+use paseo_core::{
+    ApiError, ApiResult, Caller, Ctx, Router, SubEvent, Subscription, internal, lock,
+};
+use paseo_protocol::types::HostInfo;
+use paseo_protocol::{BUILD_VERSION, code};
+use rusqlite::OptionalExtension;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::api::{RemovedParams, RemovedResult};
+use crate::code::{removed_url, ws_url};
+use crate::log::{ClusterLog, Flood, LwwLog};
+use crate::state::{ClusterCmd, ClusterState, Entry};
+
+/// Calls stop after this many links (loops between hosts with stale views).
+pub const MAX_HOPS: u32 = 8;
+/// Full anti-entropy on every live link this often, besides on (re)connect.
+const ANTI_ENTROPY: Duration = Duration::from_secs(300);
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Backoff cap while the link was up within [`RECENTLY_UP`]: a host that was
+/// healthy a moment ago (dropped by load, a restart) comes back quickly.
+const BACKOFF_RECENT_MAX: Duration = Duration::from_secs(5);
+const RECENTLY_UP: Duration = Duration::from_secs(60);
+/// A link must stay up this long before its backoff resets, so a link that
+/// syncs and dies at once does not flap (and gossip) several times a second.
+const STABLE_UP: Duration = Duration::from_secs(30);
+/// Cluster links ping this often and count as dead after [`LINK_IDLE`]
+/// without a byte moving either way, so a hung peer drops out well before
+/// the generic 45s. A large message in flight counts as traffic.
+const LINK_PING: Duration = Duration::from_secs(5);
+const LINK_IDLE: Duration = Duration::from_secs(15);
+/// Floor for `[cluster] sync_timeout_ms` and `anti_entropy_ms`.
+const MIN_TIMER: Duration = Duration::from_millis(100);
+/// Longest a `cluster.sync` call may take (`[cluster] sync_timeout_ms`). A
+/// peer whose handler stalls while its socket stays up would otherwise hang
+/// the link task: no anti-entropy, no reaction to stop or close, and an
+/// ever-growing flood queue.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a dropped link waits to tell its peer why before it closes.
+const FAREWELL: Duration = Duration::from_secs(10);
+/// How long a `cluster.invite` code stays valid.
+pub const INVITE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Link reports stamped further ahead of this host's clock are dropped: such
+/// an `at` would outrank every later report from that host. Generous, since
+/// a host whose clock stepped back refutes its own newer reports and a host
+/// with a skewed clock must still be routable.
+const REPORT_HORIZON_MS: i64 = 24 * 60 * 60 * 1000;
+/// `kv` key of the secret of this host's own `link:` token.
+const LINK_SECRET: &str = "cluster.link_secret";
+
+/// One entry of `host.list` and the `hosts` topic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HostStatus {
+    #[serde(flatten)]
+    pub info: HostInfo,
+    /// Why a direct link is down (e.g. versions differ).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Which neighbours `host` is connected to, as it last said. Gossiped over
+/// links (not part of the record): a link between two other hosts counts
+/// for routing only while both ends report it, so a dead host drops out as
+/// soon as its neighbours notice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkReport {
+    pub host: String,
+    /// Unix millis, increasing per host; the newer report wins.
+    pub at: i64,
+    pub up: Vec<String>,
+}
+
+/// One link to a neighbour, kept up by [`Cluster::run_link`].
+struct LinkSlot {
+    peer: String,
+    address: String,
+    stop: CancellationToken,
+    /// Ends the reconnect backoff early.
+    wake: Notify,
+    /// Flooded entries for this peer; the link task sends them in order.
+    flood: mpsc::UnboundedSender<Vec<Entry>>,
+    /// The live connection. The client closes itself after [`LINK_IDLE`]
+    /// without traffic, so a socket that silently died fails in-flight calls
+    /// and ends the link.
+    conn: Mutex<Option<Client>>,
+    /// The connection finished its first full exchange.
+    up: AtomicBool,
+    error: Mutex<Option<String>>,
+}
+
+impl LinkSlot {
+    fn conn(&self) -> Option<Client> {
+        lock(&self.conn).clone()
+    }
+    fn set_conn(&self, c: Option<Client>) {
+        if let Some(old) = std::mem::replace(&mut *lock(&self.conn), c) {
+            old.close();
+        }
+    }
+    fn set_error(&self, e: Option<String>) {
+        *lock(&self.error) = e;
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClusterConfig {
+    /// Address other members dial to reach this host, e.g. `ws://10.0.0.5:7767`.
+    address: Option<String>,
+    /// Longest a link waits for a `cluster.sync` reply.
+    sync_timeout_ms: Option<u64>,
+    /// How often a live link repeats the full exchange (tests shorten it).
+    anti_entropy_ms: Option<u64>,
+}
+
+/// `[cluster] <key>` in millis, `default` when unset; below [`MIN_TIMER`] is an error.
+fn timer(value: Option<u64>, key: &str, default: Duration) -> anyhow::Result<Duration> {
+    let d = value.map_or(default, Duration::from_millis);
+    if d < MIN_TIMER {
+        anyhow::bail!(
+            "[cluster] {key} must be at least {} ms",
+            MIN_TIMER.as_millis()
+        );
+    }
+    Ok(d)
+}
+
+pub struct Cluster {
+    pub ctx: Ctx,
+    pub log: Arc<dyn ClusterLog>,
+    /// This host's advertised address: `[cluster] address`, else the listen address.
+    pub default_address: Option<String>,
+    links: Mutex<HashMap<String, Arc<LinkSlot>>>,
+    link_secret: Mutex<Option<String>>,
+    hosts_dirty: Notify,
+    flood_rx: Mutex<Option<mpsc::UnboundedReceiver<Flood>>>,
+    /// Latest [`LinkReport`] per host, this one's included.
+    reports: Mutex<HashMap<String, LinkReport>>,
+    sync_timeout: Duration,
+    anti_entropy: Duration,
+}
+
+impl Cluster {
+    pub fn new(ctx: &Ctx) -> anyhow::Result<Arc<Self>> {
+        let cfg: ClusterConfig = ctx.config.section("cluster")?;
+        let listen = ctx.config.server.listen.primary();
+        let sync_timeout = timer(cfg.sync_timeout_ms, "sync_timeout_ms", SYNC_TIMEOUT)?;
+        let anti_entropy = timer(cfg.anti_entropy_ms, "anti_entropy_ms", ANTI_ENTROPY)?;
+        let default_address = cfg
+            .address
+            .or_else(|| (!listen.ends_with(":0")).then(|| listen.to_string()))
+            .map(|a| ws_url(&a));
+        ctx.db.with(|c| {
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS cluster_invites (
+                    hash TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL,
+                    spent_at INTEGER);",
+            )?;
+            // The host that spent it, so that host may retry the handshake.
+            let has_host: bool = c
+                .prepare("SELECT 1 FROM pragma_table_info('cluster_invites') WHERE name='host_id'")?
+                .exists([])?;
+            if !has_host {
+                c.execute_batch("ALTER TABLE cluster_invites ADD COLUMN host_id TEXT")?;
+            }
+            Ok(())
+        })?;
+        let secret = ctx.db.kv_get_now(LINK_SECRET)?;
+        let (log, flood_rx) = LwwLog::open(&ctx.db, &ctx.host_id)?;
+        Ok(Arc::new(Self {
+            ctx: ctx.clone(),
+            log: Arc::new(log),
+            default_address,
+            links: Mutex::new(HashMap::new()),
+            link_secret: Mutex::new(secret),
+            hosts_dirty: Notify::new(),
+            flood_rx: Mutex::new(Some(flood_rx)),
+            reports: Mutex::new(HashMap::new()),
+            sync_timeout,
+            anti_entropy,
+        }))
+    }
+
+    pub fn me(&self) -> &str {
+        &self.ctx.host_id
+    }
+
+    pub fn link_secret(&self) -> Option<String> {
+        lock(&self.link_secret).clone()
+    }
+
+    pub async fn set_link_secret(&self, secret: String) -> ApiResult<()> {
+        self.ctx
+            .db
+            .kv_set(LINK_SECRET, secret.clone())
+            .await
+            .map_err(internal)?;
+        *lock(&self.link_secret) = Some(secret);
+        Ok(())
+    }
+
+    /// Mint this host's own link token (`link:<host_id>`), replicated like any client token.
+    pub async fn mint_link_token(&self) -> ApiResult<()> {
+        let (_, secret) = self
+            .ctx
+            .auth
+            .issue_link(self.me())
+            .await
+            .map_err(internal)?;
+        self.set_link_secret(secret).await
+    }
+
+    /// New one-time invite secret, kept on this host only (hashed) and valid
+    /// for [`INVITE_TTL_MS`]. It is not a token: only the accept endpoint reads it.
+    pub async fn new_invite(&self) -> ApiResult<String> {
+        let invite = format!("inv_{}", secret(24));
+        let h = hash(&invite);
+        let now = now_ms();
+        self.ctx
+            .db
+            .call(move |c| {
+                c.execute("DELETE FROM cluster_invites WHERE expires_at <= ?1", [now])?;
+                c.execute(
+                    "INSERT INTO cluster_invites (hash, expires_at) VALUES (?1, ?2)",
+                    rusqlite::params![h, now + INVITE_TTL_MS],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)?;
+        Ok(invite)
+    }
+
+    /// May `host` use the invite? `None`: no (unknown, expired, or spent by
+    /// another host); `Some(spent)`: yes, and whether `host` already spent it
+    /// (a retried handshake). Does not spend it.
+    pub async fn invite_status(&self, invite: &str, host: &str) -> ApiResult<Option<bool>> {
+        let (h, now, host) = (hash(invite), now_ms(), host.to_string());
+        self.ctx
+            .db
+            .call(move |c| {
+                Ok(c.query_row(
+                    "SELECT spent_at IS NOT NULL FROM cluster_invites WHERE hash=?1
+                     AND expires_at > ?2 AND (spent_at IS NULL OR host_id=?3)",
+                    rusqlite::params![h, now, host],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+            .await
+            .map_err(internal)
+    }
+
+    /// Spend the invite for `host`, or confirm `host` already spent it. Of
+    /// several hosts racing for one invite, exactly one gets `true`.
+    pub async fn spend_invite(&self, invite: &str, host: &str) -> ApiResult<bool> {
+        let (h, now, host) = (hash(invite), now_ms(), host.to_string());
+        self.ctx
+            .db
+            .call(move |c| {
+                Ok(c.execute(
+                    "UPDATE cluster_invites SET spent_at=COALESCE(spent_at, ?2), host_id=?3
+                     WHERE hash=?1 AND expires_at > ?2 AND (spent_at IS NULL OR host_id=?3)",
+                    rusqlite::params![h, now, host],
+                )? == 1)
+            })
+            .await
+            .map_err(internal)
+    }
+
+    /// Forget the cluster on this host: stop links, drop the local `link:`
+    /// tokens, the link secret, invites and the record. Replicated client
+    /// tokens stay. The record goes last, so a crash part way leaves it in
+    /// place (still showing the removal) and the next start finishes the job;
+    /// [`Cluster::start`] also sweeps `link:` tokens when there is no record.
+    /// The token sync runs meanwhile, but never proposes a revoked `link:`
+    /// token, so these local revocations stay local.
+    pub async fn reset(&self) -> ApiResult<()> {
+        // Secret first: without it reconcile starts no new links.
+        *lock(&self.link_secret) = None;
+        for (_, slot) in lock(&self.links).drain() {
+            slot.stop.cancel();
+            slot.set_conn(None);
+        }
+        self.revoke_link_tokens().await?;
+        self.ctx.db.kv_delete(LINK_SECRET).await.map_err(internal)?;
+        self.ctx
+            .db
+            .call(|c| {
+                c.execute("DELETE FROM cluster_invites", [])?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)?;
+        self.log.reset().await.map_err(internal)?;
+        lock(&self.reports).clear();
+        self.hosts_dirty.notify_one();
+        Ok(())
+    }
+
+    /// Revoke every local `link:` token: each verifies as a fully trusted `Peer`.
+    async fn revoke_link_tokens(&self) -> ApiResult<()> {
+        for t in self.ctx.auth.list().await.map_err(internal)? {
+            if t.revoked_at.is_none() && t.name.starts_with(LINK_TOKEN_PREFIX) {
+                self.ctx.auth.revoke(&t.id).await.map_err(internal)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Is `token` the revoked link token of a host this record shows removed?
+    /// Only that host holds the secret, so only it learns this, and nothing
+    /// beyond it. Answers `POST /cluster/removed`.
+    pub fn is_removed_link(&self, token: &str) -> bool {
+        let state = self.log.state();
+        let h = hash(token);
+        state.tokens().into_values().any(|t| {
+            t.hash == h
+                && t.revoked_at.is_some()
+                && t.name
+                    .strip_prefix(LINK_TOKEN_PREFIX)
+                    .and_then(|host| state.member(host))
+                    .is_some_and(|m| m.removed)
+        })
+    }
+
+    /// A neighbour refused this host's link token: was this host removed
+    /// while it was away? The removal itself never reaches it then, since
+    /// its revoked token opens no link to sync over.
+    async fn removed_while_away(&self, address: &str) -> bool {
+        let Some(token) = self.link_secret() else {
+            return false;
+        };
+        let res = reqwest::Client::new()
+            .post(removed_url(address))
+            .timeout(FAREWELL)
+            .json(&RemovedParams { token })
+            .send()
+            .await;
+        match res {
+            Ok(r) if r.status().is_success() => {
+                r.json::<RemovedResult>().await.is_ok_and(|r| r.removed)
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::debug!(address, "ask whether removed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Startup: with no cluster record, no `link:` token may stay valid (a
+    /// reset that crashed half way, or an older build's order).
+    pub async fn sweep_link_tokens(&self) -> ApiResult<()> {
+        if self.log.state().cluster().is_none() {
+            self.revoke_link_tokens().await?;
+        }
+        Ok(())
+    }
+
+    /// Who a forwarded envelope may run as. `Internal` never travels; a daemon
+    /// calling another host is `Peer { host: <itself> }`. Peer and agent
+    /// callers must name a live member (or this host).
+    fn check_forwarded(&self, caller: &Caller) -> ApiResult<()> {
+        let host = match caller {
+            Caller::Client { .. } => return Ok(()),
+            Caller::Internal => {
+                return Err(ApiError::forbidden("internal callers are not forwarded"));
+            }
+            Caller::Peer { host } | Caller::Agent { host, .. } => host,
+        };
+        if host == self.me() || self.log.state().is_live_member(host) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "caller host {host} is not a member of this cluster"
+            )))
+        }
+    }
+
+    /// Propose every local client token the cluster record lacks, or whose
+    /// revocation it lacks. A revoked `link:` token is never proposed: a reset
+    /// revokes every member's locally, and only `cluster.remove_host` and a
+    /// join retry revoke one for the cluster, explicitly.
+    pub async fn sync_tokens(&self) -> ApiResult<()> {
+        let state = self.log.state();
+        if state.cluster().is_none() {
+            return Ok(());
+        }
+        let known = state.tokens();
+        for rec in self.ctx.auth.export_clients().await.map_err(internal)? {
+            if rec.revoked_at.is_some() && rec.name.starts_with(LINK_TOKEN_PREFIX) {
+                continue;
+            }
+            match known.get(&rec.id) {
+                Some(k) if k.revoked_at.is_some() || rec.revoked_at.is_none() => {}
+                _ => {
+                    self.log.propose(ClusterCmd::PutToken(rec)).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn connected(&self) -> HashSet<String> {
+        lock(&self.links)
+            .iter()
+            .filter(|(_, s)| s.up.load(Ordering::SeqCst))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    fn routes(&self, state: &ClusterState) -> HashMap<String, (u32, String)> {
+        let reported = lock(&self.reports)
+            .values()
+            .map(|r| (r.host.clone(), r.up.iter().cloned().collect()))
+            .collect();
+        state.routes(self.me(), &self.connected(), &reported)
+    }
+
+    /// Every link report this host knows, its own included.
+    pub fn reports(&self) -> Vec<LinkReport> {
+        lock(&self.reports).values().cloned().collect()
+    }
+
+    /// Keep reports that are newer than what this host has, and pass them on
+    /// to every other neighbour. Reports from hosts that are not (yet) live
+    /// members are kept too: routing only counts live links, and a newcomer's
+    /// report can arrive before its membership does. A report about this
+    /// host that is not older than its own (a clock that stepped back, or a
+    /// restart) is refuted: this host republishes with a later `at`.
+    pub fn merge_reports(&self, reports: Vec<LinkReport>, from: &str) {
+        let mut mine: Option<LinkReport> = None;
+        let mut fresh = Vec::new();
+        let horizon = now_ms().saturating_add(REPORT_HORIZON_MS);
+        {
+            let mut known = lock(&self.reports);
+            for r in reports {
+                if r.at > horizon {
+                    tracing::debug!(host = r.host, at = r.at, "link report from the future");
+                } else if r.host == self.me() {
+                    if mine.as_ref().is_none_or(|m| r.at > m.at) {
+                        mine = Some(r);
+                    }
+                } else if known.get(&r.host).is_none_or(|k| r.at > k.at) {
+                    known.insert(r.host.clone(), r.clone());
+                    fresh.push(r);
+                }
+            }
+        }
+        if let Some(seen) = mine {
+            self.publish_own_report(Some(&seen));
+        }
+        if !fresh.is_empty() {
+            self.hosts_dirty.notify_one();
+            self.gossip(fresh, Some(from));
+        }
+    }
+
+    /// Publish this host's own report when its set of up links changed.
+    fn refresh_own_report(&self) {
+        self.publish_own_report(None);
+    }
+
+    /// Publish this host's own report when its set of up links changed, or
+    /// when `seen` (a copy of it from elsewhere) is not older than the one it
+    /// holds. The up-set is read under the reports lock, so two concurrent
+    /// refreshes cannot publish an older set with a newer `at`.
+    fn publish_own_report(&self, seen: Option<&LinkReport>) {
+        let report = {
+            let mut known = lock(&self.reports);
+            let mut up: Vec<String> = self.connected().into_iter().collect();
+            up.sort();
+            let prev = known.get(self.me());
+            let refute = seen.is_some_and(|s| {
+                prev.is_none_or(|p| s.at > p.at || (s.at == p.at && s.up != p.up))
+            });
+            if !refute && prev.is_some_and(|p| p.up == up) {
+                return;
+            }
+            let floor = prev.map_or(0, |p| p.at).max(seen.map_or(0, |s| s.at));
+            let report = LinkReport {
+                host: self.me().into(),
+                at: now_ms().max(floor.saturating_add(1)),
+                up,
+            };
+            known.insert(report.host.clone(), report.clone());
+            report
+        };
+        self.gossip(vec![report], None);
+    }
+
+    /// Send reports to every up neighbour but `except`, without waiting.
+    fn gossip(&self, reports: Vec<LinkReport>, except: Option<&str>) {
+        let conns: Vec<(String, Client)> = lock(&self.links)
+            .values()
+            .filter(|s| s.up.load(Ordering::SeqCst) && Some(s.peer.as_str()) != except)
+            .filter_map(|s| s.conn().map(|c| (s.peer.clone(), c)))
+            .collect();
+        let limit = self.sync_timeout;
+        for (peer, conn) in conns {
+            let params = json!({"reports": reports, "full": false});
+            tokio::spawn(async move {
+                let call = conn.call("cluster.link_state", params, None);
+                match tokio::time::timeout(limit, call).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::debug!(peer, "link state: {e}"),
+                    Err(_) => tracing::debug!(peer, "link state timed out"),
+                }
+            });
+        }
+    }
+
+    /// On link up and every anti-entropy round: swap every known report with the peer.
+    async fn exchange_reports(&self, slot: &LinkSlot, conn: &Client) -> ApiResult<()> {
+        let params = json!({"reports": self.reports(), "full": true});
+        let call = conn.call("cluster.link_state", params, None);
+        let res = bounded(&slot.stop, self.sync_timeout, "cluster.link_state", call).await?;
+        let back: Vec<LinkReport> =
+            serde_json::from_value(res.get("reports").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default();
+        self.merge_reports(back, &slot.peer);
+        Ok(())
+    }
+
+    /// Accept a host id or a unique member name.
+    fn resolve(&self, state: &ClusterState, target: &str) -> String {
+        if state.member(target).is_some() {
+            return target.to_string();
+        }
+        let named: Vec<_> = state
+            .members()
+            .into_iter()
+            .filter(|m| !m.removed && m.name == target)
+            .collect();
+        match named.as_slice() {
+            [m] => m.host_id.clone(),
+            _ => target.to_string(),
+        }
+    }
+
+    fn conn(&self, peer: &str) -> ApiResult<Client> {
+        lock(&self.links)
+            .get(peer)
+            .and_then(|s| s.conn())
+            .ok_or_else(|| ApiError::unavailable(format!("no link to host {peer}")))
+    }
+
+    /// `peer`'s own half of the link to this host is up (it just synced): if
+    /// ours is down, redial now rather than after the backoff. Right after a
+    /// join the inviter's first dials fail until the joiner has the record.
+    pub fn wake_link(&self, peer: &str) {
+        if let Some(slot) = lock(&self.links).get(peer)
+            && slot.conn().is_none()
+        {
+            slot.wake.notify_one();
+        }
+    }
+
+    fn next_hop(&self, target: &str, hops: u32) -> ApiResult<String> {
+        if hops >= MAX_HOPS {
+            return Err(ApiError::unavailable(format!(
+                "hop limit {MAX_HOPS} reached on the way to {target}"
+            )));
+        }
+        let state = self.log.state();
+        self.routes(&state)
+            .remove(target)
+            .map(|(_, first)| first)
+            .ok_or_else(|| ApiError::unavailable(format!("host {target} is not reachable")))
+    }
+
+    /// Route a call toward `target`, one link at a time, keeping the original caller.
+    pub async fn forward_call(
+        &self,
+        target: &str,
+        caller: Caller,
+        method: &str,
+        params: Value,
+        hops: u32,
+    ) -> ApiResult<Value> {
+        self.check_forwarded(&caller)?;
+        let target = self.resolve(&self.log.state(), target);
+        if self.ctx.is_local_host(Some(&target)) {
+            return self
+                .ctx
+                .call_local(caller, method, params, None, None)
+                .await;
+        }
+        let next = self.next_hop(&target, hops)?;
+        let fwd = json!({"target": target, "caller": caller, "method": method, "params": params, "hops": hops + 1});
+        self.conn(&next)?.call("cluster.forward", fwd, None).await
+    }
+
+    /// Route a subscription toward `target` through the `cluster.forward` topic.
+    pub async fn forward_sub(
+        &self,
+        target: &str,
+        caller: Caller,
+        topic: &str,
+        params: Value,
+        from: Option<u64>,
+        hops: u32,
+    ) -> ApiResult<Subscription> {
+        self.check_forwarded(&caller)?;
+        let target = self.resolve(&self.log.state(), target);
+        if self.ctx.is_local_host(Some(&target)) {
+            return self.ctx.subscribe_local(caller, topic, params, from).await;
+        }
+        let next = self.next_hop(&target, hops)?;
+        let conn = self.conn(&next)?;
+        let fwd = json!({"target": target, "caller": caller, "topic": topic, "params": params, "hops": hops + 1});
+        let handle = conn.subscribe("cluster.forward", fwd, from, None).await?;
+        Ok(remote_subscription(handle, conn))
+    }
+
+    pub fn host_list(&self) -> Vec<HostStatus> {
+        let state = self.log.state();
+        let me = self.me().to_string();
+        let mut out = vec![HostStatus {
+            info: HostInfo {
+                id: me.clone(),
+                name: self.ctx.host_name.clone(),
+                address: state.member(&me).and_then(|m| m.address),
+                reachable: true,
+                hops: Some(0),
+            },
+            error: None,
+        }];
+        if state.cluster().is_none() {
+            return out;
+        }
+        let routes = self.routes(&state);
+        let slots = lock(&self.links).clone();
+        for m in state
+            .members()
+            .into_iter()
+            .filter(|m| !m.removed && m.host_id != me)
+        {
+            let route = routes.get(&m.host_id);
+            // A link error explains why a host is unreachable; once another
+            // path reaches it, the error is beside the point.
+            let error = slots
+                .get(&m.host_id)
+                .filter(|_| route.is_none())
+                .and_then(|s| lock(&s.error).clone());
+            out.push(HostStatus {
+                info: HostInfo {
+                    id: m.host_id,
+                    name: m.name,
+                    address: m.address,
+                    reachable: route.is_some(),
+                    hops: route.map(|r| r.0),
+                },
+                error,
+            });
+        }
+        out
+    }
+
+    /// Emit `hosts` deltas for whatever changed since `last`.
+    async fn publish_hosts(&self, last: &mut BTreeMap<String, HostStatus>) {
+        let now: BTreeMap<String, HostStatus> = self
+            .host_list()
+            .into_iter()
+            .map(|h| (h.info.id.clone(), h))
+            .collect();
+        for (id, h) in &now {
+            if last.get(id) != Some(h)
+                && let Err(e) = self.ctx.changes.upsert("hosts", h).await
+            {
+                tracing::warn!("hosts delta: {e}");
+            }
+        }
+        for id in last.keys().filter(|id| !now.contains_key(*id)) {
+            if let Err(e) = self.ctx.changes.remove("hosts", id).await {
+                tracing::warn!("hosts delta: {e}");
+            }
+        }
+        *last = now;
+    }
+
+    /// Start or stop link tasks so there is one per live neighbour.
+    fn reconcile(self: &Arc<Self>, state: &ClusterState) {
+        let me = self.me().to_string();
+        let mut desired: HashMap<String, String> = HashMap::new();
+        if state.is_live_member(&me) && self.link_secret().is_some() {
+            for peer in state.neighbours(&me) {
+                if let Some(addr) = state.member(&peer).and_then(|m| m.address) {
+                    desired.insert(peer, ws_url(&addr));
+                }
+            }
+        }
+        let mut links = lock(&self.links);
+        let entries: Vec<Entry> = state.entries().cloned().collect();
+        let secret = self.link_secret();
+        links.retain(|peer, slot| {
+            let keep = desired.get(peer) == Some(&slot.address);
+            if !keep {
+                // Take the connection before stopping the task, which would close it.
+                let conn = lock(&slot.conn).take();
+                slot.stop.cancel();
+                tokio::spawn(farewell(
+                    peer.clone(),
+                    slot.address.clone(),
+                    conn,
+                    secret.clone(),
+                    entries.clone(),
+                ));
+            }
+            keep
+        });
+        for (peer, address) in desired {
+            if links.contains_key(&peer) {
+                continue;
+            }
+            let (flood, flood_rx) = mpsc::unbounded_channel();
+            let slot = Arc::new(LinkSlot {
+                peer: peer.clone(),
+                address,
+                stop: self.ctx.cancel.child_token(),
+                wake: Notify::new(),
+                flood,
+                conn: Mutex::new(None),
+                up: AtomicBool::new(false),
+                error: Mutex::new(None),
+            });
+            links.insert(peer, slot.clone());
+            tokio::spawn(self.clone().run_link(slot, flood_rx));
+        }
+    }
+
+    async fn connect_link(&self, slot: &LinkSlot) -> ApiResult<Client> {
+        let secret = self
+            .link_secret()
+            .ok_or_else(|| ApiError::internal("this host has no link token"))?;
+        let client = dial_link(&slot.address, &secret).await?;
+        if client.welcome.host != slot.peer {
+            return Err(ApiError::conflict(format!(
+                "{} answers as host {}, expected {}",
+                slot.address, client.welcome.host, slot.peer
+            )));
+        }
+        Ok(client)
+    }
+
+    /// Keep one connection to a neighbour, reconnecting with backoff. A link
+    /// counts as up only after a full anti-entropy exchange; when that, a
+    /// periodic one or a flood fails, the link is torn down and redialed.
+    async fn run_link(
+        self: Arc<Self>,
+        slot: Arc<LinkSlot>,
+        mut flood: mpsc::UnboundedReceiver<Vec<Entry>>,
+    ) {
+        let mut backoff = BACKOFF_MIN;
+        // When the link was last up, for the backoff cap.
+        let mut last_up: Option<Instant> = None;
+        while !slot.stop.is_cancelled() {
+            match self.connect_link(&slot).await {
+                Ok(conn) => {
+                    // Set before the exchange so floods committed meanwhile queue up.
+                    slot.set_conn(Some(conn.clone()));
+                    match self.push_full(&slot, &conn).await {
+                        Ok(()) => {
+                            let since = Instant::now();
+                            slot.set_error(None);
+                            slot.up.store(true, Ordering::SeqCst);
+                            self.refresh_own_report();
+                            let served = match self.exchange_reports(&slot, &conn).await {
+                                Ok(()) => {
+                                    self.hosts_dirty.notify_one();
+                                    tracing::info!(peer = slot.peer, "cluster link up");
+                                    self.serve_link(&slot, &conn, &mut flood).await
+                                }
+                                Err(_) if slot.stop.is_cancelled() => Ok(()),
+                                Err(e) => Err(e),
+                            };
+                            let why = match served {
+                                Ok(()) => "connection closed".to_string(),
+                                Err(e) => {
+                                    tracing::warn!(peer = slot.peer, "cluster sync failed: {e}");
+                                    e.message
+                                }
+                            };
+                            if !slot.stop.is_cancelled() {
+                                slot.set_error(Some(format!("link lost: {why}")));
+                            }
+                            tracing::info!(peer = slot.peer, "cluster link down");
+                            if since.elapsed() >= STABLE_UP {
+                                backoff = BACKOFF_MIN;
+                            }
+                            last_up = Some(Instant::now());
+                        }
+                        Err(_) if slot.stop.is_cancelled() => {}
+                        Err(e) => {
+                            tracing::warn!(peer = slot.peer, "cluster sync failed: {e}");
+                            slot.set_error(Some(format!("sync: {e}")));
+                        }
+                    }
+                    slot.up.store(false, Ordering::SeqCst);
+                    slot.set_conn(None);
+                }
+                Err(e) => {
+                    if e.code == code::UNAUTHORIZED && self.removed_while_away(&slot.address).await
+                    {
+                        // Forget the cluster, as on hearing of the removal.
+                        // This stops every link, this one included.
+                        tracing::info!(
+                            peer = slot.peer,
+                            "this host was removed from the cluster while away; forgetting it"
+                        );
+                        if let Err(e) = self.reset().await {
+                            tracing::warn!("forget the cluster: {e}");
+                        }
+                        break;
+                    }
+                    tracing::debug!(peer = slot.peer, "cluster link: {e}");
+                    slot.set_error(Some(e.message));
+                }
+            }
+            self.hosts_dirty.notify_one();
+            let cap = if last_up.is_some_and(|t| t.elapsed() < RECENTLY_UP) {
+                BACKOFF_RECENT_MAX
+            } else {
+                BACKOFF_MAX
+            };
+            backoff = backoff.min(cap);
+            tokio::select! {
+                _ = slot.stop.cancelled() => break,
+                _ = slot.wake.notified() => {}
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(cap);
+        }
+        slot.up.store(false, Ordering::SeqCst);
+        slot.set_conn(None);
+    }
+
+    /// While a link is up, send flooded entries and repeat the full exchange
+    /// every [`ANTI_ENTROPY`]. Floods go out in commit order, each batch after
+    /// the previous reply: entries sent concurrently could arrive reordered
+    /// (e.g. a member's link removal before its removal), and the receiver may
+    /// drop the link to that member in between, so the later entry would never
+    /// reach it. Returns `Ok` when the link closes or stops, and an error when
+    /// a call fails or takes longer than [`SYNC_TIMEOUT`] (the caller then
+    /// drops the connection and redials).
+    async fn serve_link(
+        &self,
+        slot: &LinkSlot,
+        conn: &Client,
+        flood: &mut mpsc::UnboundedReceiver<Vec<Entry>>,
+    ) -> ApiResult<()> {
+        let r = self.serve_link_inner(slot, conn, flood).await;
+        if slot.stop.is_cancelled() { Ok(()) } else { r }
+    }
+
+    async fn serve_link_inner(
+        &self,
+        slot: &LinkSlot,
+        conn: &Client,
+        flood: &mut mpsc::UnboundedReceiver<Vec<Entry>>,
+    ) -> ApiResult<()> {
+        let mut full_at = Instant::now() + self.anti_entropy;
+        loop {
+            tokio::select! {
+                _ = slot.stop.cancelled() => return Ok(()),
+                _ = conn.closed() => return Ok(()),
+                _ = tokio::time::sleep_until(full_at) => {
+                    full_at = Instant::now() + self.anti_entropy;
+                    self.push_full(slot, conn).await?;
+                    // Reports too: a gossip call that failed is never resent.
+                    self.exchange_reports(slot, conn).await?;
+                }
+                Some(mut entries) = flood.recv() => {
+                    while let Ok(more) = flood.try_recv() {
+                        entries.extend(more);
+                    }
+                    let params = json!({"entries": entries, "full": false});
+                    self.sync_call(slot, conn, params).await?;
+                }
+            }
+        }
+    }
+
+    /// One `cluster.sync` call on a link, bounded by the sync timeout and
+    /// the link's stop signal.
+    async fn sync_call(&self, slot: &LinkSlot, conn: &Client, params: Value) -> ApiResult<Value> {
+        let call = conn.call("cluster.sync", params, None);
+        bounded(&slot.stop, self.sync_timeout, "cluster.sync", call).await
+    }
+
+    /// Anti-entropy: send everything, merge what comes back.
+    async fn push_full(&self, slot: &LinkSlot, conn: &Client) -> ApiResult<()> {
+        let peer = &slot.peer;
+        let entries: Vec<Entry> = self.log.state().entries().cloned().collect();
+        let params = json!({"entries": entries, "full": true});
+        let res = self.sync_call(slot, conn, params).await?;
+        let back: Vec<Entry> =
+            serde_json::from_value(res.get("entries").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default();
+        self.log
+            .merge_remote(back, Some(peer.to_string()))
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Background tasks. Call once, after the registry is installed.
+    pub fn start(self: &Arc<Self>) {
+        let cancel = self.ctx.cancel.clone();
+
+        // Hand changed entries to each connected neighbour's link task (a
+        // link that is down resends everything when it comes back).
+        if let Some(mut rx) = lock(&self.flood_rx).take() {
+            let this = self.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                loop {
+                    let flood = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        f = rx.recv() => match f { Some(f) => f, None => break },
+                    };
+                    for slot in lock(&this.links).values() {
+                        if flood.from.as_deref() != Some(slot.peer.as_str())
+                            && slot.conn().is_some()
+                        {
+                            let _ = slot.flood.send(flood.entries.clone());
+                        }
+                    }
+                }
+            });
+        }
+
+        // React to the committed state: import tokens, adjust links, publish hosts.
+        {
+            let this = self.clone();
+            let cancel = cancel.clone();
+            let mut rx = self.log.watch();
+            tokio::spawn(async move {
+                let mut prev = BTreeMap::new();
+                loop {
+                    let state = rx.borrow_and_update().clone();
+                    let tokens = state.tokens();
+                    let removed = state.member(this.me()).is_some_and(|m| m.removed);
+                    for (id, rec) in &tokens {
+                        // The removal revokes every token this host issued,
+                        // for the others; here they stay (its CLI, phones).
+                        let own_revoked = removed
+                            && rec.revoked_at.is_some()
+                            && rec.issuer.as_deref() == Some(this.me());
+                        if prev.get(id) != Some(rec)
+                            && !own_revoked
+                            && let Err(e) = this.ctx.auth.import_client(rec.clone()).await
+                        {
+                            tracing::warn!("import token {id}: {e}");
+                        }
+                    }
+                    prev = tokens;
+                    this.reconcile(&state);
+                    // Removed by another member: forget the cluster, as
+                    // `cluster.leave` would. The removal is permanent.
+                    if removed {
+                        tracing::info!("this host was removed from the cluster; forgetting it");
+                        if let Err(e) = this.reset().await {
+                            tracing::warn!("forget the cluster: {e}");
+                        }
+                    }
+                    this.hosts_dirty.notify_one();
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        r = rx.changed() => if r.is_err() { break },
+                    }
+                }
+            });
+        }
+
+        // Replicate client tokens issued or revoked on this host.
+        {
+            let this = self.clone();
+            let cancel = cancel.clone();
+            let mut ev = self.ctx.events.subscribe();
+            tokio::spawn(async move {
+                if let Err(e) = this.sync_tokens().await {
+                    tracing::warn!("token sync: {e}");
+                }
+                loop {
+                    let resync = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        r = ev.recv() => match r {
+                            Ok(e) => e.kind == paseo_core::auth::TOKEN_CHANGED,
+                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        },
+                    };
+                    if resync && let Err(e) = this.sync_tokens().await {
+                        tracing::warn!("token sync: {e}");
+                    }
+                }
+            });
+        }
+
+        // `hosts` topic publisher.
+        {
+            let this = self.clone();
+            tokio::spawn(async move {
+                let mut last = BTreeMap::new();
+                loop {
+                    this.refresh_own_report();
+                    this.publish_hosts(&mut last).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = this.hosts_dirty.notified() => {}
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[async_trait]
+impl Router for Cluster {
+    async fn call(
+        &self,
+        host: &str,
+        caller: &Caller,
+        method: &str,
+        params: Value,
+    ) -> ApiResult<Value> {
+        self.forward_call(host, as_sent(caller, self.me()), method, params, 0)
+            .await
+    }
+
+    async fn subscribe(
+        &self,
+        host: &str,
+        caller: &Caller,
+        topic: &str,
+        params: Value,
+        from: Option<u64>,
+    ) -> ApiResult<Subscription> {
+        self.forward_sub(host, as_sent(caller, self.me()), topic, params, from, 0)
+            .await
+    }
+
+    fn cluster_id(&self) -> Option<String> {
+        self.log.state().cluster().map(|c| c.id)
+    }
+}
+
+/// Tell a neighbour whose link this host just dropped (unlink, removal) the
+/// record that dropped it. The flood only reaches live links, and the peer's
+/// own half of the link would otherwise stay up until the next anti-entropy.
+/// Dials the peer when the link was not connected at that moment (still
+/// dialing, or backing off), since its half may be up all the same.
+async fn farewell(
+    peer: String,
+    address: String,
+    conn: Option<Client>,
+    secret: Option<String>,
+    entries: Vec<Entry>,
+) {
+    let send = async {
+        let client = match (conn, secret) {
+            (Some(c), _) => c,
+            (None, Some(secret)) => Client::connect(&address, &secret)
+                .await
+                .map_err(|e| ApiError::unavailable(format!("connect {address}: {e}")))?,
+            (None, None) => return Ok(()),
+        };
+        let params = json!({"entries": entries, "full": false});
+        let r = client.call("cluster.sync", params, None).await;
+        client.close();
+        r.map(|_| ())
+    };
+    match tokio::time::timeout(FAREWELL, send).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::debug!(peer, "farewell sync: {e}"),
+        Err(_) => tracing::debug!(peer, "farewell sync timed out"),
+    }
+}
+
+/// Connect to a member's WebSocket address, refusing another build.
+pub(crate) async fn dial(address: &str, token: &str) -> ApiResult<Client> {
+    let client = Client::connect(address, token)
+        .await
+        .map_err(|e| ApiError::unavailable(format!("connect {address}: {e}")))?;
+    version_check(&client.welcome.version, &client.welcome.host)?;
+    Ok(client)
+}
+
+/// [`dial`] for a link: a shorter keepalive, so a hung peer (and every call
+/// routed through it) fails after [`LINK_IDLE`]. A refused token (401) is
+/// `unauthorized`.
+async fn dial_link(address: &str, token: &str) -> ApiResult<Client> {
+    let client = Client::connect_with_keepalive(address, token, LINK_PING, LINK_IDLE)
+        .await
+        .map_err(|e| {
+            let msg = format!("connect {address}: {e}");
+            if is_unauthorized(&e) {
+                ApiError::new(code::UNAUTHORIZED, msg)
+            } else {
+                ApiError::unavailable(msg)
+            }
+        })?;
+    version_check(&client.welcome.version, &client.welcome.host)?;
+    Ok(client)
+}
+
+/// A WebSocket handshake the server refused with 401 (bad or revoked token).
+fn is_unauthorized(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+        Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 401
+    )
+}
+
+pub(crate) fn version_check(theirs: &str, who: &str) -> ApiResult<()> {
+    if theirs == BUILD_VERSION {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        code::VERSION_MISMATCH,
+        format!(
+            "versions differ: {who} runs {theirs}, this host runs {BUILD_VERSION}; update so both run the same build"
+        ),
+    ))
+}
+
+/// The caller a call leaving this host carries: the daemon itself travels as
+/// `Peer { host: me }`, never as `Internal`.
+fn as_sent(caller: &Caller, me: &str) -> Caller {
+    match caller {
+        Caller::Internal => Caller::Peer { host: me.into() },
+        c => c.clone(),
+    }
+}
+
+/// Unsubscribes on the next hop when the local stream is dropped.
+struct Unsub {
+    client: Client,
+    id: u64,
+}
+
+impl Drop for Unsub {
+    fn drop(&mut self) {
+        let (client, id) = (self.client.clone(), self.id);
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(async move {
+                let _ = client.unsubscribe(id).await;
+            });
+        }
+    }
+}
+
+fn remote_subscription(handle: SubHandle, conn: Client) -> Subscription {
+    let first = handle.first;
+    let st = (
+        handle.events,
+        conn.clone(),
+        Unsub {
+            client: conn,
+            id: handle.id,
+        },
+        false,
+    );
+    let events: BoxStream<'static, SubEvent> =
+        futures::stream::unfold(st, |(mut rx, link, guard, done)| async move {
+            if done {
+                return None;
+            }
+            loop {
+                let ev = tokio::select! {
+                    m = rx.recv() => m,
+                    _ = link.closed() => None,
+                };
+                let (out, end) = match ev {
+                    Some(ClientEvent::Bytes(b)) => (SubEvent::Bytes(b), false),
+                    Some(ClientEvent::Msg(m)) => {
+                        let m = *m;
+                        if let Some(e) = m.closed {
+                            (SubEvent::Closed(e), true)
+                        } else if m.resync.is_some() {
+                            (SubEvent::Resync, true)
+                        } else if let Some(delta) = m.delta {
+                            (
+                                SubEvent::Delta {
+                                    seq: m.seq.unwrap_or(0),
+                                    delta,
+                                },
+                                false,
+                            )
+                        } else {
+                            continue;
+                        }
+                    }
+                    None => (
+                        SubEvent::Closed(ApiError::unavailable("link to the host was lost")),
+                        true,
+                    ),
+                };
+                return Some((out, (rx, link, guard, end)));
+            }
+        })
+        .boxed();
+    Subscription {
+        snapshot: first.snapshot,
+        seq: first.seq.unwrap_or(0),
+        binary: first.channel.is_some(),
+        watch: None,
+        events,
+    }
+}
+
+/// `fut`, unless `stop` fires first (`cancelled`) or it takes longer than
+/// `limit` (`unavailable`, naming the `method` that stalled).
+async fn bounded<T>(
+    stop: &CancellationToken,
+    limit: Duration,
+    method: &str,
+    fut: impl Future<Output = ApiResult<T>>,
+) -> ApiResult<T> {
+    tokio::select! {
+        _ = stop.cancelled() => Err(ApiError::cancelled()),
+        r = tokio::time::timeout(limit, fut) => r.unwrap_or_else(|_| {
+            Err(ApiError::unavailable(format!(
+                "{method}: no reply within {}s",
+                limit.as_secs_f32()
+            )))
+        }),
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_call_times_out() {
+        let stop = CancellationToken::new();
+        let r = bounded(
+            &stop,
+            Duration::from_millis(50),
+            "x",
+            std::future::pending::<ApiResult<()>>(),
+        )
+        .await;
+        assert_eq!(r.err().map(|e| e.code), Some(code::UNAVAILABLE.to_string()));
+    }
+
+    #[tokio::test]
+    async fn stalled_call_gives_up_on_stop() {
+        let stop = CancellationToken::new();
+        let s = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.cancel();
+        });
+        let r = bounded(
+            &stop,
+            Duration::from_secs(3600),
+            "x",
+            std::future::pending::<ApiResult<()>>(),
+        )
+        .await;
+        assert_eq!(r.err().map(|e| e.code), Some(code::CANCELLED.to_string()));
+    }
+
+    #[tokio::test]
+    async fn prompt_reply_passes_through() -> ApiResult<()> {
+        let stop = CancellationToken::new();
+        let v = bounded(&stop, Duration::from_secs(1), "x", async { Ok(7) }).await?;
+        assert_eq!(v, 7);
+        Ok(())
+    }
+}

@@ -2,6 +2,7 @@ import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notificatio
 import { describe, expect, it } from "vitest";
 import {
   collectNotificationPluginIds,
+  countHostsByNotificationChannel,
   collectNotificationPlugins,
   hasConnectedHostMissingPushPreferences,
   setNotificationEventEnabled,
@@ -113,5 +114,46 @@ describe("notifications settings model", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  it("skips ntfy hosts when looking for hosts without push preferences, and counts channels", () => {
+    // The Rust adapter adds `ntfyNotifications`, which the protocol's feature schema doesn't list.
+    const rustFeatures = { ntfyNotifications: true, pushNotificationPreferences: false };
+    const sessions = {
+      "srv-rust": {
+        serverInfo: {
+          serverId: "srv-rust",
+          hostname: "rust-host",
+          version: "0.1.0",
+          machineKind: null,
+          capabilities: undefined,
+          features: rustFeatures,
+        },
+      },
+      "srv-new": {
+        serverInfo: {
+          serverId: "srv-new",
+          hostname: "new-host",
+          version: "0.18.0",
+          machineKind: null,
+          capabilities: undefined,
+          features: { pushNotificationPreferences: true },
+        },
+      },
+    };
+
+    expect(hasConnectedHostMissingPushPreferences([{ serverId: "srv-rust" }], sessions)).toBe(
+      false,
+    );
+    expect(countHostsByNotificationChannel([{ serverId: "srv-rust" }], sessions)).toEqual({
+      ntfy: 1,
+      push: 0,
+    });
+    expect(
+      countHostsByNotificationChannel(
+        [{ serverId: "srv-rust" }, { serverId: "srv-new" }, { serverId: "srv-offline" }],
+        sessions,
+      ),
+    ).toEqual({ ntfy: 1, push: 1 });
   });
 });

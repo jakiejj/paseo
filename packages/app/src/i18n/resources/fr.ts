@@ -48,6 +48,7 @@ export const fr: TranslationResources = {
       search: "Rechercher",
       select: "Sélectionner",
       selectAll: "Tout sélectionner",
+      change: "Modifier",
     },
     placeholders: {
       search: "Rechercher…",
@@ -3872,6 +3873,97 @@ export const fr: TranslationResources = {
         saved: "Projet enregistré",
         saving: "Enregistrement…",
         cancel: "Annuler",
+      },
+    },
+  },
+  rustHost: {
+    daemon: {
+      title: "Daemon",
+      loadFailed: "Impossible de charger l’état du daemon",
+      version: "Version",
+      uptime: "Durée de fonctionnement",
+      listen: "Adresse d’écoute",
+      home: "Répertoire principal",
+      logFile: "Fichier journal",
+      cluster: {
+        label: "Cluster",
+        solo: "Pas dans un cluster",
+        member: "Avec {{hosts}} ({{online}} sur {{total}} en ligne)",
+        unavailable: "Impossible de charger les membres du cluster",
+      },
+      dictation: {
+        label: "Dictée",
+        available: "Disponible",
+        unavailable: "Non configurée",
+      },
+      groqKey: {
+        label: "Clé API Groq",
+        status: {
+          config: "Définie (fichier de configuration)",
+          set: "Définie",
+          notSet: "Non définie",
+        },
+        configHint: "Définie dans config.toml sur cet hôte. Modifiez le fichier pour la changer.",
+        editHint: "Enregistrée sur cet hôte et utilisée pour la dictée",
+        set: "Définir",
+        clear: "Effacer",
+        clearConfirmTitle: "Effacer la clé API Groq ?",
+        clearConfirmMessage: "Cet hôte cessera de l’utiliser pour la dictée.",
+        conflict:
+          "La clé est définie dans config.toml sur cet hôte. Modifiez le fichier pour la changer.",
+        saveFailed: "Impossible d’enregistrer la clé API Groq",
+        unavailable: "Impossible de charger l’état de la clé",
+      },
+    },
+    ntfy: {
+      title: "Notifications sur le téléphone",
+      enabled: {
+        label: "Envoyer des notifications",
+        hint: "Cet hôte publie sur ntfy quand un agent termine, a besoin d’une autorisation ou échoue, ou quand un terminal attend une saisie.",
+      },
+      topic: {
+        label: "Sujet",
+        hint: "Toute personne qui connaît le sujet peut lire ces notifications.",
+        invalid: "Utilisez des lettres, des chiffres, _ et -, jusqu’à 64 caractères.",
+      },
+      server: {
+        label: "Serveur",
+        hint: "Laissez vide pour utiliser le serveur par défaut de cet hôte.",
+        invalid: "Utilisez une URL http:// ou https:// sans ? ni #.",
+      },
+      subscribe: {
+        label: "S’abonner",
+        hint: "Scannez le code avec votre téléphone ou ouvrez le sujet dans l’app ntfy.",
+        action: "S’abonner dans ntfy",
+        qrAccessibility: "QR code du sujet ntfy",
+        qrUnavailable: "QR code indisponible",
+      },
+      unreachedTitle: "Certains hôtes ont conservé leurs anciens réglages",
+      unreachedDescription:
+        "Impossible de joindre {{hosts}}. Enregistrez à nouveau quand ils seront en ligne.",
+      loadFailed: "Impossible de charger les réglages de notification",
+      saveFailed: "Impossible d’enregistrer les réglages de notification",
+      pushReplacedTitle: "Certains hôtes notifient via ntfy",
+      pushReplacedDescription:
+        "Ces réglages ne s’appliquent pas à eux. Configurez leurs notifications dans les réglages de chaque hôte.",
+    },
+    trust: {
+      title: "Projet non approuvé",
+      description:
+        "L’installation, les scripts et les serveurs MCP définis dans le fichier .paseo/config.toml de ce projet ne s’exécutent pas tant que vous ne l’approuvez pas.",
+      action: "Approuver le projet",
+      confirmTitle: "Approuver {{name}} ?",
+      confirmMessage:
+        "Ces parties du fichier .paseo/config.toml du projet s’exécuteront sur cet hôte. Si elles changent, la question vous sera reposée.",
+      confirm: "Approuver",
+      failed: "Impossible d’approuver le projet",
+      changed: "Le projet a changé depuis votre vérification. Vérifiez à nouveau la liste.",
+      nothingToTrust: "Il ne reste rien à approuver dans ce projet.",
+      sections: {
+        setup: "Commandes d’installation",
+        teardown: "Commandes de nettoyage",
+        scripts: "Scripts",
+        mcp: "Serveurs MCP",
       },
     },
   },

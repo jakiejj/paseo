@@ -10,6 +10,7 @@ import {
 } from "@/window-layout";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
+import { PairLinkModal } from "@/hosts/add-host/internal/pair-link-modal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
@@ -44,6 +45,7 @@ import { CommandCenterWorkspaceActions } from "@/command-center/workspace-regist
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
+import { ProjectTrustCalloutSource } from "@/rust-host/project-trust-callout-source";
 import { DownloadToast } from "@/components/download-toast";
 import { QuittingOverlay } from "@/components/quitting-overlay";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -126,6 +128,8 @@ import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
   hasConfiguredLocalDaemonOverride,
+  stripConnectFragment,
+  type PasswordRequiredPairing,
   useHostRegistryLoaded,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
@@ -561,6 +565,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <UpdateCalloutSource />
         <LegacyAgentSkillsMigration />
         <WorktreeSetupCalloutSource />
+        <ProjectTrustCalloutSource />
         <CommandCenterRootActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
@@ -727,6 +732,8 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
+  // A link whose host wants a password: the pairing modal asks for it.
+  const [passwordRequired, setPasswordRequired] = useState<PasswordRequiredPairing | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -734,9 +741,14 @@ function OfferLinkListener() {
       if (!url) return;
       if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
         return;
+      if (isWeb && typeof window !== "undefined") stripConnectFragment(window);
       try {
         const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (!cancelled && result.status === "connected") router.replace(buildOpenProjectRoute());
+        if (cancelled) return;
+        if (result.status === "connected") router.replace(buildOpenProjectRoute());
+        else if (result.status === "password_required") {
+          setPasswordRequired({ link: result.link, pairing: result.pairing });
+        }
       } catch (error) {
         console.warn("[OfferLinkListener] Pairing link failed", error);
       }
@@ -756,7 +768,21 @@ function OfferLinkListener() {
     };
   }, [router]);
 
-  return null;
+  const closePasswordPrompt = useCallback(() => setPasswordRequired(null), []);
+  const openPairedHost = useCallback(() => {
+    setPasswordRequired(null);
+    router.replace(buildOpenProjectRoute());
+  }, [router]);
+
+  if (!passwordRequired) return null;
+  return (
+    <PairLinkModal
+      visible
+      passwordRequired={passwordRequired}
+      onClose={closePasswordPrompt}
+      onSaved={openPairedHost}
+    />
+  );
 }
 
 interface OpenProjectEventPayload {

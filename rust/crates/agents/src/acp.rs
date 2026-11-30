@@ -1,0 +1,423 @@
+//! A small ACP (Agent Client Protocol) client: newline-delimited JSON-RPC 2.0
+//! over the adapter's stdio. Hand-rolled instead of the `agent-client-protocol`
+//! crate: we need five requests and two inbound messages, and owning the
+//! framing lets us keep notification order exactly as the agent sent it.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+/// ACP protocol version we speak.
+pub const PROTOCOL_VERSION: u64 = 1;
+const STDERR_TAIL: usize = 30;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)?;
+        if let Some(d) = &self.data {
+            write!(f, ": {d}")?;
+        }
+        Ok(())
+    }
+}
+
+impl RpcError {
+    pub fn method_not_found(m: &str) -> Self {
+        Self {
+            code: -32601,
+            message: format!("method not found: {m}"),
+            data: None,
+        }
+    }
+    pub fn internal(m: impl Into<String>) -> Self {
+        Self {
+            code: -32603,
+            message: m.into(),
+            data: None,
+        }
+    }
+    /// The reply to a request the agent withdrew (`$/cancel_request`).
+    pub fn request_cancelled() -> Self {
+        Self {
+            code: -32800,
+            message: "request cancelled".into(),
+            data: None,
+        }
+    }
+    fn closed(tail: &str) -> Self {
+        let msg = if tail.is_empty() {
+            "agent process exited".to_string()
+        } else {
+            format!("agent process exited: {tail}")
+        };
+        Self {
+            code: -32000,
+            message: msg,
+            data: None,
+        }
+    }
+}
+
+/// Receives what the agent sends us.
+#[async_trait]
+pub trait Handler: Send + Sync + 'static {
+    /// Called inline by the reader, so notifications are handled in order and
+    /// before the response that follows them (ACP sends a turn's updates before
+    /// the `session/prompt` result).
+    async fn notification(&self, conn: &Arc<Conn>, method: &str, params: Value);
+    /// Agent-to-client request. Runs in its own task (it may wait on a person).
+    async fn request(
+        &self,
+        conn: &Arc<Conn>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError>;
+    /// The process exited or its stdout closed.
+    async fn closed(&self, conn: &Arc<Conn>);
+}
+
+/// What to run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
+
+tokio::task_local! {
+    /// Cancelled when the agent withdraws the request being handled.
+    static WITHDRAWN: CancellationToken;
+}
+
+/// Inside [`Handler::request`]: cancelled when the agent withdraws that
+/// request with `$/cancel_request`. The handler should then reply soon,
+/// with [`RpcError::request_cancelled`] or a result.
+pub fn request_withdrawn() -> CancellationToken {
+    WITHDRAWN.try_with(Clone::clone).unwrap_or_default()
+}
+
+pub struct Conn {
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    pending: Mutex<Pending>,
+    /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
+    incoming: Mutex<HashMap<String, CancellationToken>>,
+    next_id: AtomicU64,
+    child: Mutex<Option<Child>>,
+    pid: Option<u32>,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    closed: Mutex<bool>,
+}
+
+impl Conn {
+    /// Spawn the adapter in `cwd` and start reading its stdout.
+    pub fn spawn(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+    ) -> anyhow::Result<Arc<Conn>> {
+        let mut cmd = Command::new(&launch.command);
+        // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
+        // the adapter's: an agent that runs `paseo` must not inherit them.
+        // Only the provider's configured `env` reaches it.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("PASEO_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.args(&launch.args)
+            .envs(&launch.env)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // Own process group, so killing it also takes down children (npx -> node).
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", launch.command))?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+        let stderr = child.stderr.take();
+        let conn = Arc::new(Conn {
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending: Mutex::new(HashMap::new()),
+            incoming: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            pid: child.id(),
+            child: Mutex::new(Some(child)),
+            stderr: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Mutex::new(false),
+        });
+        if let Some(err) = stderr {
+            let tail = conn.stderr.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::debug!(target: "acp.stderr", "{line}");
+                    let mut t = paseo_core::lock(&tail);
+                    if t.len() >= STDERR_TAIL {
+                        t.pop_front();
+                    }
+                    t.push_back(line);
+                }
+            });
+        }
+        let reader_conn = conn.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => reader_conn.dispatch(&line, &handler).await,
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!("acp read failed: {e}");
+                        break;
+                    }
+                }
+            }
+            reader_conn.mark_closed();
+            // Give stderr a moment to drain so the error message has context.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let err = RpcError::closed(&reader_conn.stderr_tail());
+            let pending: Vec<_> = paseo_core::lock(&reader_conn.pending).drain().collect();
+            for (_, tx) in pending {
+                let _ = tx.send(Err(err.clone()));
+            }
+            handler.closed(&reader_conn).await;
+            reader_conn.reap();
+        });
+        Ok(conn)
+    }
+
+    async fn dispatch(self: &Arc<Self>, line: &str, handler: &Arc<dyn Handler>) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => {
+                // Some adapters log to stdout; skip anything that is not JSON.
+                tracing::debug!("acp: ignoring non-JSON line: {line}");
+                return;
+            }
+        };
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let id = msg.get("id").cloned().filter(|v| !v.is_null());
+        match (method, id) {
+            (Some(method), Some(id)) => {
+                let mut params = msg.get("params").cloned().unwrap_or(Value::Null);
+                // `Value` sorts object keys; the form's field order is the agent's.
+                if method == "elicitation/create"
+                    && params.is_object()
+                    && let Some(order) = crate::elicitation::property_order(line)
+                {
+                    params[crate::elicitation::ORDER_KEY] = json!(order);
+                }
+                let (conn, handler) = (self.clone(), handler.clone());
+                let key = id.to_string();
+                let withdrawn = CancellationToken::new();
+                paseo_core::lock(&self.incoming).insert(key.clone(), withdrawn.clone());
+                tokio::spawn(async move {
+                    let res = WITHDRAWN
+                        .scope(withdrawn, handler.request(&conn, &method, params))
+                        .await;
+                    paseo_core::lock(&conn.incoming).remove(&key);
+                    let reply = match res {
+                        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                        Err(e) => {
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
+                        }
+                    };
+                    let _ = conn.write(&reply).await;
+                });
+            }
+            (Some(method), None) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                if method == "$/cancel_request" {
+                    let key = params.get("requestId").map(Value::to_string);
+                    let token = key.and_then(|k| paseo_core::lock(&self.incoming).get(&k).cloned());
+                    if let Some(t) = token {
+                        t.cancel();
+                    }
+                }
+                handler.notification(self, &method, params).await;
+            }
+            (None, Some(id)) => {
+                let Some(id) = id.as_u64() else { return };
+                let tx = paseo_core::lock(&self.pending).remove(&id);
+                let Some(tx) = tx else { return };
+                let res = match msg.get("error") {
+                    Some(e) => Err(RpcError {
+                        code: e.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+                        message: e
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("error")
+                            .to_string(),
+                        data: e.get("data").cloned(),
+                    }),
+                    None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = tx.send(res);
+            }
+            (None, None) => {}
+        }
+    }
+
+    async fn write(&self, msg: &Value) -> Result<(), RpcError> {
+        let mut line = msg.to_string();
+        line.push('\n');
+        let mut guard = self.stdin.lock().await;
+        let Some(stdin) = guard.as_mut() else {
+            return Err(RpcError::closed(""));
+        };
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| RpcError::internal(e.to_string()))
+    }
+
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.send_request(method, params).await?.await
+    }
+
+    /// Write a request and return the future of its response. The request is
+    /// on the wire when this returns, so later writes are ordered after it.
+    pub async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<impl std::future::Future<Output = Result<Value, RpcError>> + use<>, RpcError> {
+        if self.is_closed() {
+            return Err(RpcError::closed(&self.stderr_tail()));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        paseo_core::lock(&self.pending).insert(id, tx);
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if let Err(e) = self.write(&msg).await {
+            paseo_core::lock(&self.pending).remove(&id);
+            return Err(e);
+        }
+        let stderr = self.stderr.clone();
+        Ok(async move {
+            rx.await
+                .unwrap_or_else(|_| Err(RpcError::closed(&tail(&stderr))))
+        })
+    }
+
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
+        self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            .await
+    }
+
+    /// The adapter's pid, which is also its process group id.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn is_closed(&self) -> bool {
+        *paseo_core::lock(&self.closed)
+    }
+
+    fn mark_closed(&self) {
+        *paseo_core::lock(&self.closed) = true;
+    }
+
+    pub fn stderr_tail(&self) -> String {
+        tail(&self.stderr)
+    }
+
+    /// Stop the adapter and everything it started. Signals first: a write
+    /// blocked on a full stdin pipe holds the stdin lock until the process dies.
+    pub async fn kill(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            // Signal the whole group; the adapter often runs under npx.
+            let _ = tokio::process::Command::new("kill")
+                .args(["-TERM", "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+        let child = paseo_core::lock(&self.child).take();
+        if let Some(mut child) = child {
+            let _ = child.start_kill();
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        self.mark_closed();
+        self.stdin.lock().await.take();
+    }
+
+    /// Reap the process after stdout closed.
+    fn reap(&self) {
+        let child = paseo_core::lock(&self.child).take();
+        if let Some(mut child) = child {
+            tokio::spawn(async move {
+                if tokio::time::timeout(std::time::Duration::from_secs(2), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                }
+            });
+        }
+    }
+}
+
+fn tail(stderr: &Mutex<VecDeque<String>>) -> String {
+    let t = paseo_core::lock(stderr);
+    t.iter()
+        .rev()
+        .take(5)
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Find a command on PATH (or check an explicit path).
+pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
+    let p = Path::new(cmd);
+    if p.components().count() > 1 {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|c| c.is_file())
+}

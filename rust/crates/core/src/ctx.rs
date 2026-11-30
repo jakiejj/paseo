@@ -1,0 +1,376 @@
+//! The daemon context handed to every crate.
+
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::auth::Auth;
+use crate::changes::ChangeLog;
+use crate::config::Config;
+use crate::db::Db;
+use crate::events::Events;
+use crate::ids::new_id;
+use crate::registry::{Caller, ConnHandle, Registry, Req, SubReq, Subscription, permitted};
+use crate::scope::Scopes;
+use crate::services::Services;
+use crate::{ApiError, ApiResult, internal};
+
+/// Cluster routing (D11), installed by `paseo-cluster`. Without it every
+/// call targeting another host fails with `unavailable`.
+#[async_trait]
+pub trait Router: Send + Sync {
+    async fn call(
+        &self,
+        host: &str,
+        caller: &Caller,
+        method: &str,
+        params: Value,
+    ) -> ApiResult<Value>;
+    async fn subscribe(
+        &self,
+        host: &str,
+        caller: &Caller,
+        topic: &str,
+        params: Value,
+        from: Option<u64>,
+    ) -> ApiResult<Subscription>;
+    /// Cluster id, when this host belongs to one.
+    fn cluster_id(&self) -> Option<String>;
+}
+
+/// This host's id (`hst_<16 hex>`), created on first use and kept in `meta`.
+pub fn host_id(db: &Db) -> anyhow::Result<String> {
+    db.with(|c| {
+        c.execute_batch("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);")?;
+        let existing: Option<String> = c
+            .query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| r.get(0))
+            .ok();
+        match existing {
+            Some(id) => Ok(id),
+            None => {
+                let id = new_id("hst");
+                c.execute("INSERT INTO meta (k, v) VALUES ('host_id', ?1)", [&id])?;
+                Ok(id)
+            }
+        }
+    })
+}
+
+pub struct CtxInner {
+    pub config: Config,
+    pub db: Db,
+    pub changes: ChangeLog,
+    pub auth: Auth,
+    pub events: Events,
+    pub services: Services,
+    /// Agent-scope providers; see [`Ctx::allows_workspace`].
+    pub scopes: Scopes,
+    pub host_id: String,
+    pub host_name: String,
+    pub cancel: CancellationToken,
+    registry: OnceLock<Arc<Registry>>,
+    router: OnceLock<Arc<dyn Router>>,
+    presence: Mutex<HashMap<String, usize>>,
+    /// One-time browser login codes: code → (token, issued at).
+    pub(crate) web_codes: Mutex<HashMap<String, (String, Instant)>>,
+}
+
+#[derive(Clone)]
+pub struct Ctx(Arc<CtxInner>);
+
+impl Deref for Ctx {
+    type Target = CtxInner;
+    fn deref(&self) -> &CtxInner {
+        &self.0
+    }
+}
+
+impl Ctx {
+    /// Open the database in `config.home` and set up core tables.
+    pub fn open(config: Config) -> anyhow::Result<Self> {
+        let db = Db::open(&config.home.join("paseo.db"))?;
+        Self::with_db(config, db)
+    }
+
+    pub fn with_db(config: Config, db: Db) -> anyhow::Result<Self> {
+        let changes = ChangeLog::open(&db)?;
+        let host_id = host_id(&db)?;
+        let events = Events::default();
+        let auth = Auth::open(&db, &host_id, events.clone())?;
+        let host_name = config.host_name();
+        let ctx = Ctx(Arc::new(CtxInner {
+            config,
+            db,
+            changes,
+            auth,
+            events,
+            services: Services::default(),
+            scopes: Scopes::default(),
+            host_id,
+            host_name,
+            cancel: CancellationToken::new(),
+            registry: OnceLock::new(),
+            router: OnceLock::new(),
+            presence: Mutex::new(HashMap::new()),
+            web_codes: Mutex::new(HashMap::new()),
+        }));
+        crate::attention::init_schema(&ctx)?;
+        crate::project_config::init_schema(&ctx)?;
+        Ok(ctx)
+    }
+
+    /// A fresh registry with core's own methods already registered.
+    pub fn new_registry(&self) -> Registry {
+        let mut reg = Registry::default();
+        crate::attention::register(&mut reg);
+        crate::project_config::register(&mut reg);
+        crate::server::register_core(&mut reg);
+        reg
+    }
+
+    /// Freeze the registry once every crate has registered.
+    pub fn install_registry(&self, reg: Registry) {
+        let _ = self.registry.set(Arc::new(reg));
+    }
+
+    pub fn registry(&self) -> Arc<Registry> {
+        self.registry.get().cloned().unwrap_or_default()
+    }
+
+    pub fn set_router(&self, router: Arc<dyn Router>) {
+        let _ = self.router.set(router);
+    }
+
+    pub fn router(&self) -> Option<Arc<dyn Router>> {
+        self.router.get().cloned()
+    }
+
+    /// Call a method on `host` (`None` = this host), forwarding through the cluster when needed.
+    pub async fn call(
+        &self,
+        caller: &Caller,
+        host: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> ApiResult<Value> {
+        if self.is_local_host(host) {
+            return self
+                .call_local(caller.clone(), method, params, None, None)
+                .await;
+        }
+        let host = host.unwrap_or_default();
+        match self.router() {
+            Some(r) => r.call(host, caller, method, params).await,
+            None => Err(ApiError::unavailable(format!(
+                "host {host} is not reachable (no cluster)"
+            ))),
+        }
+    }
+
+    /// Typed convenience over [`Ctx::call`] for daemon-internal use.
+    pub async fn call_internal<R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> ApiResult<R> {
+        let v = self.call(&Caller::Internal, None, method, params).await?;
+        serde_json::from_value(v).map_err(internal)
+    }
+
+    /// Call a method registered on this host. `_op` is ignored: it was an
+    /// idempotency key no handler read, kept in the signature until callers
+    /// stop passing it (pass `None`).
+    pub async fn call_local(
+        &self,
+        caller: Caller,
+        method: &str,
+        params: Value,
+        conn: Option<ConnHandle>,
+        _op: Option<String>,
+    ) -> ApiResult<Value> {
+        let reg = self.registry();
+        let m = reg.methods.get(method).ok_or_else(|| {
+            ApiError::new(
+                paseo_protocol::code::UNKNOWN_METHOD,
+                format!("unknown method {method}"),
+            )
+        })?;
+        if !permitted(&caller, m.opts.perm) {
+            return Err(ApiError::forbidden(format!(
+                "{} may not call {method}",
+                caller.name()
+            )));
+        }
+        (m.handler)(
+            Req {
+                ctx: self.clone(),
+                caller,
+                conn,
+            },
+            params,
+        )
+        .await
+    }
+
+    pub async fn subscribe(
+        &self,
+        caller: &Caller,
+        host: Option<&str>,
+        topic: &str,
+        params: Value,
+        from: Option<u64>,
+    ) -> ApiResult<Subscription> {
+        if self.is_local_host(host) {
+            return self
+                .subscribe_local(caller.clone(), topic, params, from)
+                .await;
+        }
+        let host = host.unwrap_or_default();
+        match self.router() {
+            Some(r) => r.subscribe(host, caller, topic, params, from).await,
+            None => Err(ApiError::unavailable(format!(
+                "host {host} is not reachable (no cluster)"
+            ))),
+        }
+    }
+
+    pub async fn subscribe_local(
+        &self,
+        caller: Caller,
+        topic: &str,
+        params: Value,
+        from: Option<u64>,
+    ) -> ApiResult<Subscription> {
+        let reg = self.registry();
+        let t = reg.topics.get(topic).ok_or_else(|| {
+            ApiError::new(
+                paseo_protocol::code::UNKNOWN_METHOD,
+                format!("unknown topic {topic}"),
+            )
+        })?;
+        if !permitted(&caller, t.opts.perm) {
+            return Err(ApiError::forbidden(format!(
+                "{} may not subscribe to {topic}",
+                caller.name()
+            )));
+        }
+        let mut sub = (t.handler)(SubReq {
+            ctx: self.clone(),
+            caller,
+            params,
+            from,
+        })
+        .await?;
+        if let Some(key) = sub.watch.clone() {
+            let guard = PresenceGuard::new(self.clone(), key);
+            sub.events = sub
+                .events
+                .map(move |e| {
+                    let _keep = &guard;
+                    e
+                })
+                .boxed();
+        }
+        Ok(sub)
+    }
+
+    /// The full agent-scope rule (see [`Caller`]) for a workspace on this host:
+    /// non-agents always pass; an agent passes for its own workspace, or when a
+    /// [`crate::scope::ScopeProvider`] says it owns `workspace_id`.
+    pub async fn allows_workspace(&self, caller: &Caller, workspace_id: &str) -> bool {
+        if caller.allows_workspace(&self.host_id, workspace_id) {
+            return true;
+        }
+        match caller.agent_ref() {
+            Some(agent) => self.scopes.owns(&agent, workspace_id).await,
+            None => false,
+        }
+    }
+
+    /// [`Ctx::allows_workspace`] as a `forbidden` error.
+    pub async fn check_workspace(&self, caller: &Caller, workspace_id: &str) -> ApiResult<()> {
+        if self.allows_workspace(caller, workspace_id).await {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "{} may not use workspace {workspace_id}",
+                caller.name()
+            )))
+        }
+    }
+
+    /// Keep only the items whose workspace (on this host) `caller` may touch,
+    /// by [`Ctx::allows_workspace`]. Non-agents keep everything; each distinct
+    /// workspace is checked once.
+    pub async fn retain_in_scope<T>(
+        &self,
+        caller: &Caller,
+        items: &mut Vec<T>,
+        workspace_of: impl Fn(&T) -> &str,
+    ) {
+        if !caller.is_agent() {
+            return;
+        }
+        let mut allowed: HashMap<String, bool> = HashMap::new();
+        for item in items.iter() {
+            let ws = workspace_of(item);
+            if !allowed.contains_key(ws) {
+                let ok = self.allows_workspace(caller, ws).await;
+                allowed.insert(ws.to_string(), ok);
+            }
+        }
+        items.retain(|i| allowed.get(workspace_of(i)).copied().unwrap_or(false));
+    }
+
+    /// Every capability this host advertises: the registered ones plus those
+    /// from [`Registry::dynamic_capability`] callbacks (2s each, sorted, deduped).
+    pub async fn capabilities(&self) -> Vec<String> {
+        let reg = self.registry();
+        let mut caps = reg.capabilities.clone();
+        for f in &reg.capability_fns {
+            if let Ok(more) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), f(self.clone())).await
+            {
+                caps.extend(more);
+            }
+        }
+        caps.sort();
+        caps.dedup();
+        caps
+    }
+
+    /// True while some client has an open subscription watching `key` (an agent id).
+    pub fn is_watched(&self, key: &str) -> bool {
+        crate::lock(&self.presence).get(key).copied().unwrap_or(0) > 0
+    }
+}
+
+struct PresenceGuard {
+    ctx: Ctx,
+    key: String,
+}
+
+impl PresenceGuard {
+    fn new(ctx: Ctx, key: String) -> Self {
+        *crate::lock(&ctx.presence).entry(key.clone()).or_default() += 1;
+        Self { ctx, key }
+    }
+}
+
+impl Drop for PresenceGuard {
+    fn drop(&mut self) {
+        let mut m = crate::lock(&self.ctx.presence);
+        if let Some(n) = m.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&self.key);
+            }
+        }
+    }
+}

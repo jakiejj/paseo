@@ -4389,6 +4389,10 @@ export const ServerInfoStatusPayloadSchema = z
         resumeOnStartupSetting: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: z.boolean().optional(),
+        // COMPAT(hostSettingsEditing): added after v0.18.0, remove gate after 2027-06-01. Hosts without
+        // it cannot change auto-archive, terminal agent hooks, browser tools, the appended system
+        // prompt or terminal profiles.
+        hostSettingsEditing: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
         "terminal-restore-modes": z.boolean().optional(),
         // COMPAT(terminalInputModeReplay): added in v0.2.6, remove gate after 2027-02-02.

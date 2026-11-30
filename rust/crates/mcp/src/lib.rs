@@ -1,0 +1,404 @@
+//! MCP endpoint for agents (D2, D8): `POST /mcp` exposes every registry method
+//! marked `mcp` as a tool, authenticated with the caller's own token
+//! (agent or client). Method names: API.md.
+//!
+//! Streamable HTTP transport, JSON responses only. The server is stateless:
+//! it hands out an `Mcp-Session-Id` on `initialize` so clients that expect one
+//! are happy, but never requires it, so a daemon restart does not break agents.
+//! `GET /mcp` gets 405, which tells clients there is no SSE stream to open.
+//!
+//! Every tool takes an optional `host` argument (a host id from `host.list`).
+//! The call then runs on that cluster host through `ctx.call`, as the same
+//! caller, so an agent can delegate work to another machine (D11).
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use paseo_core::protocol::BUILD_VERSION;
+use paseo_core::registry::{Caller, permitted};
+use paseo_core::{Ctx, Registry};
+use serde_json::{Map, Value, json};
+
+/// Newest first; an unknown requested version gets the newest.
+const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const SESSION_HEADER: &str = "mcp-session-id";
+/// Sent by clients after `initialize` (MCP 2025-06-18); an unsupported value is a 400.
+const VERSION_HEADER: &str = "mcp-protocol-version";
+/// Most messages one JSON-RPC batch may carry; a longer batch is refused whole.
+/// Batching was dropped in MCP 2025-06-18; older clients still send small ones.
+pub const MAX_BATCH: usize = 10;
+/// Longest `agent_wait` one tool call may block. A longer (or missing)
+/// `timeout_ms` is cut to this; agents wait again on timeout.
+pub const MAX_WAIT_MS: u64 = 10 * 60 * 1000;
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+/// Register the `/mcp` HTTP route. Only POST is routed; axum answers other
+/// methods (GET, DELETE) with 405.
+pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    reg.http(
+        axum::Router::new()
+            .route("/mcp", post(handle_post))
+            .with_state(ctx.clone()),
+    );
+    Ok(())
+}
+
+async fn handle_post(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
+    let caller = match paseo_core::server::authenticate(&ctx, &headers, None).await {
+        Ok(c) => c,
+        Err(mut r) => {
+            if r.status() == axum::http::StatusCode::UNAUTHORIZED {
+                r.headers_mut().insert(
+                    axum::http::header::WWW_AUTHENTICATE,
+                    axum::http::HeaderValue::from_static("Bearer error=\"invalid_token\""),
+                );
+            }
+            return *r;
+        }
+    };
+    if let Some(v) = headers.get(VERSION_HEADER) {
+        let v = v.to_str().unwrap_or_default();
+        if !PROTOCOL_VERSIONS.contains(&v) {
+            return bad_request(
+                INVALID_REQUEST,
+                &format!(
+                    "unsupported MCP-Protocol-Version {v:?}; supported: {}",
+                    PROTOCOL_VERSIONS.join(", ")
+                ),
+            );
+        }
+    }
+    let msg: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return bad_request(PARSE_ERROR, &e.to_string()),
+    };
+    let (reply, initialized) = match msg {
+        Value::Array(items) if items.is_empty() => {
+            return bad_request(INVALID_REQUEST, "empty batch");
+        }
+        Value::Array(items) if items.len() > MAX_BATCH => {
+            return bad_request(
+                INVALID_REQUEST,
+                &format!("batch of {} messages; at most {MAX_BATCH}", items.len()),
+            );
+        }
+        Value::Array(items) => {
+            let init = items.iter().any(is_initialize);
+            // Concurrently, so a batch takes as long as its slowest call.
+            let out: Vec<Value> = futures::future::join_all(
+                items.into_iter().map(|m| handle_message(&ctx, &caller, m)),
+            )
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+            ((!out.is_empty()).then_some(Value::Array(out)), init)
+        }
+        m => {
+            let init = is_initialize(&m);
+            (handle_message(&ctx, &caller, m).await, init)
+        }
+    };
+    match reply {
+        Some(v) => json_response(v, initialized),
+        // Only notifications or client responses: nothing to say.
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+fn is_initialize(m: &Value) -> bool {
+    m.get("method").and_then(Value::as_str) == Some("initialize")
+}
+
+fn json_response(v: Value, new_session: bool) -> Response {
+    let mut resp = axum::Json(v).into_response();
+    if new_session && let Ok(h) = HeaderValue::from_str(&paseo_core::ids::new_id("mcs")) {
+        resp.headers_mut().insert(SESSION_HEADER, h);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// Streamable HTTP: input the server cannot accept is a 400, with the
+/// JSON-RPC error as the body.
+fn bad_request(code: i64, message: &str) -> Response {
+    let mut resp = json_response(rpc_error(Value::Null, code, message), false);
+    *resp.status_mut() = StatusCode::BAD_REQUEST;
+    resp
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Handle one JSON-RPC message. `None` for notifications and client responses.
+async fn handle_message(ctx: &Ctx, caller: &Caller, msg: Value) -> Option<Value> {
+    let Value::Object(mut m) = msg else {
+        return Some(rpc_error(
+            Value::Null,
+            INVALID_REQUEST,
+            "expected a JSON-RPC object",
+        ));
+    };
+    let method = match m.get("method") {
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => {
+            return Some(rpc_error(
+                m.remove("id").unwrap_or(Value::Null),
+                INVALID_REQUEST,
+                "bad method",
+            ));
+        }
+        // A response to a server request; we never send any, so ignore it.
+        None => return None,
+    };
+    // Notifications (`notifications/initialized`, `notifications/cancelled`) need no reply.
+    let id = m.remove("id")?;
+    let params = m.remove("params").unwrap_or(Value::Null);
+    let reply = match method.as_str() {
+        "initialize" => Ok(initialize(&params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": list_tools(ctx, caller)})),
+        "tools/call" => call_tool(ctx, caller, params).await,
+        other => Err((METHOD_NOT_FOUND, format!("unknown method {other}"))),
+    };
+    Some(match reply {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, message)) => rpc_error(id, code, &message),
+    })
+}
+
+fn initialize(params: &Value) -> Value {
+    let requested = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .find(|v| **v == requested)
+        .unwrap_or(&PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {"listChanged": false}},
+        "serverInfo": {"name": "paseo", "version": BUILD_VERSION},
+        "instructions": "Paseo daemon tools: manage workspaces, terminals and other agents. Every tool takes an optional `host` (a host id from host_list) to run it on another host in the cluster; omit it for this host.",
+    })
+}
+
+/// MCP tool names may not contain dots in many clients.
+fn tool_name(method: &str) -> String {
+    method.replace('.', "_")
+}
+
+/// Tools the caller may actually call: an agent never sees client-only methods.
+fn list_tools(ctx: &Ctx, caller: &Caller) -> Vec<Value> {
+    ctx.registry()
+        .methods
+        .values()
+        .filter(|m| m.opts.mcp && permitted(caller, m.opts.perm))
+        .map(|m| {
+            json!({
+                "name": tool_name(&m.name),
+                "description": m.opts.doc,
+                "inputSchema": tool_schema(&m.params_schema),
+            })
+        })
+        .collect()
+}
+
+/// The routing argument every tool accepts; see the module docs.
+const HOST_ARG: &str = "host";
+
+/// True when the method's own params already have a `host` field; that tool
+/// keeps its meaning of `host` and always runs locally.
+fn has_own_host(schema: &Value) -> bool {
+    schema
+        .get("properties")
+        .and_then(|p| p.get(HOST_ARG))
+        .is_some()
+}
+
+/// [`input_schema`] plus the optional `host` routing argument.
+fn tool_schema(params_schema: &Value) -> Value {
+    let mut s = input_schema(params_schema);
+    if !has_own_host(&s)
+        && let Some(props) = s
+            .as_object_mut()
+            .map(|m| m.entry("properties").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+    {
+        props.insert(
+            HOST_ARG.into(),
+            json!({
+                "type": "string",
+                "description": "Host id (from host_list) to run this on; omit for this host."
+            }),
+        );
+    }
+    s
+}
+
+/// MCP wants a plain object schema; schemars adds `$schema`/`title` noise and
+/// emits non-object roots for odd param types.
+fn input_schema(schema: &Value) -> Value {
+    let mut s = match schema {
+        Value::Object(m) => m.clone(),
+        _ => Map::new(),
+    };
+    s.remove("$schema");
+    s.remove("title");
+    let is_object = match s.get("type") {
+        None => true,
+        Some(Value::String(t)) => t == "object",
+        Some(Value::Array(ts)) => ts.iter().any(|t| t == "object"),
+        Some(_) => false,
+    };
+    if !is_object {
+        s = Map::new();
+    }
+    s.insert("type".into(), json!("object"));
+    if !s.contains_key("properties") && !s.contains_key("oneOf") && !s.contains_key("anyOf") {
+        s.insert("properties".into(), json!({}));
+    }
+    Value::Object(s)
+}
+
+async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (i64, String)> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or((INVALID_PARAMS, "missing tool name".to_string()))?;
+    // Map back through the registry so only `mcp` methods are reachable.
+    let (method, own_host) = ctx
+        .registry()
+        .methods
+        .values()
+        .find(|m| m.opts.mcp && tool_name(&m.name) == name)
+        .map(|m| {
+            (
+                m.name.clone(),
+                has_own_host(&input_schema(&m.params_schema)),
+            )
+        })
+        .ok_or_else(|| (INVALID_PARAMS, format!("unknown tool {name}")))?;
+    let mut args = params.get("arguments").cloned().unwrap_or(Value::Null);
+    let host = match (&mut args, own_host) {
+        (Value::Object(m), false) => match m.remove(HOST_ARG) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(h)) => Some(h),
+            Some(_) => return Err((INVALID_PARAMS, "`host` must be a string".into())),
+        },
+        _ => None,
+    };
+    if method == "agent.wait" {
+        cap_wait(&mut args);
+    }
+    Ok(
+        match ctx.call(caller, host.as_deref(), &method, args).await {
+            Ok(v) => {
+                let text = serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
+                let mut r = json!({"content": [{"type": "text", "text": text}], "isError": false});
+                if v.is_object() {
+                    r["structuredContent"] = v;
+                }
+                r
+            }
+            Err(e) => {
+                json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true})
+            }
+        },
+    )
+}
+
+/// Clamp `timeout_ms` to [`MAX_WAIT_MS`], filling it in when missing so the
+/// cap holds whatever the daemon's default. A non-number is left for the
+/// method to reject.
+fn cap_wait(args: &mut Value) {
+    if let Value::Object(m) = args {
+        let t = match m.get("timeout_ms") {
+            None | Some(Value::Null) => MAX_WAIT_MS,
+            Some(v) => match v.as_u64() {
+                Some(t) => t.min(MAX_WAIT_MS),
+                None => return,
+            },
+        };
+        m.insert("timeout_ms".into(), json!(t));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_cleanup() {
+        let s = json!({"$schema": "x", "title": "P", "type": "object", "properties": {"a": {"type": "string"}}});
+        assert_eq!(
+            input_schema(&s),
+            json!({"type": "object", "properties": {"a": {"type": "string"}}})
+        );
+        assert_eq!(
+            input_schema(&json!({"type": "null"})),
+            json!({"type": "object", "properties": {}})
+        );
+        assert_eq!(
+            input_schema(&Value::Null),
+            json!({"type": "object", "properties": {}})
+        );
+        let e = json!({"oneOf": [{"type": "object"}]});
+        assert_eq!(
+            input_schema(&e),
+            json!({"type": "object", "oneOf": [{"type": "object"}]})
+        );
+    }
+
+    #[test]
+    fn version_negotiation() {
+        assert_eq!(
+            initialize(&json!({"protocolVersion": "2025-03-26"}))["protocolVersion"],
+            "2025-03-26"
+        );
+        assert_eq!(
+            initialize(&json!({"protocolVersion": "1999-01-01"}))["protocolVersion"],
+            PROTOCOL_VERSIONS[0]
+        );
+    }
+
+    #[test]
+    fn host_argument_in_schema() {
+        let s = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+        assert_eq!(tool_schema(&s)["properties"]["host"]["type"], "string");
+        assert!(tool_schema(&Value::Null)["properties"]["host"].is_object());
+        // A method with its own `host` field keeps it as is.
+        let own = json!({"type": "object", "properties": {"host": {"type": "integer"}}});
+        assert_eq!(tool_schema(&own)["properties"]["host"]["type"], "integer");
+    }
+
+    #[test]
+    fn wait_cap() {
+        let mut a = json!({"id": "x", "timeout_ms": 10_u64 * 60 * 60 * 1000});
+        cap_wait(&mut a);
+        assert_eq!(a["timeout_ms"], MAX_WAIT_MS);
+        let mut a = json!({"id": "x"});
+        cap_wait(&mut a);
+        assert_eq!(a["timeout_ms"], MAX_WAIT_MS);
+        let mut a = json!({"id": "x", "timeout_ms": 5});
+        cap_wait(&mut a);
+        assert_eq!(a["timeout_ms"], 5);
+        let mut a = json!({"id": "x", "timeout_ms": "soon"});
+        cap_wait(&mut a);
+        assert_eq!(a["timeout_ms"], "soon");
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(tool_name("agent.timeline.get"), "agent_timeline_get");
+    }
+}

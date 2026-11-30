@@ -52,6 +52,8 @@ import {
 import { ProviderList } from "@/provider-settings";
 import { openProviderSettings } from "@/navigation/settings-navigation";
 import { HostUsageSection } from "@/usage";
+import { RustDaemonSection } from "@/rust-host/daemon-section";
+import { NtfyNotificationsSection } from "@/rust-host/ntfy-section";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
@@ -266,6 +268,7 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const canEditSettings = useHostFeature(serverId, "hostSettingsEditing");
 
   if (!host) {
     return <HostNotFound />;
@@ -275,11 +278,13 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
     <View>
       {isConnected ? (
         <>
-          <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
-            <SettingsCard>
-              <AppendSystemPromptRow serverId={serverId} />
-            </SettingsCard>
-          </SettingsSection>
+          {canEditSettings ? (
+            <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
+              <SettingsCard>
+                <AppendSystemPromptRow serverId={serverId} />
+              </SettingsCard>
+            </SettingsSection>
+          ) : null}
           <SettingsSection title={t("settings.host.tools.toolsTitle")}>
             <SettingsCard testID="host-page-inject-mcp-card">
               <HostAgentToolsRow serverId={serverId} />
@@ -333,6 +338,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const canEditSettings = useHostFeature(serverId, "hostSettingsEditing");
 
   if (!host) {
     return <HostNotFound />;
@@ -343,9 +349,11 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
       <HostConnectionError serverId={serverId} />
       {isConnected ? (
         <>
-          <SettingsSection title={t("settings.hostSections.workspaces")}>
-            <AutoArchiveMergedWorkspacesCard serverId={serverId} />
-          </SettingsSection>
+          {canEditSettings ? (
+            <SettingsSection title={t("settings.hostSections.workspaces")}>
+              <AutoArchiveMergedWorkspacesCard serverId={serverId} />
+            </SettingsSection>
+          ) : null}
           <MetadataGenerationPage serverId={serverId} />
         </>
       ) : (
@@ -428,7 +436,11 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
       {!isLocalDaemon ? <UpdateDaemonCard key={host.serverId} host={host} /> : null}
 
+      <RustDaemonSection serverId={serverId} />
+
       <HostAgentRuntimeSection serverId={serverId} />
+
+      <NtfyNotificationsSection serverId={serverId} />
 
       <SettingsSection title={t("settings.host.daemon.dangerZone")}>
         <RestartDaemonCard host={host} />
@@ -987,6 +999,7 @@ interface TerminalProfileRowProps {
   profile: TerminalProfile;
   isFirst: boolean;
   isLast: boolean;
+  readOnly: boolean;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
   onMoveUp: (id: string) => void;
@@ -997,6 +1010,7 @@ function TerminalProfileRow({
   profile,
   isFirst,
   isLast,
+  readOnly,
   onEdit,
   onRemove,
   onMoveUp,
@@ -1042,43 +1056,46 @@ function TerminalProfileRow({
           {commandText}
         </Text>
       </View>
-      <View style={terminalProfileStyles.rowActions}>
-        <Button
-          variant="ghost"
-          leftIcon={moveUpIcon}
-          onPress={handleMoveUp}
-          disabled={isFirst}
-          accessibilityLabel={t("settings.host.terminalProfiles.moveUp")}
-          testID={`terminal-profile-move-up-${profile.id}`}
-        />
-        <Button
-          variant="ghost"
-          leftIcon={moveDownIcon}
-          onPress={handleMoveDown}
-          disabled={isLast}
-          accessibilityLabel={t("settings.host.terminalProfiles.moveDown")}
-          testID={`terminal-profile-move-down-${profile.id}`}
-        />
-        <Button
-          variant="ghost"
-          leftIcon={editProfileIcon}
-          onPress={handleEdit}
-          accessibilityLabel={t("settings.host.terminalProfiles.editProfile")}
-          testID={`terminal-profile-edit-${profile.id}`}
-        />
-        <Button
-          variant="ghost"
-          leftIcon={removeProfileIcon}
-          onPress={handleRemove}
-          accessibilityLabel={t("settings.host.terminalProfiles.remove")}
-          testID={`terminal-profile-remove-${profile.id}`}
-        />
-      </View>
+      {readOnly ? null : (
+        <View style={terminalProfileStyles.rowActions}>
+          <Button
+            variant="ghost"
+            leftIcon={moveUpIcon}
+            onPress={handleMoveUp}
+            disabled={isFirst}
+            accessibilityLabel={t("settings.host.terminalProfiles.moveUp")}
+            testID={`terminal-profile-move-up-${profile.id}`}
+          />
+          <Button
+            variant="ghost"
+            leftIcon={moveDownIcon}
+            onPress={handleMoveDown}
+            disabled={isLast}
+            accessibilityLabel={t("settings.host.terminalProfiles.moveDown")}
+            testID={`terminal-profile-move-down-${profile.id}`}
+          />
+          <Button
+            variant="ghost"
+            leftIcon={editProfileIcon}
+            onPress={handleEdit}
+            accessibilityLabel={t("settings.host.terminalProfiles.editProfile")}
+            testID={`terminal-profile-edit-${profile.id}`}
+          />
+          <Button
+            variant="ghost"
+            leftIcon={removeProfileIcon}
+            onPress={handleRemove}
+            accessibilityLabel={t("settings.host.terminalProfiles.remove")}
+            testID={`terminal-profile-remove-${profile.id}`}
+          />
+        </View>
+      )}
     </View>
   );
 }
 
-function TerminalProfilesSection({ serverId }: { serverId: string }) {
+// A host without `hostSettingsEditing` cannot save profiles, so they are listed without actions.
+function TerminalProfilesSection({ serverId, readOnly }: { serverId: string; readOnly: boolean }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
@@ -1258,7 +1275,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
     <>
       <SettingsSection
         title={t("settings.host.terminalProfiles.sectionTitle")}
-        trailing={addButton}
+        trailing={readOnly ? undefined : addButton}
         testID="terminal-profiles-section"
       >
         <View style={settingsStyles.card} testID="terminal-profiles-card">
@@ -1269,6 +1286,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
                 profile={profile}
                 isFirst={index === 0}
                 isLast={index === profiles.length - 1}
+                readOnly={readOnly}
                 onEdit={handleEditOpen}
                 onRemove={handleRemove}
                 onMoveUp={handleMoveUp}
@@ -1309,6 +1327,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
+  const canEditSettings = useHostFeature(serverId, "hostSettingsEditing");
 
   if (!host) {
     return <HostNotFound />;
@@ -1316,10 +1335,12 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <SettingsSection title="Terminal agents">
-        <EnableTerminalAgentHooksCard serverId={serverId} />
-      </SettingsSection>
-      <TerminalProfilesSection serverId={serverId} />
+      {canEditSettings ? (
+        <SettingsSection title="Terminal agents">
+          <EnableTerminalAgentHooksCard serverId={serverId} />
+        </SettingsSection>
+      ) : null}
+      <TerminalProfilesSection serverId={serverId} readOnly={!canEditSettings} />
     </View>
   );
 }

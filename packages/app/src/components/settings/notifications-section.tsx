@@ -7,6 +7,7 @@ import { normalizeNotificationPreferences } from "@getpaseo/protocol/notificatio
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
   collectNotificationPlugins,
+  countHostsByNotificationChannel,
   hasConnectedHostMissingPushPreferences,
   setNotificationEventEnabled,
   setNotificationPluginMuted,
@@ -143,6 +144,14 @@ export function NotificationsSection() {
     () => isNative && hasConnectedHostMissingPushPreferences(hosts, sessions),
     [hosts, sessions],
   );
+  const channels = useMemo(
+    () => countHostsByNotificationChannel(hosts, sessions),
+    [hosts, sessions],
+  );
+  // Rust hosts notify through ntfy, set up on each host's settings page. When every connected
+  // host is one, these push settings do nothing.
+  const pushUnused = channels.ntfy > 0 && channels.push === 0;
+  const pushActive = preferences.enabled && !pushUnused;
 
   const handleMasterEnabledChange = useCallback(
     (enabled: boolean) => {
@@ -190,8 +199,8 @@ export function NotificationsSection() {
   );
 
   const subCardStyle = useMemo(
-    () => [settingsStyles.card, !preferences.enabled ? styles.disabledCard : null],
-    [preferences.enabled],
+    () => [settingsStyles.card, !pushActive ? styles.disabledCard : null],
+    [pushActive],
   );
   const showEmptyPluginsRow = preferences.plugins.enabled && plugins.length === 0;
   const showPluginRows = preferences.plugins.enabled && plugins.length > 0;
@@ -217,6 +226,7 @@ export function NotificationsSection() {
             <Switch
               value={preferences.enabled}
               onValueChange={handleMasterEnabledChange}
+              disabled={pushUnused}
               accessibilityLabel={t("settings.notifications.enabled.label")}
               testID="notifications-master-switch"
             />
@@ -229,6 +239,15 @@ export function NotificationsSection() {
             title={t("settings.notifications.legacyHostTitle")}
             description={t("settings.notifications.legacyHostHint")}
             testID="notifications-legacy-host-alert"
+          />
+        ) : null}
+        {channels.ntfy > 0 ? (
+          <Alert
+            size="sm"
+            variant="info"
+            title={t("rustHost.ntfy.pushReplacedTitle")}
+            description={t("rustHost.ntfy.pushReplacedDescription")}
+            testID="notifications-ntfy-host-alert"
           />
         ) : null}
       </SettingsSection>
@@ -245,7 +264,7 @@ export function NotificationsSection() {
               label={t(`settings.notifications.events.${eventKey}.label`)}
               description={t(`settings.notifications.events.${eventKey}.description`)}
               value={preferences.events[eventKey]}
-              disabled={!preferences.enabled}
+              disabled={!pushActive}
               showBorder={index > 0}
               onChange={handleEventChange}
             />
@@ -270,7 +289,7 @@ export function NotificationsSection() {
             <Switch
               value={preferences.plugins.enabled}
               onValueChange={handlePluginsEnabledChange}
-              disabled={!preferences.enabled}
+              disabled={!pushActive}
               accessibilityLabel={t("settings.notifications.plugins.enabled.label")}
               testID="notifications-plugins-enabled-switch"
             />
@@ -291,7 +310,7 @@ export function NotificationsSection() {
                   pluginId={plugin.id}
                   label={plugin.label}
                   muted={mutedPluginIds.has(plugin.id)}
-                  disabled={!preferences.enabled}
+                  disabled={!pushActive}
                   onToggleMuted={handlePluginMutedChange}
                 />
               ))

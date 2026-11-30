@@ -1,0 +1,3190 @@
+//! Agent runtime: one [`AgentRt`] per agent holds its record, timeline state,
+//! prompt queue and (while it runs) the ACP adapter process.
+//!
+//! Lock rule: never hold `st` across an ACP request. The adapter's reader task
+//! needs `st` to handle the notifications that precede every response.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use futures::FutureExt;
+use futures::StreamExt;
+use futures::future::{BoxFuture, Shared};
+use futures::stream::BoxStream;
+use paseo_core::attention;
+use paseo_core::ids::{new_id, now_ms};
+use paseo_core::project_config::ProjectConfig;
+use paseo_core::services::LlmService;
+use paseo_core::{ApiError, ApiResult, Ctx, SubEvent, agent_ref, internal};
+use paseo_protocol::CollectionDelta;
+use paseo_protocol::types::{
+    Agent, AgentStatus, AttentionKind, TimelineItem, TimelineKind, Workspace,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
+use crate::elicitation;
+use crate::procs;
+use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
+use crate::store::{self, Page};
+use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
+
+pub const AGENTS_TOPIC: &str = "agents";
+pub const TIMELINE_TOPIC: &str = "agent.timeline";
+/// Live adapters idle this long are stopped (`agents.idle_stop_secs`); the
+/// next prompt resumes them with `session/load`.
+const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
+/// How long shutdown waits for an agent's state lock before giving up on it.
+const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
+/// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
+const RESUME_PROMPT: &str = "Resume working.";
+/// A catalog probe that takes longer is abandoned.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a stopped probe's processes get to exit before SIGKILL.
+const PROBE_GRACE: Duration = Duration::from_secs(2);
+/// How long `cancel` waits for a prompt being written before sending anyway.
+const CANCEL_GATE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Image {
+    pub mime: String,
+    pub base64: String,
+}
+
+/// A session config option the adapter offers (`agent.options.list`).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConfigOption {
+    /// Pass as `key` to `agent.set_option` (so may `category`).
+    pub id: String,
+    pub name: String,
+    /// ACP's category: `mode`, `model`, `thought_level`, or the adapter's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<Image>,
+    pub sender: String,
+    /// Set when another agent sent it: the adapter gets it inside a
+    /// `<paseo-system>` envelope (spec 2.3) instead of as user input.
+    pub source: Option<Source>,
+}
+
+/// The agent a prompt came from.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub host: String,
+    pub agent_id: String,
+    pub title: Option<String>,
+}
+
+impl Prompt {
+    /// The text the adapter receives.
+    fn wire_text(&self) -> String {
+        match &self.source {
+            Some(src) => envelope(src, &self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Agent-to-agent message envelope, the same shape Paseo's daemon uses.
+pub fn envelope(src: &Source, text: &str) -> String {
+    let title = src
+        .title
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!(" source-agent-title=\"{}\"", escape_xml(t)))
+        .unwrap_or_default();
+    format!(
+        "<paseo-system version=\"1\" kind=\"agent-message\" source-agent-id=\"{}\" message-id=\"{}\" source-server-id=\"{}\"{title}>\n{}\n</paseo-system>",
+        escape_xml(&src.agent_id),
+        new_id("msg"),
+        escape_xml(&src.host),
+        escape_xml(text),
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PromptResult {
+    /// True when a turn was already running; the prompt is sent when it ends.
+    pub queued: bool,
+    /// Position in the queue (0 when sent right away).
+    pub position: usize,
+}
+
+/// A permission request waiting for an answer (`agent.permissions`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct PendingPermission {
+    pub agent_id: String,
+    /// Answer with `agent.permission.respond {id: agent_id, request_id, option_id}`.
+    pub request_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    pub options: Vec<PermissionOption>,
+    /// The `permission` timeline item that records it.
+    pub item_id: String,
+    pub created_at: i64,
+    /// For a question item (`data.question`): its `detail.questions`.
+    /// Answer it with `option_id: "submit"` and `answers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    /// ACP option kind: `allow_once`, `allow_always`, `reject_once`, `reject_always`.
+    pub kind: String,
+}
+
+#[derive(Clone)]
+struct Live {
+    conn: Arc<Conn>,
+    session_id: String,
+    load_session: bool,
+    images: bool,
+}
+
+struct State {
+    agent: Agent,
+    auto_title: bool,
+    tl: Timeline,
+    live: Option<Live>,
+    queue: VecDeque<Prompt>,
+    /// A turn loop is running (prompts queue behind it).
+    busy: bool,
+    /// Cancel requested before the prompt reached the adapter.
+    cancelled: bool,
+    /// Who sent `agent.cancel` for this turn (`Caller::name`).
+    cancelled_by: Option<String>,
+    /// While resuming with `session/load`, the adapter replays history we already own.
+    drop_updates: bool,
+    token: Option<String>,
+    /// Bumped by archive, so an adapter start racing it can tell.
+    epoch: u64,
+    flush_scheduled: bool,
+    last_active: Instant,
+    /// Unanswered permission items by our request id.
+    perm_items: HashMap<String, TimelineItem>,
+    /// Last timeline revision handed out (see `TimelineItem::rev`).
+    rev: u64,
+    /// Change-log seq of the latest logged version of each unfinished item;
+    /// a newer version deletes it (see [`AgentRt::apply`]).
+    logged: HashMap<String, u64>,
+    /// Session config option ids that carry the model and mode, for adapters
+    /// that report them only as `configOptions` (claude-agent-acp has no
+    /// `models`). `None`: use `session/set_model` / `session/set_mode`.
+    model_cfg: Option<String>,
+    mode_cfg: Option<String>,
+    /// The session's `configOptions` as last reported.
+    config_options: Value,
+    /// Config options asked for (`agent.set_option`, `agent.create`), by
+    /// option id or category; applied at every session start.
+    options: store::Options,
+    /// Set by `agent.delete`: nothing may write the agent's rows again.
+    deleted: bool,
+}
+
+pub struct AgentRt {
+    ctx: Ctx,
+    providers: Arc<Providers>,
+    me: Weak<AgentRt>,
+    st: tokio::sync::Mutex<State>,
+    watch: watch::Sender<Agent>,
+    /// Waiting permission requests: where the answer goes, and the token the
+    /// agent cancels when it withdraws the request.
+    perms: Mutex<HashMap<String, (oneshot::Sender<Value>, CancellationToken)>>,
+    /// Streaming versions of open items that are not written to the change
+    /// log (see [`AgentRt::apply`]); merged into `agent.timeline` subscriptions.
+    live_tx: broadcast::Sender<TimelineItem>,
+    /// Held while a prompt is checked and written, so a cancel is sent after it.
+    send_gate: tokio::sync::Mutex<()>,
+    /// One adapter start at a time (a prompt can race the restart resume).
+    start_lock: tokio::sync::Mutex<()>,
+    /// The running adapter, outside `st`: shutdown kills it even while a
+    /// turn holds the lock. Set from spawn (before the handshake) until it
+    /// is killed or exits.
+    proc: Mutex<Option<Arc<Conn>>>,
+}
+
+fn cancelled_outcome() -> Value {
+    json!({"outcome": "cancelled"})
+}
+
+/// Wait for the answer to a permission request the agent may withdraw:
+/// `Ok(Some(answer))`, `Ok(None)` when it was dropped unanswered, or
+/// `request_cancelled` once `withdraw` (run when the agent withdrew it) took
+/// it back. An answer and a withdrawal can cross: `respond` may pass its
+/// withdrawn check just before the token is cancelled. `withdraw` holds the
+/// agent lock, as `respond` does while it sends, so when it finds nothing to
+/// take back the answer is already in `rx` and goes to the agent: the
+/// adapter always gets what `respond` reported, and exactly one reply.
+async fn answer_or_withdrawn<T>(
+    mut rx: oneshot::Receiver<T>,
+    withdrawn: &CancellationToken,
+    withdraw: impl std::future::Future<Output = bool>,
+) -> Result<Option<T>, RpcError> {
+    tokio::select! {
+        biased;
+        answer = &mut rx => return Ok(answer.ok()),
+        () = withdrawn.cancelled() => {}
+    }
+    if withdraw.await {
+        return Err(RpcError::request_cancelled());
+    }
+    Ok(rx.await.ok())
+}
+
+impl AgentRt {
+    fn new(
+        ctx: Ctx,
+        providers: Arc<Providers>,
+        agent: Agent,
+        auto_title: bool,
+        next_index: u64,
+        last_rev: u64,
+    ) -> Arc<Self> {
+        let tl = Timeline::new(&agent.id, next_index);
+        Arc::new_cyclic(|me| AgentRt {
+            ctx,
+            providers,
+            me: me.clone(),
+            watch: watch::Sender::new(agent.clone()),
+            st: tokio::sync::Mutex::new(State {
+                agent,
+                auto_title,
+                tl,
+                live: None,
+                queue: VecDeque::new(),
+                busy: false,
+                cancelled: false,
+                cancelled_by: None,
+                drop_updates: false,
+                token: None,
+                epoch: 0,
+                flush_scheduled: false,
+                last_active: Instant::now(),
+                perm_items: HashMap::new(),
+                rev: last_rev,
+                logged: HashMap::new(),
+                model_cfg: None,
+                mode_cfg: None,
+                config_options: Value::Null,
+                options: store::Options::new(),
+                deleted: false,
+            }),
+            perms: Mutex::new(HashMap::new()),
+            live_tx: broadcast::channel(256).0,
+            send_gate: tokio::sync::Mutex::new(()),
+            start_lock: tokio::sync::Mutex::new(()),
+            proc: Mutex::new(None),
+        })
+    }
+
+    fn proc_slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<Conn>>> {
+        paseo_core::lock(&self.proc)
+    }
+
+    /// Kill an adapter and drop it from the process slot.
+    async fn kill_conn(&self, conn: &Arc<Conn>) {
+        {
+            let mut slot = self.proc_slot();
+            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
+                *slot = None;
+            }
+        }
+        conn.kill().await;
+    }
+
+    /// Live-only streaming updates; see [`merge_live`].
+    pub fn live_items(&self) -> broadcast::Receiver<TimelineItem> {
+        self.live_tx.subscribe()
+    }
+
+    pub fn agent(&self) -> Agent {
+        self.watch.borrow().clone()
+    }
+
+    // ----- state helpers (called with `st` held) -----
+
+    /// Written effects (`persist`) are saved and logged in one transaction, so
+    /// the change log mirrors the table. Emit-only effects are the coalesced
+    /// versions of a streaming item between checkpoints: they go to live
+    /// subscribers only, which keeps the log from growing with every 50ms of
+    /// a long message. A resume gets the last checkpoint, then the live ones.
+    ///
+    /// Compaction: a logged version of an item deletes the item's previous
+    /// row in the change log, so the log holds one version per item and
+    /// grows with the text, not with text x checkpoints. Upserts are whole
+    /// items, so a resume that skips the older versions loses nothing.
+    async fn apply(&self, st: &mut State, effects: Vec<Effect>) {
+        if st.deleted {
+            return;
+        }
+        let mut durable = vec![];
+        let mut live = vec![];
+        for e in effects {
+            if e.persist {
+                st.rev += 1;
+                durable.push(TimelineItem {
+                    rev: Some(st.rev),
+                    ..e.item
+                });
+            } else if e.emit {
+                live.push(TimelineItem {
+                    rev: Some(st.rev),
+                    ..e.item
+                });
+            }
+        }
+        if !durable.is_empty() {
+            let id = st.agent.id.clone();
+            let mut logged: HashMap<String, u64> = durable
+                .iter()
+                .filter_map(|r| st.logged.get(&r.id).map(|&seq| (r.id.clone(), seq)))
+                .collect();
+            let rows = durable.clone();
+            let res = self
+                .ctx
+                .changes
+                .write(move |tx| {
+                    store::save_items(tx, &rows)?;
+                    for r in &rows {
+                        let seq = tx.emit(TIMELINE_TOPIC, &id, CollectionDelta::upsert(r)?)?;
+                        if let Some(prev) = logged.insert(r.id.clone(), seq) {
+                            tx.execute("DELETE FROM changes WHERE seq=?1", [prev as i64])?;
+                        }
+                    }
+                    Ok(logged)
+                })
+                .await;
+            match res {
+                Ok(seqs) => {
+                    for r in &durable {
+                        if r.done {
+                            st.logged.remove(&r.id);
+                        } else if let Some(&seq) = seqs.get(&r.id) {
+                            st.logged.insert(r.id.clone(), seq);
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("saving timeline of {}: {e}", st.agent.id),
+            }
+        }
+        for r in live {
+            let _ = self.live_tx.send(r);
+        }
+    }
+
+    async fn push(&self, st: &mut State, kind: TimelineKind, data: Value) -> TimelineItem {
+        let effects = st.tl.push(kind, data, true);
+        let item = effects.last().map(|e| e.item.clone());
+        self.apply(st, effects).await;
+        item.unwrap_or_else(|| unreachable_item(&st.agent.id))
+    }
+
+    async fn update(&self, st: &mut State, f: impl FnOnce(&mut Agent)) {
+        if st.deleted {
+            return;
+        }
+        let was = st.agent.status;
+        f(&mut st.agent);
+        if st.agent.status != was {
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, from = ?was, to = ?a.status, "agent status");
+        }
+        st.agent.updated_at = now_ms();
+        if let Err(e) = save_agent(&self.ctx, &st.agent, st.auto_title).await {
+            tracing::warn!("saving agent {}: {e}", st.agent.id);
+        }
+        self.watch.send_replace(st.agent.clone());
+    }
+
+    fn schedule_flush(&self, st: &mut State) {
+        if !st.tl.has_dirty() || st.flush_scheduled {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        st.flush_scheduled = true;
+        tokio::spawn(async move {
+            tokio::time::sleep(EMIT_EVERY).await;
+            let mut st = me.st.lock().await;
+            st.flush_scheduled = false;
+            let effects = st.tl.flush(Instant::now());
+            me.apply(&mut st, effects).await;
+        });
+    }
+
+    // ----- prompts and turns -----
+
+    pub async fn prompt(self: &Arc<Self>, p: Prompt) -> ApiResult<PromptResult> {
+        let mut st = self.st.lock().await;
+        if st.agent.archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        if st.busy {
+            st.queue.push_back(p);
+            return Ok(PromptResult {
+                queued: true,
+                position: st.queue.len(),
+            });
+        }
+        st.busy = true;
+        self.begin_turn(&mut st, &p).await;
+        drop(st);
+        let me = self.clone();
+        tokio::spawn(async move { me.turn_loop(p).await });
+        Ok(PromptResult {
+            queued: false,
+            position: 0,
+        })
+    }
+
+    async fn begin_turn(&self, st: &mut State, p: &Prompt) {
+        st.cancelled = false;
+        st.cancelled_by = None;
+        st.last_active = Instant::now();
+        let mut data = json!({"text": p.text, "sender": p.sender});
+        if let Some(src) = &p.source {
+            data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+        }
+        if !p.images.is_empty() {
+            data["images"] = json!(p.images.len());
+        }
+        self.push(st, TimelineKind::UserMessage, data).await;
+        let _ = self
+            .clear_attention(
+                &st.agent.id,
+                &[AttentionKind::AgentFinished, AttentionKind::AgentError],
+            )
+            .await;
+        let name_it = st.auto_title;
+        st.auto_title = false;
+        // Starting until the adapter is up: after a restart, spawning it and
+        // resuming the session (`session/load`) takes several seconds.
+        // `run_turn` moves to Running once it is.
+        let live = st.live.as_ref().is_some_and(|l| !l.conn.is_closed());
+        self.update(st, |a| {
+            a.status = if live {
+                AgentStatus::Running
+            } else {
+                AgentStatus::Starting
+            };
+            if name_it {
+                a.title = first_line(&p.text, 60);
+            }
+        })
+        .await;
+        if name_it {
+            self.autoname(st, &p.text);
+        }
+    }
+
+    async fn clear_attention(&self, agent_id: &str, kinds: &[AttentionKind]) -> ApiResult<()> {
+        for k in kinds {
+            attention::clear(&self.ctx, None, Some(agent_id.to_string()), Some(*k)).await?;
+        }
+        Ok(())
+    }
+
+    /// Ask the LLM service for a better title, and let the workspace crate name the workspace.
+    fn autoname(&self, st: &State, prompt: &str) {
+        let Some(llm) = self.ctx.services.get::<dyn LlmService>() else {
+            return;
+        };
+        let Some(me) = self.me.upgrade() else { return };
+        let (prompt, provisional, ws) = (
+            prompt.to_string(),
+            st.agent.title.clone(),
+            st.agent.workspace_id.clone(),
+        );
+        tokio::spawn(async move {
+            let schema = json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]});
+            let instructions =
+                "Name this coding task in at most six words. No quotes, no trailing period.";
+            match llm.generate_json(instructions, &prompt, schema).await {
+                Ok(v) => {
+                    if let Some(t) = v
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(|t| first_line(t, 60))
+                        && !t.is_empty()
+                    {
+                        let mut st = me.st.lock().await;
+                        // Only replace our provisional title, never one set meanwhile.
+                        if st.agent.title == provisional {
+                            me.update(&mut st, |a| a.title = t).await;
+                        }
+                    }
+                }
+                Err(e) => tracing::debug!("agent autoname failed: {e}"),
+            }
+            if let Err(e) = me
+                .ctx
+                .call_internal::<Value>("workspace.autoname", json!({"id": ws, "text": prompt}))
+                .await
+            {
+                tracing::debug!("workspace.autoname: {e}");
+            }
+        });
+    }
+
+    async fn turn_loop(self: Arc<Self>, first: Prompt) {
+        let mut p = first;
+        loop {
+            let outcome = self.run_turn(&p).await;
+            if self.ctx.cancel.is_cancelled() {
+                // Daemon shutdown: leave the record as it is; `start` recovers it next run.
+                return;
+            }
+            let mut st = self.st.lock().await;
+            let effects = st.tl.end_turn();
+            self.apply(&mut st, effects).await;
+            if st.agent.archived {
+                st.busy = false;
+                st.queue.clear();
+                return;
+            }
+            let reason = match outcome {
+                Ok(reason) => reason,
+                // Some adapters fail the prompt in answer to `session/cancel`;
+                // the user asked for that, so it ends the turn normally.
+                Err(_) if st.cancelled => "cancelled".into(),
+                Err(e) => {
+                    let message = e.message.clone();
+                    self.push(
+                        &mut st,
+                        TimelineKind::Error,
+                        json!({"message": message, "code": e.code}),
+                    )
+                    .await;
+                    let dropped = st.queue.len();
+                    st.queue.clear();
+                    if dropped > 0 {
+                        self.push(
+                            &mut st,
+                            TimelineKind::System,
+                            text(format!("{dropped} queued prompt(s) were not sent")),
+                        )
+                        .await;
+                    }
+                    st.busy = false;
+                    self.update(&mut st, |a| a.status = AgentStatus::Error)
+                        .await;
+                    let (id, ws, title) = (
+                        st.agent.id.clone(),
+                        st.agent.workspace_id.clone(),
+                        st.agent.title.clone(),
+                    );
+                    drop(st);
+                    let _ =
+                        attention::raise(&self.ctx, AttentionKind::AgentError, &id, &ws, &title)
+                            .await;
+                    self.ctx
+                        .events
+                        .emit("agent.error", json!({"agent_id": id, "message": message}));
+                    return;
+                }
+            };
+            let mut end = json!({"reason": reason});
+            if reason == "cancelled"
+                && let Some(by) = &st.cancelled_by
+            {
+                end["cancelled_by"] = json!(by);
+            }
+            self.push(&mut st, TimelineKind::TurnEnd, end).await;
+            if let Some(next) = st.queue.pop_front() {
+                self.begin_turn(&mut st, &next).await;
+                p = next;
+                continue;
+            }
+            st.busy = false;
+            st.last_active = Instant::now();
+            self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+            let (id, ws, title) = (
+                st.agent.id.clone(),
+                st.agent.workspace_id.clone(),
+                st.agent.title.clone(),
+            );
+            drop(st);
+            // A turn the user cancelled is not finished work worth a notification.
+            if reason == "cancelled" {
+                return;
+            }
+            self.ctx.events.emit(
+                "agent.finished",
+                json!({"agent_id": id, "workspace_id": ws, "title": title}),
+            );
+            // Always raised: the app clears it when the user is looking at
+            // the agent. An open timeline subscription says nothing about
+            // that (the app keeps it after navigating away).
+            let _ =
+                attention::raise(&self.ctx, AttentionKind::AgentFinished, &id, &ws, &title).await;
+            return;
+        }
+    }
+
+    /// One prompt round trip. Returns the stop reason.
+    async fn run_turn(self: &Arc<Self>, p: &Prompt) -> ApiResult<String> {
+        let live = self.ensure_live(false).await?;
+        {
+            let mut st = self.st.lock().await;
+            if st.agent.status == AgentStatus::Starting {
+                self.update(&mut st, |a| a.status = AgentStatus::Running)
+                    .await;
+            }
+        }
+        let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
+        // Check `cancelled` and write the prompt under the gate: a cancel that
+        // misses the check sends `session/cancel` after the prompt, not before.
+        let gate = self.send_gate.lock().await;
+        {
+            let mut st = self.st.lock().await;
+            if st.cancelled {
+                return Ok("cancelled".into());
+            }
+            if !p.images.is_empty() {
+                if live.images {
+                    blocks.extend(
+                        p.images.iter().map(
+                            |i| json!({"type": "image", "mimeType": i.mime, "data": i.base64}),
+                        ),
+                    );
+                } else {
+                    self.push(
+                        &mut st,
+                        TimelineKind::System,
+                        text("This agent does not accept images; they were not sent."),
+                    )
+                    .await;
+                }
+            }
+        }
+        let reply = live
+            .conn
+            .send_request(
+                "session/prompt",
+                json!({"sessionId": live.session_id, "prompt": blocks}),
+            )
+            .await
+            .map_err(internal)?;
+        drop(gate);
+        let res = reply.await.map_err(internal)?;
+        Ok(res
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .unwrap_or("end_turn")
+            .to_string())
+    }
+
+    /// Start the adapter and open (or resume) the session if it is not running.
+    /// `import`: replay the provider's history into the timeline instead of dropping it.
+    async fn ensure_live(self: &Arc<Self>, import: bool) -> ApiResult<Live> {
+        let _start = self.start_lock.lock().await;
+        if self.ctx.cancel.is_cancelled() {
+            return Err(ApiError::unavailable("daemon is shutting down"));
+        }
+        let (agent, token, epoch) = {
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            if let Some(l) = &st.live
+                && !l.conn.is_closed()
+            {
+                return Ok(l.clone());
+            }
+            st.live = None;
+            (st.agent.clone(), st.token.take(), st.epoch)
+        };
+        let ws = self.ctx.workspace(&agent.workspace_id).await?;
+        let launch = self.providers.resolve(&agent.provider)?;
+        let token = match token {
+            Some(t) => t,
+            None => issue_token(&self.ctx, &agent).await?,
+        };
+        let pc = self.ctx.project_config(&ws.id).await.unwrap_or_else(|e| {
+            tracing::warn!("project config for {}: {e}", ws.id);
+            ProjectConfig::default()
+        });
+        let handler: Arc<dyn Handler> = self.clone();
+        let conn = Conn::spawn(&launch, Path::new(&ws.path), handler)
+            .map_err(|e| ApiError::unavailable(e.to_string()))?;
+        *self.proc_slot() = Some(conn.clone());
+        // Shutdown may have emptied the slot just before this one was spawned.
+        if self.ctx.cancel.is_cancelled() {
+            self.kill_conn(&conn).await;
+            return Err(ApiError::unavailable("daemon is shutting down"));
+        }
+        if let Some(pid) = conn.pid() {
+            procs::record(&self.ctx, pid, &agent.id).await;
+        }
+        match self
+            .handshake(&conn, &agent, &ws, &token, &pc, import)
+            .await
+        {
+            Ok(live) => {
+                let mut st = self.st.lock().await;
+                if st.epoch != epoch {
+                    // Archived while we started: archive found no process to
+                    // stop and may have revoked before our token was issued.
+                    drop(st);
+                    self.kill_conn(&conn).await;
+                    let _ = self.ctx.auth.revoke_agent(&agent.id).await;
+                    return Err(ApiError::conflict("agent was archived while starting"));
+                }
+                st.live = Some(live.clone());
+                st.token = Some(token);
+                drop(st);
+                if let Some(pid) = conn.pid() {
+                    procs::refresh(&self.ctx, pid).await;
+                }
+                Ok(live)
+            }
+            Err(e) => {
+                self.kill_conn(&conn).await;
+                let mut st = self.st.lock().await;
+                if st.epoch == epoch {
+                    st.token = Some(token);
+                } else {
+                    drop(st);
+                    let _ = self.ctx.auth.revoke_agent(&agent.id).await;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn handshake(
+        &self,
+        conn: &Arc<Conn>,
+        agent: &Agent,
+        ws: &Workspace,
+        token: &str,
+        pc: &ProjectConfig,
+        import: bool,
+    ) -> ApiResult<Live> {
+        let t0 = Instant::now();
+        let init = conn
+            .request("initialize", initialize_params())
+            .await
+            .map_err(internal)?;
+        let init_ms = t0.elapsed().as_millis();
+        let caps = &init["agentCapabilities"];
+        let load_session = caps["loadSession"].as_bool() == Some(true);
+        let http = caps["mcpCapabilities"]["http"].as_bool() == Some(true);
+        let images = caps["promptCapabilities"]["image"].as_bool() == Some(true);
+        let mcp = mcp_servers(&self.ctx, pc, token, http);
+        let new_params = json!({"cwd": ws.path, "mcpServers": mcp});
+        let (session_id, resp) = match (&agent.session_id, load_session) {
+            (Some(sid), true) => {
+                self.st.lock().await.drop_updates = !import;
+                let params = json!({"sessionId": sid, "cwd": ws.path, "mcpServers": mcp});
+                let r = conn.request("session/load", params).await;
+                self.st.lock().await.drop_updates = false;
+                match r {
+                    Ok(v) => (sid.clone(), v),
+                    Err(e) if import => return Err(internal(e)),
+                    Err(e) => {
+                        let msg = format!(
+                            "Could not resume the previous session ({e}); started a new one."
+                        );
+                        let mut st = self.st.lock().await;
+                        self.push(&mut st, TimelineKind::System, text(msg)).await;
+                        drop(st);
+                        self.new_session(conn, new_params).await?
+                    }
+                }
+            }
+            (Some(_), false) if import => {
+                return Err(ApiError::unsupported(format!(
+                    "provider {} cannot load sessions",
+                    agent.provider
+                )));
+            }
+            (Some(_), false) => {
+                let mut st = self.st.lock().await;
+                self.push(
+                    &mut st,
+                    TimelineKind::System,
+                    text("This provider cannot resume sessions; started a new one."),
+                )
+                .await;
+                drop(st);
+                self.new_session(conn, new_params).await?
+            }
+            (None, _) => self.new_session(conn, new_params).await?,
+        };
+
+        tracing::info!(
+            agent = %agent.id,
+            provider = %agent.provider,
+            resumed = agent.session_id.is_some(),
+            spawn_and_initialize_ms = init_ms,
+            session_ms = t0.elapsed().as_millis() - init_ms,
+            "agent adapter started"
+        );
+        let Reported {
+            modes,
+            mut cur_mode,
+            mode_cfg,
+            models,
+            mut cur_model,
+            model_cfg,
+        } = reported(&resp);
+        let mut opts = resp["configOptions"].clone();
+        {
+            let mut st = self.st.lock().await;
+            st.mode_cfg = mode_cfg.clone();
+            st.model_cfg = model_cfg.clone();
+        }
+        self.providers
+            .remember(&self.ctx, &agent.provider, Catalog { models, modes })
+            .await?;
+        // The merged catalog: an adapter may omit the lists on `session/load`.
+        let Catalog { models, modes } = self.providers.catalog(&agent.provider);
+        // Apply what was asked for at create (or set while no process ran).
+        if let Some(want) = &agent.mode
+            && cur_mode.as_ref() != Some(want)
+            && modes.iter().any(|m| &m.id == want)
+        {
+            match set_value(conn, &session_id, mode_cfg.as_deref(), "mode", want).await {
+                Ok(r) => {
+                    cur_mode = Some(want.clone());
+                    after_set(&mut opts, &r, mode_cfg.as_deref(), want);
+                }
+                Err(e) => {
+                    self.system(&format!("Could not set mode {want}: {e}"))
+                        .await
+                }
+            }
+        }
+        if let Some(want) = &agent.model
+            && cur_model.as_ref() != Some(want)
+            && !models.is_empty()
+            && !models.iter().any(|m| &m.id == want)
+        {
+            // Below, the agent's model becomes the adapter's current one.
+            self.system(&format!(
+                "Model {want} is not offered by this provider; using {}.",
+                cur_model.as_deref().unwrap_or("its default")
+            ))
+            .await;
+        } else if let Some(want) = &agent.model
+            && cur_model.as_ref() != Some(want)
+            && models.iter().any(|m| &m.id == want)
+        {
+            match set_value(conn, &session_id, model_cfg.as_deref(), "model", want).await {
+                Ok(r) => {
+                    cur_model = Some(want.clone());
+                    after_set(&mut opts, &r, model_cfg.as_deref(), want);
+                }
+                Err(e) => {
+                    self.system(&format!("Could not set model {want}: {e}"))
+                        .await
+                }
+            }
+        }
+        // After the model: an option's choices can depend on it.
+        let wanted = self.st.lock().await.options.clone();
+        for (key, want) in &wanted {
+            let Some(o) = find_option(&opts, key) else {
+                self.system(&format!("This agent has no option {key}"))
+                    .await;
+                continue;
+            };
+            // The mode goes through `mode` only: a child agent's mode is
+            // checked (`child_mode`), its options are not.
+            if is_mode_option(o, mode_cfg.as_deref()) {
+                self.system(&format!(
+                    "Option {key} sets the mode; set the mode with `mode` instead"
+                ))
+                .await;
+                continue;
+            }
+            if o["currentValue"].as_str() == Some(want) {
+                continue;
+            }
+            let cfg = o["id"].as_str().unwrap_or(key).to_string();
+            match set_value(conn, &session_id, Some(&cfg), "option", want).await {
+                Ok(r) => after_set(&mut opts, &r, Some(&cfg), want),
+                Err(e) => {
+                    self.system(&format!("Could not set {key} to {want}: {e}"))
+                        .await
+                }
+            }
+        }
+        // What the session runs in now, whatever setting the options did.
+        if mode_cfg.is_some()
+            && let Some((_, _, Some(cur))) = config_select(&opts, "mode")
+        {
+            cur_mode = Some(cur);
+        }
+        if model_cfg.is_some()
+            && let Some((_, _, Some(cur))) = config_select(&opts, "model")
+        {
+            cur_model = Some(cur);
+        }
+        // A child runs in the mode it was created with or not at all: any
+        // other could skip the permission prompts its parent runs under.
+        if agent.parent.is_some()
+            && let Some(want) = &agent.mode
+            && let Some(cur) = cur_mode.as_ref().filter(|c| *c != want)
+        {
+            let msg = format!("This agent must run in mode {want}, but its session is in {cur}");
+            self.system(&msg).await;
+            return Err(ApiError::forbidden(msg));
+        }
+        let mut capabilities = vec![];
+        if opts
+            .as_array()
+            .is_some_and(|a| a.iter().any(|o| o["type"] == "select"))
+        {
+            capabilities.push("set_option".to_string());
+        }
+        if !modes.is_empty() {
+            capabilities.push("set_mode".to_string());
+        }
+        if !models.is_empty() {
+            capabilities.push("set_model".to_string());
+        }
+        let mut st = self.st.lock().await;
+        // Stored by option id from now on; the last applied of two keys for
+        // one option is the one the session has.
+        let mut by_id = store::Options::new();
+        for (k, v) in std::mem::take(&mut st.options) {
+            let id = find_option(&opts, &k)
+                .and_then(|o| o["id"].as_str())
+                .map_or(k, String::from);
+            by_id.insert(id, v);
+        }
+        st.options = by_id;
+        store::save_options(&self.ctx, &agent.id, &st.options).await?;
+        store::save_config_options(&self.ctx, &agent.id, &opts).await?;
+        st.config_options = opts;
+        let sid = session_id.clone();
+        self.update(&mut st, |a| {
+            a.session_id = Some(sid);
+            a.capabilities = capabilities;
+            if cur_mode.is_some() {
+                a.mode = cur_mode;
+            }
+            if cur_model.is_some() {
+                a.model = cur_model;
+            }
+        })
+        .await;
+        Ok(Live {
+            conn: conn.clone(),
+            session_id,
+            load_session,
+            images,
+        })
+    }
+
+    async fn new_session(&self, conn: &Arc<Conn>, params: Value) -> ApiResult<(String, Value)> {
+        let v = conn
+            .request("session/new", params)
+            .await
+            .map_err(internal)?;
+        let sid = v
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ApiError::internal("session/new returned no sessionId"))?;
+        Ok((sid.to_string(), v))
+    }
+
+    async fn system(&self, msg: &str) {
+        let mut st = self.st.lock().await;
+        self.push(&mut st, TimelineKind::System, text(msg)).await;
+    }
+
+    // ----- controls -----
+
+    /// `by` is the caller's name, recorded on the turn's `turn_end` and on
+    /// the permission requests it answers.
+    pub async fn cancel(&self, by: &str) -> ApiResult<()> {
+        let live = {
+            let mut st = self.st.lock().await;
+            if !st.busy {
+                return Ok(());
+            }
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
+            st.queue.clear();
+            st.cancelled = true;
+            st.cancelled_by = Some(by.to_string());
+            self.cancel_permissions(&mut st, "cancelled", Some(by))
+                .await;
+            st.live.clone()
+        };
+        if let Some(live) = live {
+            // Wait for a prompt being written so the cancel lands after it.
+            let _gate = tokio::time::timeout(CANCEL_GATE, self.send_gate.lock()).await;
+            live.conn
+                .notify("session/cancel", json!({"sessionId": live.session_id}))
+                .await
+                .map_err(internal)?;
+        }
+        Ok(())
+    }
+
+    /// Answer every waiting permission with `answer`, as `by` when a caller did.
+    async fn cancel_permissions(&self, st: &mut State, answer: &str, by: Option<&str>) {
+        let senders: Vec<_> = paseo_core::lock(&self.perms).drain().collect();
+        for (_, (tx, _)) in senders {
+            let _ = tx.send(cancelled_outcome());
+        }
+        let mut items: Vec<_> = st.perm_items.drain().map(|(_, i)| i).collect();
+        items.sort_by_key(|i| i.index);
+        let effects = items
+            .into_iter()
+            .map(|mut i| {
+                i.data["answer"] = json!(answer);
+                if let Some(by) = by {
+                    i.data["answered_by"] = json!(by);
+                }
+                i.done = true;
+                Effect::both(i)
+            })
+            .collect();
+        self.apply(st, effects).await;
+        if st.agent.status == AgentStatus::Blocked {
+            self.settle_permissions(st).await;
+        } else {
+            let _ = self
+                .clear_attention(&st.agent.id, &[AttentionKind::PermissionPending])
+                .await;
+        }
+    }
+
+    /// After a permission item was answered or withdrawn: unblock the agent
+    /// once no blocking request waits (back to `running` while its turn runs,
+    /// else `idle`), and clear the attention once none waits at all. Always
+    /// upserts the Agent: the pending set changed.
+    async fn settle_permissions(&self, st: &mut State) {
+        let blocking = st.perm_items.values().any(|i| i.data["async"] != true);
+        let busy = st.busy;
+        self.update(st, |a| {
+            if !blocking && a.status == AgentStatus::Blocked {
+                a.status = if busy {
+                    AgentStatus::Running
+                } else {
+                    AgentStatus::Idle
+                };
+            }
+        })
+        .await;
+        if st.perm_items.is_empty() {
+            let _ = self
+                .clear_attention(&st.agent.id, &[AttentionKind::PermissionPending])
+                .await;
+        }
+    }
+
+    /// Answer a permission request. A question item (`data.question`) takes
+    /// `submit` with `answers` keyed by question text, or `dismiss`.
+    pub async fn respond(
+        &self,
+        request_id: &str,
+        option_id: &str,
+        answers: Option<&BTreeMap<String, String>>,
+        by: &str,
+    ) -> ApiResult<TimelineItem> {
+        let mut st = self.st.lock().await;
+        let mut item =
+            st.perm_items.get(request_id).cloned().ok_or_else(|| {
+                ApiError::not_found(format!("no pending permission {request_id}"))
+            })?;
+        let valid = item.data["options"]
+            .as_array()
+            .is_some_and(|o| o.iter().any(|o| o["id"] == option_id));
+        if !valid {
+            return Err(ApiError::bad_request(format!("unknown option {option_id}")));
+        }
+        // The agent withdrew it; its item is about to be answered `cancelled`.
+        let withdrawn = paseo_core::lock(&self.perms)
+            .get(request_id)
+            .is_some_and(|(_, w)| w.is_cancelled());
+        if withdrawn {
+            return Err(ApiError::not_found(format!(
+                "no pending permission {request_id}"
+            )));
+        }
+        let reply = if item.data["question"] == true {
+            match answers {
+                Some(answers) if option_id == elicitation::SUBMIT && !answers.is_empty() => {
+                    let content = elicitation::accept_content(&item.data, answers)
+                        .map_err(ApiError::bad_request)?;
+                    item.data["answers"] = json!(answers);
+                    json!({"action": "accept", "content": content})
+                }
+                None if option_id == elicitation::DISMISS => json!({"action": "decline"}),
+                _ if option_id == elicitation::SUBMIT => {
+                    return Err(ApiError::bad_request("submit needs answers"));
+                }
+                _ => return Err(ApiError::bad_request("dismiss takes no answers")),
+            }
+        } else if answers.is_some() {
+            return Err(ApiError::bad_request("answers are only for questions"));
+        } else {
+            json!({"outcome": "selected", "optionId": option_id})
+        };
+        st.perm_items.remove(request_id);
+        let a = &st.agent;
+        tracing::info!(agent = %a.id, provider = %a.provider, request = request_id, option = option_id, by, "permission answered");
+        let tx = paseo_core::lock(&self.perms).remove(request_id);
+        item.data["answer"] = json!(option_id);
+        item.data["answered_by"] = json!(by);
+        item.done = true;
+        self.apply(&mut st, vec![Effect::both(item.clone())]).await;
+        if let Some((tx, _)) = tx {
+            let _ = tx.send(reply);
+        }
+        self.settle_permissions(&mut st).await;
+        Ok(item)
+    }
+
+    async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {
+        let withdrawn = crate::acp::request_withdrawn();
+        let Some((request_id, rx)) = self.open_permission(&params, None, withdrawn.clone()).await
+        else {
+            return Ok(json!({"outcome": cancelled_outcome()}));
+        };
+        let outcome =
+            answer_or_withdrawn(rx, &withdrawn, self.withdraw_permission(&request_id)).await?;
+        Ok(json!({"outcome": outcome.unwrap_or_else(cancelled_outcome)}))
+    }
+
+    /// Push the permission item of `params` (as `session/request_permission`
+    /// sends them), block the agent while its turn runs (unless `extra` sets
+    /// `async`) and raise attention. `extra` fields are set on the item's
+    /// data. `withdrawn` is the request's `$/cancel_request` token. `None`
+    /// when the turn is cancelled.
+    async fn open_permission(
+        &self,
+        params: &Value,
+        extra: Option<Value>,
+        withdrawn: CancellationToken,
+    ) -> Option<(String, oneshot::Receiver<Value>)> {
+        let request_id = new_id("perm");
+        let tool = &params["toolCall"];
+        let tool_call_id = tool["toolCallId"].as_str().unwrap_or_default().to_string();
+        let options: Vec<Value> = params["options"]
+            .as_array()
+            .map(|o| {
+                o.iter()
+                    .map(|o| json!({"id": o["optionId"], "name": o["name"], "kind": o["kind"]}))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (tx, rx) = oneshot::channel();
+        let (agent_id, title) = {
+            let mut st = self.st.lock().await;
+            // `cancelled` is stale once the turn is over.
+            if (st.busy && st.cancelled) || st.agent.archived {
+                return None;
+            }
+            // What the card shows: the request's tool call, else what its
+            // `tool_call` update already said (adapters often send only the id).
+            let known = st.tl.tool_data(&tool_call_id);
+            let pick = |from: &str, to: &str| {
+                tool.get(from)
+                    .filter(|v| !v.is_null())
+                    .or_else(|| known.and_then(|k| k.get(to)).filter(|v| !v.is_null()))
+                    .cloned()
+            };
+            let title = pick("title", "title")
+                .and_then(|t| t.as_str().filter(|t| !t.is_empty()).map(String::from))
+                .unwrap_or_else(|| "Permission requested".into());
+            let mut data = json!({"request_id": request_id, "title": title, "tool_call_id": tool_call_id, "options": options});
+            for (from, to) in [
+                ("kind", "kind"),
+                ("rawInput", "input"),
+                ("content", "content"),
+                ("locations", "locations"),
+            ] {
+                if let Some(v) = pick(from, to) {
+                    data[to] = v;
+                }
+            }
+            // What the card shows in full: an ExitPlanMode's plan, an
+            // AskUserQuestion's questions and options, a command, a diff.
+            let mut full = data.clone();
+            if let Some(name) = pick("tool_name", "tool_name") {
+                full["tool_name"] = name;
+            }
+            data["detail"] = crate::timeline::tool_detail(&full);
+            if let Some(Value::Object(extra)) = extra {
+                for (k, v) in extra {
+                    data[k] = v;
+                }
+            }
+            let blocks = st.busy && data["async"] != true;
+            paseo_core::lock(&self.perms).insert(request_id.clone(), (tx, withdrawn));
+            let effects = st.tl.push(TimelineKind::Permission, data, false);
+            if let Some(e) = effects.last() {
+                st.perm_items.insert(request_id.clone(), e.item.clone());
+            }
+            self.apply(&mut st, effects).await;
+            self.update(&mut st, |a| {
+                if blocks {
+                    a.status = AgentStatus::Blocked;
+                }
+            })
+            .await;
+            let title = format!("{}: {title}", st.agent.title);
+            // Under the lock, so an answer cannot clear it first.
+            let _ = attention::raise(
+                &self.ctx,
+                AttentionKind::PermissionPending,
+                &st.agent.id,
+                &st.agent.workspace_id,
+                &title,
+            )
+            .await;
+            (st.agent.id.clone(), title)
+        };
+        self.ctx.events.emit(
+            "agent.permission",
+            json!({"agent_id": agent_id, "title": title, "request_id": request_id}),
+        );
+        Some((request_id, rx))
+    }
+
+    /// `elicitation/create`: a form becomes a question permission item
+    /// (options `submit` and `dismiss`; see [`elicitation`]). The answer is
+    /// the elicitation reply. A form Paseo cannot show is cancelled.
+    async fn ask_question(&self, params: Value) -> Result<Value, RpcError> {
+        let cancel = json!({"action": "cancel"});
+        let withdrawn = crate::acp::request_withdrawn();
+        let tool_call_id = params["toolCallId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let (agent_id, input, tool_title) = {
+            let st = self.st.lock().await;
+            let known = st.tl.tool_data(&tool_call_id);
+            (
+                st.agent.id.clone(),
+                known.map(|k| k["input"].clone()),
+                known.and_then(|k| k["title"].as_str().map(String::from)),
+            )
+        };
+        let Some(questions) = elicitation::parse(&params, input.as_ref()) else {
+            tracing::warn!(agent = %agent_id, "cancelled a form elicitation that cannot be shown");
+            return Ok(cancel);
+        };
+        let title = tool_title
+            .filter(|t| !t.is_empty())
+            .or_else(|| params["message"].as_str().map(String::from))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Question".into());
+        let list = elicitation::detail_questions(&questions);
+        let detail = json!({
+            "type": "plain_text", "label": title, "icon": "wrench",
+            "text": crate::timeline::questions_text(&list), "questions": list,
+        });
+        let request = json!({
+            "toolCall": {"toolCallId": tool_call_id, "title": title},
+            "options": [
+                {"optionId": elicitation::SUBMIT, "name": "Submit", "kind": "allow_once"},
+                {"optionId": elicitation::DISMISS, "name": "Dismiss", "kind": "reject_once"},
+            ],
+        });
+        let mut extra = json!({
+            "question": true,
+            "message": params["message"],
+            "fields": elicitation::fields(&questions),
+            "detail": detail,
+        });
+        // codex-acp's async questions: Codex keeps working, the answer comes
+        // back as a new message.
+        if params["_meta"]["codex"]["delivery"] == "async" {
+            extra["async"] = json!(true);
+        }
+        let Some((request_id, rx)) = self
+            .open_permission(&request, Some(extra), withdrawn.clone())
+            .await
+        else {
+            return Ok(cancel);
+        };
+        let reply =
+            answer_or_withdrawn(rx, &withdrawn, self.withdraw_permission(&request_id)).await?;
+        Ok(reply
+            .filter(|r| r.get("action").is_some())
+            .unwrap_or(cancel))
+    }
+
+    /// The agent withdrew a waiting request: answer its item `cancelled`.
+    /// `false` when it was already answered (or cancelled with the turn):
+    /// that answer stands.
+    async fn withdraw_permission(&self, request_id: &str) -> bool {
+        let mut st = self.st.lock().await;
+        paseo_core::lock(&self.perms).remove(request_id);
+        let Some(mut item) = st.perm_items.remove(request_id) else {
+            return false;
+        };
+        item.data["answer"] = json!("cancelled");
+        item.done = true;
+        self.apply(&mut st, vec![Effect::both(item)]).await;
+        self.settle_permissions(&mut st).await;
+        true
+    }
+
+    pub async fn set_mode(&self, mode: &str) -> ApiResult<Agent> {
+        self.set_choice("mode", mode, |a, v| a.mode = Some(v)).await
+    }
+
+    pub async fn set_model(&self, model: &str) -> ApiResult<Agent> {
+        self.set_choice("model", model, |a, v| a.model = Some(v))
+            .await
+    }
+
+    /// Set a session config option: `key` is its id or its category
+    /// (`thought_level`). Before the first session it is only remembered;
+    /// either way every later session start applies it again. Stored under
+    /// the option's id when known, replacing other keys for the same option.
+    pub async fn set_option(&self, key: &str, value: &str) -> ApiResult<Agent> {
+        // The mode is the agent's `mode`, so it survives a restart (session
+        // starts skip mode options).
+        let is_mode = {
+            let st = self.st.lock().await;
+            match find_option(&st.config_options, key) {
+                Some(o) => is_mode_option(o, st.mode_cfg.as_deref()),
+                None => key == "mode" && !st.config_options.is_array(),
+            }
+        };
+        if is_mode {
+            return self.set_mode(value).await;
+        }
+        let (live, cfg) = {
+            let st = self.st.lock().await;
+            let known = st.agent.session_id.is_some() || st.live.is_some();
+            if known && !st.agent.capabilities.iter().any(|c| c == "set_option") {
+                return Err(ApiError::unsupported(
+                    "this agent does not support set_option",
+                ));
+            }
+            let cfg = match find_option(&st.config_options, key) {
+                Some(o) => {
+                    if !option_choices(o).iter().any(|c| c.id == value) {
+                        return Err(ApiError::bad_request(format!(
+                            "{value} is not a choice of option {key}"
+                        )));
+                    }
+                    o["id"].as_str().map(String::from)
+                }
+                // Options not seen yet (no session, or one from before they
+                // were kept): the session start checks it.
+                None if st.config_options.is_array() => {
+                    return Err(ApiError::bad_request(format!("unknown option {key}")));
+                }
+                None => None,
+            };
+            (st.live.clone(), cfg)
+        };
+        if let (Some(live), Some(cfg)) = (live, &cfg) {
+            let r = set_value(&live.conn, &live.session_id, Some(cfg), "option", value)
+                .await
+                .map_err(internal)?;
+            let mut st = self.st.lock().await;
+            let mut opts = st.config_options.clone();
+            after_set(&mut opts, &r, Some(cfg), value);
+            self.config_changed(&mut st, opts).await;
+        }
+        let mut st = self.st.lock().await;
+        match &cfg {
+            Some(id) => {
+                let opts = st.config_options.clone();
+                st.options
+                    .retain(|k, _| find_option(&opts, k).is_none_or(|o| o["id"] != id.as_str()));
+                st.options.insert(id.clone(), value.to_string());
+            }
+            None => {
+                st.options.insert(key.to_string(), value.to_string());
+            }
+        }
+        store::save_options(&self.ctx, &st.agent.id, &st.options).await?;
+        Ok(st.agent.clone())
+    }
+
+    /// The session's select config options with their choices.
+    pub async fn options(&self) -> Vec<ConfigOption> {
+        let st = self.st.lock().await;
+        st.config_options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["type"] == "select")
+            .filter_map(|o| {
+                Some(ConfigOption {
+                    id: o["id"].as_str()?.to_string(),
+                    name: o["name"].as_str().unwrap_or_default().to_string(),
+                    category: o["category"].as_str().map(String::from),
+                    current: o["currentValue"].as_str().map(String::from),
+                    choices: option_choices(o),
+                })
+            })
+            .collect()
+    }
+
+    /// New `configOptions`: keep them and pick up the mode and model.
+    async fn config_changed(&self, st: &mut State, opts: Value) {
+        let cur = |cfg: &Option<String>| {
+            let cfg = cfg.as_deref()?;
+            opts.as_array()?.iter().find(|o| o["id"] == cfg)?["currentValue"]
+                .as_str()
+                .map(String::from)
+        };
+        let (mode, model) = (cur(&st.mode_cfg), cur(&st.model_cfg));
+        if let Err(e) = store::save_config_options(&self.ctx, &st.agent.id, &opts).await {
+            tracing::warn!(agent = %st.agent.id, "saving config options: {e}");
+        }
+        st.config_options = opts;
+        if mode.is_some() || model.is_some() {
+            self.update(st, |a| {
+                if mode.is_some() {
+                    a.mode = mode;
+                }
+                if model.is_some() {
+                    a.model = model;
+                }
+            })
+            .await;
+        }
+    }
+
+    /// `what`: "mode" or "model".
+    async fn set_choice(
+        &self,
+        what: &str,
+        value: &str,
+        set: impl FnOnce(&mut Agent, String),
+    ) -> ApiResult<Agent> {
+        let cap = format!("set_{what}");
+        let (live, cfg) = {
+            let st = self.st.lock().await;
+            // Before the first session we don't know yet; remember it and apply it at session start.
+            let known = st.agent.session_id.is_some() || st.live.is_some();
+            if known && !st.agent.capabilities.contains(&cap) {
+                return Err(ApiError::unsupported(format!(
+                    "this agent does not support {cap}"
+                )));
+            }
+            let cfg = if what == "mode" {
+                st.mode_cfg.clone()
+            } else {
+                st.model_cfg.clone()
+            };
+            (st.live.clone(), cfg)
+        };
+        if let Some(live) = live {
+            set_value(&live.conn, &live.session_id, cfg.as_deref(), what, value)
+                .await
+                .map_err(internal)?;
+        }
+        let mut st = self.st.lock().await;
+        self.update(&mut st, |a| set(a, value.to_string())).await;
+        Ok(st.agent.clone())
+    }
+
+    /// This agent only; [`Agents::archive`] also archives its children.
+    async fn archive(&self) -> ApiResult<Agent> {
+        let mut st = self.st.lock().await;
+        st.epoch += 1;
+        st.queue.clear();
+        st.cancelled = true;
+        self.cancel_permissions(&mut st, "cancelled", None).await;
+        if let Some(live) = st.live.take() {
+            self.kill_conn(&live.conn).await;
+        }
+        st.token = None;
+        self.update(&mut st, |a| {
+            a.archived = true;
+            a.status = AgentStatus::Closed;
+        })
+        .await;
+        let agent = st.agent.clone();
+        drop(st);
+        tracing::info!(agent = %agent.id, provider = %agent.provider, "agent archived");
+        self.ctx
+            .auth
+            .revoke_agent(&agent.id)
+            .await
+            .map_err(internal)?;
+        attention::clear(&self.ctx, None, Some(agent.id.clone()), None).await?;
+        Ok(agent)
+    }
+
+    pub async fn unarchive(&self) -> ApiResult<Agent> {
+        let mut st = self.st.lock().await;
+        if st.agent.archived {
+            self.update(&mut st, |a| {
+                a.archived = false;
+                a.status = AgentStatus::Idle;
+            })
+            .await;
+        }
+        Ok(st.agent.clone())
+    }
+
+    pub async fn wait(&self, timeout: Option<Duration>) -> Agent {
+        let mut rx = self.watch.subscribe();
+        let done = |a: &Agent| !matches!(a.status, AgentStatus::Running | AgentStatus::Starting);
+        match timeout {
+            Some(t) => {
+                let _ = tokio::time::timeout(t, rx.wait_for(done)).await;
+            }
+            None => {
+                let _ = rx.wait_for(done).await;
+            }
+        }
+        rx.borrow().clone()
+    }
+
+    /// Timeline items, including the one still streaming in memory (with the
+    /// agent's latest `rev`; with `SinceRev` it is always included).
+    pub async fn items(&self, page: Page) -> ApiResult<Vec<TimelineItem>> {
+        // Snapshot, then query without the lock: a long read must not stall
+        // the agent.
+        let (id, open) = {
+            let st = self.st.lock().await;
+            let open = st.tl.open_item().map(|o| TimelineItem {
+                rev: Some(st.rev),
+                ..o.clone()
+            });
+            (st.agent.id.clone(), open)
+        };
+        let mut rows = store::items(&self.ctx, &id, page).await?;
+        if let Some(row) = open {
+            let open = &row;
+            match rows.iter_mut().find(|r| r.id == open.id) {
+                // Written since the snapshot: the stored row is newer.
+                Some(r) if r.rev > open.rev => {}
+                Some(r) => *r = row,
+                // The open item is the newest one, so it goes last.
+                None => match page {
+                    Page::After(after, limit) => {
+                        let fits = after.is_none_or(|a| open.index > a)
+                            && limit.is_none_or(|l| (rows.len() as u64) < l);
+                        if fits {
+                            rows.push(row);
+                        }
+                    }
+                    Page::Before(before, n) => {
+                        if before.is_none_or(|b| open.index < b) {
+                            rows.push(row);
+                            if rows.len() as u64 > n {
+                                rows.remove(0);
+                            }
+                        }
+                    }
+                    Page::SinceRev(_) => rows.push(row),
+                },
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Permission requests waiting for an answer, oldest first.
+    pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
+        let st = self.st.lock().await;
+        let mut items: Vec<&TimelineItem> = st.perm_items.values().collect();
+        items.sort_by_key(|i| i.index);
+        items
+            .into_iter()
+            .map(|i| PendingPermission {
+                agent_id: i.agent_id.clone(),
+                request_id: i.data["request_id"].as_str().unwrap_or_default().into(),
+                title: i.data["title"].as_str().unwrap_or_default().into(),
+                tool_call_id: i.data["tool_call_id"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .map(String::from),
+                options: i.data["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|o| {
+                        let field = |k: &str| o[k].as_str().unwrap_or_default().to_string();
+                        PermissionOption {
+                            id: field("id"),
+                            name: field("name"),
+                            kind: field("kind"),
+                        }
+                    })
+                    .collect(),
+                item_id: i.id.clone(),
+                created_at: i.created_at,
+                questions: (i.data["question"] == true)
+                    .then(|| i.data["detail"]["questions"].as_array().cloned())
+                    .flatten(),
+            })
+            .collect()
+    }
+
+    /// After a daemon restart: the turn that was running is gone. Its open
+    /// items are closed and it ends with `turn_end {reason: "interrupted"}`.
+    /// With `notify` (the turn will not be resumed) the agent also raises
+    /// an `agent_error` attention item, so the user knows to pick it up.
+    async fn recover(&self, notify: bool) {
+        let mut st = self.st.lock().await;
+        if let Ok(closed) = store::open_items_closed(&self.ctx, &st.agent.id).await {
+            let effects = closed.into_iter().map(Effect::both).collect();
+            self.apply(&mut st, effects).await;
+        }
+        self.push(
+            &mut st,
+            TimelineKind::System,
+            text("The daemon restarted during a turn; the turn was interrupted."),
+        )
+        .await;
+        self.push(
+            &mut st,
+            TimelineKind::TurnEnd,
+            json!({"reason": "interrupted"}),
+        )
+        .await;
+        self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+        let _ = self
+            .clear_attention(&st.agent.id, &[AttentionKind::PermissionPending])
+            .await;
+        if notify {
+            let a = &st.agent;
+            let _ = attention::raise(
+                &self.ctx,
+                AttentionKind::AgentError,
+                &a.id,
+                &a.workspace_id,
+                &a.title,
+            )
+            .await;
+        }
+    }
+
+    /// After [`AgentRt::recover`]: start the adapter and resume the provider
+    /// session (`session/load`), then send `reprompt` if given. Prompts that
+    /// arrive meanwhile queue behind the start, as on import.
+    async fn resume_session(self: Arc<Self>, reprompt: Option<Prompt>) {
+        {
+            let mut st = self.st.lock().await;
+            if st.busy || st.agent.archived || st.agent.session_id.is_none() {
+                return;
+            }
+            st.busy = true;
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, reprompt = reprompt.is_some(), "agent resuming after restart");
+            self.update(&mut st, |a| a.status = AgentStatus::Starting)
+                .await;
+        }
+        let res = self.ensure_live(false).await;
+        if self.ctx.cancel.is_cancelled() {
+            return;
+        }
+        let mut st = self.st.lock().await;
+        if let Err(e) = &res {
+            let msg = format!(
+                "Could not resume the session after the restart: {}",
+                e.message
+            );
+            self.push(&mut st, TimelineKind::System, text(msg)).await;
+        }
+        if st.agent.archived || st.deleted {
+            st.busy = false;
+            st.queue.clear();
+            return;
+        }
+        let next = st
+            .queue
+            .pop_front()
+            .or_else(|| reprompt.filter(|_| res.is_ok() && !st.cancelled));
+        match next {
+            Some(p) => {
+                self.begin_turn(&mut st, &p).await;
+                drop(st);
+                self.turn_loop(p).await;
+            }
+            None => {
+                st.busy = false;
+                st.last_active = Instant::now();
+                self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+            }
+        }
+    }
+
+    /// Set the title; it no longer follows the first prompt.
+    pub async fn rename(&self, title: &str) -> ApiResult<Agent> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(ApiError::bad_request("empty title"));
+        }
+        let mut st = self.st.lock().await;
+        if st.deleted {
+            return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
+        }
+        st.auto_title = false;
+        let title = title.to_string();
+        self.update(&mut st, |a| a.title = title).await;
+        Ok(st.agent.clone())
+    }
+
+    /// `idle_for: Some(d)`: the idle sweep; stops the adapter once idle for
+    /// `d`, skipping busy agents and adapters that cannot resume (stopping
+    /// those would lose the conversation). `None`: shutdown.
+    async fn stop_process(&self, idle_for: Option<Duration>) {
+        let Some(idle_for) = idle_for else {
+            // Shutdown: kill through the slot first, so a turn holding `st`
+            // (or a start mid-handshake) cannot keep the adapter alive.
+            let conn = self.proc_slot().take();
+            if let Some(conn) = conn {
+                conn.kill().await;
+                if let Some(pid) = conn.pid() {
+                    procs::forget(&self.ctx, pid).await;
+                }
+            }
+            match tokio::time::timeout(SHUTDOWN_LOCK, self.st.lock()).await {
+                Ok(mut st) => st.live = None,
+                Err(_) => tracing::warn!(
+                    "agent {}: state still busy at shutdown; adapter killed anyway",
+                    self.agent().id
+                ),
+            }
+            return;
+        };
+        let Ok(mut st) = self.st.try_lock() else {
+            return;
+        };
+        let stop = st
+            .live
+            .as_ref()
+            .is_some_and(|l| !st.busy && l.load_session && st.last_active.elapsed() >= idle_for);
+        if stop && let Some(live) = st.live.take() {
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
+            self.kill_conn(&live.conn).await;
+        }
+    }
+}
+
+fn unreachable_item(agent_id: &str) -> TimelineItem {
+    TimelineItem {
+        id: String::new(),
+        agent_id: agent_id.into(),
+        index: 0,
+        kind: TimelineKind::System,
+        data: Value::Null,
+        done: true,
+        created_at: 0,
+        rev: None,
+    }
+}
+
+#[async_trait]
+impl Handler for AgentRt {
+    async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
+        if method != "session/update" {
+            return;
+        }
+        let update = &params["update"];
+        let mut st = self.st.lock().await;
+        if st.drop_updates {
+            return;
+        }
+        st.last_active = Instant::now();
+        if update["sessionUpdate"] == "current_mode_update" {
+            if let Some(m) = update["currentModeId"].as_str().map(String::from) {
+                self.update(&mut st, |a| a.mode = Some(m)).await;
+            }
+            return;
+        }
+        if update["sessionUpdate"] == "config_option_update" {
+            let opts = update["configOptions"].clone();
+            self.config_changed(&mut st, opts).await;
+            return;
+        }
+        let effects = st.tl.apply(update, Instant::now());
+        self.apply(&mut st, effects).await;
+        self.schedule_flush(&mut st);
+    }
+
+    async fn request(
+        &self,
+        _conn: &Arc<Conn>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        match method {
+            "session/request_permission" => self.ask_permission(params).await,
+            "elicitation/create" => self.ask_question(params).await,
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+
+    async fn closed(&self, conn: &Arc<Conn>) {
+        {
+            let mut slot = self.proc_slot();
+            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
+                *slot = None;
+            }
+        }
+        if let Some(pid) = conn.pid() {
+            procs::forget(&self.ctx, pid).await;
+        }
+        if self.ctx.cancel.is_cancelled() {
+            return;
+        }
+        let mut st = self.st.lock().await;
+        if st.live.as_ref().is_some_and(|l| Arc::ptr_eq(&l.conn, conn)) {
+            st.live = None;
+            self.cancel_permissions(&mut st, "cancelled", None).await;
+        }
+    }
+}
+
+// ----- the manager -----
+
+pub struct Agents {
+    ctx: Ctx,
+    pub providers: Arc<Providers>,
+    map: Mutex<HashMap<String, Arc<AgentRt>>>,
+    load_lock: tokio::sync::Mutex<()>,
+    /// Set once [`Agents::shutdown`] has run; later calls wait for it.
+    shut_down: tokio::sync::OnceCell<()>,
+    /// Catalog probes started this run, by provider (see [`Agents::probe_catalogs`]).
+    probes: Mutex<HashMap<String, Shared<BoxFuture<'static, ()>>>>,
+    /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
+    probe_stop: CancellationToken,
+}
+
+pub struct NewAgent {
+    pub workspace_id: String,
+    pub provider: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub parent: Option<String>,
+    pub session_id: Option<String>,
+    /// Config options to apply at session start (see [`AgentRt::set_option`]).
+    pub options: store::Options,
+    /// `agent.create`'s idempotency key, stored with the new agent.
+    pub create_op: Option<String>,
+}
+
+impl Agents {
+    pub fn new(ctx: Ctx, providers: Providers) -> Self {
+        Self {
+            ctx,
+            providers: Arc::new(providers),
+            map: Mutex::new(HashMap::new()),
+            load_lock: Default::default(),
+            shut_down: Default::default(),
+            probes: Default::default(),
+            probe_stop: CancellationToken::new(),
+        }
+    }
+
+    /// Learn the models and modes of every installed provider that has none
+    /// cached (a fresh daemon has none until a session ran): start its adapter,
+    /// open a session, read them, stop it. Once per provider per run, off with
+    /// `agents.probe = false`. Waits up to `wait`; probes go on past it.
+    pub async fn probe_catalogs(&self, wait: Duration) {
+        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+        if !cfg.probe.unwrap_or(true) || self.probe_stop.is_cancelled() {
+            return;
+        }
+        // Resolve (a PATH search) before taking the lock.
+        let started: Vec<String> = paseo_core::lock(&self.probes).keys().cloned().collect();
+        let todo: Vec<(String, Launch)> = self
+            .providers
+            .ids()
+            .into_iter()
+            .filter(|id| !started.contains(id) && self.providers.catalog(id) == Catalog::default())
+            .filter_map(|id| Some((id.clone(), self.providers.resolve(&id).ok()?)))
+            .collect();
+        let pending: Vec<_> = {
+            let mut probes = paseo_core::lock(&self.probes);
+            for (id, launch) in todo {
+                if probes.contains_key(&id) {
+                    continue;
+                }
+                let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
+                let stop = self.probe_stop.clone();
+                let task = tokio::spawn(probe(ctx, providers, id.clone(), launch, stop));
+                let done: BoxFuture<'static, ()> = Box::pin(async move {
+                    let _ = task.await;
+                });
+                probes.insert(id, done.shared());
+            }
+            probes.values().cloned().collect()
+        };
+        let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
+    }
+
+    fn cached(&self, id: &str) -> Option<Arc<AgentRt>> {
+        paseo_core::lock(&self.map).get(id).cloned()
+    }
+
+    fn all(&self) -> Vec<Arc<AgentRt>> {
+        paseo_core::lock(&self.map).values().cloned().collect()
+    }
+
+    pub async fn get(&self, id: &str) -> ApiResult<Arc<AgentRt>> {
+        if let Some(rt) = self.cached(id) {
+            return Ok(rt);
+        }
+        let _g = self.load_lock.lock().await;
+        if let Some(rt) = self.cached(id) {
+            return Ok(rt);
+        }
+        let store::Loaded {
+            agent,
+            auto_title,
+            options,
+            config_options,
+        } = store::load_agent(&self.ctx, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("no agent {id}")))?;
+        let (next, last_rev) = store::positions(&self.ctx, id).await?;
+        let rt = AgentRt::new(
+            self.ctx.clone(),
+            self.providers.clone(),
+            agent,
+            auto_title,
+            next,
+            last_rev,
+        );
+        {
+            let mut st = rt.st.lock().await;
+            st.options = options;
+            st.config_options = config_options;
+        }
+        paseo_core::lock(&self.map).insert(id.to_string(), rt.clone());
+        Ok(rt)
+    }
+
+    pub async fn create(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
+        if !self.providers.exists(&n.provider) {
+            return Err(ApiError::bad_request(format!(
+                "unknown provider {}",
+                n.provider
+            )));
+        }
+        // Fails with not_found for a bad id.
+        if self.ctx.workspace(&n.workspace_id).await?.archived {
+            return Err(ApiError::conflict("workspace is archived"));
+        }
+        let now = now_ms();
+        let auto_title = n.title.is_none();
+        let agent = Agent {
+            id: new_id("agt"),
+            workspace_id: n.workspace_id,
+            provider: n.provider,
+            title: n.title.unwrap_or_else(|| "New agent".into()),
+            status: AgentStatus::Idle,
+            model: n.model,
+            mode: n.mode,
+            parent: n.parent,
+            capabilities: vec![],
+            session_id: n.session_id,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        // Token and map entry first: once the row is visible (and the upsert
+        // sent), `get` must find this runtime, not load a second one.
+        let token = issue_token(&self.ctx, &agent).await?;
+        let rt = AgentRt::new(
+            self.ctx.clone(),
+            self.providers.clone(),
+            agent.clone(),
+            auto_title,
+            0,
+            0,
+        );
+        {
+            let mut st = rt.st.lock().await;
+            st.token = Some(token);
+            st.options = n.options;
+        }
+        paseo_core::lock(&self.map).insert(agent.id.clone(), rt.clone());
+        if let Err(e) = insert_agent(&self.ctx, &agent, auto_title, n.create_op).await {
+            paseo_core::lock(&self.map).remove(&agent.id);
+            let _ = self.ctx.auth.revoke_agent(&agent.id).await;
+            return Err(internal(e));
+        }
+        let options = rt.st.lock().await.options.clone();
+        if !options.is_empty() {
+            store::save_options(&self.ctx, &agent.id, &options).await?;
+        }
+        tracing::info!(agent = %agent.id, provider = %agent.provider, "agent created");
+        Ok(rt)
+    }
+
+    /// Adopt a session started outside Paseo: `session/load` replays it into the timeline.
+    pub async fn import(&self, n: NewAgent) -> ApiResult<Agent> {
+        let rt = self.create(n).await?;
+        {
+            let mut st = rt.st.lock().await;
+            st.busy = true;
+            rt.update(&mut st, |a| a.status = AgentStatus::Starting)
+                .await;
+        }
+        let res = rt.ensure_live(true).await;
+        let mut st = rt.st.lock().await;
+        match res {
+            Ok(_) => {
+                let effects = st.tl.end_turn();
+                rt.apply(&mut st, effects).await;
+                let first = store::items(&self.ctx, &st.agent.id, Page::After(None, None))
+                    .await?
+                    .into_iter()
+                    .find(|r| r.kind == TimelineKind::UserMessage)
+                    .and_then(|r| r.data["text"].as_str().map(|t| first_line(t, 60)));
+                st.auto_title = first.is_none();
+                rt.update(&mut st, |a| {
+                    a.status = AgentStatus::Idle;
+                    a.title = first.unwrap_or_else(|| "Imported session".into());
+                })
+                .await;
+                let agent = st.agent.clone();
+                // Prompts sent while the history replayed queued behind it.
+                match st.queue.pop_front() {
+                    Some(next) => {
+                        rt.begin_turn(&mut st, &next).await;
+                        drop(st);
+                        let rt = rt.clone();
+                        tokio::spawn(async move { rt.turn_loop(next).await });
+                    }
+                    None => st.busy = false,
+                }
+                Ok(agent)
+            }
+            Err(e) => {
+                st.busy = false;
+                st.queue.clear();
+                let id = st.agent.id.clone();
+                drop(st);
+                let _load = self.load_lock.lock().await;
+                paseo_core::lock(&self.map).remove(&id);
+                let _ = self.ctx.auth.revoke_agent(&id).await;
+                let gone = id.clone();
+                self.ctx
+                    .changes
+                    .write(move |tx| {
+                        store::delete_agent(tx, &gone)?;
+                        tx.remove(AGENTS_TOPIC, &gone)?;
+                        Ok(())
+                    })
+                    .await
+                    .map_err(internal)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Restart recovery: interrupted turns are ended and the agents become
+    /// idle; then, in the background, each one's adapter is started and its
+    /// session resumed. With `agents.resume_on_startup` they are also sent
+    /// `agents.resume_prompt` (spec 2.18); otherwise nothing is prompted.
+    pub async fn recover(&self) -> ApiResult<usize> {
+        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+        let stale = store::interrupted_agents(&self.ctx).await?;
+        for a in &stale {
+            let rt = self.get(&a.id).await?;
+            rt.recover(!cfg.resume_on_startup).await;
+            let reprompt = cfg.resume_on_startup.then(|| Prompt {
+                text: cfg
+                    .resume_prompt
+                    .clone()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| RESUME_PROMPT.into()),
+                images: vec![],
+                sender: "daemon".into(),
+                source: None,
+            });
+            tokio::spawn(rt.resume_session(reprompt));
+        }
+        let n = stale.len();
+        if n > 0 && cfg.resume_on_startup {
+            tracing::info!("{n} agent(s) were mid-turn at shutdown; resuming their turns");
+        } else if n > 0 {
+            tracing::info!(
+                "{n} agent(s) were mid-turn at shutdown; their turns were interrupted and are not \
+                 resumed (agents.resume_on_startup is off)"
+            );
+        }
+        Ok(n)
+    }
+
+    /// Delete an archived agent: its row, its timeline and its runtime. A
+    /// live agent is `conflict` (archive it first).
+    pub async fn delete(&self, rt: &Arc<AgentRt>) -> ApiResult<()> {
+        // Held until the row is gone: a `get` in between would reload it and
+        // a later save would bring the agent back.
+        let _load = self.load_lock.lock().await;
+        let id = {
+            let mut st = rt.st.lock().await;
+            if st.deleted {
+                return Ok(());
+            }
+            if !st.agent.archived {
+                return Err(ApiError::conflict("archive the agent before deleting it"));
+            }
+            // The fence: an in-flight write (autoname, a late notification)
+            // can no longer bring the rows back.
+            st.deleted = true;
+            st.queue.clear();
+            if let Some(live) = st.live.take() {
+                rt.kill_conn(&live.conn).await;
+            }
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, "agent deleted");
+            a.id.clone()
+        };
+        paseo_core::lock(&self.map).remove(&id);
+        let _ = self.ctx.auth.revoke_agent(&id).await;
+        attention::clear(&self.ctx, None, Some(id.clone()), None).await?;
+        self.ctx
+            .changes
+            .write(move |tx| {
+                store::delete_agent(tx, &id)?;
+                // The agent's timeline deltas go with it.
+                tx.execute(
+                    "DELETE FROM changes WHERE topic=?1 AND key=?2",
+                    [TIMELINE_TOPIC, id.as_str()],
+                )?;
+                tx.remove(AGENTS_TOPIC, &id)?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)
+    }
+
+    /// Stop the adapters idle for at least [`Agents::idle_stop`].
+    pub async fn stop_idle(&self) {
+        let idle_for = self.idle_stop();
+        for rt in self.all() {
+            rt.stop_process(Some(idle_for)).await;
+        }
+    }
+
+    /// `agents.idle_stop_secs`, default an hour.
+    pub fn idle_stop(&self) -> Duration {
+        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+        cfg.idle_stop_secs
+            .map(Duration::from_secs)
+            .unwrap_or(IDLE_STOP)
+    }
+
+    /// Waiting permission requests of every loaded agent (only loaded agents
+    /// can have one), oldest first.
+    pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
+        let mut all = vec![];
+        for rt in self.all() {
+            all.extend(rt.pending_permissions().await);
+        }
+        all.sort_by_key(|p| p.created_at);
+        all
+    }
+
+    /// Stop every adapter (daemon shutdown). Runs once: a second call waits
+    /// for the first and returns.
+    pub async fn shutdown(&self) {
+        self.shut_down
+            .get_or_init(|| async {
+                self.probe_stop.cancel();
+                let probes: Vec<_> = paseo_core::lock(&self.probes).values().cloned().collect();
+                let all = self.all();
+                let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process(None)));
+                futures::future::join(agents, futures::future::join_all(probes)).await;
+            })
+            .await;
+    }
+
+    /// Archive every live agent in a workspace (workspace.archive). Returns
+    /// how many were archived.
+    pub async fn archive_workspace(&self, workspace_id: &str) -> ApiResult<usize> {
+        let live =
+            store::list_agents(&self.ctx, Some(workspace_id.to_string()), Some(false)).await?;
+        let mut n = 0;
+        for agent in live {
+            let rt = self.get(&agent.id).await?;
+            if rt.agent().archived {
+                continue; // a cascade from an earlier one got it
+            }
+            rt.archive().await?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Archive an agent and, recursively, its live children on this host in
+    /// the same workspace (spec 2.1). Children elsewhere are left alone.
+    pub async fn archive(&self, rt: &Arc<AgentRt>) -> ApiResult<Agent> {
+        let agent = rt.archive().await?;
+        let mut stack = vec![agent.clone()];
+        while let Some(parent) = stack.pop() {
+            let me = agent_ref(&self.ctx.host_id, &parent.id);
+            for child in store::children(&self.ctx, &me).await? {
+                if child.workspace_id != parent.workspace_id {
+                    continue;
+                }
+                match self.get(&child.id).await {
+                    Ok(c) => stack.push(c.archive().await?),
+                    Err(e) => tracing::warn!("archiving child {}: {e}", child.id),
+                }
+            }
+        }
+        Ok(agent)
+    }
+}
+
+/// Merge an `agent.timeline` subscription's logged deltas with the live-only
+/// streaming versions from [`AgentRt::live_items`]. Live versions repeat the
+/// last logged seq (they are not resumable). A version older than one already
+/// sent for the same open item is dropped, so text never moves backwards.
+///
+/// Once a subscriber has an open item with `data.text` in full, a later
+/// version that only extends that text and changes nothing else goes out as
+/// `{op:"append", id, offset, text, rev?}`: `offset` is the length of the text
+/// the subscriber already has, in UTF-16 code units, and `text` is the
+/// suffix. Done items and any other change go out as a full `upsert`, so the
+/// bytes sent stay linear in the text.
+pub fn merge_live(
+    events: BoxStream<'static, SubEvent>,
+    live: broadcast::Receiver<TimelineItem>,
+    seq: u64,
+) -> BoxStream<'static, SubEvent> {
+    struct S {
+        events: BoxStream<'static, SubEvent>,
+        live: Option<broadcast::Receiver<TimelineItem>>,
+        seq: u64,
+        sent: Sent,
+    }
+    enum Next {
+        Live(Result<TimelineItem, RecvError>),
+        Logged(Option<SubEvent>),
+    }
+    async fn recv(
+        rx: &mut Option<broadcast::Receiver<TimelineItem>>,
+    ) -> Result<TimelineItem, RecvError> {
+        match rx {
+            Some(rx) => rx.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+    let s = S {
+        events,
+        live: Some(live),
+        seq,
+        sent: Sent::default(),
+    };
+    futures::stream::unfold(s, |mut s| async move {
+        loop {
+            let next = {
+                let S { events, live, .. } = &mut s;
+                // Live first: every live version sent before a logged delta is
+                // already buffered when that delta arrives.
+                tokio::select! {
+                    biased;
+                    r = recv(live) => Next::Live(r),
+                    e = events.next() => Next::Logged(e),
+                }
+            };
+            match next {
+                Next::Live(Ok(row)) => {
+                    let Ok(item) = serde_json::to_value(&row) else {
+                        continue;
+                    };
+                    let Some(delta) = s.sent.shape(item, false) else {
+                        continue;
+                    };
+                    let seq = s.seq;
+                    return Some((SubEvent::Delta { seq, delta }, s));
+                }
+                Next::Live(Err(RecvError::Lagged(_))) => {}
+                Next::Live(Err(RecvError::Closed)) => s.live = None,
+                Next::Logged(None) => return None,
+                Next::Logged(Some(SubEvent::Delta { seq, delta })) => {
+                    s.seq = seq;
+                    let delta = match delta {
+                        Value::Object(mut m) if m.get("op") == Some(&json!("upsert")) => {
+                            let item = m.remove("item").unwrap_or(Value::Null);
+                            match s.sent.shape(item, true) {
+                                Some(d) => d,
+                                None => continue,
+                            }
+                        }
+                        other => {
+                            if let Some(id) = other["id"].as_str() {
+                                s.sent.open.remove(id);
+                            }
+                            other
+                        }
+                    };
+                    return Some((SubEvent::Delta { seq, delta }, s));
+                }
+                Next::Logged(Some(ev)) => return Some((ev, s)),
+            }
+        }
+    })
+    .boxed()
+}
+
+/// What one `agent.timeline` subscriber holds of each open text item.
+#[derive(Default)]
+struct Sent {
+    open: HashMap<String, OpenText>,
+}
+
+struct OpenText {
+    /// The item without `rev` and `data.text`.
+    rest: Value,
+    text: String,
+    /// `text` in UTF-16 code units, the `offset` unit of an append.
+    units: usize,
+}
+
+impl Sent {
+    /// The delta to send for this version of an item, or `None` to drop it.
+    /// `logged` versions are never dropped as duplicates: they carry a new seq.
+    fn shape(&mut self, mut item: Value, logged: bool) -> Option<Value> {
+        let Some(id) = item["id"].as_str().map(str::to_string) else {
+            return Some(json!({"op": "upsert", "item": item}));
+        };
+        if item["done"] == true {
+            self.open.remove(&id);
+            return Some(json!({"op": "upsert", "item": item}));
+        }
+        let rev = item.as_object_mut().and_then(|m| m.remove("rev"));
+        let text = match item.get_mut("data").and_then(Value::as_object_mut) {
+            Some(d) => match d.remove("text") {
+                Some(Value::String(t)) => Some(t),
+                Some(other) => {
+                    d.insert("text".into(), other);
+                    None
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let full = |item: &Value, text: Option<&str>| {
+            let mut item = item.clone();
+            if let (Some(t), Some(d)) = (text, item["data"].as_object_mut()) {
+                d.insert("text".into(), json!(t));
+            }
+            if let (Some(r), Some(m)) = (&rev, item.as_object_mut()) {
+                m.insert("rev".into(), r.clone());
+            }
+            json!({"op": "upsert", "item": item})
+        };
+        let Some(text) = text else {
+            self.open.remove(&id);
+            return Some(full(&item, None));
+        };
+        if let Some(o) = self.open.get_mut(&id)
+            && o.rest == item
+        {
+            if let Some(suffix) = text.strip_prefix(o.text.as_str()) {
+                if suffix.is_empty() && !logged {
+                    return None;
+                }
+                let offset = o.units;
+                o.units += suffix.encode_utf16().count();
+                let mut d = json!({"op": "append", "id": id, "offset": offset, "text": suffix});
+                if let Some(r) = rev {
+                    d["rev"] = r;
+                }
+                o.text = text;
+                return Some(d);
+            }
+            if o.text.starts_with(text.as_str()) {
+                // An older version than what was already streamed.
+                return None;
+            }
+        }
+        let d = full(&item, Some(&text));
+        let units = text.encode_utf16().count();
+        self.open.insert(
+            id,
+            OpenText {
+                rest: item,
+                text,
+                units,
+            },
+        );
+        Some(d)
+    }
+}
+
+// ----- helpers -----
+
+/// Answers nothing: a probe only reads the `session/new` reply.
+struct ProbeHandler;
+
+#[async_trait]
+impl Handler for ProbeHandler {
+    async fn notification(&self, _conn: &Arc<Conn>, _method: &str, _params: Value) {}
+    async fn request(
+        &self,
+        _conn: &Arc<Conn>,
+        method: &str,
+        _params: Value,
+    ) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found(method))
+    }
+    async fn closed(&self, _conn: &Arc<Conn>) {}
+}
+
+/// One catalog probe; see [`Agents::probe_catalogs`]. Runs in an empty
+/// temp dir so no project's files or settings are read.
+async fn probe(
+    ctx: Ctx,
+    providers: Arc<Providers>,
+    id: String,
+    launch: Launch,
+    stop: CancellationToken,
+) {
+    let started = Instant::now();
+    let dir = match tempfile::Builder::new().prefix("paseo-probe-").tempdir() {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("probing provider {id}: {e}");
+            return;
+        }
+    };
+    let conn = match Conn::spawn(&launch, dir.path(), Arc::new(ProbeHandler)) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("probing provider {id}: {e}");
+            return;
+        }
+    };
+    if let Some(pid) = conn.pid() {
+        procs::record(&ctx, pid, &format!("probe:{id}")).await;
+    }
+    let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
+        conn.request("initialize", initialize_params()).await?;
+        conn.request(
+            "session/new",
+            json!({"cwd": dir.path().to_string_lossy(), "mcpServers": []}),
+        )
+        .await
+    });
+    let res = tokio::select! {
+        r = handshake => Some(r),
+        _ = stop.cancelled() => None,
+        _ = ctx.cancel.cancelled() => None,
+    };
+    conn.kill().await;
+    if let Some(pid) = conn.pid() {
+        // The group as well: what ignored the SIGTERM gets a SIGKILL.
+        procs::stop_group(pid, PROBE_GRACE).await;
+        procs::forget(&ctx, pid).await;
+    }
+    remove_unused_claude_project(&launch, dir.path());
+    let resp = match res {
+        None => return,
+        Some(Ok(Ok(v))) => v,
+        Some(Ok(Err(e))) => {
+            tracing::warn!("probing provider {id}: {e}");
+            return;
+        }
+        Some(Err(_)) => {
+            tracing::warn!("probing provider {id}: no session within {PROBE_TIMEOUT:?}");
+            return;
+        }
+    };
+    let r = reported(&resp);
+    tracing::info!(
+        "probed provider {id}: {} models, {} modes in {:?}",
+        r.models.len(),
+        r.modes.len(),
+        started.elapsed()
+    );
+    let cat = Catalog {
+        models: r.models,
+        modes: r.modes,
+    };
+    if let Err(e) = providers.remember(&ctx, &id, cat).await {
+        tracing::warn!("probing provider {id}: {e}");
+    }
+}
+
+/// Claude Code makes `<config>/projects/<cwd>/memory/` for every session,
+/// even one that never ran a turn (no transcript, so nothing to import).
+/// Remove the probe's when that empty directory is all there is.
+fn remove_unused_claude_project(launch: &Launch, cwd: &Path) {
+    let config = launch
+        .env
+        .get("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
+    let Some(config) = config else { return };
+    let slug: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let project = config.join("projects").join(slug);
+    // `remove_dir` leaves anything that is not empty.
+    let _ = std::fs::remove_dir(project.join("memory"));
+    let _ = std::fs::remove_dir(&project);
+}
+
+/// Write an agent row and its `agents` upsert in one transaction.
+async fn save_agent(ctx: &Ctx, a: &Agent, auto_title: bool) -> anyhow::Result<()> {
+    let a = a.clone();
+    ctx.changes
+        .write(move |tx| {
+            store::save_agent(tx, &a, auto_title)?;
+            tx.upsert(AGENTS_TOPIC, &a)?;
+            Ok(())
+        })
+        .await
+}
+
+/// [`save_agent`] for a new agent, with `agent.create`'s `op` on its row.
+async fn insert_agent(
+    ctx: &Ctx,
+    a: &Agent,
+    auto_title: bool,
+    create_op: Option<String>,
+) -> anyhow::Result<()> {
+    let a = a.clone();
+    ctx.changes
+        .write(move |tx| {
+            store::save_agent(tx, &a, auto_title)?;
+            if let Some(op) = &create_op {
+                store::set_create_op(tx, &a.id, op)?;
+            }
+            tx.upsert(AGENTS_TOPIC, &a)?;
+            Ok(())
+        })
+        .await
+}
+
+/// A fresh agent token; earlier ones are revoked (we never store the secret).
+async fn issue_token(ctx: &Ctx, a: &Agent) -> ApiResult<String> {
+    ctx.auth.revoke_agent(&a.id).await.map_err(internal)?;
+    let (_, token) = ctx
+        .auth
+        .issue_agent(&format!("agent:{}", a.id), &a.id, &a.workspace_id)
+        .await
+        .map_err(internal)?;
+    Ok(token)
+}
+
+/// The address agents use to reach our MCP endpoint.
+/// A wildcard address means loopback of the same family. A host name is never
+/// sent the agent's token: loopback with the configured port.
+fn mcp_url(listen: &str) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let addr = match listen.parse::<SocketAddr>() {
+        Ok(mut a) => {
+            if a.ip().is_unspecified() {
+                a.set_ip(match a.ip() {
+                    IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                });
+            }
+            a
+        }
+        Err(_) => {
+            let port = listen
+                .rsplit_once(':')
+                .and_then(|(_, p)| p.parse().ok())
+                .unwrap_or(0);
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+        }
+    };
+    format!("http://{addr}/mcp")
+}
+
+fn pairs(m: &std::collections::BTreeMap<String, String>) -> Vec<Value> {
+    m.iter()
+        .map(|(k, v)| json!({"name": k, "value": v}))
+        .collect()
+}
+
+/// `mcpServers` for `session/new`: Paseo's own endpoint plus the project's
+/// `mcp.<name>` servers. HTTP servers only go to agents that advertise them.
+pub fn mcp_servers(ctx: &Ctx, pc: &ProjectConfig, token: &str, http: bool) -> Vec<Value> {
+    let mut out = vec![];
+    if http {
+        out.push(json!({
+            "type": "http",
+            "name": "paseo",
+            "url": mcp_url(ctx.config.server.listen.primary()),
+            "headers": [{"name": "Authorization", "value": format!("Bearer {token}")}],
+        }));
+    }
+    for (name, s) in &pc.mcp {
+        if let Some(url) = &s.url {
+            if http {
+                out.push(
+                    json!({"type": "http", "name": name, "url": url, "headers": pairs(&s.headers)}),
+                );
+            }
+        } else if let Some(cmd) = &s.command {
+            out.push(json!({"name": name, "command": cmd, "args": s.args, "env": pairs(&s.env)}));
+        }
+    }
+    out
+}
+
+/// `(choices, current)` from an ACP `modes` / `models` object.
+fn choices(v: &Value, list: &str, id_key: &str, current: &str) -> (Vec<Choice>, Option<String>) {
+    let items = v[list]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    let id = m[id_key].as_str()?.to_string();
+                    let name = m["name"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| id.clone());
+                    let description = m["description"]
+                        .as_str()
+                        .filter(|d| !d.is_empty())
+                        .map(String::from);
+                    Some(Choice {
+                        id,
+                        name,
+                        description,
+                        ..Default::default()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let cur = v[current].as_str().map(String::from);
+    (mark_default(items, cur.as_deref()), cur)
+}
+
+fn mark_default(mut list: Vec<Choice>, current: Option<&str>) -> Vec<Choice> {
+    for c in &mut list {
+        c.is_default = current == Some(c.id.as_str());
+    }
+    list
+}
+
+/// Each model's `_meta`, by id, from `models.availableModels` and the
+/// `model` config option's choices (flat or grouped).
+fn model_meta(resp: &Value) -> HashMap<String, Value> {
+    let mut out = HashMap::new();
+    for m in resp["models"]["availableModels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = m["modelId"].as_str() {
+            out.insert(id.to_string(), m["_meta"].clone());
+        }
+    }
+    let opts = resp["configOptions"].as_array().into_iter().flatten();
+    for o in opts.filter(|o| o["category"] == "model") {
+        for c in o["options"].as_array().into_iter().flatten() {
+            let inner = c["options"].as_array();
+            for c in inner.map_or_else(|| vec![c], |g| g.iter().collect()) {
+                if let Some(id) = c["value"].as_str() {
+                    out.entry(id.to_string())
+                        .or_insert_with(|| c["_meta"].clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A model's thinking levels (as the TS daemon's `deriveACPModelThinking`):
+/// its own `_meta.reasoningEfforts` when it has them, none when it says it
+/// has none, else the session's `thought_level` choices.
+fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Choice> {
+    let session_default = session.iter().find(|c| c.is_default).map(|c| c.id.clone());
+    if meta["supportsReasoningEffort"] == false {
+        return vec![];
+    }
+    let Some(efforts) = meta["reasoningEfforts"].as_array() else {
+        return session.to_vec();
+    };
+    let ids: Vec<Option<&str>> = efforts
+        .iter()
+        .map(|e| e["value"].as_str().or_else(|| e["id"].as_str()))
+        .collect();
+    let unique: std::collections::HashSet<_> = ids.iter().flatten().collect();
+    if ids.iter().any(Option::is_none) || unique.len() != ids.len() {
+        return session.to_vec();
+    }
+    let ids: Vec<&str> = ids.into_iter().flatten().collect();
+    let marked = efforts
+        .iter()
+        .zip(&ids)
+        .find(|(e, _)| e["default"] == true)
+        .map(|(_, id)| id.to_string());
+    let default = [
+        session_default.filter(|_| is_default),
+        meta["reasoningEffort"].as_str().map(String::from),
+        marked,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|d| ids.contains(&d.as_str()));
+    efforts
+        .iter()
+        .zip(ids)
+        .map(|(e, id)| Choice {
+            id: id.to_string(),
+            name: e["label"].as_str().unwrap_or(id).to_string(),
+            description: e["description"].as_str().map(String::from),
+            is_default: default.as_deref() == Some(id),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        // v1 serves no files or terminals to the agent: it uses its own tools.
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+            // Form elicitations are how claude-agent-acp asks AskUserQuestion
+            // (without this it disables the tool) and codex-acp its questions.
+            "elicitation": {"form": {}},
+        },
+        "clientInfo": {"name": "paseo", "version": paseo_protocol::BUILD_VERSION},
+    })
+}
+
+/// The modes and models a `session/new` or `session/load` reply reports,
+/// with their current values and, when they came as `configOptions`, the
+/// option ids that set them.
+struct Reported {
+    modes: Vec<Choice>,
+    cur_mode: Option<String>,
+    mode_cfg: Option<String>,
+    models: Vec<Choice>,
+    cur_model: Option<String>,
+    model_cfg: Option<String>,
+}
+
+fn reported(resp: &Value) -> Reported {
+    let (mut modes, mut cur_mode) =
+        choices(&resp["modes"], "availableModes", "id", "currentModeId");
+    let (mut models, mut cur_model) = choices(
+        &resp["models"],
+        "availableModels",
+        "modelId",
+        "currentModelId",
+    );
+    let (mut mode_cfg, mut model_cfg) = (None, None);
+    if modes.is_empty()
+        && let Some((id, list, cur)) = config_select(&resp["configOptions"], "mode")
+    {
+        (modes, cur_mode, mode_cfg) = (list, cur, Some(id));
+    }
+    if models.is_empty()
+        && let Some((id, list, cur)) = config_select(&resp["configOptions"], "model")
+    {
+        (models, cur_model, model_cfg) = (list, cur, Some(id));
+    }
+    let session_thinking = config_select(&resp["configOptions"], "thought_level")
+        .map(|(_, list, _)| list)
+        .unwrap_or_default();
+    let meta = model_meta(resp);
+    for m in &mut models {
+        let own = meta.get(&m.id).unwrap_or(&Value::Null);
+        m.thinking_options = model_thinking(own, m.is_default, &session_thinking);
+        m.default_thinking_option_id = m
+            .thinking_options
+            .iter()
+            .find(|c| c.is_default)
+            .map(|c| c.id.clone());
+    }
+    Reported {
+        modes,
+        cur_mode,
+        mode_cfg,
+        models,
+        cur_model,
+        model_cfg,
+    }
+}
+
+/// The `select` config option of `category` ("mode" or "model"):
+/// `(config id, choices, current value)`.
+fn config_select(opts: &Value, category: &str) -> Option<(String, Vec<Choice>, Option<String>)> {
+    let o = opts
+        .as_array()?
+        .iter()
+        .find(|o| o["category"] == category && o["type"] == "select")?;
+    let id = o["id"].as_str()?.to_string();
+    Some((
+        id,
+        option_choices(o),
+        o["currentValue"].as_str().map(String::from),
+    ))
+}
+
+/// The choices of a `select` config option, its current value marked.
+fn option_choices(o: &Value) -> Vec<Choice> {
+    let (list, cur) = choices(o, "options", "value", "currentValue");
+    if !list.is_empty() {
+        return list;
+    }
+    // Options may come in groups: `{group, name, options: [...]}`.
+    let list = o["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|g| choices(g, "options", "value", "currentValue").0)
+        .collect();
+    mark_default(list, cur.as_deref())
+}
+
+/// The `select` config option `key` names: by id, else by category.
+fn find_option<'a>(opts: &'a Value, key: &str) -> Option<&'a Value> {
+    let selects = || {
+        opts.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["type"] == "select")
+    };
+    selects()
+        .find(|o| o["id"] == key)
+        .or_else(|| selects().find(|o| o["category"] == key))
+}
+
+/// True when config option `o` sets the session mode.
+fn is_mode_option(o: &Value, mode_cfg: Option<&str>) -> bool {
+    o["category"] == "mode" || mode_cfg.is_some_and(|id| o["id"] == id)
+}
+
+/// Record a `session/set_config_option` reply in `opts`: the `configOptions`
+/// it carries, else `value` as option `cfg`'s current value.
+fn after_set(opts: &mut Value, reply: &Value, cfg: Option<&str>, value: &str) {
+    if reply["configOptions"].is_array() {
+        *opts = reply["configOptions"].clone();
+    } else if let Some(cfg) = cfg
+        && let Some(o) = opts
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|o| o["id"] == cfg))
+    {
+        o["currentValue"] = json!(value);
+    }
+}
+
+/// Set the session's mode, model or another option: through its config
+/// option when the adapter reported it that way, else `session/set_mode` /
+/// `session/set_model`.
+async fn set_value(
+    conn: &Conn,
+    session_id: &str,
+    cfg: Option<&str>,
+    what: &str,
+    value: &str,
+) -> Result<Value, RpcError> {
+    match cfg {
+        Some(id) => {
+            conn.request(
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": id, "value": value}),
+            )
+            .await
+        }
+        None => {
+            let key = format!("{what}Id");
+            conn.request(
+                &format!("session/set_{what}"),
+                json!({"sessionId": session_id, key: value}),
+            )
+            .await
+        }
+    }
+}
+
+/// First non-empty line, cut to `max` characters.
+pub fn first_line(s: &str, max: usize) -> String {
+    let line = s
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `respond` sends.
+    fn allow() -> Value {
+        json!({"outcome": "selected", "optionId": "allow"})
+    }
+
+    /// The answer was sent before the withdrawal was seen: it is delivered
+    /// and nothing is withdrawn.
+    #[tokio::test]
+    async fn an_answer_already_sent_beats_a_withdrawal() {
+        let (tx, rx) = oneshot::channel();
+        let token = CancellationToken::new();
+        tx.send(allow()).expect("send");
+        token.cancel();
+        let withdraw = async { panic!("withdrew an answered request") };
+        let got = answer_or_withdrawn(rx, &token, withdraw).await;
+        assert_eq!(got, Ok(Some(allow())));
+    }
+
+    /// Withdrawn before any answer: the agent gets `request_cancelled`.
+    #[tokio::test]
+    async fn a_withdrawal_before_any_answer_cancels_the_request() {
+        let (_tx, rx) = oneshot::channel::<Value>();
+        let token = CancellationToken::new();
+        token.cancel();
+        let got = answer_or_withdrawn(rx, &token, async { true }).await;
+        assert_eq!(got, Err(RpcError::request_cancelled()));
+    }
+
+    /// `respond` passed its withdrawn check, then the token was cancelled
+    /// while it held the agent lock: the withdrawal finds the request
+    /// answered (it ran after `respond` released the lock) and the answer
+    /// `respond` reported reaches the agent, once.
+    #[tokio::test]
+    async fn a_withdrawal_that_loses_to_respond_delivers_the_answer() {
+        let (tx, rx) = oneshot::channel();
+        let token = CancellationToken::new();
+        token.cancel();
+        let withdraw = async move {
+            tx.send(allow()).expect("send");
+            false
+        };
+        let got = answer_or_withdrawn(rx, &token, withdraw).await;
+        assert_eq!(got, Ok(Some(allow())));
+    }
+
+    /// Cancelled with the turn while being withdrawn: the sender is gone,
+    /// nothing waits forever.
+    #[tokio::test]
+    async fn a_withdrawal_after_the_turn_cancelled_does_not_hang() {
+        let (tx, rx) = oneshot::channel::<Value>();
+        let token = CancellationToken::new();
+        token.cancel();
+        let withdraw = async move {
+            drop(tx);
+            false
+        };
+        let got = answer_or_withdrawn(rx, &token, withdraw).await;
+        assert_eq!(got, Ok(None));
+    }
+
+    fn version(text: &str, done: bool, rev: u64) -> Value {
+        json!({"id": "i1", "agent_id": "a", "index": 0, "kind": "assistant_message",
+               "data": {"text": text}, "done": done, "created_at": 1, "rev": rev})
+    }
+
+    #[test]
+    fn open_text_items_stream_as_appends() {
+        let mut s = Sent::default();
+        // First sight of an item: full.
+        let d = s.shape(version("hé", false, 1), false).expect("delta");
+        assert_eq!(d["op"], "upsert");
+        assert_eq!(d["item"]["data"]["text"], "hé");
+        assert_eq!(d["item"]["rev"], 1);
+        // Pure extension: the suffix, offset in UTF-16 units.
+        let d = s.shape(version("hé😀", false, 1), false).expect("delta");
+        assert_eq!(
+            d,
+            json!({"op": "append", "id": "i1", "offset": 2, "text": "😀", "rev": 1})
+        );
+        let d = s.shape(version("hé😀!", false, 2), true).expect("delta");
+        assert_eq!(d["offset"], 4);
+        // A live duplicate or an older version is dropped; a logged one is not.
+        assert!(s.shape(version("hé😀!", false, 2), false).is_none());
+        assert!(s.shape(version("hé", false, 1), true).is_none());
+        let d = s.shape(version("hé😀!", false, 3), true).expect("delta");
+        assert_eq!(
+            d,
+            json!({"op": "append", "id": "i1", "offset": 5, "text": "", "rev": 3})
+        );
+        // Rewritten text: full.
+        let d = s.shape(version("other", false, 3), false).expect("delta");
+        assert_eq!(d["op"], "upsert");
+        // Another field changed: full.
+        let mut v = version("other!", false, 3);
+        v["data"]["sender"] = json!("x");
+        assert_eq!(s.shape(v, false).expect("delta")["op"], "upsert");
+        // Done: full, and the item is forgotten.
+        let d = s.shape(version("other!!", true, 4), true).expect("delta");
+        assert_eq!(d["op"], "upsert");
+        assert!(s.open.is_empty());
+    }
+
+    #[test]
+    fn first_line_truncates() {
+        assert_eq!(first_line("\n  fix the bug  \nmore", 60), "fix the bug");
+        let long = "a".repeat(100);
+        assert_eq!(first_line(&long, 60).chars().count(), 60);
+    }
+
+    /// Shutdown kills the adapter through the process slot even while
+    /// something holds the agent's state lock past `SHUTDOWN_LOCK`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_kills_the_adapter_while_the_state_is_locked() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = paseo_core::config::Config::load(dir.path())?;
+        let ctx = Ctx::with_db(config, paseo_core::db::Db::open_in_memory()?)?;
+        store::init_schema(&ctx)?;
+        ctx.db.with(|c| procs::init_schema(c))?;
+        let providers = Arc::new(Providers::load(&ctx)?);
+        let agent = Agent {
+            id: "agt_1".into(),
+            workspace_id: "wks_1".into(),
+            provider: "fake".into(),
+            title: "t".into(),
+            status: AgentStatus::Running,
+            model: None,
+            mode: None,
+            parent: None,
+            capabilities: vec![],
+            session_id: None,
+            archived: false,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let rt = AgentRt::new(ctx.clone(), providers, agent, false, 0, 0);
+        let launch = crate::acp::Launch {
+            command: "sleep".into(),
+            args: vec!["30".into()],
+            env: Default::default(),
+        };
+        let handler: Arc<dyn Handler> = rt.clone();
+        let conn = Conn::spawn(&launch, dir.path(), handler)?;
+        *rt.proc_slot() = Some(conn.clone());
+        let pid = conn.pid().ok_or_else(|| anyhow::anyhow!("no pid"))?;
+        procs::record(&ctx, pid, "agt_1").await;
+        assert!(procs::identity(pid).is_some());
+
+        let held = rt.st.lock().await;
+        let stopper = tokio::spawn({
+            let rt = rt.clone();
+            async move { rt.stop_process(None).await }
+        });
+        // Killed well before the lock wait gives up.
+        let t0 = Instant::now();
+        while procs::identity(pid).is_some() && t0.elapsed() < Duration::from_secs(3) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(procs::identity(pid).is_none(), "adapter survived shutdown");
+        assert!(!stopper.is_finished());
+        stopper.await?;
+        assert!(t0.elapsed() >= SHUTDOWN_LOCK - Duration::from_millis(500));
+        drop(held);
+        assert!(rt.proc_slot().is_none());
+        let rows: i64 = ctx
+            .db
+            .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM agent_processes", [], |r| r.get(0))?))
+            .await?;
+        assert_eq!(rows, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_keeps_descriptions_defaults_and_thinking() {
+        // claude-agent-acp: models as a config option, effort as thought_level.
+        let claude = json!({
+            "modes": {"currentModeId": "auto", "availableModes": [
+                {"id": "default", "name": "Manual", "description": "Always ask"},
+                {"id": "auto", "name": "Auto"}]},
+            "configOptions": [
+                {"id": "model", "category": "model", "type": "select", "currentValue": "default",
+                 "options": [{"value": "default", "name": "Default", "description": "Opus"},
+                             {"value": "haiku", "name": "Haiku"}]},
+                {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+                 "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}]}]
+        });
+        let r = reported(&claude);
+        assert_eq!(r.modes[0].description.as_deref(), Some("Always ask"));
+        assert!(r.modes[1].is_default && !r.modes[0].is_default);
+        assert!(r.models[0].is_default);
+        assert_eq!(r.models[0].description.as_deref(), Some("Opus"));
+        let ids: Vec<&str> = r.models[1]
+            .thinking_options
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["low", "medium"]);
+        assert_eq!(
+            r.models[0].default_thinking_option_id.as_deref(),
+            Some("medium")
+        );
+        // A model's own `_meta.reasoningEfforts` win; `supportsReasoningEffort: false` has none.
+        let own = json!({
+            "models": {"currentModelId": "m1", "availableModels": [
+                {"modelId": "m1", "name": "One", "_meta": {"reasoningEffort": "hi",
+                    "reasoningEfforts": [{"id": "lo", "label": "Lo"}, {"id": "hi", "label": "Hi"}]}},
+                {"modelId": "m2", "name": "Two", "_meta": {"supportsReasoningEffort": false}},
+                {"modelId": "m3", "name": "Three"}]},
+            "configOptions": [{"id": "e", "category": "thought_level", "type": "select",
+                "currentValue": "x", "options": [{"value": "x", "name": "X"}]}]
+        });
+        let r = reported(&own);
+        assert_eq!(r.models[0].thinking_options.len(), 2);
+        assert_eq!(
+            r.models[0].default_thinking_option_id.as_deref(),
+            Some("hi")
+        );
+        assert!(r.models[1].thinking_options.is_empty());
+        assert_eq!(r.models[2].thinking_options[0].id, "x");
+    }
+
+    #[test]
+    fn mcp_url_rewrites_wildcard() {
+        assert_eq!(mcp_url("0.0.0.0:7767"), "http://127.0.0.1:7767/mcp");
+        assert_eq!(mcp_url("127.0.0.1:1"), "http://127.0.0.1:1/mcp");
+        assert_eq!(mcp_url("10.0.0.0:7767"), "http://10.0.0.0:7767/mcp");
+        assert_eq!(mcp_url("[::]:7767"), "http://[::1]:7767/mcp");
+        assert_eq!(mcp_url("[fd00::1]:9"), "http://[fd00::1]:9/mcp");
+        assert_eq!(mcp_url("myhost:7767"), "http://127.0.0.1:7767/mcp");
+    }
+}

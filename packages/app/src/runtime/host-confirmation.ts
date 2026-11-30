@@ -3,6 +3,7 @@ import {
   findReplacedRelayKey,
   hostHasConnection,
   relayConnectionFromOffer,
+  type DirectTcpHostConnection,
   type HostProfile,
 } from "@/types/host-connection";
 
@@ -25,10 +26,23 @@ type HostConfirmationQuestion = {
   | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string }
 );
 
-export type HostConfirmationRequest = HostConfirmationQuestion & {
+export type RelayHostConfirmation = HostConfirmationQuestion & {
   /** Identifies this question, so an answer shown for it never answers a newer one. */
   id: number;
 };
+
+export type HostConfirmationRequest = RelayHostConfirmation | DirectHostConfirmation;
+
+/**
+ * A direct (`tcp://`) link. The app learns the server id only by connecting,
+ * so the question names the address.
+ */
+export interface DirectHostConfirmation {
+  id: number;
+  /** `host:port`, with `[...]` around an IPv6 host. */
+  endpoint: string;
+  kind: "directHost";
+}
 
 interface PendingConfirmation {
   request: HostConfirmationRequest;
@@ -70,6 +84,26 @@ export class HostConfirmations {
     const question = describeLink(offer, savedHosts);
     if (!question) return Promise.resolve(true);
     return this.ask({ ...question, id: this.nextRequestId++ });
+  }
+
+  /**
+   * Resolves true without asking when a saved host already has this address
+   * and TLS setting, and the link carries no password or the saved one.
+   */
+  confirmDirectLink(
+    connection: DirectTcpHostConnection,
+    password: string | undefined,
+    savedHosts: HostProfile[],
+  ): Promise<boolean> {
+    const known = savedHosts.some(
+      (host) => hostHasConnection(host, connection) && (!password || host.password === password),
+    );
+    if (known) return Promise.resolve(true);
+    return this.ask({
+      id: this.nextRequestId++,
+      endpoint: connection.endpoint,
+      kind: "directHost",
+    });
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {

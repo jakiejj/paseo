@@ -65,6 +65,49 @@ describe("openPairScan", () => {
     expect(imports).toEqual([LINK]);
   });
 
+  it("pairs a direct tcp:// code the way `paseo pair` prints it", async () => {
+    const direct = " tcp://192.168.1.20:7767?password=psk_abc \n";
+    const { scan, imports, connected } = createScanner([
+      { status: "connected", serverId: "srv_direct" },
+    ]);
+
+    scan.scan(direct);
+    await settled(scan);
+
+    expect(imports).toEqual(["tcp://192.168.1.20:7767?password=psk_abc"]);
+    expect(connected).toEqual(["srv_direct"]);
+  });
+
+  it("accepts #connect= codes only from the app's own web origin and scheme", async () => {
+    const uri = encodeURIComponent("tcp://192.168.1.20:7767?password=psk_abc");
+    const ours = [
+      `https://app.paseo.sh/#connect=${uri}`,
+      `https://APP.paseo.sh#connect=${uri}`,
+      `paseo://pair#connect=${uri}`,
+    ];
+    const { scan, imports } = createScanner(
+      ours.map(() => ({ status: "cancelled" }) as ConnectionLinkImport),
+    );
+
+    for (const foreign of [
+      `https://evil.example/#connect=${uri}`,
+      `https://app.paseo.sh.evil.example/#connect=${uri}`,
+      `https://app.paseo.sh@evil.example/#connect=${uri}`,
+      `#connect=${uri}`,
+    ]) {
+      scan.scan(foreign);
+      expect(scan.getState()).toEqual({ status: "scanning" });
+    }
+    expect(imports).toEqual([]);
+
+    for (const link of ours) {
+      scan.scan(link);
+      await settled(scan);
+      scan.scanAgain();
+    }
+    expect(imports).toEqual(ours);
+  });
+
   it("ends the attempt when the password prompt closes", async () => {
     const { scan, imports } = createScanner([
       { status: "password_required", link: LINK, pairing: PAIRING },

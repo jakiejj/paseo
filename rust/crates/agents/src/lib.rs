@@ -1,0 +1,81 @@
+//! `paseo-agents`: coding agents driven over ACP (Agent Client Protocol).
+//!
+//! Each agent runs an ACP adapter (`claude-agent-acp`, `codex-acp`, or one
+//! from `[agents.providers.<id>]`) as a child process in its workspace. The
+//! adapter's `session/update` stream becomes the agent's timeline.
+
+mod acp;
+mod api;
+mod elicitation;
+mod lineage;
+mod npx;
+mod procs;
+mod providers;
+mod runtime;
+mod sessions;
+mod store;
+mod timeline;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use paseo_core::{Ctx, Registry};
+
+use crate::runtime::Agents;
+
+pub use crate::providers::{AgentsConfig, ProviderConfig};
+
+/// How often idle adapters are checked for shutdown, at most (a shorter
+/// `agents.idle_stop_secs` sweeps at half of it).
+const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
+
+pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    store::init_schema(ctx)?;
+    ctx.db.with(|c| procs::init_schema(c))?;
+    let agents = Arc::new(Agents::new(ctx.clone(), providers::Providers::load(ctx)?));
+    ctx.services.put(agents.clone());
+    ctx.scopes
+        .add(Arc::new(lineage::AgentScope { ctx: ctx.clone() }));
+    api::register(reg, agents);
+    Ok(())
+}
+
+/// Stop every adapter process. The daemon owns this: it awaits it after
+/// `serve` returns (the task [`start`] spawns only stops sweeping on cancel).
+/// Runs once; later calls return when the first is done.
+pub async fn shutdown(ctx: &Ctx) {
+    if let Some(agents) = ctx.services.get::<Agents>() {
+        agents.shutdown().await;
+    }
+}
+
+/// Restart recovery and background upkeep: kills adapters a crashed daemon
+/// left running, then resumes the sessions of agents that were mid-turn
+/// (in the background; see [`Agents::recover`]), and starts catalog probes.
+pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
+    let agents = ctx
+        .services
+        .get::<Agents>()
+        .ok_or_else(|| anyhow::anyhow!("paseo-agents: init was not called"))?;
+    let reaped = procs::reap(ctx).await?;
+    if reaped > 0 {
+        tracing::info!("stopped {reaped} adapter(s) left by a previous daemon");
+    }
+    agents.recover().await?;
+    // Learn the catalogs of providers never run here, so the first
+    // `provider.list` already has models (an npx cold start outlasts its wait).
+    let probing = agents.clone();
+    tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
+    let cancel = ctx.cancel.clone();
+    tokio::spawn(async move {
+        let every = (agents.idle_stop() / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
+        let mut tick = tokio::time::interval(every);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tick.tick() => agents.stop_idle().await,
+            }
+        }
+    });
+    Ok(())
+}

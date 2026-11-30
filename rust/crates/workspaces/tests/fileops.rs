@@ -1,0 +1,859 @@
+//! file.write / file.upload / file.download / fs.suggest / fs.entry.* / fs.file
+//! through a real `Ctx`, and uploads over a real socket.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use paseo_core::client::Client;
+use serde_json::{Value, json};
+
+mod common;
+
+use common::{Setup, agent, client};
+
+/// A plain (non-git) project folder `proj` with its main workspace open, and
+/// a directory outside it.
+struct Env {
+    e: common::Env,
+    root: PathBuf,
+    outside: PathBuf,
+    _outside: tempfile::TempDir,
+    wid: String,
+}
+
+impl std::ops::Deref for Env {
+    type Target = common::Env;
+    fn deref(&self) -> &common::Env {
+        &self.e
+    }
+}
+
+async fn env() -> anyhow::Result<Env> {
+    let e = Setup {
+        name: "proj",
+        git: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let (_, wid) = e.open().await?;
+    let outside = tempfile::tempdir()?;
+    Ok(Env {
+        root: e.repo.clone(),
+        outside: std::fs::canonicalize(outside.path())?,
+        _outside: outside,
+        e,
+        wid,
+    })
+}
+
+#[tokio::test]
+async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
+    let e = env().await?;
+    let w = |path: &str, extra: Value| {
+        let mut p = json!({"workspace_id": e.wid, "path": path, "text": "hi"});
+        if let (Some(p), Some(x)) = (p.as_object_mut(), extra.as_object()) {
+            p.extend(x.clone());
+        }
+        p
+    };
+    let r = e.call("file.write", w("new/dir/b.txt", json!({}))).await?;
+    assert_eq!(r, json!({"path": "new/dir/b.txt", "size": 2}));
+    assert_eq!(std::fs::read_to_string(e.root.join("new/dir/b.txt"))?, "hi");
+
+    // Overwrite by default keeps the mode; overwrite:false refuses.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(e.root.join("a.txt"), std::fs::Permissions::from_mode(0o755))?;
+    e.call("file.write", w("a.txt", json!({}))).await?;
+    let mode = std::fs::metadata(e.root.join("a.txt"))?
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(
+        e.code("file.write", w("a.txt", json!({"overwrite": false})))
+            .await,
+        "conflict"
+    );
+
+    // Binary content.
+    let bin = [0u8, 1, 2, 255];
+    let p = json!({"workspace_id": e.wid, "path": "b.bin", "base64": B64.encode(bin)});
+    e.call("file.write", p).await?;
+    assert_eq!(std::fs::read(e.root.join("b.bin"))?, bin);
+
+    // Escapes: `..`, absolute paths, a symlinked dir pointing out, `.git`, dirs, the root.
+    std::os::unix::fs::symlink(&e.outside, e.root.join("out"))?;
+    for (bad, code) in [
+        ("../x.txt", "forbidden"),
+        ("/etc/x.txt", "forbidden"),
+        ("out/x.txt", "forbidden"),
+        ("out/deeper/x.txt", "forbidden"),
+        (".git/hooks/pre-commit", "forbidden"),
+        ("new", "bad_request"),
+        (".", "bad_request"),
+        ("a.txt/x", "bad_request"),
+    ] {
+        assert_eq!(e.code("file.write", w(bad, json!({}))).await, code, "{bad}");
+    }
+    assert!(!e.outside.join("x.txt").exists());
+    assert!(!e.outside.join("deeper").exists());
+
+    // Neither or both contents, and over the cap.
+    let none = json!({"workspace_id": e.wid, "path": "c.txt"});
+    assert_eq!(e.code("file.write", none).await, "bad_request");
+    let big = "x".repeat(5 * 1024 * 1024 + 1);
+    assert_eq!(
+        e.code("file.write", w("c.txt", json!({"text": big}))).await,
+        "bad_request"
+    );
+    // No temp files left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&e.root)?
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().contains(".paseo-"))
+        .collect();
+    assert!(leftovers.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn agents_write_only_in_scope() -> anyhow::Result<()> {
+    let e = env().await?;
+    let agent = |ws: &str| agent(&e, "agt_a", ws);
+    let p = json!({"workspace_id": e.wid, "path": "x.txt", "text": "x"});
+    e.call_as(agent(&e.wid), "file.write", p.clone()).await?;
+    let err = e.call_as(agent("ws_other"), "file.write", p).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    // Upload and download are client-only.
+    let p = json!({"workspace_id": e.wid, "path": "x.txt"});
+    let err = e.call_as(agent(&e.wid), "file.download", p).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn download_in_chunks() -> anyhow::Result<()> {
+    let e = env().await?;
+    let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(e.root.join("d.bin"), &data)?;
+    let mut got = vec![];
+    let mut offset = 0u64;
+    loop {
+        let c = e
+            .call(
+                "file.download",
+                json!({"workspace_id": e.wid, "path": "d.bin", "offset": offset, "length": 4096}),
+            )
+            .await?;
+        got.extend(B64.decode(c["base64"].as_str().unwrap_or_default())?);
+        assert_eq!(c["size"], 10_000);
+        offset = got.len() as u64;
+        if c["eof"] == true {
+            break;
+        }
+    }
+    assert_eq!(got, data);
+    let past = json!({"workspace_id": e.wid, "path": "d.bin", "offset": 10_001});
+    assert_eq!(e.code("file.download", past).await, "bad_request");
+    let out = json!({"workspace_id": e.wid, "path": "../x"});
+    assert_eq!(e.code("file.download", out).await, "forbidden");
+    // Empty file: one empty chunk at eof.
+    std::fs::write(e.root.join("empty"), "")?;
+    let c = e
+        .call(
+            "file.download",
+            json!({"workspace_id": e.wid, "path": "empty"}),
+        )
+        .await?;
+    assert_eq!(c["eof"], true);
+    assert_eq!(c["base64"], "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_needs_a_connection() -> anyhow::Result<()> {
+    let e = env().await?;
+    let p = json!({"workspace_id": e.wid, "path": "u.bin", "size": 3});
+    assert_eq!(e.code("file.upload", p).await, "bad_request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_over_a_socket() -> anyhow::Result<()> {
+    let e = env().await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(e.ctx.clone(), listener));
+    let (_, token) = e.ctx.auth.issue_client("phone").await?;
+    let c = Client::connect(&url, &token).await?;
+
+    let start = |path: &str, size: u64, overwrite: bool| json!({"workspace_id": e.wid, "path": path, "size": size, "overwrite": overwrite});
+    let channel = |r: &Value| r["channel"].as_u64().unwrap_or_default() as u16;
+    let finish = |r: &Value| json!({"upload": r["upload"]});
+
+    // Exact size, in two frames, into a new directory.
+    let r = c
+        .call("file.upload", start("up/u.bin", 6, false), None)
+        .await?;
+    c.upload(channel(&r), b"abc".to_vec().into(), false).await?;
+    c.upload(channel(&r), b"def".to_vec().into(), true).await?;
+    let done = c.call("file.upload.finish", finish(&r), None).await?;
+    assert_eq!(done, json!({"path": "up/u.bin", "size": 6}));
+    assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"abcdef");
+
+    // Existing file without overwrite: refused up front.
+    let err = c
+        .call("file.upload", start("up/u.bin", 1, false), None)
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("conflict"));
+
+    // Short upload fails and leaves the old file alone.
+    let r = c
+        .call("file.upload", start("up/u.bin", 6, true), None)
+        .await?;
+    c.upload(channel(&r), b"xy".to_vec().into(), true).await?;
+    let err = c.call("file.upload.finish", finish(&r), None).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"abcdef");
+
+    // Long upload fails too.
+    let r = c
+        .call("file.upload", start("long.bin", 2, false), None)
+        .await?;
+    c.upload(channel(&r), b"xyz".to_vec().into(), true).await?;
+    let err = c.call("file.upload.finish", finish(&r), None).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    assert!(!e.root.join("long.bin").exists());
+
+    // Zero bytes, overwrite.
+    let r = c
+        .call("file.upload", start("up/u.bin", 0, true), None)
+        .await?;
+    c.upload(channel(&r), Vec::new().into(), true).await?;
+    c.call("file.upload.finish", finish(&r), None).await?;
+    assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"");
+
+    // Over the cap and outside the workspace.
+    let huge = start("h.bin", 512 * 1024 * 1024 + 1, false);
+    let err = c.call("file.upload", huge, None).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    let err = c
+        .call("file.upload", start("../h.bin", 1, false), None)
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+
+    // Unknown upload id.
+    let err = c
+        .call("file.upload.finish", json!({"upload": "upl_nope"}), None)
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("not_found"));
+
+    // A dropped connection ends the upload without a file.
+    let c2 = Client::connect(&url, &token).await?;
+    let r = c2
+        .call("file.upload", start("dropped.bin", 10, false), None)
+        .await?;
+    c2.upload(channel(&r), b"abc".to_vec().into(), false)
+        .await?;
+    c2.close();
+    drop(c2);
+    let err = tokio::time::timeout(
+        Duration::from_secs(10),
+        c.call("file.upload.finish", finish(&r), None),
+    )
+    .await?
+    .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    assert!(!e.root.join("dropped.bin").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn suggest_browses_absolute_paths() -> anyhow::Result<()> {
+    let e = env().await?;
+    let base = e.root.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let q = format!("{}/pr", base.display());
+    let r = e.call("fs.suggest", json!({"query": q})).await?;
+    assert_eq!(r[0]["name"], "proj");
+    assert_eq!(r[0]["path"], e.root.to_string_lossy().as_ref());
+    // Client only.
+    let agent = agent(&e, "agt_a", &e.wid);
+    let err = e
+        .call_as(agent, "fs.suggest", json!({"query": "/"}))
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn entries_create_rename_duplicate_delete() -> anyhow::Result<()> {
+    let e = env().await?;
+    let p = |extra: Value| {
+        let mut p = json!({"workspace_id": e.wid});
+        if let (Some(p), Some(x)) = (p.as_object_mut(), extra.as_object()) {
+            p.extend(x.clone());
+        }
+        p
+    };
+    let f = e
+        .call(
+            "fs.entry.create",
+            p(json!({"path": "d/new.txt", "kind": "file"})),
+        )
+        .await?;
+    assert_eq!(
+        (f["path"].clone(), f["kind"].clone()),
+        (json!("d/new.txt"), json!("file"))
+    );
+    assert!(f["mtime"].as_i64().unwrap_or_default() > 0);
+    assert_eq!(
+        e.code(
+            "fs.entry.create",
+            p(json!({"path": "d/new.txt", "kind": "dir"}))
+        )
+        .await,
+        "conflict"
+    );
+    assert_eq!(
+        e.code("fs.entry.create", p(json!({"path": "x", "kind": "pipe"})))
+            .await,
+        "bad_request"
+    );
+    e.call("fs.entry.create", p(json!({"path": "dir", "kind": "dir"})))
+        .await?;
+    assert!(e.root.join("dir").is_dir());
+
+    let m = e
+        .call(
+            "fs.entry.rename",
+            p(json!({"path": "d/new.txt", "to": "dir/moved.txt"})),
+        )
+        .await?;
+    assert_eq!(m["path"], json!("dir/moved.txt"));
+    assert!(!e.root.join("d/new.txt").exists());
+    assert_eq!(
+        e.code(
+            "fs.entry.rename",
+            p(json!({"path": "a.txt", "to": "dir/moved.txt"}))
+        )
+        .await,
+        "conflict"
+    );
+    assert_eq!(
+        e.code(
+            "fs.entry.rename",
+            p(json!({"path": "dir", "to": "dir/inner"}))
+        )
+        .await,
+        "bad_request"
+    );
+    assert_eq!(
+        e.code("fs.entry.rename", p(json!({"path": "nope", "to": "x"})))
+            .await,
+        "not_found"
+    );
+
+    let c1 = e
+        .call("fs.entry.duplicate", p(json!({"path": "a.txt"})))
+        .await?;
+    let c2 = e
+        .call("fs.entry.duplicate", p(json!({"path": "a.txt"})))
+        .await?;
+    assert_eq!(
+        (c1["path"].clone(), c2["path"].clone()),
+        (json!("a copy.txt"), json!("a copy 2.txt"))
+    );
+    assert_eq!(std::fs::read_to_string(e.root.join("a copy.txt"))?, "one\n");
+    let dc = e
+        .call("fs.entry.duplicate", p(json!({"path": "dir"})))
+        .await?;
+    assert_eq!(dc["path"], json!("dir copy"));
+    assert!(e.root.join("dir copy/moved.txt").is_file());
+    let named = e
+        .call(
+            "fs.entry.duplicate",
+            p(json!({"path": "a.txt", "to": "sub/b.txt"})),
+        )
+        .await?;
+    assert_eq!(named["path"], json!("sub/b.txt"));
+    assert_eq!(
+        e.code(
+            "fs.entry.duplicate",
+            p(json!({"path": "dir", "to": "dir/again"}))
+        )
+        .await,
+        "bad_request"
+    );
+
+    // A symlink pointing out is handled as a link: copied and deleted, never followed.
+    std::fs::write(e.outside.join("secret"), "s")?;
+    std::os::unix::fs::symlink(&e.outside, e.root.join("out"))?;
+    let lc = e
+        .call("fs.entry.duplicate", p(json!({"path": "out"})))
+        .await?;
+    assert_eq!(lc["kind"], json!("symlink"));
+    e.call("fs.entry.delete", p(json!({"path": "out copy"})))
+        .await?;
+    e.call("fs.entry.delete", p(json!({"path": "out"}))).await?;
+    assert!(e.outside.join("secret").exists());
+
+    e.call("fs.entry.delete", p(json!({"path": "dir copy"})))
+        .await?;
+    assert!(!e.root.join("dir copy").exists());
+    assert_eq!(
+        e.code("fs.entry.delete", p(json!({"path": "dir copy"})))
+            .await,
+        "not_found"
+    );
+
+    // Escapes, the root and .git.
+    std::fs::create_dir_all(e.root.join(".git"))?;
+    std::os::unix::fs::symlink(&e.outside, e.root.join("out2"))?;
+    for (m, extra, code) in [
+        (
+            "fs.entry.create",
+            json!({"path": "../x", "kind": "file"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.create",
+            json!({"path": "out2/x", "kind": "file"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.create",
+            json!({"path": ".git/x", "kind": "file"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.rename",
+            json!({"path": "a.txt", "to": "../x"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.rename",
+            json!({"path": "a.txt", "to": "out2/x"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.rename",
+            json!({"path": "out2/secret", "to": "s"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.duplicate",
+            json!({"path": "out2/secret"}),
+            "forbidden",
+        ),
+        (
+            "fs.entry.delete",
+            json!({"path": "out2/secret"}),
+            "forbidden",
+        ),
+        ("fs.entry.delete", json!({"path": "."}), "bad_request"),
+        ("fs.entry.delete", json!({"path": "../proj"}), "bad_request"),
+        ("fs.entry.delete", json!({"path": ".git"}), "forbidden"),
+        (
+            "fs.entry.delete",
+            json!({"path": "/etc/passwd"}),
+            "forbidden",
+        ),
+    ] {
+        assert_eq!(e.code(m, p(extra.clone())).await, code, "{m} {extra}");
+    }
+    assert!(e.outside.join("secret").exists());
+    assert!(!e.outside.join("x").exists());
+    assert!(e.root.join(".git").exists() && e.root.join("a.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_and_read_carry_mtime() -> anyhow::Result<()> {
+    let e = env().await?;
+    let list = e.call("file.list", json!({"workspace_id": e.wid})).await?;
+    let a = list
+        .as_array()
+        .and_then(|l| l.iter().find(|x| x["name"] == "a.txt").cloned())
+        .unwrap_or_default();
+    let mtime = a["mtime"].as_i64().unwrap_or_default();
+    assert!(mtime > 1_700_000_000_000, "{a}");
+    let r = e
+        .call("file.read", json!({"workspace_id": e.wid, "path": "a.txt"}))
+        .await?;
+    assert_eq!(r["mtime"].as_i64(), Some(mtime));
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_subscription_follows_changes_until_deleted() -> anyhow::Result<()> {
+    use futures::StreamExt;
+    use paseo_core::SubEvent;
+    let e = env().await?;
+    let params = json!({"workspace_id": e.wid, "path": "a.txt"});
+    let mut sub = e
+        .ctx
+        .subscribe_local(client(), "fs.file", params.clone(), None)
+        .await?;
+    assert_eq!(
+        sub.snapshot.as_ref().map(|s| s["text"].clone()),
+        Some(json!("one\n"))
+    );
+    // An atomic write (temp file + rename) is seen.
+    e.call(
+        "file.write",
+        json!({"workspace_id": e.wid, "path": "a.txt", "text": "two\n"}),
+    )
+    .await?;
+    let next = tokio::time::timeout(Duration::from_secs(10), sub.events.next()).await?;
+    match next {
+        Some(SubEvent::Delta { seq, delta }) => {
+            assert_eq!(seq, 1);
+            assert_eq!(delta["text"], json!("two\n"));
+        }
+        _ => panic!("expected a delta"),
+    }
+    std::fs::remove_file(e.root.join("a.txt"))?;
+    let next = tokio::time::timeout(Duration::from_secs(10), sub.events.next()).await?;
+    assert!(
+        matches!(next, Some(SubEvent::Closed(ref err)) if err.code == "not_found"),
+        "expected closed(not_found)"
+    );
+    // Outside paths are refused.
+    let bad = json!({"workspace_id": e.wid, "path": "../x"});
+    let err = e
+        .ctx
+        .subscribe_local(client(), "fs.file", bad, None)
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn symlinks_into_dot_git_are_refused() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::create_dir_all(e.root.join(".git/hooks"))?;
+    std::os::unix::fs::symlink(".git", e.root.join("gitlink"))?;
+    std::os::unix::fs::symlink(".git/hooks", e.root.join("hooklink"))?;
+    let hook = |path: &str| json!({"workspace_id": e.wid, "path": path, "text": "#!/bin/sh\n"});
+    for path in [
+        "gitlink/hooks/pre-commit",
+        "hooklink/pre-commit",
+        "gitlink/config",
+        "gitlink",
+    ] {
+        assert_eq!(
+            e.code("file.write", hook(path)).await,
+            "forbidden",
+            "{path}"
+        );
+    }
+    let entry = |path: &str| json!({"workspace_id": e.wid, "path": path, "kind": "file"});
+    assert_eq!(
+        e.code("fs.entry.create", entry("gitlink/hooks/post-checkout"))
+            .await,
+        "forbidden"
+    );
+    std::fs::write(e.root.join(".git/hooks/existing"), "x")?;
+    let p = |path: &str| json!({"workspace_id": e.wid, "path": path});
+    assert_eq!(
+        e.code("fs.entry.delete", p("gitlink/hooks/existing")).await,
+        "forbidden"
+    );
+    assert_eq!(
+        e.code(
+            "fs.entry.rename",
+            json!({"workspace_id": e.wid, "path": "a.txt", "to": "hooklink/pre-push"})
+        )
+        .await,
+        "forbidden"
+    );
+    assert!(!e.root.join(".git/hooks/pre-commit").exists());
+    assert!(!e.root.join(".git/hooks/pre-push").exists());
+    assert!(e.root.join(".git/hooks/existing").exists());
+    // The symlink itself is an ordinary entry: it can be removed.
+    e.call("fs.entry.delete", p("gitlink")).await?;
+    assert!(e.root.join(".git").is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn write_if_mtime_is_compare_and_swap() -> anyhow::Result<()> {
+    let e = env().await?;
+    let mtime = |v: &Value| v["mtime"].as_i64().unwrap_or_default();
+    let read = e
+        .call("file.read", json!({"workspace_id": e.wid, "path": "a.txt"}))
+        .await?;
+    let w = |text: &str, if_mtime: i64| json!({"workspace_id": e.wid, "path": "a.txt", "text": text, "if_mtime": if_mtime});
+    // A stale mtime: conflict with the current one in data, file untouched.
+    let err = e
+        .call("file.write", w("stale", mtime(&read) - 1000))
+        .await
+        .err();
+    assert_eq!(err.as_ref().map(|e| e.code.as_str()), Some("conflict"));
+    let data = err.and_then(|e| e.data).unwrap_or_default();
+    assert_eq!(data["mtime"], read["mtime"]);
+    assert_eq!(std::fs::read_to_string(e.root.join("a.txt"))?, "one\n");
+    // The current mtime: written.
+    e.call("file.write", w("fresh", mtime(&read))).await?;
+    assert_eq!(std::fs::read_to_string(e.root.join("a.txt"))?, "fresh");
+    // A missing file never matches, and no temp file is left behind.
+    let missing = json!({"workspace_id": e.wid, "path": "nope.txt", "text": "x", "if_mtime": 1});
+    assert_eq!(e.code("file.write", missing).await, "conflict");
+    assert!(!e.root.join("nope.txt").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(&e.root)?
+        .flatten()
+        .filter(|d| d.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    Ok(())
+}
+
+async fn socket(e: &Env) -> anyhow::Result<(String, Client)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(e.ctx.clone(), listener));
+    let (_, token) = e.ctx.auth.issue_client("phone").await?;
+    Ok((base, Client::connect(&url, &token).await?))
+}
+
+#[tokio::test]
+async fn download_token_serves_the_file_once_over_http() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (base, _c) = socket(&e).await?;
+    std::fs::create_dir_all(e.root.join("docs"))?;
+    std::fs::write(e.root.join("docs/report é.pdf"), b"%PDF-1.4 hello")?;
+    let t = e
+        .call(
+            "file.download_token",
+            json!({"workspace_id": e.wid, "path": "docs/report é.pdf"}),
+        )
+        .await?;
+    assert_eq!(t["file_name"], "report é.pdf");
+    assert_eq!(t["mime_type"], "application/pdf");
+    assert_eq!(t["size"], 14);
+    assert_eq!(t["path"], "docs/report é.pdf");
+    let url = format!("{base}{}", t["url"].as_str().unwrap_or_default());
+    assert!(url.contains("/api/files/download?token="), "{url}");
+
+    // No client token needed: the download token is the capability.
+    let http = reqwest::Client::new();
+    let res = http.get(&url).send().await?;
+    assert_eq!(res.status(), 200);
+    let header = |name: &str| {
+        res.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(header("content-type"), "application/pdf");
+    assert_eq!(header("content-length"), "14");
+    assert_eq!(
+        header("content-disposition"),
+        "attachment; filename=\"report _.pdf\"; filename*=UTF-8''report%20%C3%A9.pdf"
+    );
+    assert_eq!(res.bytes().await?.as_ref(), b"%PDF-1.4 hello");
+
+    // Single use; unknown and missing tokens.
+    assert_eq!(http.get(&url).send().await?.status(), 403);
+    let bogus = format!("{base}/api/files/download?token=nope");
+    assert_eq!(http.get(&bogus).send().await?.status(), 403);
+    let none = format!("{base}/api/files/download");
+    assert_eq!(http.get(&none).send().await?.status(), 400);
+
+    // A file deleted after the token was issued is a 404.
+    std::fs::write(e.root.join("gone.txt"), "x")?;
+    let t = e
+        .call(
+            "file.download_token",
+            json!({"workspace_id": e.wid, "path": "gone.txt"}),
+        )
+        .await?;
+    std::fs::remove_file(e.root.join("gone.txt"))?;
+    let url = format!("{base}{}", t["url"].as_str().unwrap_or_default());
+    assert_eq!(http.get(&url).send().await?.status(), 404);
+
+    // Escapes, .git (directly or through a symlink), missing files and dirs.
+    std::fs::create_dir_all(e.root.join(".git"))?;
+    std::fs::write(e.root.join(".git/config"), "secret")?;
+    std::os::unix::fs::symlink(".git", e.root.join("gitlink"))?;
+    std::fs::write(e.outside.join("o.txt"), "o")?;
+    std::os::unix::fs::symlink(e.outside.join("o.txt"), e.root.join("out.txt"))?;
+    let code = |path: &str| {
+        e.code(
+            "file.download_token",
+            json!({"workspace_id": e.wid, "path": path}),
+        )
+    };
+    assert_eq!(code(".git/config").await, "forbidden");
+    assert_eq!(code("gitlink/config").await, "forbidden");
+    assert_eq!(code("../x").await, "forbidden");
+    assert_eq!(code("out.txt").await, "forbidden");
+    assert_eq!(code("missing.txt").await, "not_found");
+    assert_eq!(code("docs").await, "bad_request");
+    // file.download shares the rules.
+    let chunk = |path: &str| {
+        e.code(
+            "file.download",
+            json!({"workspace_id": e.wid, "path": path}),
+        )
+    };
+    assert_eq!(chunk(".git/config").await, "forbidden");
+    assert_eq!(chunk("gitlink/config").await, "forbidden");
+    assert_eq!(chunk("out.txt").await, "forbidden");
+    // Agents cannot mint tokens.
+    let err = e
+        .call_as(
+            agent(&e, "a1", &e.wid),
+            "file.download_token",
+            json!({"workspace_id": e.wid, "path": "a.txt"}),
+        )
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_without_workspace_is_staged_under_home() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, c) = socket(&e).await?;
+    let r = c
+        .call(
+            "file.upload",
+            json!({"path": "../../shot: 1.png", "size": 4}),
+            None,
+        )
+        .await?;
+    let channel = r["channel"].as_u64().unwrap_or_default() as u16;
+    c.upload(channel, b"\x89PNG".to_vec().into(), true).await?;
+    let done = c
+        .call("file.upload.finish", json!({"upload": r["upload"]}), None)
+        .await?;
+    let upload = r["upload"].as_str().unwrap_or_default();
+    let home = &e.ctx.config.home;
+    let expected = home.join("uploads").join(upload).join("shot_ 1.png");
+    assert_eq!(done, json!({"path": expected, "size": 4}));
+    assert_eq!(std::fs::read(&expected)?, b"\x89PNG");
+
+    // A short staged upload leaves no directory behind.
+    let r = c
+        .call("file.upload", json!({"path": "x.txt", "size": 5}), None)
+        .await?;
+    let channel = r["channel"].as_u64().unwrap_or_default() as u16;
+    c.upload(channel, b"ab".to_vec().into(), true).await?;
+    let err = c
+        .call("file.upload.finish", json!({"upload": r["upload"]}), None)
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    let staged = home
+        .join("uploads")
+        .join(r["upload"].as_str().unwrap_or_default());
+    assert!(!staged.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_if_mtime_cleanup_and_recheck() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, c) = socket(&e).await?;
+    let channel = |r: &Value| r["channel"].as_u64().unwrap_or_default() as u16;
+    let finish = |r: &Value| json!({"upload": r["upload"]});
+
+    // `if_mtime` alone replaces the file it names (overwrite defaults to false).
+    let read = e
+        .call("file.read", json!({"workspace_id": e.wid, "path": "a.txt"}))
+        .await?;
+    let r = c
+        .call(
+            "file.upload",
+            json!({"workspace_id": e.wid, "path": "a.txt", "size": 3, "if_mtime": read["mtime"]}),
+            None,
+        )
+        .await?;
+    c.upload(channel(&r), b"new".to_vec().into(), true).await?;
+    c.call("file.upload.finish", finish(&r), None).await?;
+    assert_eq!(std::fs::read(e.root.join("a.txt"))?, b"new");
+
+    // A failed upload removes the directories it created.
+    let r = c
+        .call(
+            "file.upload",
+            json!({"workspace_id": e.wid, "path": "fresh/deep/x.bin", "size": 4}),
+            None,
+        )
+        .await?;
+    assert!(e.root.join("fresh/deep").is_dir());
+    c.upload(channel(&r), b"x".to_vec().into(), true).await?;
+    let err = c.call("file.upload.finish", finish(&r), None).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("bad_request"));
+    assert!(!e.root.join("fresh").exists());
+
+    // A directory swapped for a symlink out of the workspace mid-upload.
+    std::fs::create_dir(e.root.join("sub"))?;
+    let r = c
+        .call(
+            "file.upload",
+            json!({"workspace_id": e.wid, "path": "sub/x.bin", "size": 4}),
+            None,
+        )
+        .await?;
+    c.upload(channel(&r), b"ab".to_vec().into(), false).await?;
+    // Swap only once the temp file exists in `sub`.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while std::fs::read_dir(e.root.join("sub"))?.next().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
+    std::fs::rename(e.root.join("sub"), e.root.join("sub-moved"))?;
+    std::os::unix::fs::symlink(&e.outside, e.root.join("sub"))?;
+    c.upload(channel(&r), b"cd".to_vec().into(), true).await?;
+    let err = c.call("file.upload.finish", finish(&r), None).await.err();
+    assert_eq!(err.map(|e| e.code).as_deref(), Some("forbidden"));
+    assert!(!e.outside.join("x.bin").exists());
+    assert!(!e.root.join("sub-moved/x.bin").exists());
+    // The temp file went too, though its directory moved.
+    let left: Vec<_> = std::fs::read_dir(e.root.join("sub-moved"))?.collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    assert_eq!(std::fs::read_dir(&e.outside)?.count(), 0);
+
+    // `.GIT` is `.git` on case-insensitive filesystems.
+    let hook = json!({"workspace_id": e.wid, "path": ".GIT/hooks/pre-commit", "text": "x"});
+    assert_eq!(e.code("file.write", hook).await, "forbidden");
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Result<()> {
+    let e = env().await?;
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(e.root.join("a.txt"))?
+        .set_modified(old)?;
+    // The link's own size (5, "a.txt") and mtime (now) differ from the file's.
+    std::os::unix::fs::symlink("a.txt", e.root.join("link.txt"))?;
+    let list = e.call("file.list", json!({"workspace_id": e.wid})).await?;
+    let find = |name: &str| {
+        list.as_array()
+            .and_then(|l| l.iter().find(|x| x["name"] == name).cloned())
+            .unwrap_or_default()
+    };
+    let (file, link) = (find("a.txt"), find("link.txt"));
+    assert_eq!(file["size"], json!(4), "{file}");
+    assert_eq!(file["mtime"], json!(1_700_000_000_000_i64), "{file}");
+    assert_eq!(link["kind"], json!("symlink"), "{link}");
+    assert_eq!(link["size"], file["size"], "{link}");
+    assert_eq!(link["mtime"], file["mtime"], "{link}");
+    Ok(())
+}

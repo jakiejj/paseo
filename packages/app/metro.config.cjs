@@ -76,7 +76,32 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
   return defaultResolveRequest(context, moduleName, platform);
 }
 
+// Opt-in: PASEO_RS_ADAPTER=1 swaps @getpaseo/client for the Rust daemon adapter
+// (rust/app-adapter). Unset, nothing changes.
+const rustAdapterDir =
+  process.env.PASEO_RS_ADAPTER === "1"
+    ? path.resolve(
+        process.env.PASEO_RS_ADAPTER_DIR ?? path.resolve(projectRoot, "../../rust/app-adapter"),
+      )
+    : null;
+const rustAdapterSubpaths = {
+  "": "src/index.ts",
+  "/internal/daemon-client": "src/daemon-client.ts",
+  "/internal/daemon-client-transport-types": "src/transport-types.ts",
+  "/internal/daemon-client-websocket-transport": "src/websocket-transport.ts",
+  "/internal/hosts": "src/hosts.ts",
+};
+if (rustAdapterDir) {
+  config.watchFolders = [...(config.watchFolders ?? []), rustAdapterDir];
+}
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (rustAdapterDir && moduleName.startsWith("@getpaseo/client")) {
+    const file = rustAdapterSubpaths[moduleName.slice("@getpaseo/client".length)];
+    if (file) {
+      return { type: "sourceFile", filePath: path.join(rustAdapterDir, file) };
+    }
+  }
   if (
     isWatchdogBuild &&
     platform === "android" &&

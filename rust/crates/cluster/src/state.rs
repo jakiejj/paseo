@@ -1,0 +1,657 @@
+//! The replicated cluster record (D11): a set of independent entries.
+//!
+//! Each entry merges on its own: the newer write wins, ordered by
+//! `(at, origin)`. Removing a member or a token is a permanent tombstone: it
+//! beats any live write, and between two tombstones the newer one wins.
+//! Links are plain last-write-wins, so an unlinked pair can be linked again.
+//! That makes merging commutative and idempotent, so hosts can flood entries
+//! in any order and converge.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+use paseo_core::auth::ClientTokenRecord;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryValue {
+    Cluster {
+        id: String,
+        name: String,
+        ntfy_topic: String,
+    },
+    Member {
+        host_id: String,
+        name: String,
+        #[serde(default)]
+        address: Option<String>,
+    },
+    Link {
+        a: String,
+        b: String,
+    },
+    /// A client token, hash only.
+    Token {
+        id: String,
+        name: String,
+        hash: String,
+        created_at: i64,
+        #[serde(default)]
+        revoked_at: Option<i64>,
+        /// Host that issued the token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issuer: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Entry {
+    pub key: String,
+    pub value: EntryValue,
+    /// Unix millis of the write, monotonic per origin.
+    pub at: i64,
+    /// Host that wrote it; breaks timestamp ties.
+    pub origin: String,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+impl Entry {
+    fn newer_than(&self, other: &Entry) -> bool {
+        (self.at, &self.origin) > (other.at, &other.origin)
+    }
+
+    /// Members and tokens stay removed for good; links can come back.
+    fn permanent_tombstone(&self) -> bool {
+        self.removed && !matches!(self.value, EntryValue::Link { .. })
+    }
+}
+
+/// Typed changes, applied deterministically. A consensus log would replicate
+/// exactly these.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClusterCmd {
+    Create {
+        id: String,
+        name: String,
+        ntfy_topic: String,
+    },
+    AddMember {
+        host_id: String,
+        name: String,
+        address: Option<String>,
+    },
+    RemoveMember {
+        host_id: String,
+    },
+    AddLink {
+        a: String,
+        b: String,
+    },
+    RemoveLink {
+        a: String,
+        b: String,
+    },
+    /// Insert or revoke (when `revoked_at` is set) a client token.
+    PutToken(ClientTokenRecord),
+}
+
+pub fn member_key(host: &str) -> String {
+    format!("member/{host}")
+}
+
+pub fn link_key(a: &str, b: &str) -> String {
+    let (a, b) = sorted(a, b);
+    format!("link/{a}/{b}")
+}
+
+fn sorted<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+impl ClusterCmd {
+    /// Turn the command into the entry it writes, stamped `(at, origin)`.
+    pub fn into_entry(self, state: &ClusterState, at: i64, origin: &str) -> Result<Entry, String> {
+        let entry = |key: String, value: EntryValue, removed: bool| Entry {
+            key,
+            value,
+            at,
+            origin: origin.to_string(),
+            removed,
+        };
+        Ok(match self {
+            ClusterCmd::Create {
+                id,
+                name,
+                ntfy_topic,
+            } => {
+                if let Some(c) = state.cluster() {
+                    return Err(format!("this host already belongs to cluster {}", c.id));
+                }
+                entry(
+                    "cluster".into(),
+                    EntryValue::Cluster {
+                        id,
+                        name,
+                        ntfy_topic,
+                    },
+                    false,
+                )
+            }
+            ClusterCmd::AddMember {
+                host_id,
+                name,
+                address,
+            } => entry(
+                member_key(&host_id),
+                EntryValue::Member {
+                    host_id,
+                    name,
+                    address,
+                },
+                false,
+            ),
+            ClusterCmd::RemoveMember { host_id } => {
+                let value = state
+                    .entries
+                    .get(&member_key(&host_id))
+                    .map(|e| e.value.clone())
+                    .unwrap_or(EntryValue::Member {
+                        host_id: host_id.clone(),
+                        name: host_id.clone(),
+                        address: None,
+                    });
+                entry(member_key(&host_id), value, true)
+            }
+            ClusterCmd::AddLink { a, b } | ClusterCmd::RemoveLink { a, b } if a == b => {
+                return Err("a host cannot link to itself".into());
+            }
+            ClusterCmd::AddLink { a, b } => {
+                let (x, y) = sorted(&a, &b);
+                entry(
+                    link_key(x, y),
+                    EntryValue::Link {
+                        a: x.into(),
+                        b: y.into(),
+                    },
+                    false,
+                )
+            }
+            ClusterCmd::RemoveLink { a, b } => {
+                let (x, y) = sorted(&a, &b);
+                entry(
+                    link_key(x, y),
+                    EntryValue::Link {
+                        a: x.into(),
+                        b: y.into(),
+                    },
+                    true,
+                )
+            }
+            ClusterCmd::PutToken(r) => {
+                let removed = r.revoked_at.is_some();
+                entry(
+                    format!("token/{}", r.id),
+                    EntryValue::Token {
+                        id: r.id,
+                        name: r.name,
+                        hash: r.hash,
+                        created_at: r.created_at,
+                        revoked_at: r.revoked_at,
+                        issuer: r.issuer,
+                    },
+                    removed,
+                )
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterRecord {
+    pub id: String,
+    pub name: String,
+    pub ntfy_topic: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MemberInfo {
+    pub host_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkInfo {
+    pub a: String,
+    pub b: String,
+    pub removed: bool,
+}
+
+/// The committed cluster record.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClusterState {
+    entries: BTreeMap<String, Entry>,
+}
+
+impl ClusterState {
+    /// Merge one entry. Returns true when the state changed.
+    pub fn merge(&mut self, e: Entry) -> bool {
+        let wins = match self.entries.get(&e.key) {
+            None => true,
+            Some(cur) if *cur == e => false,
+            Some(cur) => match (cur.permanent_tombstone(), e.permanent_tombstone()) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => e.newer_than(cur),
+            },
+        };
+        if wins {
+            self.entries.insert(e.key.clone(), e);
+        }
+        wins
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Entry> {
+        self.entries.get(key)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.values()
+    }
+
+    pub fn cluster(&self) -> Option<ClusterRecord> {
+        match self.entries.get("cluster").map(|e| &e.value) {
+            Some(EntryValue::Cluster {
+                id,
+                name,
+                ntfy_topic,
+            }) => Some(ClusterRecord {
+                id: id.clone(),
+                name: name.clone(),
+                ntfy_topic: ntfy_topic.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn members(&self) -> Vec<MemberInfo> {
+        self.entries
+            .values()
+            .filter_map(|e| match &e.value {
+                EntryValue::Member {
+                    host_id,
+                    name,
+                    address,
+                } => Some(MemberInfo {
+                    host_id: host_id.clone(),
+                    name: name.clone(),
+                    address: address.clone(),
+                    removed: e.removed,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn member(&self, host: &str) -> Option<MemberInfo> {
+        self.members().into_iter().find(|m| m.host_id == host)
+    }
+
+    pub fn is_live_member(&self, host: &str) -> bool {
+        self.member(host).is_some_and(|m| !m.removed)
+    }
+
+    pub fn links(&self) -> Vec<LinkInfo> {
+        self.entries
+            .values()
+            .filter_map(|e| match &e.value {
+                EntryValue::Link { a, b } => Some(LinkInfo {
+                    a: a.clone(),
+                    b: b.clone(),
+                    removed: e.removed,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Links that are not removed and whose ends are both live members.
+    pub fn live_links(&self) -> Vec<(String, String)> {
+        self.links()
+            .into_iter()
+            .filter(|l| !l.removed && self.is_live_member(&l.a) && self.is_live_member(&l.b))
+            .map(|l| (l.a, l.b))
+            .collect()
+    }
+
+    /// Live neighbours of `host`.
+    pub fn neighbours(&self, host: &str) -> Vec<String> {
+        self.live_links()
+            .into_iter()
+            .filter_map(|(a, b)| {
+                if a == host {
+                    Some(b)
+                } else if b == host {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub fn tokens(&self) -> BTreeMap<String, ClientTokenRecord> {
+        self.entries
+            .values()
+            .filter_map(|e| match &e.value {
+                EntryValue::Token {
+                    id,
+                    name,
+                    hash,
+                    created_at,
+                    revoked_at,
+                    issuer,
+                } => Some((
+                    id.clone(),
+                    ClientTokenRecord {
+                        id: id.clone(),
+                        name: name.clone(),
+                        hash: hash.clone(),
+                        created_at: *created_at,
+                        revoked_at: *revoked_at,
+                        issuer: issuer.clone(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Shortest paths from `me` by BFS over live links that are up. A link
+    /// touching `me` is up when `connected` has the neighbour (this host's
+    /// own half); any other link only when both ends report the other in
+    /// `reported` (host -> neighbours it is connected to, gossiped over the
+    /// links). Returns `host -> (hops, first hop)`.
+    pub fn routes(
+        &self,
+        me: &str,
+        connected: &HashSet<String>,
+        reported: &HashMap<String, HashSet<String>>,
+    ) -> HashMap<String, (u32, String)> {
+        let reports = |x: &str, y: &str| reported.get(x).is_some_and(|up| up.contains(y));
+        let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+        for (a, b) in self.live_links() {
+            let up = if a == me {
+                connected.contains(&b)
+            } else if b == me {
+                connected.contains(&a)
+            } else {
+                reports(&a, &b) && reports(&b, &a)
+            };
+            if !up {
+                continue;
+            }
+            adj.entry(a.clone()).or_default().push(b.clone());
+            adj.entry(b).or_default().push(a);
+        }
+        for v in adj.values_mut() {
+            v.sort();
+        }
+        let mut out: HashMap<String, (u32, String)> = HashMap::new();
+        let mut queue = VecDeque::new();
+        let mut seen = HashSet::from([me.to_string()]);
+        for n in adj.get(me).cloned().unwrap_or_default() {
+            if seen.insert(n.clone()) {
+                out.insert(n.clone(), (1, n.clone()));
+                queue.push_back(n);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            let Some((d, first)) = out.get(&cur).cloned() else {
+                continue;
+            };
+            for n in adj.get(&cur).cloned().unwrap_or_default() {
+                if seen.insert(n.clone()) {
+                    out.insert(n.clone(), (d + 1, first.clone()));
+                    queue.push_back(n);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply(s: &mut ClusterState, cmd: ClusterCmd, at: i64, origin: &str) -> bool {
+        let e = cmd
+            .into_entry(s, at, origin)
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.merge(e)
+    }
+
+    fn add_member(h: &str) -> ClusterCmd {
+        ClusterCmd::AddMember {
+            host_id: h.into(),
+            name: h.into(),
+            address: None,
+        }
+    }
+
+    #[test]
+    fn newer_write_wins_with_origin_tiebreak() {
+        let mut s = ClusterState::default();
+        assert!(apply(
+            &mut s,
+            ClusterCmd::AddMember {
+                host_id: "x".into(),
+                name: "old".into(),
+                address: None
+            },
+            10,
+            "a"
+        ));
+        // Older write is ignored.
+        assert!(!apply(
+            &mut s,
+            ClusterCmd::AddMember {
+                host_id: "x".into(),
+                name: "older".into(),
+                address: None
+            },
+            5,
+            "z"
+        ));
+        // Same timestamp: higher origin wins.
+        assert!(apply(
+            &mut s,
+            ClusterCmd::AddMember {
+                host_id: "x".into(),
+                name: "tie".into(),
+                address: None
+            },
+            10,
+            "b"
+        ));
+        assert_eq!(s.member("x").map(|m| m.name), Some("tie".into()));
+        // Re-applying is a no-op.
+        let e = s.get(&member_key("x")).cloned();
+        assert!(e.is_some_and(|e| !s.clone().merge(e)));
+    }
+
+    #[test]
+    fn tombstone_survives_concurrent_readd_in_any_order() {
+        let mut base = ClusterState::default();
+        apply(&mut base, add_member("c"), 1, "a");
+        let remove = ClusterCmd::RemoveMember {
+            host_id: "c".into(),
+        }
+        .into_entry(&base, 2, "a");
+        let readd = add_member("c").into_entry(&base, 3, "b");
+        let (Ok(remove), Ok(readd)) = (remove, readd) else {
+            panic!("entries")
+        };
+        let mut one = base.clone();
+        one.merge(remove.clone());
+        one.merge(readd.clone());
+        let mut two = base.clone();
+        two.merge(readd);
+        two.merge(remove);
+        assert_eq!(one, two);
+        assert_eq!(one.member("c").map(|m| m.removed), Some(true));
+    }
+
+    #[test]
+    fn link_can_be_readded_after_unlink() {
+        let mut s = ClusterState::default();
+        let link = |removed: bool| {
+            if removed {
+                ClusterCmd::RemoveLink {
+                    a: "a".into(),
+                    b: "b".into(),
+                }
+            } else {
+                ClusterCmd::AddLink {
+                    a: "b".into(),
+                    b: "a".into(),
+                }
+            }
+        };
+        assert!(apply(&mut s, link(false), 1, "a"));
+        assert!(apply(&mut s, link(true), 2, "a"));
+        assert!(apply(&mut s, link(false), 3, "b"));
+        assert_eq!(s.links().first().map(|l| l.removed), Some(false));
+        // An older removal arriving late does not undo the re-add.
+        assert!(!apply(&mut s, link(true), 2, "z"));
+    }
+
+    #[test]
+    fn concurrent_tombstones_converge_on_the_newer() {
+        let rec = |revoked_at| ClientTokenRecord {
+            id: "t1".into(),
+            name: "phone".into(),
+            hash: "h".into(),
+            created_at: 1,
+            revoked_at: Some(revoked_at),
+            issuer: None,
+        };
+        let base = ClusterState::default();
+        let e1 = ClusterCmd::PutToken(rec(100)).into_entry(&base, 100, "a");
+        let e2 = ClusterCmd::PutToken(rec(105)).into_entry(&base, 105, "b");
+        let (Ok(e1), Ok(e2)) = (e1, e2) else {
+            panic!("entries")
+        };
+        let mut one = base.clone();
+        one.merge(e1.clone());
+        one.merge(e2.clone());
+        let mut two = base.clone();
+        two.merge(e2);
+        two.merge(e1);
+        assert_eq!(one, two);
+        assert_eq!(one.tokens().get("t1").and_then(|t| t.revoked_at), Some(105));
+    }
+
+    #[test]
+    fn create_rejected_when_already_in_cluster() {
+        let mut s = ClusterState::default();
+        let c = || ClusterCmd::Create {
+            id: "c1".into(),
+            name: "n".into(),
+            ntfy_topic: "t".into(),
+        };
+        assert!(apply(&mut s, c(), 1, "a"));
+        assert!(c().into_entry(&s, 2, "a").is_err());
+    }
+
+    #[test]
+    fn revoked_token_never_comes_back() {
+        let mut s = ClusterState::default();
+        let rec = ClientTokenRecord {
+            id: "t1".into(),
+            name: "phone".into(),
+            hash: "h".into(),
+            created_at: 1,
+            revoked_at: None,
+            issuer: None,
+        };
+        apply(
+            &mut s,
+            ClusterCmd::PutToken(ClientTokenRecord {
+                revoked_at: Some(5),
+                ..rec.clone()
+            }),
+            5,
+            "a",
+        );
+        assert!(!apply(&mut s, ClusterCmd::PutToken(rec), 9, "b"));
+        assert_eq!(s.tokens().get("t1").and_then(|t| t.revoked_at), Some(5));
+    }
+
+    #[test]
+    fn routes_bfs_and_own_links_need_connection() {
+        let mut s = ClusterState::default();
+        for h in ["a", "b", "c", "d"] {
+            apply(&mut s, add_member(h), 1, "a");
+        }
+        for (x, y) in [("a", "b"), ("b", "c"), ("c", "d"), ("a", "d")] {
+            apply(
+                &mut s,
+                ClusterCmd::AddLink {
+                    a: x.into(),
+                    b: y.into(),
+                },
+                1,
+                "a",
+            );
+        }
+        let set = |hs: &[&str]| -> HashSet<String> { hs.iter().map(|s| s.to_string()).collect() };
+        let mut reported = HashMap::from([
+            ("b".to_string(), set(&["a", "c"])),
+            ("c".to_string(), set(&["b", "d"])),
+            ("d".to_string(), set(&["a", "c"])),
+        ]);
+        let all = set(&["b", "d"]);
+        let r = s.routes("a", &all, &reported);
+        assert_eq!(r.get("c").map(|x| x.0), Some(2));
+        assert_eq!(r.get("b"), Some(&(1, "b".to_string())));
+        // a-d down: d is reached through b and c.
+        let only_b = set(&["b"]);
+        let r = s.routes("a", &only_b, &reported);
+        assert_eq!(r.get("d"), Some(&(3, "b".to_string())));
+        // A link counts only when both ends report it: c says c-d is down,
+        // whatever d's stale report says.
+        reported.insert("c".into(), set(&["b"]));
+        let r = s.routes("a", &only_b, &reported);
+        assert!(!r.contains_key("d"));
+        // No report from a host: none of its far links count.
+        reported.remove("c");
+        let r = s.routes("a", &only_b, &reported);
+        assert_eq!(r.keys().collect::<Vec<_>>(), vec!["b"]);
+        reported.insert("c".into(), set(&["b", "d"]));
+        // A removed member drops out of routing.
+        apply(
+            &mut s,
+            ClusterCmd::RemoveMember {
+                host_id: "c".into(),
+            },
+            2,
+            "a",
+        );
+        let r = s.routes("a", &only_b, &reported);
+        assert!(!r.contains_key("d"));
+        assert!(
+            ClusterCmd::AddLink {
+                a: "a".into(),
+                b: "a".into()
+            }
+            .into_entry(&s, 3, "a")
+            .is_err()
+        );
+    }
+}

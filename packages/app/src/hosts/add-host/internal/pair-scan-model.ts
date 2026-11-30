@@ -111,7 +111,12 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
-  if (raw.includes("#offer=") || raw.includes("#connect=") || raw.startsWith("relay://")) {
+  if (
+    raw.includes("#offer=") ||
+    isAppConnectLink(raw) ||
+    raw.startsWith("relay://") ||
+    raw.startsWith("tcp://")
+  ) {
     return raw;
   }
   return null;
@@ -127,3 +132,19 @@ function hostNameFromLink(link: string): string {
     return "host";
   }
 }
+
+/**
+ * A `#connect=` link that opens this app: the hosted web app or the `paseo:` scheme the
+ * app registers. A code with any other page in front of `#connect=` is not ours, even
+ * when the host in it looks right.
+ */
+function isAppConnectLink(raw: string): boolean {
+  const index = raw.indexOf("#connect=");
+  if (index < 0) return false;
+  const page = raw.slice(0, index).toLowerCase();
+  return (
+    page === APP_WEB_ORIGIN || page.startsWith(`${APP_WEB_ORIGIN}/`) || page.startsWith("paseo:")
+  );
+}
+
+const APP_WEB_ORIGIN = "https://app.paseo.sh";

@@ -48,6 +48,7 @@ export const ptBR: TranslationResources = {
       search: "Buscar",
       select: "Selecionar",
       selectAll: "Selecionar tudo",
+      change: "Alterar",
     },
     placeholders: {
       search: "Buscar...",
@@ -3841,6 +3842,97 @@ export const ptBR: TranslationResources = {
         saved: "Projeto salvo",
         saving: "Salvando...",
         cancel: "Cancelar",
+      },
+    },
+  },
+  rustHost: {
+    daemon: {
+      title: "Daemon",
+      loadFailed: "Não foi possível carregar o status do daemon",
+      version: "Versão",
+      uptime: "Tempo ativo",
+      listen: "Endereço de escuta",
+      home: "Diretório principal",
+      logFile: "Arquivo de log",
+      cluster: {
+        label: "Cluster",
+        solo: "Fora de um cluster",
+        member: "Com {{hosts}} ({{online}} de {{total}} online)",
+        unavailable: "Não foi possível carregar os membros do cluster",
+      },
+      dictation: {
+        label: "Ditado",
+        available: "Disponível",
+        unavailable: "Não configurado",
+      },
+      groqKey: {
+        label: "Chave de API do Groq",
+        status: {
+          config: "Definida (arquivo de configuração)",
+          set: "Definida",
+          notSet: "Não definida",
+        },
+        configHint: "Definida no config.toml deste host. Edite o arquivo para alterá-la.",
+        editHint: "Armazenada neste host e usada para o ditado",
+        set: "Definir",
+        clear: "Limpar",
+        clearConfirmTitle: "Limpar a chave de API do Groq?",
+        clearConfirmMessage: "Este host deixará de usá-la para o ditado.",
+        conflict:
+          "A chave está definida no config.toml deste host. Edite o arquivo para alterá-la.",
+        saveFailed: "Não foi possível salvar a chave de API do Groq",
+        unavailable: "Não foi possível carregar o status da chave",
+      },
+    },
+    ntfy: {
+      title: "Notificações no celular",
+      enabled: {
+        label: "Enviar notificações",
+        hint: "Este host publica no ntfy quando um agente termina, precisa de permissão ou falha, ou quando um terminal aguarda entrada.",
+      },
+      topic: {
+        label: "Tópico",
+        hint: "Qualquer pessoa que conheça o tópico pode ler estas notificações.",
+        invalid: "Use letras, dígitos, _ e -, até 64 caracteres.",
+      },
+      server: {
+        label: "Servidor",
+        hint: "Deixe vazio para usar o servidor padrão deste host.",
+        invalid: "Use uma URL http:// ou https:// sem ? ou #.",
+      },
+      subscribe: {
+        label: "Inscrever-se",
+        hint: "Escaneie o código com seu celular ou abra o tópico no app do ntfy.",
+        action: "Inscrever-se no ntfy",
+        qrAccessibility: "Código QR do tópico do ntfy",
+        qrUnavailable: "Código QR indisponível",
+      },
+      unreachedTitle: "Alguns hosts mantiveram as configurações antigas",
+      unreachedDescription:
+        "Não foi possível conectar a {{hosts}}. Salve novamente quando estiverem online.",
+      loadFailed: "Não foi possível carregar as configurações de notificação",
+      saveFailed: "Não foi possível salvar as configurações de notificação",
+      pushReplacedTitle: "Alguns hosts notificam pelo ntfy",
+      pushReplacedDescription:
+        "Estas configurações não se aplicam a eles. Configure as notificações deles nas configurações de cada host.",
+    },
+    trust: {
+      title: "Projeto não confiável",
+      description:
+        "A configuração inicial, os scripts e os servidores MCP do .paseo/config.toml deste projeto só são executados depois que você confiar nele.",
+      action: "Confiar no projeto",
+      confirmTitle: "Confiar em {{name}}?",
+      confirmMessage:
+        "Estas partes do .paseo/config.toml do projeto serão executadas neste host. Se mudarem, você será perguntado de novo.",
+      confirm: "Confiar",
+      failed: "Não foi possível confiar no projeto",
+      changed: "O projeto mudou desde que você o revisou. Confira a lista de novo.",
+      nothingToTrust: "Não há mais nada para confiar neste projeto.",
+      sections: {
+        setup: "Comandos de configuração",
+        teardown: "Comandos de limpeza",
+        scripts: "Scripts",
+        mcp: "Servidores MCP",
       },
     },
   },

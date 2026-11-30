@@ -3,6 +3,7 @@ import {
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
 import type { HostFeatureSessionState } from "@/runtime/host-features";
+import { hostHasRustFeature } from "@/rust-host/client";
 
 export type NotificationEventKey = keyof NotificationPreferences["events"];
 
@@ -92,7 +93,8 @@ export function hasConnectedHostMissingPushPreferences(
 ): boolean {
   for (const host of hosts) {
     const serverInfo = sessions[host.serverId]?.serverInfo;
-    if (!serverInfo) {
+    // A Rust host notifies through ntfy and never reads push preferences.
+    if (!serverInfo || hostHasRustFeature(serverInfo, "ntfyNotifications")) {
       continue;
     }
     // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
@@ -101,4 +103,28 @@ export function hasConnectedHostMissingPushPreferences(
     }
   }
   return false;
+}
+
+/**
+ * How many connected hosts notify through ntfy (Rust hosts) instead of Expo push, and how many
+ * still use push. Push settings do nothing for the first kind.
+ */
+export function countHostsByNotificationChannel(
+  hosts: readonly { serverId: string }[],
+  sessions: HostFeatureSessionState["sessions"],
+): { ntfy: number; push: number } {
+  let ntfy = 0;
+  let push = 0;
+  for (const host of hosts) {
+    const serverInfo = sessions[host.serverId]?.serverInfo;
+    if (!serverInfo) {
+      continue;
+    }
+    if (hostHasRustFeature(serverInfo, "ntfyNotifications")) {
+      ntfy += 1;
+    } else {
+      push += 1;
+    }
+  }
+  return { ntfy, push };
 }

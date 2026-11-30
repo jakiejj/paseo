@@ -32,48 +32,58 @@ export function HostConfirmationSheet() {
     <AdaptiveModalSheet header={header} visible onClose={cancel} testID="host-confirmation">
       <Text style={styles.confirmText}>{describeRequest(pending, t)}</Text>
       <View style={settingsStyles.card}>
-        {pending.kind === "newHost" ? (
+        {pending.kind === "directHost" ? (
           <DetailRow
             label={t("pairing.hostConfirmation.hostLabel")}
-            value={pending.serverId}
-            testID="host-confirmation-server-id"
+            value={pending.endpoint}
+            testID="host-confirmation-endpoint"
           />
         ) : (
-          <DetailRow
-            label={t("pairing.hostConfirmation.savedHostLabel")}
-            value={formatSavedHost(pending.savedLabel, pending.serverId)}
-            testID="host-confirmation-saved-host"
-          />
-        )}
-        {pending.kind === "keyChanged" ? (
           <>
+            {pending.kind === "newHost" ? (
+              <DetailRow
+                label={t("pairing.hostConfirmation.hostLabel")}
+                value={pending.serverId}
+                testID="host-confirmation-server-id"
+              />
+            ) : (
+              <DetailRow
+                label={t("pairing.hostConfirmation.savedHostLabel")}
+                value={formatSavedHost(pending.savedLabel, pending.serverId)}
+                testID="host-confirmation-saved-host"
+              />
+            )}
+            {pending.kind === "keyChanged" ? (
+              <>
+                <DetailRow
+                  label={t("pairing.hostConfirmation.keyChanged.savedKeyLabel")}
+                  value={pending.savedKeyFingerprint}
+                  testID="host-confirmation-saved-fingerprint"
+                  showBorder
+                />
+                <DetailRow
+                  label={t("pairing.hostConfirmation.keyChanged.newKeyLabel")}
+                  value={pending.keyFingerprint}
+                  testID="host-confirmation-fingerprint"
+                  showBorder
+                />
+              </>
+            ) : (
+              <DetailRow
+                label={t("pairing.hostConfirmation.fingerprintLabel")}
+                value={pending.keyFingerprint}
+                testID="host-confirmation-fingerprint"
+                showBorder
+              />
+            )}
             <DetailRow
-              label={t("pairing.hostConfirmation.keyChanged.savedKeyLabel")}
-              value={pending.savedKeyFingerprint}
-              testID="host-confirmation-saved-fingerprint"
-              showBorder
-            />
-            <DetailRow
-              label={t("pairing.hostConfirmation.keyChanged.newKeyLabel")}
-              value={pending.keyFingerprint}
-              testID="host-confirmation-fingerprint"
+              label={t("pairing.hostConfirmation.relayLabel")}
+              value={pending.relayEndpoint}
+              testID="host-confirmation-relay"
               showBorder
             />
           </>
-        ) : (
-          <DetailRow
-            label={t("pairing.hostConfirmation.fingerprintLabel")}
-            value={pending.keyFingerprint}
-            testID="host-confirmation-fingerprint"
-            showBorder
-          />
         )}
-        <DetailRow
-          label={t("pairing.hostConfirmation.relayLabel")}
-          value={pending.relayEndpoint}
-          testID="host-confirmation-relay"
-          showBorder
-        />
       </View>
       {keyChanged ? (
         <Text style={styles.confirmText}>

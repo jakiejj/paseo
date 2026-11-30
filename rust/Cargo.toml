@@ -1,0 +1,70 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0"
+publish = false
+
+[workspace.dependencies]
+paseo-protocol = { path = "crates/protocol" }
+paseo-core = { path = "crates/core" }
+paseo-workspaces = { path = "crates/workspaces" }
+paseo-terminals = { path = "crates/terminals" }
+paseo-agents = { path = "crates/agents" }
+paseo-cluster = { path = "crates/cluster" }
+paseo-extras = { path = "crates/extras" }
+paseo-mcp = { path = "crates/mcp" }
+paseo-skills = { path = "crates/skills" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+futures = "0.3"
+hex = "0.4"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "multipart",
+  "rustls-tls",
+  "stream",
+] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.27"
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zstd = "0.13"
+tempfile = "3"
+tower-http = { version = "0.6", features = ["fs"] }
+http = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Patched vt100: see vendor/vt100/Cargo.toml.
+[patch.crates-io]
+vt100 = { path = "vendor/vt100" }
