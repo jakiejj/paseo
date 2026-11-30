@@ -89,6 +89,12 @@ describe.skipIf(!existsSync(binary))("rust daemon manager", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("runs `Paseo RS <args>` through the bundled Rust CLI", async () => {
+    const manager = await import("./rust-daemon-manager.js");
+    expect(await manager.runRustCliPassthrough(["--version"])).toBe(0);
+    expect(await manager.runRustCliPassthrough(["no-such-command"])).not.toBe(0);
+  }, 30_000);
+
   it("starts the daemon, hands out its token for the listen address, and stops it", async () => {
     expect(await handlers.desktop_daemon_status()).toMatchObject({ status: "stopped" });
 

@@ -117,6 +117,24 @@ function runCli(home: string, args: string[], options: CliOptions = {}): Promise
   });
 }
 
+/**
+ * `Paseo RS <args>` from a shell: the bundled Rust CLI runs them, with the terminal's stdio. The
+ * TypeScript passthrough's CLI is not shipped in this build (no node_modules), so without this
+ * every argument the app does not ignore ended in a "passthrough CLI entrypoint is missing" crash.
+ */
+export function runRustCliPassthrough(args: string[]): Promise<number> {
+  const binary = resolveRustDaemonBinary();
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  stripAppImageRuntimeEnv(env);
+  delete env.PASEO_DESKTOP_DAEMON;
+  delete env.ELECTRON_RUN_AS_NODE;
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { env, stdio: "inherit" });
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}
+
 export class RustCliError extends Error {
   constructor(args: string[], result: CliResult) {
     const detail = result.stderr.trim().replace(/^error:\s*/, "") || `exit code ${result.code}`;

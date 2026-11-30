@@ -126,6 +126,7 @@ import { isRustDesktopDaemon } from "./daemon/daemon-flavor.js";
 import {
   createRustDaemonCommandHandlers,
   isRustDaemonRunningSync,
+  runRustCliPassthrough,
   stopRustDaemon,
 } from "./daemon/rust-daemon-manager.js";
 import {
@@ -1074,7 +1075,9 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
   }
 
   try {
-    const exitCode = await runPassthroughCli(cliArgs);
+    const exitCode = isRustDesktopDaemon
+      ? await runRustCliPassthrough(cliArgs)
+      : await runPassthroughCli(cliArgs);
     app.exit(exitCode);
   } catch (error) {
     const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
