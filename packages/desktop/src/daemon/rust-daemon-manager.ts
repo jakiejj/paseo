@@ -91,13 +91,21 @@ interface CliResult {
   stderr: string;
 }
 
-function runCli(home: string, args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<CliResult> {
+interface CliOptions {
+  timeoutMs?: number;
+  /** Sent as PASEO_TOKEN: other local users can read a process's argv, not its environment. */
+  token?: string;
+}
+
+function runCli(home: string, args: string[], options: CliOptions = {}): Promise<CliResult> {
   const binary = resolveRustDaemonBinary();
+  const env = daemonEnv(home);
+  if (options.token) env.PASEO_TOKEN = options.token;
   return new Promise((resolve, reject) => {
     execFile(
       binary,
       args,
-      { env: daemonEnv(home), timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      { env, timeout: options.timeoutMs ?? CLI_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error && typeof error.code !== "number") {
           reject(error);
@@ -112,14 +120,14 @@ function runCli(home: string, args: string[], timeoutMs = CLI_TIMEOUT_MS): Promi
 export class RustCliError extends Error {
   constructor(args: string[], result: CliResult) {
     const detail = result.stderr.trim().replace(/^error:\s*/, "") || `exit code ${result.code}`;
-    super(`paseo ${args.filter((a) => !a.startsWith("psk_")).join(" ")}: ${detail}`);
+    super(`paseo ${args.join(" ")}: ${detail}`);
     this.name = "RustCliError";
   }
 }
 
-async function runCliJson(home: string, args: string[], timeoutMs?: number): Promise<unknown> {
+async function runCliJson(home: string, args: string[], options?: CliOptions): Promise<unknown> {
   const full = ["--json", ...args];
-  const result = await runCli(home, full, timeoutMs);
+  const result = await runCli(home, full, options);
   if (result.code !== 0) throw new RustCliError(full, result);
   return JSON.parse(result.stdout) as unknown;
 }
@@ -229,7 +237,7 @@ function isAuthFailure(error: unknown): boolean {
 /** `paseo daemon status` with the desktop token; a token the daemon rejects is replaced once. */
 async function cliStatus(home: string): Promise<Record<string, unknown>> {
   const call = async (token: string) =>
-    (await runCliJson(home, ["--token", token, "daemon", "status"])) as Record<string, unknown>;
+    (await runCliJson(home, ["daemon", "status"], { token })) as Record<string, unknown>;
   const token = await ensureToken(home);
   try {
     return await call(token);
@@ -458,11 +466,9 @@ export async function stopRustDaemon(
   const forced = reason === "restart";
   if (!pid || (!launchedThisSession && !replaces && !explicit && !forced)) return current;
   logLifecycle("stopping daemon", { reason, pid, launchedThisSession });
-  await runCliJson(
-    home,
-    ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)],
-    (STOP_TIMEOUT_SECS + 5) * 1000,
-  );
+  await runCliJson(home, ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)], {
+    timeoutMs: (STOP_TIMEOUT_SECS + 5) * 1000,
+  });
   if (launchedThisSession) ownedLaunch = null;
   return resolveRustDaemonStatus();
 }
@@ -524,8 +530,8 @@ async function readRustLocalCredential(listen: unknown): Promise<string | null> 
 
 async function cliDaemonStatusText(): Promise<string> {
   const home = resolveRustDaemonHome();
-  const args = ["--token", await ensureToken(home), "daemon", "status"];
-  const result = await runCli(home, args);
+  const args = ["daemon", "status"];
+  const result = await runCli(home, args, { token: await ensureToken(home) });
   if (result.code !== 0) throw new RustCliError(args, result);
   return result.stdout;
 }
