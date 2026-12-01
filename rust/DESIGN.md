@@ -211,7 +211,7 @@ Add lifecycle hooks later as shell commands in project config (`worktree.setup` 
 
 **Status:** accepted 2026-11-29, staged so the existing app source is used directly first:
 
-1. **Stage 1, app source unchanged** ([app-adapter](app-adapter/README.md), in progress): fork the app and replace only the inside of `@getpaseo/client` with an adapter that implements the methods and events the app uses on top of the new protocol. Methods for dropped features return `unsupported` and their UI is hidden behind a flag. The app runs against the new daemon with its data layer and UI untouched. The adapter is client code and temporary; the protocol never changes to make it easier.
+1. **Stage 1, app source unchanged** ([app-adapter](app-adapter/README.md), built for v1: the Paseo RS APK, web and desktop builds run on it, and `test/real-daemon.smoke.test.ts` checks it against a live daemon): fork the app and replace only the inside of `@getpaseo/client` with an adapter that implements the methods and events the app uses on top of the new protocol. Methods for dropped features return `unsupported` and their UI is hidden behind a flag. The app runs against the new daemon with its data layer and UI untouched. The adapter is client code and temporary; the protocol never changes to make it easier.
 2. **Stage 2, view models (after v1):** move the UI's types into `app/src/view-models/`, as in step 3 below.
 3. **Stage 3, data layer (after v1):** replace `host-runtime`, `session-store`, `directory-sync` and `replica-cache` with the generic subscription store, one area at a time, deleting the matching adapter code as each area moves. The adapter is gone when stage 3 ends.
 
