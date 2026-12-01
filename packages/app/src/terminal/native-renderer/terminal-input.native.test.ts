@@ -75,6 +75,14 @@ describe("native terminal typed input", () => {
     });
   });
 
+  it("submits a hardware Enter that arrives as a trailing newline", () => {
+    const input = createTerminalTextInputState();
+
+    expect(inputData(input.receiveTextChange("echo hi"))).toEqual("echo hi");
+    expect(input.receiveTextChange("echo hi\n")).toEqual({ data: "\r", shouldClear: true });
+    expect(input.receiveTextChange("\n")).toEqual({ data: "\r", shouldClear: true });
+  });
+
   it("does not dispatch raw carriage-return hidden-input paste", () => {
     const input = createTerminalTextInputState();
 

@@ -143,6 +143,14 @@ export function createTerminalTextInputState(): TerminalTextInputState {
         return { data: "", shouldClear: false };
       }
 
+      // A hardware Enter reaches the multiline input as one newline typed after
+      // the text, never as onKeyPress. Raw multiline paste stays dropped.
+      if (text === `${previousText}\n` || text === `${previousText}\r`) {
+        previousText = "";
+        replacementDesynced = false;
+        return { data: "\r", shouldClear: true };
+      }
+
       if (text.includes("\n") || text.includes("\r")) {
         previousText = "";
         replacementDesynced = false;
