@@ -554,6 +554,69 @@ async fn status_topic_follows_file_writes() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Waits, bounded, for a git.status delta that satisfies `pred`.
+async fn delta_where(
+    sub: &mut paseo_core::Subscription,
+    pred: impl Fn(&Value) -> bool,
+) -> anyhow::Result<Value> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let d = next_delta(sub).await?;
+            if pred(&d) {
+                return Ok(d);
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn status_topic_follows_outside_git_commands() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, wid) = e.open().await?;
+    let mut sub = e
+        .ctx
+        .subscribe_local(client(), "git.status", json!({"workspace_id": wid}), None)
+        .await?;
+    let snap = sub.snapshot.clone().unwrap_or_default();
+    assert_eq!(snap["files"], json!([]));
+
+    let file = |d: &Value, path: &str| {
+        d["files"]
+            .as_array()
+            .and_then(|f| f.iter().find(|x| x["path"] == path).cloned())
+    };
+
+    // Wait for the unstaged edit first, so the next change is in `.git` only.
+    std::fs::write(e.repo.join("a.txt"), "two\n")?;
+    delta_where(&mut sub, |d| {
+        file(d, "a.txt").is_some_and(|x| x["worktree"] == "M" && x["index"] != "M")
+    })
+    .await?;
+
+    // `git add` touches only the index.
+    sh(&e.repo, &["add", "a.txt"]);
+    let delta = delta_where(&mut sub, |d| {
+        file(d, "a.txt").is_some_and(|x| x["index"] == "M")
+    })
+    .await?;
+    assert_ne!(
+        file(&delta, "a.txt").map(|x| x["worktree"].clone()),
+        Some(json!("M")),
+        "{delta}"
+    );
+
+    // `git commit` moves the branch ref and rewrites the index.
+    sh(&e.repo, &["commit", "-q", "-m", "outside"]);
+    let delta = delta_where(&mut sub, |d| d["files"] == json!([])).await?;
+    assert_eq!(delta["branch"], json!("main"), "{delta}");
+
+    // `git checkout -b` rewrites HEAD.
+    sh(&e.repo, &["checkout", "-q", "-b", "other"]);
+    delta_where(&mut sub, |d| d["branch"] == json!("other")).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn diff_stage_commit_discard() -> anyhow::Result<()> {
     let e = env().await?;
