@@ -14,7 +14,8 @@ exports.default = async function afterPack(context) {
           "Resources",
         )
       : path.join(context.appOutDir, "resources");
-  const binary = path.join(resources, "bin", "paseo");
+  const exe = context.electronPlatformName === "win32" ? "paseo.exe" : "paseo";
+  const binary = path.join(resources, "bin", exe);
   if (!fs.existsSync(binary)) {
     throw new Error(`Paseo RS: no daemon binary at ${binary}. Run npm run build:desktop:rs.`);
   }

@@ -1,0 +1,43 @@
+name: Paseo RS Windows
+
+# Builds Paseo RS for Windows and checks that quitting the app stops its Rust daemon.
+on:
+  push:
+    branches: [rust-v1]
+    paths:
+      - "packages/desktop/**"
+      - "rust/crates/**"
+      - "scripts/build-desktop-rs.mjs"
+      - ".github/workflows/desktop-rs-windows.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-rs-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+
+jobs:
+  quit:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build Paseo RS for Windows
+        run: npm run build:desktop:rs -- --win dir --x64 --publish never
+
+      - name: Quit stops the daemon
+        run: node packages/desktop/e2e/rs-windows-quit-smoke.mjs "packages/desktop/release-rs/win-unpacked/Paseo RS.exe"
