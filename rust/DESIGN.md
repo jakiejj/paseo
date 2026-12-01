@@ -101,7 +101,7 @@ Compiling features out is after v1: every implemented crate is a KEEP row and dr
 - Each agent carries a capability set (`steer`, `rewind`, `background_tasks`, `set_model`, …) from its adapter. The app shows a control only when the agent has the capability, so a later native adapter lights up the UI with no app change.
 - Reserve the methods now (`agent.steer`, `agent.rewind`, `agent.task.stop`) in the registry. In v1 they return the error code `unsupported`.
 - The adapter interface is the ACP wire protocol itself: the agent runtime drives each adapter through the ACP client in `crates/agents/src/acp.rs` (`acp::Handler` for adapter-to-daemon requests, `Conn` for daemon-to-adapter calls). A Rust trait waits for the second, native adapter; it will be ACP-shaped with optional extension hooks, so a native adapter implements ACP's surface plus the extras instead of a second interface.
-- v1 steering fallback: queue the message and send it when the turn ends.
+- v1 steering fallback: `agent.steer` returns `unsupported`; a message sent with `agent.prompt` during a turn is queued and sent when the turn ends.
 
 **Built:** model, mode and other select options (thinking level) switch mid-session (`agent.set_model`, `agent.set_mode`, `agent.set_option`) through ACP session config options, or `session/set_model` / `session/set_mode` when the adapter has no such option, gated on the `set_model`, `set_mode` and `set_option` capabilities the session reports. Steering, rewind and background-task control return `unsupported`.
 
