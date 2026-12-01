@@ -5529,6 +5529,46 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("stops probing the configured localhost daemon once it is added as 127.0.0.1", async () => {
+    useHostRuntimeClock();
+    const previousOverride = process.env.EXPO_PUBLIC_LOCAL_DAEMON;
+    process.env.EXPO_PUBLIC_LOCAL_DAEMON = "localhost:7767";
+    const connectAttempts: string[] = [];
+    const store = createPairingStore({
+      password: "psk_secret",
+      connectAttempts,
+      serverIdForHost: () => "srv_rust",
+    });
+
+    try {
+      await store.boot();
+      // The startup probe has no token, so the daemon refuses it and it retries.
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(connectAttempts.filter((id) => id === "direct:localhost:7767").length).toBe(3);
+
+      await store.probeAndUpsertDirectConnection({
+        endpoint: "127.0.0.1:7767",
+        password: "psk_secret",
+      });
+      expect(store.getHosts()[0]?.connections).toEqual([
+        {
+          id: "direct:localhost:7767",
+          type: "directTcp",
+          endpoint: "localhost:7767",
+          useTls: false,
+        },
+      ]);
+
+      const before = connectAttempts.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(connectAttempts.slice(before)).not.toContain("direct:localhost:7767");
+    } finally {
+      if (previousOverride === undefined) delete process.env.EXPO_PUBLIC_LOCAL_DAEMON;
+      else process.env.EXPO_PUBLIC_LOCAL_DAEMON = previousOverride;
+      store.syncHosts([]);
+    }
+  });
+
   it("adds hosts by address and the default localhost without asking", async () => {
     const store = createPairingStore({
       serverIdForHost: (host) =>
@@ -5584,12 +5624,12 @@ describe("HostRuntimeStore", () => {
     }
     expect(requests).toHaveLength(1);
 
-    // A new address asks, and Cancel adds nothing.
+    // A new address asks, and Cancel adds nothing. Loopback reads as localhost, as saved.
     approve = false;
     await expect(
       store.importConnectionLink("tcp://[::1]:7767?password=psk_secret&ssl=true", "openProject"),
     ).resolves.toEqual({ status: "cancelled" });
-    expect(requests[1]).toMatchObject({ kind: "directHost", endpoint: "[::1]:7767" });
+    expect(requests[1]).toMatchObject({ kind: "directHost", endpoint: "localhost:7767" });
     expect(store.getHosts()).toHaveLength(1);
     store.syncHosts([]);
   });

@@ -24,6 +24,7 @@ import {
   createRemoteSshHostConnection,
   forgetUnreadableHost,
   isRemoteHostConnection,
+  normalizeDirectEndpoint,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
   upsertHostConnectionInProfiles,
@@ -45,7 +46,6 @@ import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
   decodeOfferFragmentPayload,
-  normalizeHostPort,
   parseConnectionUri,
   parseRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
@@ -2008,7 +2008,7 @@ export function parseDirectConnectionLink(input: string): DirectConnectionLink |
   const parsed = parseConnectionUri(uri);
   const host = parsed.isIpv6 ? `[${parsed.host}]` : parsed.host;
   return {
-    endpoint: normalizeHostPort(`${host}:${parsed.port}`),
+    endpoint: normalizeDirectEndpoint(`${host}:${parsed.port}`),
     useTls: parsed.useTls,
     ...(parsed.password ? { password: parsed.password } : {}),
   };
@@ -2468,7 +2468,7 @@ export class HostRuntimeStore {
     label?: string;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
-    const endpoint = normalizeHostPort(input.endpoint);
+    const endpoint = normalizeDirectEndpoint(input.endpoint);
     const password = input.password?.trim();
     return this.upsertHostConnection({
       serverId: input.serverId,
@@ -2525,7 +2525,7 @@ export class HostRuntimeStore {
     password?: string;
     label?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
-    const endpoint = normalizeHostPort(input.endpoint);
+    const endpoint = normalizeDirectEndpoint(input.endpoint);
     const password = input.password?.trim();
     return this.probeAndUpsertConnection({
       label: input.label,

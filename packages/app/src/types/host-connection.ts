@@ -442,6 +442,14 @@ export function upsertHostConnectionInProfiles(input: {
   return { profiles: next, identityReplaced };
 }
 
+/**
+ * The endpoint a direct connection is saved and matched under. Loopback addresses become
+ * `localhost`, so a host added as `127.0.0.1:6767` is the same connection as `localhost:6767`.
+ */
+export function normalizeDirectEndpoint(endpoint: string): string {
+  return normalizeLoopbackToLocalhost(normalizeHostPort(endpoint));
+}
+
 export function connectionFromListen(listen: string): HostConnection | null {
   const normalizedListen = listen.trim();
   if (!normalizedListen) {
@@ -475,7 +483,7 @@ export function connectionFromListen(listen: string): HostConnection | null {
   }
 
   try {
-    const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(normalizedListen));
+    const endpoint = normalizeDirectEndpoint(normalizedListen);
     return {
       id: `direct:${endpoint}`,
       type: "directTcp",
@@ -676,7 +684,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
   if (connection.type === "routed") return connection;
   if (connection.type === "directTcp") {
     try {
-      const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(connection.endpoint));
+      const endpoint = normalizeDirectEndpoint(connection.endpoint);
       const parsed = DirectTcpHostConnectionSchema.parse({
         id: `direct:${endpoint}`,
         type: "directTcp",
