@@ -387,6 +387,43 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A finished command and one waiting on input get different titles.
+#[tokio::test]
+async fn terminal_titles_tell_finished_from_needs_input() -> anyhow::Result<()> {
+    use paseo_core::protocol::types::{AttentionKind, AttentionReason};
+    let (url, hits) = mock().await?;
+    let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = true\n");
+    let (_dir, ctx) = daemon(&cfg, watch_topic).await?;
+    for (terminal, reason) in [
+        ("trm_f", Some(AttentionReason::Finished)),
+        ("trm_n", Some(AttentionReason::NeedsInput)),
+        ("trm_s", None),
+    ] {
+        paseo_core::attention::raise_with_reason(
+            &ctx,
+            AttentionKind::TerminalWaiting,
+            terminal,
+            "wks_1",
+            "",
+            reason,
+        )
+        .await?;
+    }
+    let got = wait_sentinel(&hits, 3).await?;
+    let title = |terminal: &str| {
+        got.iter()
+            .find(|h| click_of(h).is_some_and(|c| c.ends_with(&format!("terminal%3A{terminal}"))))
+            .and_then(|h| h.headers.get("title"))
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+    };
+    assert_eq!(title("trm_f").as_deref(), Some("Terminal finished"));
+    assert_eq!(title("trm_n").as_deref(), Some("Terminal needs input"));
+    assert_eq!(title("trm_s").as_deref(), Some("Terminal waiting"));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// A topic that sets `watch = id`, standing in for `terminal.output` / `agent.timeline`.
 fn watch_topic(reg: &mut paseo_core::Registry) {
     reg.topic::<WatchParams, _, _>("test.watch", MethodOpts::client("test"), |req| async move {

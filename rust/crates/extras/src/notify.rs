@@ -539,7 +539,12 @@ impl Notifier {
             "agent.finished" => ("Agent finished", "white_check_mark"),
             "agent.permission" => ("Permission needed", "lock"),
             "agent.error" => ("Agent error", "x"),
-            _ if terminal => ("Terminal waiting", "keyboard"),
+            // `reason` tells a finished command from one waiting on input.
+            _ if terminal => match ev.data.get("reason").and_then(Value::as_str) {
+                Some("finished") => ("Terminal finished", "white_check_mark"),
+                Some("needs_input") => ("Terminal needs input", "keyboard"),
+                _ => ("Terminal waiting", "keyboard"),
+            },
             _ => return,
         };
         if !self.enabled() {
