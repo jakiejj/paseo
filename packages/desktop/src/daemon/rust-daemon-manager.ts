@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { app } from "electron";
@@ -26,12 +27,17 @@ const LAUNCH_FILE = "desktop-launch.json";
 const LAUNCH_LOG = "desktop-launch.log";
 const DAEMON_LOG = "daemon.log";
 const PID_FILE = "daemon.pid";
+/** The listen address Desktop picked because the default port was taken; see chooseRustDaemonListen. */
+const LISTEN_FILE = "desktop-listen";
+/** The daemon's built-in `[server] listen` (rust/crates/core/src/config.rs). */
+const DEFAULT_LISTEN = "127.0.0.1:7767";
 /** The renderer's origin (`paseo://app`, see main.ts). The daemon refuses unlisted origins. */
 const APP_ORIGIN = "paseo://app";
 const START_TIMEOUT_MS = 30_000;
 /** How long a launched daemon that does not answer yet counts as starting rather than errored. */
 const STARTING_GRACE_MS = 120_000;
-const CLI_TIMEOUT_MS = 15_000;
+/** Generous: under load a status call or `token issue` can take well over 15s. */
+const CLI_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_SECS = 15;
 
 interface LaunchRecord {
@@ -78,6 +84,9 @@ function daemonEnv(home: string): NodeJS.ProcessEnv {
   // The daemon and CLI read PASEO_LISTEN over `[server] listen`. A shell that sets it for the
   // TypeScript daemon (or `npm run dev:desktop`) would put this one on that daemon's port.
   delete env.PASEO_LISTEN;
+  // The fallback port Desktop launched this home's daemon on; the CLI must dial it too.
+  const fallback = readFallbackListen(home);
+  if (fallback) env.PASEO_LISTEN = fallback;
   delete env.PASEO_DESKTOP_DAEMON;
   delete env.ELECTRON_RUN_AS_NODE;
   // With JOURNAL_STREAM the daemon also logs to stderr, which goes to the launch log.
@@ -182,14 +191,23 @@ function readRunningPid(home: string): { pid: number; since: string } | null {
     const pid = Number.parseInt(readFileSync(file, "utf8").trim(), 10);
     if (!Number.isInteger(pid) || pid <= 0 || !isProcessRunning(pid)) return null;
     return { pid, since: statSync(file).mtime.toISOString() };
-  } catch {
-    return null;
+  } catch (error) {
+    // Windows file locks are mandatory: the running daemon's lock makes daemon.pid unreadable
+    // (EBUSY). Locked means a daemon runs; the one Desktop launched is the pid we can name.
+    if (errorCode(error) !== "EBUSY") return null;
+    const launch = readLaunchRecord(home);
+    if (!launch || !isProcessRunning(launch.pid)) return null;
+    return { pid: launch.pid, since: launch.startedAt };
   }
 }
 
-async function readLaunchRecord(home: string): Promise<LaunchRecord | null> {
+function errorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+}
+
+function readLaunchRecord(home: string): LaunchRecord | null {
   try {
-    const raw = JSON.parse(await readFile(path.join(home, LAUNCH_FILE), "utf8")) as unknown;
+    const raw = JSON.parse(readFileSync(path.join(home, LAUNCH_FILE), "utf8")) as unknown;
     if (
       typeof raw === "object" &&
       raw !== null &&
@@ -324,7 +342,7 @@ export async function resolveRustDaemonStatus(): Promise<DesktopDaemonStatus> {
   // The app polls this while no daemon runs; answer that without spawning the CLI.
   const running = readRunningPid(home);
   if (!running) return stoppedStatus(home);
-  const launch = await readLaunchRecord(home);
+  const launch = readLaunchRecord(home);
   const owned = ownedLaunch?.home === home ? ownedLaunch : null;
   try {
     const payload = await cliStatus(home);
@@ -386,9 +404,85 @@ function sameVersion(a: string | null, b: string | null): boolean {
   return !a || !b || norm(a) === norm(b);
 }
 
+function readFallbackListen(home: string): string | null {
+  try {
+    return readFileSync(path.join(home, LISTEN_FILE), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether config.toml sets `[server] listen` (or `server.listen` at the top level). */
+function configSetsListen(home: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path.join(home, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  let table = "";
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[\s*([^\]]+?)\s*\]/.exec(line);
+    if (header) {
+      table = header[1];
+      continue;
+    }
+    if (table === "server" && /^\s*listen\s*=/.test(line)) return true;
+    if (table === "" && /^\s*server\.listen\s*=/.test(line)) return true;
+  }
+  return false;
+}
+
+function canListen(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, host, () => server.close(() => resolve(true)));
+  });
+}
+
+function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+}
+
+/**
+ * Before a launch: when config.toml leaves `[server] listen` at its default and another process
+ * holds that port, pick a free loopback port and record it in the home. `daemonEnv` hands it to
+ * the daemon and every CLI call as PASEO_LISTEN, so `daemon status` (and the app, which connects
+ * to its `listen`) uses the port the daemon is actually on. Returns the fallback, or null.
+ */
+export async function chooseRustDaemonListen(
+  home: string,
+  defaultListen: string = DEFAULT_LISTEN,
+): Promise<string | null> {
+  const file = path.join(home, LISTEN_FILE);
+  const defaults = splitHostPort(defaultListen);
+  if (configSetsListen(home) || !defaults) {
+    await rm(file, { force: true });
+    return null;
+  }
+  const host = defaults.host.replace(/^\[|\]$/g, "");
+  if (await canListen(Number(defaults.port), host)) {
+    await rm(file, { force: true });
+    return null;
+  }
+  const listen = `127.0.0.1:${await freeLoopbackPort()}`;
+  await writeFile(file, `${listen}\n`, { mode: 0o600 });
+  logLifecycle("default port is taken; using a fallback", { defaultListen, listen });
+  return listen;
+}
+
 async function launchDaemon(home: string): Promise<LaunchRecord> {
   const binary = resolveRustDaemonBinary();
   await ensurePrivateHome(home);
+  await chooseRustDaemonListen(home);
   const launchLog = openSync(path.join(home, LAUNCH_LOG), "w", 0o600);
   const args = ["daemon", "run", "--allow-origin", allowedOrigins().join(",")];
   let child;
@@ -448,6 +542,10 @@ async function startRustDaemon(): Promise<DesktopDaemonStatus> {
       bundledVersion: bundled,
     });
     await stopRustDaemon("version_mismatch");
+  } else if (current.status === "errored" && current.pid) {
+    // The daemon's process is alive but does not answer. A second one would only fail on the
+    // home's lock (and overwrite the launch record), so report this one instead.
+    return current;
   }
   // Issued before the launch: `token issue` writes to the database when no daemon runs.
   await ensureToken(home);
@@ -484,14 +582,51 @@ export async function stopRustDaemon(
   const forced = reason === "restart";
   if (!pid || (!launchedThisSession && !replaces && !explicit && !forced)) return current;
   logLifecycle("stopping daemon", { reason, pid, launchedThisSession });
-  await runCliJson(home, ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)], {
-    timeoutMs: (STOP_TIMEOUT_SECS + 5) * 1000,
-  });
+  if (process.platform === "win32") {
+    await killProcessTreeOnWindows(pid);
+  } else {
+    await runCliJson(home, ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)], {
+      timeoutMs: (STOP_TIMEOUT_SECS + 5) * 1000,
+    });
+  }
   if (launchedThisSession) ownedLaunch = null;
   return resolveRustDaemonStatus();
 }
 
+/**
+ * `paseo daemon stop` has no Windows implementation (no signals, no shutdown RPC; see
+ * rust/crates/daemon/src/pidfile.rs), so end the daemon and its agents and terminals with
+ * `taskkill /T /F` and wait for it to exit.
+ */
+export function windowsStopCommand(pid: number): { file: string; args: string[] } {
+  return { file: "taskkill", args: ["/PID", String(pid), "/T", "/F"] };
+}
+
+async function killProcessTreeOnWindows(pid: number): Promise<void> {
+  const { file, args } = windowsStopCommand(pid);
+  await new Promise<void>((resolve) => {
+    execFile(file, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true }, (error) => {
+      if (error) logLifecycle("taskkill failed", { pid, error: error.message });
+      resolve();
+    });
+  });
+  const deadline = Date.now() + STOP_TIMEOUT_SECS * 1000;
+  while (isProcessRunning(pid)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`The Rust daemon (pid ${pid}) did not stop within ${STOP_TIMEOUT_SECS}s.`);
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+const MANAGEMENT_DISABLED =
+  "Built-in daemon management is disabled. Turn it on in Settings to restart the daemon from the app.";
+
 async function restartRustDaemon(): Promise<DesktopDaemonStatus> {
+  if (!(await getDesktopSettingsStore().get()).daemon.manageBuiltInDaemon) {
+    // Leave the daemon alone: stopping it and then refusing to start would take it down.
+    return { ...(await resolveRustDaemonStatus()), error: MANAGEMENT_DISABLED };
+  }
   await stopRustDaemon("restart");
   return startRustDaemon();
 }

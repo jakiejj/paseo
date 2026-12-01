@@ -1,10 +1,15 @@
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { isSameDaemonEndpoint } from "./rust-daemon-manager.js";
+import {
+  chooseRustDaemonListen,
+  isSameDaemonEndpoint,
+  windowsStopCommand,
+} from "./rust-daemon-manager.js";
 
 // Drives the real Rust daemon through the IPC handlers. Needs a built binary: set PASEO_RS_BIN,
 // or run `npm run build:desktop:rs`, which stages it in build-rs/bin.
@@ -19,9 +24,12 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("electron-log/main", () => ({ default: { info: vi.fn() } }));
+const settings = vi.hoisted(() => ({ manageBuiltInDaemon: true }));
 vi.mock("../settings/desktop-settings-electron.js", () => ({
   getDesktopSettingsStore: () => ({
-    get: async () => ({ daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false } }),
+    get: async () => ({
+      daemon: { manageBuiltInDaemon: settings.manageBuiltInDaemon, keepRunningAfterQuit: false },
+    }),
   }),
 }));
 
@@ -60,6 +68,60 @@ describe("isSameDaemonEndpoint", () => {
     expect(isSameDaemonEndpoint("localhost:7767", "[::]:7767")).toBe(true);
     expect(isSameDaemonEndpoint("localhost:7768", "0.0.0.0:7767")).toBe(false);
     expect(isSameDaemonEndpoint("example.com:7767", "0.0.0.0:7767")).toBe(false);
+  });
+});
+
+function listenOn(port: number): Promise<net.Server> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(server));
+  });
+}
+
+describe("chooseRustDaemonListen", () => {
+  let home: string;
+
+  beforeAll(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), "paseo-rs-listen-"));
+  });
+
+  afterAll(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("picks a free port when another process holds the default one, and drops it once free", async () => {
+    const port = await freePort();
+    const holder = await listenOn(port);
+    const fallback = await chooseRustDaemonListen(home, `127.0.0.1:${port}`);
+    expect(fallback).toMatch(/^127\.0\.0\.1:\d+$/);
+    expect(fallback).not.toBe(`127.0.0.1:${port}`);
+    expect(readFileSync(path.join(home, "desktop-listen"), "utf8").trim()).toBe(fallback);
+
+    await new Promise<void>((resolve) => holder.close(() => resolve()));
+    expect(await chooseRustDaemonListen(home, `127.0.0.1:${port}`)).toBeNull();
+    expect(existsSync(path.join(home, "desktop-listen"))).toBe(false);
+  });
+
+  it("keeps a listen address config.toml sets, even when it is taken", async () => {
+    const port = await freePort();
+    const holder = await listenOn(port);
+    writeFileSync(path.join(home, "config.toml"), `[server]\nlisten = "127.0.0.1:${port}"\n`);
+    try {
+      expect(await chooseRustDaemonListen(home, `127.0.0.1:${port}`)).toBeNull();
+    } finally {
+      rmSync(path.join(home, "config.toml"));
+      await new Promise<void>((resolve) => holder.close(() => resolve()));
+    }
+  });
+});
+
+describe("windowsStopCommand", () => {
+  it("ends the daemon with its agents and terminals", () => {
+    expect(windowsStopCommand(1234)).toEqual({
+      file: "taskkill",
+      args: ["/PID", "1234", "/T", "/F"],
+    });
   });
 });
 
@@ -132,11 +194,59 @@ describe.skipIf(!existsSync(binary))("rust daemon manager", () => {
       handlers.stop_desktop_daemon({ reason: "manual_ipc", pid: 1, startedAt: "never" }),
     ).rejects.toThrow(/changed since confirmation/);
 
+    // With management off, restart reports why instead of throwing, and leaves the daemon up.
+    settings.manageBuiltInDaemon = false;
+    try {
+      const restarted = (await handlers.restart_desktop_daemon()) as Record<string, unknown>;
+      expect(restarted).toMatchObject({ status: "running", pid: started.pid });
+      expect(restarted.error).toMatch(/management is disabled/);
+    } finally {
+      settings.manageBuiltInDaemon = true;
+    }
+
     const stopped = (await handlers.stop_desktop_daemon({ reason: "quit" })) as Record<
       string,
       unknown
     >;
     expect(stopped.status).toBe("stopped");
     expect(await handlers.desktop_local_credential({ listen: `localhost:${port}` })).toBeNull();
+  }, 60_000);
+});
+
+const hasFlock = spawnSync("flock", ["--version"]).status === 0;
+
+describe.skipIf(!existsSync(binary) || !hasFlock)("rust daemon manager with a stuck daemon", () => {
+  it("does not launch a second daemon while an unresponsive one holds the home", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-rs-stuck-"));
+    const port = await freePort();
+    writeFileSync(
+      path.join(home, "config.toml"),
+      `[server]\nlisten = "127.0.0.1:${port}"\n[skills]\ntargets = []\n`,
+    );
+    // Holds daemon.pid's lock and records its pid, the way `daemon run` does, but never answers.
+    const pidFile = path.join(home, "daemon.pid");
+    const stuck = spawn("flock", [pidFile, "sh", "-c", `echo $$ > "${pidFile}"; exec sleep 60`], {
+      stdio: "ignore",
+    });
+    const previousHome = process.env.PASEO_RS_HOME;
+    process.env.PASEO_RS_HOME = home;
+    process.env.PASEO_RS_BIN = binary;
+    try {
+      const recorded = () => (existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() : "");
+      for (let i = 0; i < 50 && !recorded(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const manager = await import("./rust-daemon-manager.js");
+      const handlers = manager.createRustDaemonCommandHandlers();
+      const status = (await handlers.start_desktop_daemon()) as Record<string, unknown>;
+      expect(status.status).toBe("errored");
+      expect(status.pid).toBe(Number(recorded()));
+      expect(existsSync(path.join(home, "desktop-launch.json"))).toBe(false);
+    } finally {
+      stuck.kill();
+      if (previousHome === undefined) delete process.env.PASEO_RS_HOME;
+      else process.env.PASEO_RS_HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    }
   }, 60_000);
 });
