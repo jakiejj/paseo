@@ -55,9 +55,10 @@ pub struct Notifier {
     cfg: NotifyConfig,
     http: reqwest::Client,
     last: Mutex<HashMap<String, Instant>>,
-    /// `kind:target` to the attention item last pushed for it. An item keeps
-    /// its id when raised again and gets a new one once cleared (read), so
-    /// the same id still open means the user has not seen the earlier push.
+    /// `kind:target` (`terminal_waiting:reason:target` for a terminal) to the
+    /// attention item last pushed for it. An item keeps its id when raised
+    /// again and gets a new one once cleared (read), so the same id still
+    /// open means the user has not seen the earlier push.
     pushed: Mutex<HashMap<String, String>>,
     /// The user ran `notify.test` here or on a cluster peer.
     opted_in: AtomicBool,
@@ -558,8 +559,11 @@ impl Notifier {
         let Some(target) = target else {
             return;
         };
+        // A terminal's item is reused when its reason changes, so the reason
+        // is part of the key: finished then needs_input is two pushes.
         let key = if terminal {
-            "terminal_waiting".to_string()
+            let reason = ev.data.get("reason").and_then(Value::as_str);
+            format!("terminal_waiting:{}", reason.unwrap_or("waiting"))
         } else {
             ev.kind.clone()
         };

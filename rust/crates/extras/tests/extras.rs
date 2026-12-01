@@ -424,6 +424,47 @@ async fn terminal_titles_tell_finished_from_needs_input() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A terminal keeps one attention item while unread and reuses it when the
+/// reason changes: a new reason is a new push, the same reason again is not.
+#[tokio::test]
+async fn terminal_reason_change_notifies_again() -> anyhow::Result<()> {
+    use paseo_core::protocol::types::{AttentionKind, AttentionReason};
+    let (url, hits) = mock().await?;
+    let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = true\n");
+    let (_dir, ctx) = daemon(&cfg, watch_topic).await?;
+    for (terminal, reason) in [
+        ("trm_a", AttentionReason::Finished),
+        ("trm_a", AttentionReason::NeedsInput),
+        ("trm_b", AttentionReason::NeedsInput),
+        ("trm_b", AttentionReason::NeedsInput),
+        ("trm_s", AttentionReason::Finished),
+    ] {
+        paseo_core::attention::raise_with_reason(
+            &ctx,
+            AttentionKind::TerminalWaiting,
+            terminal,
+            "wks_1",
+            "",
+            Some(reason),
+        )
+        .await?;
+    }
+    let got = wait_sentinel(&hits, 4).await?;
+    let titles = |terminal: &str| -> Vec<String> {
+        got.iter()
+            .filter(|h| click_of(h).is_some_and(|c| c.ends_with(&format!("terminal%3A{terminal}"))))
+            .filter_map(|h| h.headers.get("title")?.to_str().ok().map(String::from))
+            .collect()
+    };
+    let mut a = titles("trm_a");
+    a.sort();
+    assert_eq!(a, ["Terminal finished", "Terminal needs input"]);
+    assert_eq!(titles("trm_b"), ["Terminal needs input"]);
+    assert_eq!(got.len(), 4, "{got:?}");
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// A topic that sets `watch = id`, standing in for `terminal.output` / `agent.timeline`.
 fn watch_topic(reg: &mut paseo_core::Registry) {
     reg.topic::<WatchParams, _, _>("test.watch", MethodOpts::client("test"), |req| async move {
