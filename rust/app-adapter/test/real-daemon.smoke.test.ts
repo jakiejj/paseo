@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { Connection } from "../src/connection";
 import { DaemonClient } from "../src/daemon-client";
+import { getDaemonAuthFailureReason } from "../src/errors";
 import {
   createWebSocketTransportFactory,
   defaultWebSocketFactory,
@@ -58,6 +59,20 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
       await c.close();
     }
   }, 30_000);
+
+  it("reports Incorrect password when the daemon closes a wrong token with 4003", async () => {
+    const c = new DaemonClient({ url: url!, clientId: "smoke-wrong", password: "wrong-token" });
+    try {
+      const error = await c.connect().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(getDaemonAuthFailureReason(error)).toBe("incorrect_password");
+      expect((error as Error).message).toBe("Incorrect password");
+    } finally {
+      await c.close();
+    }
+  });
 
   it("negotiates deflate and decodes the daemon's compressed frames", async () => {
     const conn = new Connection({
