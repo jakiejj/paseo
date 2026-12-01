@@ -629,6 +629,26 @@ async fn ws_handler(
         Ok((token_id, caller)) => ws
             .max_message_size(64 << 20)
             .on_upgrade(move |s| connection(ctx, caller, token_id, peer, progress, s)),
+        // A wrong or revoked token gets the socket and a 4003 close, the code a
+        // revoked connection gets: browsers cannot read a refused handshake's
+        // status, so the app could not tell a bad password from a dead host.
+        // No token at all stays a plain 401.
+        Err(r)
+            if r.status() == StatusCode::UNAUTHORIZED
+                && token_candidates(&headers, q.token.as_deref())
+                    .iter()
+                    .any(|t| !t.is_empty()) =>
+        {
+            tracing::warn!(peer = %peer, "websocket rejected: invalid token");
+            ws.on_upgrade(|mut s| async move {
+                let _ = s
+                    .send(Message::Close(Some(CloseFrame {
+                        code: CLOSE_TOKEN_REVOKED,
+                        reason: "invalid token".into(),
+                    })))
+                    .await;
+            })
+        }
         Err(r) => {
             tracing::warn!(peer = %peer, status = r.status().as_u16(), "websocket rejected");
             *r

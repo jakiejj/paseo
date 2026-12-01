@@ -1330,3 +1330,36 @@ async fn ordered_methods_run_in_arrival_order() -> anyhow::Result<()> {
     ctx.cancel.cancel();
     Ok(())
 }
+
+/// A wrong or revoked token opens the socket and gets a 4003 close, which a
+/// browser can see (a refused handshake's status it cannot). The Rust client
+/// reports it as unauthorized.
+#[tokio::test]
+async fn a_wrong_token_gets_a_4003_close() -> anyhow::Result<()> {
+    let (ctx, url) = start().await?;
+    let (ws, _) = tokio_tungstenite::connect_async(format!("{url}?token=wrong")).await?;
+    let (_, mut stream) = ws.split();
+    let close = loop {
+        match tokio::time::timeout(Duration::from_secs(5), stream.next()).await? {
+            Some(Ok(Message::Close(f))) => break f,
+            Some(Ok(_)) => continue,
+            other => anyhow::bail!("expected a close, got {other:?}"),
+        }
+    };
+    let close = close.ok_or_else(|| anyhow::anyhow!("close frame without a code"))?;
+    assert_eq!(
+        u16::from(close.code),
+        paseo_core::server::CLOSE_TOKEN_REVOKED
+    );
+
+    let err = Client::connect(&url, "wrong").await.err();
+    let err = err.ok_or_else(|| anyhow::anyhow!("a wrong token connected"))?;
+    assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
+
+    let (_, token) = ctx.auth.issue_client("phone").await?;
+    ctx.auth.revoke("phone").await?;
+    let err = Client::connect(&url, &token).await.err();
+    let err = err.ok_or_else(|| anyhow::anyhow!("a revoked token connected"))?;
+    assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
+    Ok(())
+}

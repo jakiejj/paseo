@@ -204,7 +204,7 @@ pub async fn cli_token(config: &Config, url: &str) -> anyhow::Result<String> {
 pub async fn cli_connect(config: &Config, url: &str) -> anyhow::Result<Client> {
     let token = cli_token(config, url).await?;
     match Client::connect(url, &token).await {
-        Err(e) if is_unauthorized(&e) => {
+        Err(e) if paseo_core::client::is_unauthorized(&e) => {
             std::fs::remove_file(config.home.join(CLI_TOKEN_FILE))?;
             Client::connect(url, &cli_token(config, url).await?).await
         }
@@ -220,14 +220,6 @@ fn ensure_local(config: &Config, url: &str) -> anyhow::Result<()> {
         );
     }
     Ok(())
-}
-
-/// A WebSocket handshake the server refused with 401 (bad or revoked token).
-fn is_unauthorized(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
-        Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 401
-    )
 }
 
 #[cfg(test)]

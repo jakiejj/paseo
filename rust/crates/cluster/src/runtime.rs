@@ -1115,7 +1115,7 @@ async fn dial_link(address: &str, token: &str) -> ApiResult<Client> {
         .await
         .map_err(|e| {
             let msg = format!("connect {address}: {e}");
-            if is_unauthorized(&e) {
+            if paseo_core::client::is_unauthorized(&e) {
                 ApiError::new(code::UNAUTHORIZED, msg)
             } else {
                 ApiError::unavailable(msg)
@@ -1123,14 +1123,6 @@ async fn dial_link(address: &str, token: &str) -> ApiResult<Client> {
         })?;
     version_check(&client.welcome.version, &client.welcome.host)?;
     Ok(client)
-}
-
-/// A WebSocket handshake the server refused with 401 (bad or revoked token).
-fn is_unauthorized(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
-        Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 401
-    )
 }
 
 pub(crate) fn version_check(theirs: &str, who: &str) -> ApiResult<()> {

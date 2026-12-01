@@ -157,6 +157,28 @@ pub struct Client {
     _drop: Arc<tokio_util::sync::DropGuard>,
 }
 
+/// The daemon refused the token: a 401 handshake (no token sent) or a 4003
+/// close before the welcome (a wrong or revoked token).
+#[derive(Debug)]
+pub struct Unauthorized(pub String);
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unauthorized: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unauthorized {}
+
+/// Whether a [`Client::connect`] error means the token was refused.
+pub fn is_unauthorized(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Unauthorized>().is_some()
+        || matches!(
+            e.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+            Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 401
+        )
+}
+
 impl Client {
     /// Connect to `ws://host:port/ws` with a bearer token.
     pub async fn connect(url: &str, token: &str) -> anyhow::Result<Self> {
@@ -209,6 +231,11 @@ impl Client {
                     if let Some(w) = m.welcome {
                         break w;
                     }
+                }
+                Some(Ok(Message::Close(Some(f))))
+                    if u16::from(f.code) == crate::server::CLOSE_TOKEN_REVOKED =>
+                {
+                    return Err(Unauthorized(f.reason.to_string()).into());
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => return Err(e.into()),
