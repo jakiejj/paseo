@@ -779,6 +779,8 @@ struct ConnState {
     subs: HashMap<u64, (AbortHandle, Option<Lease>)>,
     next_channel: u16,
     next_generation: u64,
+    /// Done signal of the last ordered call; the next ordered call waits for it.
+    ordered_tail: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl ConnState {
@@ -1264,7 +1266,28 @@ fn handle(
             out.clone(),
             state.clone(),
         );
+        // Calls run concurrently, so fast keystrokes could reach a terminal out of order. An
+        // ordered method waits for the previous ordered call on this connection to finish.
+        let order = ctx
+            .registry()
+            .methods
+            .get(&method)
+            .is_some_and(|m| m.opts.ordered)
+            .then(|| {
+                let (done, next) = tokio::sync::oneshot::channel::<()>();
+                (st.ordered_tail.replace(next), done)
+            });
         let task = calls.spawn(async move {
+            let _done = match order {
+                Some((prev, done)) => {
+                    if let Some(prev) = prev {
+                        // A dropped sender (the call ended or was cancelled) also releases us.
+                        let _ = prev.await;
+                    }
+                    Some(done)
+                }
+                None => None,
+            };
             let started = Instant::now();
             let local = ctx2.is_local_host(m.host.as_deref());
             let res = if local {

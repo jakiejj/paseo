@@ -1282,3 +1282,51 @@ async fn loopback_without_a_token_is_unauthorized() -> anyhow::Result<()> {
     assert_eq!(status(req).await?, 101);
     Ok(())
 }
+
+/// Calls run concurrently, but an ordered method (terminal keys) runs in the
+/// order its calls arrived on the connection, even when earlier calls are slower.
+#[tokio::test]
+async fn ordered_methods_run_in_arrival_order() -> anyhow::Result<()> {
+    let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    reg.method(
+        "test.keys",
+        paseo_core::MethodOpts::client("Records keys").ordered(),
+        move |_req, p: Value| {
+            let log = log.clone();
+            async move {
+                let n = p["n"].as_u64().unwrap_or(0);
+                // Earlier calls sleep longer, so unordered calls would finish reversed.
+                tokio::time::sleep(Duration::from_millis(40 - 2 * n)).await;
+                log.lock()
+                    .map_err(|_| paseo_core::ApiError::internal("poisoned"))?
+                    .push(n);
+                paseo_core::ApiResult::Ok(paseo_core::Done::ok())
+            }
+        },
+    );
+    ctx.install_registry(reg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let (_, token) = ctx.auth.issue_client("cli").await?;
+    let mut ws = raw(&url, &token).await?;
+
+    for n in 0..15u64 {
+        let m = ClientMsg::call(n + 1, "test.keys", json!({ "n": n }));
+        ws.send(Message::Text(serde_json::to_string(&m)?.into()))
+            .await?;
+    }
+    for _ in 0..15 {
+        assert!(next_msg(&mut ws).await?.err.is_none());
+    }
+    let got = seen
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .clone();
+    assert_eq!(got, (0..15).collect::<Vec<u64>>());
+    ctx.cancel.cancel();
+    Ok(())
+}

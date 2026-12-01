@@ -126,6 +126,8 @@ pub struct MethodOpts {
     /// One-line description. Set `mcp: true` to expose the method as an MCP tool to agents.
     pub doc: &'static str,
     pub mcp: bool,
+    /// Calls on one connection run one after another, in the order they arrived (terminal keys).
+    pub ordered: bool,
 }
 
 impl MethodOpts {
@@ -134,6 +136,7 @@ impl MethodOpts {
             perm: Perm::Client,
             doc,
             mcp: false,
+            ordered: false,
         }
     }
     pub fn agent(doc: &'static str) -> Self {
@@ -141,6 +144,7 @@ impl MethodOpts {
             perm: Perm::Agent,
             doc,
             mcp: false,
+            ordered: false,
         }
     }
     pub fn internal(doc: &'static str) -> Self {
@@ -148,10 +152,15 @@ impl MethodOpts {
             perm: Perm::Internal,
             doc,
             mcp: false,
+            ordered: false,
         }
     }
     pub fn mcp(mut self) -> Self {
         self.mcp = true;
+        self
+    }
+    pub fn ordered(mut self) -> Self {
+        self.ordered = true;
         self
     }
 }

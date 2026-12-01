@@ -379,7 +379,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.input",
-        MethodOpts::agent("Send keys to a terminal (text with escapes, `\\r` is Enter)").mcp(),
+        MethodOpts::agent("Send keys to a terminal (text with escapes, `\\r` is Enter)")
+            .mcp()
+            .ordered(),
         move |req, p: InputParams| {
             let m = mm.clone();
             async move {
@@ -405,7 +407,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.resize",
-        MethodOpts::client("Resize a terminal"),
+        MethodOpts::client("Resize a terminal").ordered(),
         move |req, p: ResizeParams| {
             let m = mm.clone();
             async move {
