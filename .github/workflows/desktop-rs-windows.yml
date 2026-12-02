@@ -1,14 +1,8 @@
 name: Paseo RS Windows
 
 # Builds Paseo RS for Windows and checks that quitting the app stops its Rust daemon.
+# Manual only: Windows is not in v1 and the daemon does not build for Windows yet.
 on:
-  push:
-    branches: [rust-v1]
-    paths:
-      - "packages/desktop/**"
-      - "rust/crates/**"
-      - "scripts/build-desktop-rs.mjs"
-      - ".github/workflows/desktop-rs-windows.yml"
   workflow_dispatch:
 
 concurrency:

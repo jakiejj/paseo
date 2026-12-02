@@ -328,5 +328,6 @@ These are already sound; borrow them as they are:
 | 6.3 Connected hosts    | Replaced by D11 clusters (required)                     |
 | 6.1 Relay, 6.4 Hub     | Not in this design                                      |
 | Client                 | D10: Paseo app UI kept, client and data layer rewritten |
+| Windows desktop        | Not in v1: the daemon builds for Linux and macOS only   |
 
 Rough size of a v1 built this way (agents over ACP, workspaces, git, diffs, files, terminals, schedules, push, ET): 20–30k lines of Rust, against ~110k lines of TypeScript for the comparable Paseo preset.
