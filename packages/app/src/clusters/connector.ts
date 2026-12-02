@@ -40,8 +40,12 @@ export async function dialInOrder<Result>(input: {
 export type EntryHostState = "online" | "pending" | "down" | "missing";
 
 export interface ClusterConnectorDeps {
-  /** Connects to one address with the cluster's token and saves it as the entry host. */
-  probe(input: { address: EntryAddress; token: string; label: string }): Promise<{ hostId: string }>;
+  /**
+   * Connects to one address with the cluster's token and saves it as the entry host. The host is
+   * labelled with its own name, like the members routed through it; the cluster name labels only
+   * the switcher.
+   */
+  probe(input: { address: EntryAddress; token: string }): Promise<{ hostId: string }>;
   /** Drops the host profile of an entry host the cluster no longer answers on. */
   forgetHost(hostId: string): Promise<void>;
   recordEntryHost(input: { id: ClusterId; hostId: string }): void;

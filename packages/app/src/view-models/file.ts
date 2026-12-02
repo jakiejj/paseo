@@ -22,7 +22,9 @@ const IMAGE_MIME: Record<string, string> = {
 
 /** The daemon reports text or not; images are told apart by extension. */
 export function binaryMime(path: string): string {
-  return IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream";
+  return (
+    IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"
+  );
 }
 
 function isText(content: WireFileContent): boolean {
@@ -45,7 +47,10 @@ export function isoTime(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-export function toDirectoryListing(path: string, entries: readonly WireFileEntry[]): DirectoryListing {
+export function toDirectoryListing(
+  path: string,
+  entries: readonly WireFileEntry[],
+): DirectoryListing {
   return {
     path,
     entries: entries.map((entry) => ({

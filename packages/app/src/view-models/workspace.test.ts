@@ -50,7 +50,7 @@ function attention(kind: string): WireAttention {
   return { id: kind, kind, target: "x", workspace_id: "w1", title: "", created_at: 1 };
 }
 
-function terminal(activity: string | null): WireTerminal {
+function terminal(activity: string | undefined): WireTerminal {
   return {
     id: "t1",
     workspace_id: "w1",

@@ -31,7 +31,11 @@ const StoredClusterListSchema = z.strictObject({
 
 /** Entries that fail to parse are dropped one by one; a bad entry never costs the whole list. */
 export async function loadClusters(storage: ClusterStorage): Promise<Cluster[]> {
-  const stored = await readValidatedJson(storage, CLUSTER_LIST_STORAGE_KEY, StoredClusterListSchema);
+  const stored = await readValidatedJson(
+    storage,
+    CLUSTER_LIST_STORAGE_KEY,
+    StoredClusterListSchema,
+  );
   if (!stored) return [];
   const clusters: Cluster[] = [];
   for (const entry of stored.clusters) {

@@ -158,7 +158,10 @@ export async function readHostFile(
   const target = await resolveRustFileTarget(source, input);
   let content: unknown;
   try {
-    content = await source.call("file.read", { workspace_id: target.workspaceId, path: target.rel });
+    content = await source.call("file.read", {
+      workspace_id: target.workspaceId,
+      path: target.rel,
+    });
   } catch (error) {
     // `file.read` stops at 5 MiB; larger files come in `file.download` chunks.
     if (errorCode(error) !== "bad_request") throw error;
@@ -187,7 +190,12 @@ export async function writeHostFile(
       if (bytes.length > FILE_WRITE_MAX) {
         if (!providesUpload(client)) throw new HostFileError("unsupported", "No upload channel.");
         await client.rustFileUpload(
-          { workspace_id: target.workspaceId, path: target.rel, overwrite: true, if_mtime: ifMtime },
+          {
+            workspace_id: target.workspaceId,
+            path: target.rel,
+            overwrite: true,
+            if_mtime: ifMtime,
+          },
           bytes,
         );
       } else {

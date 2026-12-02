@@ -113,11 +113,18 @@ describe("observeCheckoutDiff (Rust)", () => {
     observeCheckoutDiff(
       fake.client,
       "diff-host-2",
-      { cwd: "/wt/x", base: { kind: "rev", rev: "HEAD" }, head: { kind: "worktree" }, mergeBase: false },
+      {
+        cwd: "/wt/x",
+        base: { kind: "rev", rev: "HEAD" },
+        head: { kind: "worktree" },
+        mergeBase: false,
+      },
       { diff: () => expect.fail("no diff"), error: (error) => errors.push(error) },
     );
     fake.open("workspaces").handlers.snapshot([worktree], { resumed: false });
-    fake.open("git.status").handlers.closed(Object.assign(new Error("not git"), { code: "bad_request" }));
+    fake
+      .open("git.status")
+      .handlers.closed(Object.assign(new Error("not git"), { code: "bad_request" }));
     expect(errors).toHaveLength(1);
     // The daemon ended git.status; the workspaces topic is released.
     expect(fake.open("workspaces")).toBeUndefined();

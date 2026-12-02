@@ -1540,7 +1540,13 @@ async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()
     struct ByAgent(std::sync::Mutex<Vec<String>>);
     #[async_trait]
     impl paseo_core::services::ProviderLlm for ByAgent {
-        async fn generate_json(&self, agent: &str, _: &str, input: &str, _: Value) -> ApiResult<Value> {
+        async fn generate_json(
+            &self,
+            agent: &str,
+            _: &str,
+            input: &str,
+            _: Value,
+        ) -> ApiResult<Value> {
             paseo_core::lock(&self.0).push(agent.to_string());
             Ok(json!({"title": format!("By {agent}: {input}")}))
         }

@@ -19,7 +19,10 @@ interface UseCheckoutStatusQueryOptions {
   cwd: string;
 }
 
-type Observed = { status: CheckoutStatusPayload | null; error: Error | null };
+interface Observed {
+  status: CheckoutStatusPayload | null;
+  error: Error | null;
+}
 
 export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQueryOptions) {
   const queryClient = useQueryClient();
@@ -49,8 +52,7 @@ export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQuery
           message: { type: "checkout_status_update", payload },
         });
       },
-      missing: () =>
-        setObserved({ status: null, error: new Error(`No workspace at ${cwd}`) }),
+      missing: () => setObserved({ status: null, error: new Error(`No workspace at ${cwd}`) }),
     });
   }, [cwd, queryClient, serverId, watching]);
 

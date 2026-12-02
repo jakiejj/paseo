@@ -48,7 +48,12 @@ describe("base64", () => {
 describe.runIf(hasSshKeygen())("OpenSSH ed25519 keys", () => {
   it("writes a private key ssh-keygen reads, with the same public key and fingerprint", () => {
     const { seed, publicKey } = nodeEd25519();
-    const pem = encodeEd25519PrivateKey({ seed, publicKey, comment: "paseo-phone", checkInt: 0x1234abcd });
+    const pem = encodeEd25519PrivateKey({
+      seed,
+      publicKey,
+      comment: "paseo-phone",
+      checkInt: 0x1234abcd,
+    });
     const path = join(dir, "generated");
     writeFileSync(path, pem, { mode: 0o600 });
     const blob = ed25519PublicKeyBlob(publicKey);
@@ -57,7 +62,10 @@ describe.runIf(hasSshKeygen())("OpenSSH ed25519 keys", () => {
     const fingerprint = formatSha256Fingerprint(createHash("sha256").update(blob).digest());
     expect(execFileSync("ssh-keygen", ["-l", "-f", path]).toString()).toContain(fingerprint);
     const parsed = parseOpenSshPrivateKey(pem);
-    expect(parsed).toMatchObject({ ok: true, key: { keyType: "ssh-ed25519", encrypted: false, comment: "paseo-phone" } });
+    expect(parsed).toMatchObject({
+      ok: true,
+      key: { keyType: "ssh-ed25519", encrypted: false, comment: "paseo-phone" },
+    });
   });
 
   it("reads the public half of ssh-keygen keys, encrypted or not", () => {
@@ -81,12 +89,18 @@ describe.runIf(hasSshKeygen())("OpenSSH ed25519 keys", () => {
 
 describe("parseOpenSshPrivateKey", () => {
   it("rejects other formats", () => {
-    expect(parseOpenSshPrivateKey("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")).toEqual({
+    expect(
+      parseOpenSshPrivateKey(
+        "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----",
+      ),
+    ).toEqual({
       ok: false,
       error: "not_openssh",
     });
     expect(
-      parseOpenSshPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"),
+      parseOpenSshPrivateKey(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+      ),
     ).toEqual({ ok: false, error: "malformed" });
   });
 

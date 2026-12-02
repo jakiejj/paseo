@@ -7,7 +7,11 @@ import type {
   DaemonTransportFactory,
 } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { ByteStream } from "./byte-stream";
-import { type StreamWebSocket, WebSocketHandshakeError, openStreamWebSocket } from "./ws-over-stream";
+import {
+  type StreamWebSocket,
+  WebSocketHandshakeError,
+  openStreamWebSocket,
+} from "./ws-over-stream";
 
 const TOKEN_REVOKED_CLOSE = 4003;
 
@@ -51,7 +55,11 @@ export function createEtTransportFactory(deps: EtTransportDeps): DaemonTransport
       const status = err instanceof WebSocketHandshakeError ? err.status : 0;
       // 401 after a fresh token: the host rejects this device. Close like a revoked token so the
       // adapter reports an auth failure and stops retrying.
-      close.emit(status === 401 ? { code: TOKEN_REVOKED_CLOSE, reason: messageText } : { code: 1006, reason: messageText });
+      close.emit(
+        status === 401
+          ? { code: TOKEN_REVOKED_CLOSE, reason: messageText }
+          : { code: 1006, reason: messageText },
+      );
     };
 
     const connectWith = async (token: string): Promise<StreamWebSocket> => {
@@ -62,7 +70,8 @@ export function createEtTransportFactory(deps: EtTransportDeps): DaemonTransport
       }
       const requestHeaders: Record<string, string> = {};
       for (const [name, value] of Object.entries(headers ?? {})) {
-        if (name.toLowerCase() !== "authorization" && name.toLowerCase() !== "origin") requestHeaders[name] = value;
+        if (name.toLowerCase() !== "authorization" && name.toLowerCase() !== "origin")
+          requestHeaders[name] = value;
       }
       requestHeaders.Authorization = `Bearer ${token}`;
       return openStreamWebSocket(
@@ -87,12 +96,15 @@ export function createEtTransportFactory(deps: EtTransportDeps): DaemonTransport
         try {
           socket = await connectWith(token);
         } catch (err) {
-          if (!(err instanceof WebSocketHandshakeError && err.status === 401 && stored !== null)) throw err;
+          if (!(err instanceof WebSocketHandshakeError && err.status === 401 && stored !== null))
+            throw err;
           token = await deps.issueToken();
           socket = await connectWith(token);
         }
-        if (closeRequested) {
-          socket.close(closeRequested.code, closeRequested.reason);
+        // close() may have run while connecting.
+        const requested = closeRequested as { code?: number; reason?: string } | null;
+        if (requested) {
+          socket.close(requested.code, requested.reason);
           return;
         }
         open.emit();

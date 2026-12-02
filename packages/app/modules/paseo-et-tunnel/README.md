@@ -36,13 +36,13 @@ The module watches the network path itself (`NWPathMonitor` on iOS, the default-
 
 ## Error codes
 
-| Code | Raised by |
-| --- | --- |
-| `ERR_ET_INVALID_ARGUMENT` … `ERR_ET_UNAVAILABLE` | SDK status 1–11, in order: INVALID_ARGUMENT, CONNECT_FAILED, AUTH_FAILED, TARGET_REFUSED, TIMEOUT, SESSION_LOST, CLOSED, IO, BUSY, LIMIT_EXCEEDED, UNAVAILABLE |
-| `ERR_ET_CLOSED` | `read`/`write` on an unknown or closed stream id |
-| `ERR_SSH_HOST_KEY_MISMATCH`, `ERR_SSH_AUTH_FAILED` | `sshExec` only. `openTunnel` reports both as `ERR_ET_AUTH_FAILED` because the SDK does not tell them apart |
-| `ERR_TCP` | `openTcp` and TCP stream I/O |
-| `ERR_ZSTD` | `zstdCreate`, `zstdDecompress` |
-| `ERR_SECRET` | `secretGet`, `secretSet`, `secretDelete` |
+| Code                                               | Raised by                                                                                                                                                      |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ERR_ET_INVALID_ARGUMENT` … `ERR_ET_UNAVAILABLE`   | SDK status 1–11, in order: INVALID_ARGUMENT, CONNECT_FAILED, AUTH_FAILED, TARGET_REFUSED, TIMEOUT, SESSION_LOST, CLOSED, IO, BUSY, LIMIT_EXCEEDED, UNAVAILABLE |
+| `ERR_ET_CLOSED`                                    | `read`/`write` on an unknown or closed stream id                                                                                                               |
+| `ERR_SSH_HOST_KEY_MISMATCH`, `ERR_SSH_AUTH_FAILED` | `sshExec` only. `openTunnel` reports both as `ERR_ET_AUTH_FAILED` because the SDK does not tell them apart                                                     |
+| `ERR_TCP`                                          | `openTcp` and TCP stream I/O                                                                                                                                   |
+| `ERR_ZSTD`                                         | `zstdCreate`, `zstdDecompress`                                                                                                                                 |
+| `ERR_SECRET`                                       | `secretGet`, `secretSet`, `secretDelete`                                                                                                                       |
 
 Secrets live in the iOS Keychain (service `sh.paseo.et`, this device only) and on Android in SharedPreferences encrypted with an AndroidKeyStore AES-GCM key.

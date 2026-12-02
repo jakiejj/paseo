@@ -37,7 +37,10 @@ async function locate(client: object, repoRoot: string): Promise<ConfigFile | nu
   const source = getTopicSource(client);
   if (!source) return null;
   try {
-    const target = await resolveRustFileTarget(source, { cwd: repoRoot, path: PROJECT_CONFIG_PATH });
+    const target = await resolveRustFileTarget(source, {
+      cwd: repoRoot,
+      path: PROJECT_CONFIG_PATH,
+    });
     return { source, target };
   } catch {
     return null;
@@ -122,8 +125,7 @@ export async function writeHostProjectConfig(
     const mtime = data.success ? data.data.mtime : undefined;
     return fail({
       code: "stale_project_config",
-      currentRevision:
-        mtime !== undefined ? { mtimeMs: mtime, size: data.data?.size ?? 0 } : null,
+      currentRevision: mtime !== undefined ? { mtimeMs: mtime, size: data.data?.size ?? 0 } : null,
     });
   }
   const written = await readFile(file);

@@ -1,4 +1,9 @@
-import { type Cluster, type EntryAddress, formatEntryAddress, parseEntryAddressLines } from "./model";
+import {
+  type Cluster,
+  type EntryAddress,
+  formatEntryAddress,
+  parseEntryAddressLines,
+} from "./model";
 
 export type ClusterFormMode = { kind: "create" } | { kind: "edit"; cluster: Cluster };
 
@@ -29,7 +34,9 @@ export interface ClusterFormState {
   submit: ClusterFormSubmitState;
 }
 
-export type ClusterFormSaveResult = { status: "saved" } | { status: "failed"; reason: "unreachable" | "save"; detail: string };
+export type ClusterFormSaveResult =
+  | { status: "saved" }
+  | { status: "failed"; reason: "unreachable" | "save"; detail: string };
 
 export interface ClusterFormModel {
   getState(): ClusterFormState;
@@ -38,7 +45,9 @@ export interface ClusterFormModel {
   setAddressesText(value: string): void;
   setToken(value: string): void;
   /** Validates, then hands the values to `save`. Resolves true when the form can close. */
-  submit(save: (submission: ClusterFormSubmission) => Promise<ClusterFormSaveResult>): Promise<boolean>;
+  submit(
+    save: (submission: ClusterFormSubmission) => Promise<ClusterFormSaveResult>,
+  ): Promise<boolean>;
   close(): void;
 }
 
@@ -56,7 +65,9 @@ function initialState(mode: ClusterFormMode): ClusterFormState {
 
 function validate(
   state: ClusterFormState,
-): { ok: true; submission: ClusterFormSubmission } | { ok: false; errors: ClusterFormFieldError[] } {
+):
+  | { ok: true; submission: ClusterFormSubmission }
+  | { ok: false; errors: ClusterFormFieldError[] } {
   const errors: ClusterFormFieldError[] = [];
   const name = state.name.trim();
   if (!name) errors.push({ field: "name", code: "required" });

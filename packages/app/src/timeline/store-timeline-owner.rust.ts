@@ -17,10 +17,7 @@ import {
 } from "@/subscriptions/timeline";
 import type { TopicState } from "@/subscriptions/store";
 import { useSessionStore, type AgentTimelineCursorState } from "@/stores/session-store";
-import {
-  getInitKey,
-  resolveInitDeferred,
-} from "@/utils/agent-initialization";
+import { getInitKey, resolveInitDeferred } from "@/utils/agent-initialization";
 import {
   isUnreconciledLocalUserMessage,
   type StreamItem,
@@ -438,7 +435,8 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
   ): Promise<TimelineArchive> {
     const current = held.archive;
     if (current && current.below >= oldest) return Promise.resolve(current);
-    if (held.archiveLoad) return held.archiveLoad.then(() => this.loadArchive(agentId, held, oldest));
+    if (held.archiveLoad)
+      return held.archiveLoad.then(() => this.loadArchive(agentId, held, oldest));
     const source = subscriptions.getSource(held.host);
     if (!source) return Promise.reject(new Error("Host disconnected"));
     const floor = current?.below ?? Number.NEGATIVE_INFINITY;

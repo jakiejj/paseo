@@ -8,7 +8,12 @@ import {
   parseEtAddress,
   type EtAddress,
 } from "./et-address";
-import { deviceTokenName, isValidTokenName, parseTokenIssueOutput, tokenIssueCommand } from "./token-issue";
+import {
+  deviceTokenName,
+  isValidTokenName,
+  parseTokenIssueOutput,
+  tokenIssueCommand,
+} from "./token-issue";
 
 function parse(input: string): EtAddress {
   const result = parseEtAddress(input);
@@ -20,7 +25,13 @@ function parse(input: string): EtAddress {
 describe("parseEtAddress", () => {
   it("parses addresses like the Rust parser", () => {
     const a = parse("et://alice@box.lan");
-    expect(a).toEqual({ user: "alice", host: "box.lan", etPort: 2022, sshPort: 22, daemonPort: 7767 });
+    expect(a).toEqual({
+      user: "alice",
+      host: "box.lan",
+      etPort: 2022,
+      sshPort: 22,
+      daemonPort: 7767,
+    });
     expect(formatEtAddress(a)).toBe("et://alice@box.lan");
     expect(etWebSocketUrl(a)).toBe("ws://127.0.0.1:7767/ws");
 

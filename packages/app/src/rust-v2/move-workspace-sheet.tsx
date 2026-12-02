@@ -11,7 +11,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SettingsSwitch } from "@/components/settings";
 import { Button } from "@/components/ui/button";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { MutedSpinner } from "./spinner";
 import {
   SelectField,
   type SelectFieldDisplay,
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/select-field";
 import { useToast } from "@/contexts/toast-context";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { subscriptionHostKey } from "@/subscriptions/host-key";
 import type { TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import { useClusterHosts, useCloneProgress } from "./hooks";
@@ -38,7 +39,12 @@ interface MoveWorkspaceSheetProps {
   onClose: () => void;
 }
 
-export function MoveWorkspaceSheet({ serverId, workspaceId, source, onClose }: MoveWorkspaceSheetProps) {
+export function MoveWorkspaceSheet({
+  serverId,
+  workspaceId,
+  source,
+  onClose,
+}: MoveWorkspaceSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const hosts = useClusterHosts(serverId, true);
@@ -131,14 +137,14 @@ export function MoveWorkspaceSheet({ serverId, workspaceId, source, onClose }: M
   const header = useMemo(() => ({ title: t("rustV2.move.title") }), [t]);
   const footer = useMemo(
     () => (
-        <Button
-          onPress={handleSubmit}
-          loading={move.isPending}
-          disabled={!target || move.isPending}
-          testID="rust-move-workspace-submit"
-        >
-          {move.isPending ? t("rustV2.move.submitting") : t("rustV2.move.submit")}
-        </Button>
+      <Button
+        onPress={handleSubmit}
+        loading={move.isPending}
+        disabled={!target || move.isPending}
+        testID="rust-move-workspace-submit"
+      >
+        {move.isPending ? t("rustV2.move.submitting") : t("rustV2.move.submit")}
+      </Button>
     ),
     [handleSubmit, move.isPending, t, target],
   );
@@ -196,7 +202,7 @@ export function MoveWorkspaceSheet({ serverId, workspaceId, source, onClose }: M
         {move.isPending ? (
           <View style={styles.progress} testID="rust-move-workspace-progress">
             <View style={styles.progressRow}>
-              <LoadingSpinner size="small" />
+              <MutedSpinner size="small" />
               <Text style={styles.meta}>
                 {progress?.phase ?? t("rustV2.move.progressWaiting")}
                 {fraction !== null ? ` ${Math.round(fraction * 100)}%` : ""}

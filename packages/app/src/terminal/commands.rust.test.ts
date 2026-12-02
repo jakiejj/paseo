@@ -136,9 +136,9 @@ describe("killHostTerminal", () => {
 describe("renameHostTerminal", () => {
   it("sends the trimmed title and reports a refusal", async () => {
     const host = createHost({ "terminal.rename": () => null });
-    expect(await renameHostTerminal(host.client, { terminalId: "t1", title: "  logs " })).toMatchObject(
-      { success: true, error: null },
-    );
+    expect(
+      await renameHostTerminal(host.client, { terminalId: "t1", title: "  logs " }),
+    ).toMatchObject({ success: true, error: null });
     expect(host.callsTo("terminal.rename")).toEqual([{ id: "t1", title: "logs" }]);
 
     const refusing = createHost({
@@ -146,8 +146,8 @@ describe("renameHostTerminal", () => {
         throw new Error("title is empty");
       },
     });
-    expect(await renameHostTerminal(refusing.client, { terminalId: "t1", title: " " })).toMatchObject(
-      { success: false, error: "title is empty" },
-    );
+    expect(
+      await renameHostTerminal(refusing.client, { terminalId: "t1", title: " " }),
+    ).toMatchObject({ success: false, error: "title is empty" });
   });
 });

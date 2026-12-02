@@ -31,7 +31,7 @@ function hasExportModifier(node: ts.Node): boolean {
 }
 
 /** The values a module exports, read from its syntax; `export *` shows as `* from "<spec>"`. */
-export function exportedNames(file: string): string[] {
+function exportedNames(file: string): string[] {
   const text = readFileSync(file, "utf8");
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
   const names = new Set<string>();
@@ -89,10 +89,10 @@ function valueImportsOfBase(file: string, stem: string): string[] {
       typeOnly =
         clause !== undefined &&
         (clause.isTypeOnly ||
-        (!clause.name &&
-          clause.namedBindings !== undefined &&
-          ts.isNamedImports(clause.namedBindings) &&
-          clause.namedBindings.elements.every((element) => element.isTypeOnly)));
+          (!clause.name &&
+            clause.namedBindings !== undefined &&
+            ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.every((element) => element.isTypeOnly)));
     } else if (ts.isExportDeclaration(statement)) {
       specifier = statement.moduleSpecifier;
       typeOnly =
@@ -112,12 +112,12 @@ function rustSiblings(): { rust: string; stem: string; bases: string[] }[] {
   return walk(srcDir)
     .filter((file) => RUST_SIBLING.test(path.basename(file)) && !file.includes(".test."))
     .map((rust) => {
-      const [, stem, ext] = RUST_SIBLING.exec(path.basename(rust)) ?? [];
+      const [, stem = ""] = RUST_SIBLING.exec(path.basename(rust)) ?? [];
       const dir = path.dirname(rust);
       const bases = BASE_VARIANTS.flatMap((variant) =>
         ["ts", "tsx"].map((e) => path.join(dir, `${stem}${variant}.${e}`)),
       ).filter((candidate) => walk(dir).includes(candidate));
-      return { rust, bases, ext };
+      return { rust, stem, bases };
     });
 }
 

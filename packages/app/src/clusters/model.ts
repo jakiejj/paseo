@@ -1,4 +1,4 @@
-import { normalizeHostPort } from "@getpaseo/protocol/daemon-endpoints";
+import { normalizeHostPort } from "@/utils/daemon-endpoints";
 import { z } from "zod";
 
 // The app's list of clusters (rust/V2-SPEC.md V10, DESIGN.md D11). A cluster is reached through

@@ -207,8 +207,16 @@ impl Fake {
         // First, since the input it quotes can hold any of the words below.
         if text.contains("Reply with only a JSON object") {
             chunk(sid, "agent_thought_chunk", "thinking about JSON");
-            chunk(sid, "agent_message_chunk", "```json\n{\"summary\": \"Fake summary\", ");
-            chunk(sid, "agent_message_chunk", "\"title\": \"Fake title\", \"branch\": \"fix/fake\"}\n```");
+            chunk(
+                sid,
+                "agent_message_chunk",
+                "```json\n{\"summary\": \"Fake summary\", ",
+            );
+            chunk(
+                sid,
+                "agent_message_chunk",
+                "\"title\": \"Fake title\", \"branch\": \"fix/fake\"}\n```",
+            );
             return "end_turn";
         }
         if text.contains("crash") {

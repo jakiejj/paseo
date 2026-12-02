@@ -22,7 +22,7 @@ function fakeHost(serverId: string, clusterName: string | null = null) {
   return { host, calls };
 }
 
-function hit(itemId: string, rank: number): WireTimelineSearchHit {
+function hit(itemId: string, score: number): WireTimelineSearchHit {
   return {
     agent_id: "agent",
     workspace_id: "ws",
@@ -33,7 +33,7 @@ function hit(itemId: string, rank: number): WireTimelineSearchHit {
     kind: "user_message",
     rev: 1,
     snippet: `[${itemId}]`,
-    rank,
+    score,
     created_at: 0,
   };
 }
@@ -56,12 +56,12 @@ describe("TimelineSearch", () => {
     expect(a.calls[0].params).toEqual({ query: "build", limit: 3 });
     expect(b.calls[0].params).toEqual({ query: "build", limit: 3 });
 
-    b.calls[0].resolve([hit("b1", -4), hit("b2", -1)]);
+    b.calls[0].resolve([hit("b1", 4), hit("b2", 1)]);
     await vi.advanceTimersByTimeAsync(0);
     expect(search.getState().pending).toEqual(["a"]);
     expect(search.getState().hits.map((h) => h.id)).toEqual(["b:agent:b1", "b:agent:b2"]);
 
-    a.calls[0].resolve([hit("a1", -9), hit("a2", -2)]);
+    a.calls[0].resolve([hit("a1", 9), hit("a2", 2)]);
     await vi.advanceTimersByTimeAsync(0);
     const state = search.getState();
     expect(state.pending).toEqual([]);
@@ -79,7 +79,7 @@ describe("TimelineSearch", () => {
     search.search("x", [a.host, b.host]);
     await vi.advanceTimersByTimeAsync(DEBOUNCE);
     a.calls[0].reject(new Error("unavailable"));
-    b.calls[0].resolve([hit("b1", -1)]);
+    b.calls[0].resolve([hit("b1", 1)]);
     await vi.advanceTimersByTimeAsync(0);
     expect(search.getState()).toMatchObject({
       pending: [],
@@ -93,18 +93,18 @@ describe("TimelineSearch", () => {
     const search = new TimelineSearch({ debounceMs: DEBOUNCE });
     search.search("bu", [a.host]);
     await vi.advanceTimersByTimeAsync(DEBOUNCE);
-    a.calls[0].resolve([hit("old", -1)]);
+    a.calls[0].resolve([hit("old", 1)]);
     await vi.advanceTimersByTimeAsync(0);
 
     search.search("bui", [a.host]);
     await vi.advanceTimersByTimeAsync(DEBOUNCE);
     search.search("buil", [a.host]);
     expect(search.getState().hits.map((h) => h.itemId)).toEqual(["old"]);
-    a.calls[1].resolve([hit("stale", -1)]);
+    a.calls[1].resolve([hit("stale", 1)]);
     await vi.advanceTimersByTimeAsync(DEBOUNCE);
     expect(search.getState()).toMatchObject({ query: "buil", pending: ["a"] });
     expect(search.getState().hits.map((h) => h.itemId)).toEqual(["old"]);
-    a.calls[2].resolve([hit("new", -1)]);
+    a.calls[2].resolve([hit("new", 1)]);
     await vi.advanceTimersByTimeAsync(0);
     expect(search.getState().hits.map((h) => h.itemId)).toEqual(["new"]);
   });

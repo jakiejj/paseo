@@ -5,7 +5,10 @@ import type { ClusterStorage } from "./persistence";
  * misses the secure store finds the old value, writes it to the secure store and deletes the old
  * copy, so each token moves once, on first use, and the plain store ends up empty.
  */
-export function moveOnRead(input: { secure: ClusterStorage; legacy: ClusterStorage }): ClusterStorage {
+export function moveOnRead(input: {
+  secure: ClusterStorage;
+  legacy: ClusterStorage;
+}): ClusterStorage {
   const { secure, legacy } = input;
   return {
     async getItem(key) {

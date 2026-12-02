@@ -194,14 +194,14 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
   );
   const footer = useMemo(
     () => (
-        <Button
-          onPress={handleSubmit}
-          loading={submit.isPending}
-          disabled={submit.isPending || needsWorkspace}
-          testID="rust-agent-branch-submit"
-        >
-          {submitLabel(kind, submit.isPending, t)}
-        </Button>
+      <Button
+        onPress={handleSubmit}
+        loading={submit.isPending}
+        disabled={submit.isPending || needsWorkspace}
+        testID="rust-agent-branch-submit"
+      >
+        {submitLabel(kind, submit.isPending, t)}
+      </Button>
     ),
     [handleSubmit, kind, needsWorkspace, submit.isPending, t],
   );
@@ -319,10 +319,7 @@ function submitLabel(kind: BranchKind, pending: boolean, t: Translate): string {
   return pending ? t("rustV2.agent.handoff.submitting") : t("rustV2.agent.handoff.submit");
 }
 
-function transcriptSizeLabel(
-  size: ReturnType<typeof transcriptSize>,
-  t: Translate,
-): string {
+function transcriptSizeLabel(size: ReturnType<typeof transcriptSize>, t: Translate): string {
   const values = { messages: size.messages, characters: size.characters.toLocaleString() };
   return size.partial
     ? t("rustV2.agent.fork.transcriptSizePartial", values)

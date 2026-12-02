@@ -13,10 +13,14 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-function listen(handler: (socket: Socket) => void): Promise<number> {
-  const server = createServer(handler);
+function listen(handler: (socket: Socket) => Promise<void>): Promise<number> {
+  const server = createServer((socket) => {
+    void handler(socket);
+  });
   servers.push(server);
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port)));
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port)),
+  );
 }
 
 function dial(port: number) {
@@ -60,23 +64,31 @@ describe("probeSshHostKey", () => {
   it("reads K_S after offering libssh2's host-key order", async () => {
     const hostKey = ed25519PublicKeyBlob(rand(32));
     const seen: { hostKeyOffer?: string[]; kexInit?: Uint8Array } = {};
-    const port = await listen((socket) => {
+    const port = await listen(async (socket) => {
       const stream = nodeByteStream(socket);
       const reader = new BufferedReader(stream);
-      void (async () => {
-        await stream.write(utf8("Welcome banner\r\nSSH-2.0-OpenSSH_9.6\r\n"));
-        await reader.until(utf8("\n"), 1000);
-        const kexinit = await readClientPacket(reader);
-        const r = new SshReader(kexinit.subarray(17));
-        r.nameList();
-        seen.hostKeyOffer = r.nameList();
-        await stream.write(encodePacket(concatBytes([new Uint8Array([2]), sshString("ignored")]), rand));
-        await stream.write(encodePacket(serverKexInit(["rsa-sha2-512", "ssh-ed25519"]), rand));
-        seen.kexInit = await readClientPacket(reader);
-        await stream.write(
-          encodePacket(concatBytes([new Uint8Array([31]), sshString(hostKey), sshString(rand(32)), sshString(rand(64))]), rand),
-        );
-      })();
+      await stream.write(utf8("Welcome banner\r\nSSH-2.0-OpenSSH_9.6\r\n"));
+      await reader.until(utf8("\n"), 1000);
+      const kexinit = await readClientPacket(reader);
+      const r = new SshReader(kexinit.subarray(17));
+      r.nameList();
+      seen.hostKeyOffer = r.nameList();
+      await stream.write(
+        encodePacket(concatBytes([new Uint8Array([2]), sshString("ignored")]), rand),
+      );
+      await stream.write(encodePacket(serverKexInit(["rsa-sha2-512", "ssh-ed25519"]), rand));
+      seen.kexInit = await readClientPacket(reader);
+      await stream.write(
+        encodePacket(
+          concatBytes([
+            new Uint8Array([31]),
+            sshString(hostKey),
+            sshString(rand(32)),
+            sshString(rand(64)),
+          ]),
+          rand,
+        ),
+      );
     });
     const probed = await probeSshHostKey(await dial(port), { randomBytes: rand });
     expect(Buffer.from(probed.blob).equals(Buffer.from(hostKey))).toBe(true);
@@ -87,24 +99,29 @@ describe("probeSshHostKey", () => {
   });
 
   it("reports a disconnect", async () => {
-    const port = await listen((socket) => {
+    const port = await listen(async (socket) => {
       const stream = nodeByteStream(socket);
-      void (async () => {
-        await stream.write(utf8("SSH-2.0-x\r\n"));
-        await stream.write(encodePacket(concatBytes([new Uint8Array([1]), sshUint32(3), sshString("go away"), sshString("")]), rand));
-      })();
+      await stream.write(utf8("SSH-2.0-x\r\n"));
+      await stream.write(
+        encodePacket(
+          concatBytes([new Uint8Array([1]), sshUint32(3), sshString("go away"), sshString("")]),
+          rand,
+        ),
+      );
     });
-    await expect(probeSshHostKey(await dial(port), { randomBytes: rand })).rejects.toThrow("go away");
+    await expect(probeSshHostKey(await dial(port), { randomBytes: rand })).rejects.toThrow(
+      "go away",
+    );
   });
 
   it("rejects a server with no common host key type", async () => {
-    const port = await listen((socket) => {
+    const port = await listen(async (socket) => {
       const stream = nodeByteStream(socket);
-      void (async () => {
-        await stream.write(utf8("SSH-2.0-x\r\n"));
-        await stream.write(encodePacket(serverKexInit(["ssh-dss"]), rand));
-      })();
+      await stream.write(utf8("SSH-2.0-x\r\n"));
+      await stream.write(encodePacket(serverKexInit(["ssh-dss"]), rand));
     });
-    await expect(probeSshHostKey(await dial(port), { randomBytes: rand })).rejects.toThrow("host key type");
+    await expect(probeSshHostKey(await dial(port), { randomBytes: rand })).rejects.toThrow(
+      "host key type",
+    );
   });
 });

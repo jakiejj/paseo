@@ -52,7 +52,10 @@ export interface TimelineSearchResult extends TimelineSearchState {
 }
 
 /** Searches every connected host's timelines for `query` while `enabled`. */
-export function useTimelineSearch(input: { enabled: boolean; query: string }): TimelineSearchResult {
+export function useTimelineSearch(input: {
+  enabled: boolean;
+  query: string;
+}): TimelineSearchResult {
   const [search] = useState(() => new TimelineSearch());
   const subscribe = useCallback((listener: () => void) => search.subscribe(listener), [search]);
   const getState = useCallback(() => search.getState(), [search]);

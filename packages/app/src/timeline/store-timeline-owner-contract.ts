@@ -32,4 +32,6 @@ export interface StoreTimelineOwnerInput {
   drainQueuedAgentMessage: (agentId: string) => void;
 }
 
-export type CreateStoreTimelineOwner = (input: StoreTimelineOwnerInput) => StoreTimelineOwner | null;
+export type CreateStoreTimelineOwner = (
+  input: StoreTimelineOwnerInput,
+) => StoreTimelineOwner | null;

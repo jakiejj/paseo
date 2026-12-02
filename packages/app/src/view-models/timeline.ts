@@ -6,7 +6,11 @@
 // `{epoch: RUST_TIMELINE_EPOCH, seq: index}`. Rows are cached per wire item object, and the store
 // keeps an unchanged item's object, so a streamed append maps one item.
 
-import type { AgentProvider, AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentProvider,
+  AgentTimelineItem,
+  ToolCallDetail,
+} from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import { i18n } from "@/i18n/i18next";
 import type { WireTimelineItem } from "@/subscriptions/wire";
@@ -14,6 +18,7 @@ import {
   reduceStreamUpdate,
   type AssistantMessageItem,
   type NotificationItem,
+  type SeededFrom,
   type StreamItem,
   type ThoughtItem,
   type UserMessageItem,
@@ -107,7 +112,11 @@ function editDetail(
   };
 }
 
-function readDetail(call: AcpToolCall, path: string | undefined, input: Table): ToolCallDetail | null {
+function readDetail(
+  call: AcpToolCall,
+  path: string | undefined,
+  input: Table,
+): ToolCallDetail | null {
   if (!path) return null;
   return {
     type: "read",
@@ -118,7 +127,11 @@ function readDetail(call: AcpToolCall, path: string | undefined, input: Table): 
   };
 }
 
-function acpPath(call: AcpToolCall, diff: DiffContent | undefined, input: Table): string | undefined {
+function acpPath(
+  call: AcpToolCall,
+  diff: DiffContent | undefined,
+  input: Table,
+): string | undefined {
   return diff?.path ?? call.locations?.[0]?.path ?? str(input.file_path) ?? str(input.path);
 }
 
@@ -180,7 +193,9 @@ export function toolCallDetail(item: WireTimelineItem): ToolCallDetail {
     return fromDaemonDetail(raw as Table);
   }
   const call = item.data as AcpToolCall;
-  return acpDetail(call) ?? { type: "unknown", input: call.input ?? null, output: call.output ?? null };
+  return (
+    acpDetail(call) ?? { type: "unknown", input: call.input ?? null, output: call.output ?? null }
+  );
 }
 
 function toolCallEvent(item: WireTimelineItem): AgentTimelineItem {
@@ -258,8 +273,22 @@ function notice(
 }
 
 /** `seeded_from {agent: "<host>/<id>", rev, mode}`: the agent started from another's transcript. */
-export function seededFromMessage(data: Table): string {
-  const agent = str(data.agent) ?? "?";
+export function seededFromData(data: Table): SeededFrom {
+  const rev = num(data.rev);
+  return {
+    agent: str(data.agent) ?? "",
+    ...(rev !== undefined ? { rev } : {}),
+    mode: data.mode === "summary" ? "summary" : "full",
+  };
+}
+
+/**
+ * The notice's plain text, for copy and search. It names the source by its agent id; the chat row
+ * (rust-v2/seeded-from.tsx) shows the source's title instead.
+ */
+export function seededFromMessage(data: Table, agentName?: string): string {
+  const ref = str(data.agent) ?? "?";
+  const agent = agentName ?? ref.slice(ref.lastIndexOf("/") + 1);
   const rev = num(data.rev);
   const summary = data.mode === "summary";
   if (rev === undefined) {
@@ -368,7 +397,12 @@ export function toStreamItems(
     case "error":
       return [notice(item, "error", String(item.data.message ?? "error"))];
     case "seeded_from":
-      return [notice(item, "info", seededFromMessage(item.data))];
+      return [
+        {
+          ...notice(item, "info", seededFromMessage(item.data)),
+          seededFrom: seededFromData(item.data),
+        },
+      ];
     default:
       return [];
   }

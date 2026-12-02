@@ -25,6 +25,7 @@ import { agentSchema, timelinePageSchema } from "./wire";
 
 const RewindIcon = withUnistyles(Undo2, mutedIconColorMapping);
 const MenuIcon = withUnistyles(Undo2, (theme) => ({ color: theme.colors.foreground }));
+const REWIND_MENU_ICON = <MenuIcon size={16} />;
 
 interface RustRewindButtonProps {
   serverId?: string;
@@ -39,9 +40,7 @@ export const RustRewindButton = memo(function RustRewindButton({
 }: RustRewindButtonProps) {
   const source = useRustSource(serverId);
   if (!source || !serverId || !agentId || !messageId) return null;
-  return (
-    <RewindMenu serverId={serverId} agentId={agentId} messageId={messageId} source={source} />
-  );
+  return <RewindMenu serverId={serverId} agentId={agentId} messageId={messageId} source={source} />;
 });
 
 function RewindMenu({

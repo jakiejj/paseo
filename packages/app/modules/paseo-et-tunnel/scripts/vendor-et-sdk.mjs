@@ -33,7 +33,9 @@ if (args.has("--clean")) {
   process.exit(0);
 }
 
-const sdkRoot = resolve(process.env.ET_TUNNEL_SDK ?? join(moduleRoot, "../../../../../et-tunnel-sdk"));
+const sdkRoot = resolve(
+  process.env.ET_TUNNEL_SDK ?? join(moduleRoot, "../../../../../et-tunnel-sdk"),
+);
 
 function fail(message) {
   console.error(`vendor-et-sdk: ${message}`);
@@ -47,7 +49,8 @@ function need(path, hint) {
 
 if (doIos) {
   const pkg = resolve(process.env.ET_TUNNEL_SWIFTPM ?? join(sdkRoot, "mobile/swift"));
-  const build = "build it on macOS with mobile/swift/scripts/build-xcframework.sh (SSH feature on), " +
+  const build =
+    "build it on macOS with mobile/swift/scripts/build-xcframework.sh (SSH feature on), " +
     "or set ET_TUNNEL_SWIFTPM to an extracted ETTunnel-SwiftPM-ssh.zip";
   const xcframework = need(join(pkg, "Artifacts/CETTunnel.xcframework"), build);
   const notices = need(join(pkg, "Sources/ETTunnel/Resources/mobile-third-party.zip"), build);
@@ -76,7 +79,10 @@ if (doIos) {
 
 if (doAndroid) {
   const aar = need(
-    resolve(process.env.ET_TUNNEL_AAR ?? join(sdkRoot, "mobile/android/sdk/build/outputs/aar/sdk-release.aar")),
+    resolve(
+      process.env.ET_TUNNEL_AAR ??
+        join(sdkRoot, "mobile/android/sdk/build/outputs/aar/sdk-release.aar"),
+    ),
     "build it with `./gradlew :sdk:assembleRelease` in mobile/android (SSH feature on), or set ET_TUNNEL_AAR",
   );
   if (!statSync(aar).isFile()) fail(`${aar} is not a file`);

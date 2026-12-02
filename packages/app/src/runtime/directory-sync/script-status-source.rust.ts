@@ -9,8 +9,7 @@ import { subscriptionHostKey } from "@/subscriptions/host-key";
 import { getTopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import { terminalsTopic } from "@/subscriptions/topics";
-import type { WireTerminal } from "@/subscriptions/wire";
-import { wireScriptInfo } from "@/subscriptions/wire-pending";
+import { type WireTerminal, wireScriptInfo } from "@/subscriptions/wire";
 import { changedScriptWorkspaces, toWorkspaceScripts } from "@/view-models/workspace-scripts";
 import type { CreateScriptStatusSource } from "./script-status-source-contract";
 

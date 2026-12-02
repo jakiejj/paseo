@@ -63,7 +63,11 @@ describe("readCheckoutStatus (Rust)", () => {
         { branch: "main", ahead: 0, behind: 0, files: [{ path: "a", index: " ", worktree: "M" }] },
         { resumed: false },
       );
-    await expect(read).resolves.toMatchObject({ isGit: true, isDirty: true, currentBranch: "main" });
+    await expect(read).resolves.toMatchObject({
+      isGit: true,
+      isDirty: true,
+      currentBranch: "main",
+    });
     await Promise.resolve();
     expect(fake.subs.every((s) => s.closed)).toBe(true);
     expect(client.getCheckoutStatus).not.toHaveBeenCalled();

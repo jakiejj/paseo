@@ -4,7 +4,7 @@ import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import type { DiscoveredHost } from "./host-discovery-contract";
 import { observeHostDirectory } from "./host-discovery.rust";
 
-const host = (id: string, name: string) => ({ id, name, reachable: true });
+const host = (id: string, name: string) => ({ id, name, reachable: true, update_required: false });
 
 describe("Rust host discovery", () => {
   it("reports the cluster's other hosts from the hosts topic until stopped", () => {

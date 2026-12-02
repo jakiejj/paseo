@@ -76,10 +76,7 @@ describe("SubscriptionStore", () => {
     const second = store.acquire("h1", items, { b: 2, a: 1 });
     const other = store.acquire("h1", items, { a: 2 });
 
-    expect(subs.map((s) => s.params)).toEqual([
-      { a: 1, b: 2 },
-      { a: 2 },
-    ]);
+    expect(subs.map((s) => s.params)).toEqual([{ a: 1, b: 2 }, { a: 2 }]);
     first();
     expect(open()).toHaveLength(2);
     second();
@@ -256,8 +253,8 @@ describe("SubscriptionStore", () => {
     let loads = 0;
     const loaded = {
       topic: "loaded",
-      snapshot: (value: unknown) => value,
-      delta: (_state: unknown, value: unknown) => value,
+      snapshot: (answer: unknown) => answer,
+      delta: (_state: unknown, answer: unknown) => answer,
       resume: {
         load: () => {
           loads += 1;
@@ -265,7 +262,7 @@ describe("SubscriptionStore", () => {
           return loads === 1 ? Promise.reject("socket gone") : Promise.resolve("value");
         },
         params: (params: unknown) => params,
-        snapshot: (_state: unknown, value: unknown) => value,
+        snapshot: (_state: unknown, answer: unknown) => answer,
       },
     };
     const store = new SubscriptionStore();
@@ -279,4 +276,3 @@ describe("SubscriptionStore", () => {
     expect(store.read("h1", loaded, {})).toMatchObject({ status: "stale", value: "value" });
   });
 });
-

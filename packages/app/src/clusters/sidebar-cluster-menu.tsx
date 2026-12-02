@@ -127,7 +127,11 @@ export function SidebarClusterMenuItems(): ReactElement {
       {rows.map(({ cluster }) => (
         <EditClusterRow key={cluster.id} cluster={cluster} />
       ))}
-      <DropdownMenuItem testID="sidebar-clusters-add" leading={addLeading} onSelect={openAddClusterSheet}>
+      <DropdownMenuItem
+        testID="sidebar-clusters-add"
+        leading={addLeading}
+        onSelect={openAddClusterSheet}
+      >
         {t("rustHost.clusters.addCluster")}
       </DropdownMenuItem>
     </>

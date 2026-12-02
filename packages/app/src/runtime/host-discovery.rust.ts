@@ -6,7 +6,8 @@
 import type { Collection } from "@/subscriptions/collection";
 import { getTopicSource } from "@/subscriptions/source";
 import { SubscriptionStore } from "@/subscriptions/store";
-import { hostsTopic, type WireHostStatus } from "@/subscriptions/wire-pending";
+import { hostsTopic } from "@/subscriptions/topics";
+import type { WireHostStatus } from "@/subscriptions/wire";
 import type { DiscoveredHost, ObserveHostDirectory } from "./host-discovery-contract";
 
 const NO_PARAMS = {};

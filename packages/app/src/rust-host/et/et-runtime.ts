@@ -1,11 +1,12 @@
-// Wires the ET pieces to the native module: secret storage, host-key probing and pinning, token
-// issue over SSH, and the transport factory the daemon client uses for `et` connections.
+// Wires the ET pieces to the native module for connecting: secret storage, token issue over SSH,
+// and the transport factory the daemon client uses for `et` connections. Host setup (probe, pin,
+// keys) lives in et-host-setup.ts.
+
+export const ET_CONNECT_TIMEOUT_MS = 45_000;
 
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
-import { CryptoDigestAlgorithm, digest, getRandomBytes } from "expo-crypto";
-import { Platform } from "react-native";
 import { base64Encode } from "./bytes";
-import { type EtAddress, formatEtAddress, parseEtAddress } from "./et-address";
+import { type EtAddress, etWebSocketUrl, parseEtAddress } from "./et-address";
 import {
   type EtClientKey,
   type SecretStore,
@@ -18,12 +19,9 @@ import {
 import { EtConnectError, describeEtError } from "./et-errors";
 import { createEtTransportFactory } from "./et-transport";
 import { type PaseoEtTunnelNative, nativeByteStream, requireEtNative } from "./native";
-import { type ProbedHostKey, probeSshHostKey } from "./ssh-host-key-probe";
-import { formatSha256Fingerprint } from "./ssh-keys";
 import { deviceTokenName, parseTokenIssueOutput, tokenIssueCommand } from "./token-issue";
 
 const TUNNEL_TIMEOUT_MS = 20_000;
-const PROBE_TIMEOUT_MS = 10_000;
 const EXEC_TIMEOUT_MS = 30_000;
 
 export function nativeSecretStore(native: PaseoEtTunnelNative = requireEtNative()): SecretStore {
@@ -34,32 +32,11 @@ export function nativeSecretStore(native: PaseoEtTunnelNative = requireEtNative(
   };
 }
 
-export function randomBytes(length: number): Uint8Array {
-  return getRandomBytes(length);
-}
-
-export async function sha256Fingerprint(blob: Uint8Array): Promise<string> {
-  const out = await digest(CryptoDigestAlgorithm.SHA256, blob.slice().buffer);
-  return formatSha256Fingerprint(new Uint8Array(out));
-}
-
 export function parseRequiredEtAddress(text: string): EtAddress {
   const parsed = parseEtAddress(text);
   if (!parsed.ok) throw new EtConnectError(parsed.error);
   if (parsed.address.user === null) throw new EtConnectError("Add the SSH user: et://user@host");
   return parsed.address;
-}
-
-/** Read the host key the SSH server presents, for the trust prompt. */
-export async function probeEtHostKey(address: EtAddress): Promise<ProbedHostKey & { fingerprint: string }> {
-  const native = requireEtNative();
-  try {
-    const id = await native.openTcp(address.host, address.sshPort, PROBE_TIMEOUT_MS);
-    const key = await probeSshHostKey(nativeByteStream(native, id), { randomBytes });
-    return { ...key, fingerprint: await sha256Fingerprint(key.blob) };
-  } catch (error) {
-    throw new EtConnectError(describeEtError(error));
-  }
 }
 
 interface EtSecrets {
@@ -72,13 +49,17 @@ async function loadSecrets(store: SecretStore, address: EtAddress): Promise<EtSe
   const key = await loadClientKey(store);
   if (!key) throw new EtConnectError("No SSH key on this device. Add one in the et:// host form");
   const pinned = await getPinnedHostKey(store, address);
-  if (!pinned) throw new EtConnectError("The host's SSH key is not trusted yet. Add the host again");
+  if (!pinned)
+    throw new EtConnectError("The host's SSH key is not trusted yet. Add the host again");
   if (address.user === null) throw new EtConnectError("Add the SSH user: et://user@host");
   return { user: address.user, key, hostKeyB64: base64Encode(pinned) };
 }
 
 /** Run `paseo token issue` on the host over SSH and store the token for this address. */
-export async function issueEtToken(address: EtAddress, store: SecretStore = nativeSecretStore()): Promise<string> {
+export async function issueEtToken(
+  address: EtAddress,
+  store: SecretStore = nativeSecretStore(),
+): Promise<string> {
   const native = requireEtNative();
   const secrets = await loadSecrets(store, address);
   let result: { exitStatus: number; stdout: string };
@@ -90,7 +71,7 @@ export async function issueEtToken(address: EtAddress, store: SecretStore = nati
       privateKey: secrets.key.privateKey,
       passphrase: secrets.key.passphrase,
       hostKeyB64: secrets.hostKeyB64,
-      command: tokenIssueCommand(deviceTokenName(`paseo-${Platform.OS}`)),
+      command: tokenIssueCommand(deviceTokenName("paseo-app")),
       timeoutMs: EXEC_TIMEOUT_MS,
     });
   } catch (error) {
@@ -141,8 +122,5 @@ export function createEtClientTransportFactory(addressText: string): DaemonTrans
 
 /** WebSocket URL for an `et` connection: the daemon's loopback listener on the far host. */
 export function etConnectionUrl(addressText: string): string {
-  const address = parseRequiredEtAddress(addressText);
-  return `ws://127.0.0.1:${address.daemonPort}/ws`;
+  return etWebSocketUrl(parseRequiredEtAddress(addressText));
 }
-
-export { formatEtAddress };

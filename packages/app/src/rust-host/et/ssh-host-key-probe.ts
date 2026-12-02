@@ -83,7 +83,10 @@ function nameList(names: readonly string[]): Uint8Array {
   return sshString(names.join(","));
 }
 
-export function buildKexInit(randomBytes: (n: number) => Uint8Array, hostKeyAlgorithms: readonly string[]): Uint8Array {
+export function buildKexInit(
+  randomBytes: (n: number) => Uint8Array,
+  hostKeyAlgorithms: readonly string[],
+): Uint8Array {
   return concatBytes([
     new Uint8Array([MSG_KEXINIT]),
     randomBytes(16),
@@ -103,7 +106,10 @@ export function buildKexInit(randomBytes: (n: number) => Uint8Array, hostKeyAlgo
 }
 
 /** One unencrypted binary packet (RFC 4253 §6): padding of at least 4 to a multiple of 8. */
-export function encodePacket(payload: Uint8Array, randomBytes: (n: number) => Uint8Array): Uint8Array {
+export function encodePacket(
+  payload: Uint8Array,
+  randomBytes: (n: number) => Uint8Array,
+): Uint8Array {
   let padding = 8 - ((5 + payload.length) % 8);
   if (padding < 4) padding += 8;
   return concatBytes([
@@ -153,13 +159,18 @@ function kexInitPayload(algorithm: string, randomBytes: (n: number) => Uint8Arra
 }
 
 /** Run the handshake far enough to read the host key, then close the stream. */
-export async function probeSshHostKey(stream: ByteStream, options: ProbeOptions): Promise<ProbedHostKey> {
+export async function probeSshHostKey(
+  stream: ByteStream,
+  options: ProbeOptions,
+): Promise<ProbedHostKey> {
   const hostKeyAlgorithms = options.hostKeyAlgorithms ?? LIBSSH2_HOST_KEY_ORDER;
   const reader = new BufferedReader(stream);
   try {
     await stream.write(utf8("SSH-2.0-paseo_probe\r\n"));
     await readServerVersion(reader);
-    await stream.write(encodePacket(buildKexInit(options.randomBytes, hostKeyAlgorithms), options.randomBytes));
+    await stream.write(
+      encodePacket(buildKexInit(options.randomBytes, hostKeyAlgorithms), options.randomBytes),
+    );
 
     let serverHostKeyAlgorithms: string[] | null = null;
     for (;;) {
@@ -180,7 +191,9 @@ export async function probeSshHostKey(stream: ByteStream, options: ProbeOptions)
         if (!chooseAlgorithm(hostKeyAlgorithms, serverHostKeyAlgorithms)) {
           throw new SshProbeError("No common SSH host key type");
         }
-        await stream.write(encodePacket(kexInitPayload(kexAlgorithm, options.randomBytes), options.randomBytes));
+        await stream.write(
+          encodePacket(kexInitPayload(kexAlgorithm, options.randomBytes), options.randomBytes),
+        );
         continue;
       }
       if (type === MSG_KEX_REPLY && serverHostKeyAlgorithms !== null) {

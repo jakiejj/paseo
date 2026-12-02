@@ -1,5 +1,5 @@
-import { type Server, connect } from "node:net";
-import { createServer, type IncomingMessage } from "node:http";
+import { connect } from "node:net";
+import { type IncomingMessage, type Server, createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { nodeByteStream } from "./node-byte-stream.testutil";
@@ -8,7 +8,7 @@ import { WebSocketHandshakeError, openStreamWebSocket } from "./ws-over-stream";
 const servers: Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) {
-    s.closeAllConnections?.();
+    s.closeAllConnections();
     s.close();
   }
 });
@@ -78,7 +78,11 @@ describe("openStreamWebSocket", () => {
     const server = await startServer();
     const c = collector();
     const ws = await openStreamWebSocket(
-      { stream: await dial(server.port), url: "ws://127.0.0.1:7767/ws", headers: { Authorization: "Bearer t1" } },
+      {
+        stream: await dial(server.port),
+        url: "ws://127.0.0.1:7767/ws",
+        headers: { Authorization: "Bearer t1" },
+      },
       c.events,
     );
     expect(server.requests[0].url).toBe("/ws");
@@ -108,7 +112,11 @@ describe("openStreamWebSocket", () => {
     const server = await startServer((req) => req.headers.authorization === "Bearer good");
     const c = collector();
     const attempt = openStreamWebSocket(
-      { stream: await dial(server.port), url: "ws://127.0.0.1:7767/ws", headers: { Authorization: "Bearer bad" } },
+      {
+        stream: await dial(server.port),
+        url: "ws://127.0.0.1:7767/ws",
+        headers: { Authorization: "Bearer bad" },
+      },
       c.events,
     );
     await expect(attempt).rejects.toBeInstanceOf(WebSocketHandshakeError);
@@ -118,7 +126,10 @@ describe("openStreamWebSocket", () => {
   it("reports a client close once", async () => {
     const server = await startServer();
     const c = collector();
-    const ws = await openStreamWebSocket({ stream: await dial(server.port), url: "ws://127.0.0.1:1/ws" }, c.events);
+    const ws = await openStreamWebSocket(
+      { stream: await dial(server.port), url: "ws://127.0.0.1:1/ws" },
+      c.events,
+    );
     ws.close(1000, "bye");
     ws.close();
     expect(c.closes).toEqual([{ code: 1000, reason: "bye" }]);

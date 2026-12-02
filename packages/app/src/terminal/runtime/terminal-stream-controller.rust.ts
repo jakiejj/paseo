@@ -9,6 +9,7 @@
 // backpressure rules in docs/terminal-performance.md stay with the daemon and the emulator.
 
 import { i18n } from "@/i18n/i18next";
+import { sendHostTerminalInput } from "@/terminal/commands";
 import { getTopicSource, type TopicHandle } from "@/subscriptions/source";
 import type {
   TerminalStreamControllerOptions,
@@ -87,7 +88,7 @@ export class TerminalStreamController {
       const restore = this.options.getRestoreOptions?.();
       const preferredSize = restore?.size ?? this.options.getPreferredSize();
       if (preferredSize) {
-        this.options.client.sendTerminalInput(terminalId, {
+        sendHostTerminalInput(this.options.client, terminalId, {
           type: "resize",
           ...preferredSize,
           intent: "claim",
@@ -134,10 +135,7 @@ export class TerminalStreamController {
     }
   }
 
-  private replay(
-    terminalId: string,
-    replay: import("@getpaseo/client").TerminalReplayEvent,
-  ): void {
+  private replay(terminalId: string, replay: import("@getpaseo/client").TerminalReplayEvent): void {
     this.options.onReplay?.({ terminalId, replay });
   }
 

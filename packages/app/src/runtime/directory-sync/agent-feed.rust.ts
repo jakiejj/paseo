@@ -154,7 +154,7 @@ class StoreAgentFeed implements AgentFeed {
 
   /**
    * The open turn's start, from the prompt that opened it, for each agent whose timeline the store
-   * holds (a chat is showing it). Others keep the adapter's time, which is the status change.
+   * holds (a chat is showing it). Others keep the status change time (rust-agent-extras.ts).
    */
   private readTurnStarts(agents: Collection<WireAgentValue>): TurnStart[] {
     const starts: TurnStart[] = [];

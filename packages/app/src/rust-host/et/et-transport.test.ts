@@ -1,5 +1,5 @@
-import { connect, type Server } from "node:net";
-import { createServer } from "node:http";
+import { connect } from "node:net";
+import { type Server, createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { createEtTransportFactory, type EtTransportDeps } from "./et-transport";
@@ -8,7 +8,7 @@ import { nodeByteStream } from "./node-byte-stream.testutil";
 const servers: Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) {
-    s.closeAllConnections?.();
+    s.closeAllConnections();
     s.close();
   }
 });
@@ -63,7 +63,10 @@ function deps(port: number, stored: string | null, issued: string) {
 }
 
 function drive(factory: ReturnType<typeof createEtTransportFactory>) {
-  const transport = factory({ url: "ws://127.0.0.1:7767/ws", headers: { Authorization: "Bearer ignored" } });
+  const transport = factory({
+    url: "ws://127.0.0.1:7767/ws",
+    headers: { Authorization: "Bearer ignored" },
+  });
   const events: unknown[] = [];
   let notify: (() => void) | null = null;
   const push = (e: unknown) => {

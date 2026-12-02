@@ -61,7 +61,9 @@ export function SeededFromNotice({ serverId, agentId, item, seededFrom }: Seeded
   const hostLabel = useHostLabel(serverId, sourceHost, isOtherHost);
 
   const name = agent?.title || ref.id || seededFrom.agent;
-  const title = hostLabel ? t("rustV2.agent.seededFrom.onHost", { agent: name, host: hostLabel }) : name;
+  const title = hostLabel
+    ? t("rustV2.agent.seededFrom.onHost", { agent: name, host: hostLabel })
+    : name;
 
   const openKey = `${serverId}:${agentId}:${item.id}`;
   const [open, setOpen] = useState(() => openNotices.has(openKey));
@@ -139,11 +141,7 @@ export function SeededFromNotice({ serverId, agentId, item, seededFrom }: Seeded
           rev={seededFrom.rev}
         />
       ) : null}
-      <Notification
-        level="info"
-        message={message}
-        footer={footer}
-      />
+      <Notification level="info" message={message} footer={footer} />
     </View>
   );
 }
@@ -194,11 +192,10 @@ async function readSeededConversation(
 }
 
 function visibleRows(items: readonly TimelineItem[]): TimelineItem[] {
-  return items.filter(
-    (item) =>
-      (item.kind === "user_message" || item.kind === "assistant_message") && textOf(item)
-        ? true
-        : item.kind === "tool_call",
+  return items.filter((item) =>
+    (item.kind === "user_message" || item.kind === "assistant_message") && textOf(item)
+      ? true
+      : item.kind === "tool_call",
   );
 }
 
@@ -302,9 +299,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   transcriptLabel: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
+    fontSize: theme.fontSize.sm,
   },
   status: {
     color: theme.colors.foregroundMuted,

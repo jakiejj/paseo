@@ -3,7 +3,8 @@ import ExpoModulesCore
 import Foundation
 import Network
 
-public class PaseoEtTunnelModule: Module {
+// Sendable: streams and zstd are lock-protected, pathMonitor is only set in OnCreate/OnDestroy.
+public class PaseoEtTunnelModule: Module, @unchecked Sendable {
   private let streams = EtStreamRegistry()
   private let zstd = EtZstdDecoders()
   private var pathMonitor: NWPathMonitor?

@@ -53,7 +53,11 @@ function randomBytes(n: number, random: () => number): Uint8Array {
   return out;
 }
 
-export function encodeClientFrame(opcode: number, payload: Uint8Array, mask: Uint8Array): Uint8Array {
+export function encodeClientFrame(
+  opcode: number,
+  payload: Uint8Array,
+  mask: Uint8Array,
+): Uint8Array {
   const length = payload.length;
   let header: Uint8Array;
   if (length < 126) {
@@ -79,7 +83,8 @@ function parseHandshake(raw: string): { status: number; headers: Map<string, str
   const headers = new Map<string, string>();
   for (const line of lines.slice(1)) {
     const colon = line.indexOf(":");
-    if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+    if (colon > 0)
+      headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
   }
   return { status: Number(statusMatch[1]), headers };
 }
@@ -87,8 +92,95 @@ function parseHandshake(raw: string): { status: number; headers: Map<string, str
 function requestTarget(url: string): { host: string; path: string } {
   const match = /^wss?:\/\/([^/?#]+)([^#]*)/i.exec(url);
   if (!match) throw new Error(`Bad WebSocket URL: ${url}`);
-  const path = match[2] === "" ? "/" : match[2].startsWith("/") ? match[2] : `/${match[2]}`;
+  const raw = match[2];
+  let path = raw;
+  if (raw === "") path = "/";
+  else if (!raw.startsWith("/")) path = `/${raw}`;
   return { host: match[1], path };
+}
+
+interface Frame {
+  fin: boolean;
+  opcode: number;
+  payload: Uint8Array;
+}
+
+function createFrameReader(stream: ByteStream, initial: Uint8Array, maxMessage: number) {
+  let buffer = initial;
+  const need = async (n: number) => {
+    while (buffer.length < n) {
+      const chunk = await stream.read(READ_CHUNK);
+      if (chunk === null) throw new Error("Connection closed");
+      buffer = buffer.length === 0 ? chunk : concatBytes([buffer, chunk]);
+    }
+  };
+  const readLength = async (): Promise<{ length: number; offset: number }> => {
+    const short = buffer[1] & 0x7f;
+    if (short === 126) {
+      await need(4);
+      return { length: (buffer[2] << 8) | buffer[3], offset: 4 };
+    }
+    if (short === 127) {
+      await need(10);
+      const view = new DataView(buffer.buffer, buffer.byteOffset + 2, 8);
+      return { length: view.getUint32(0) * 0x100000000 + view.getUint32(4), offset: 10 };
+    }
+    return { length: short, offset: 2 };
+  };
+  return {
+    async next(): Promise<Frame> {
+      await need(2);
+      const fin = (buffer[0] & 0x80) !== 0;
+      const opcode = buffer[0] & 0x0f;
+      const masked = (buffer[1] & 0x80) !== 0;
+      const { length, offset: maskOffset } = await readLength();
+      if (length > maxMessage) throw new Error("WebSocket frame too large");
+      const offset = masked ? maskOffset + 4 : maskOffset;
+      await need(offset + length);
+      const payload = buffer.slice(offset, offset + length);
+      if (masked) {
+        for (let i = 0; i < payload.length; i++) payload[i] ^= buffer[maskOffset + (i & 3)];
+      }
+      buffer = buffer.subarray(offset + length);
+      return { fin, opcode, payload };
+    },
+  };
+}
+
+/** Joins data frames into messages; throws on a protocol error. */
+function createMessageAssembler(maxMessage: number) {
+  let fragments: Uint8Array[] = [];
+  let fragmentOpcode = 0;
+  let fragmentBytes = 0;
+  return {
+    push(frame: Frame): { data: Uint8Array; isBinary: boolean } | null {
+      if (frame.opcode === OP_CONTINUATION) {
+        if (fragmentOpcode === 0) throw new Error("Unexpected continuation frame");
+      } else if (frame.opcode === OP_TEXT || frame.opcode === OP_BINARY) {
+        if (fragmentOpcode !== 0) throw new Error("Interleaved WebSocket message");
+        fragmentOpcode = frame.opcode;
+      } else {
+        throw new Error(`Unknown WebSocket opcode ${frame.opcode}`);
+      }
+      fragments.push(frame.payload);
+      fragmentBytes += frame.payload.length;
+      if (fragmentBytes > maxMessage) throw new Error("WebSocket message too large");
+      if (!frame.fin) return null;
+      const data = fragments.length === 1 ? fragments[0] : concatBytes(fragments);
+      const isBinary = fragmentOpcode === OP_BINARY;
+      fragments = [];
+      fragmentOpcode = 0;
+      fragmentBytes = 0;
+      return { data, isBinary };
+    },
+  };
+}
+
+function parseClosePayload(payload: Uint8Array): { code: number; reason: string } {
+  return {
+    code: payload.length >= 2 ? (payload[0] << 8) | payload[1] : 1005,
+    reason: payload.length > 2 ? fromUtf8(payload.subarray(2)) : "",
+  };
 }
 
 /**
@@ -164,75 +256,30 @@ export async function openStreamWebSocket(
 
   void (async () => {
     // Bytes the handshake read past its end belong to the first frame.
-    let buffer = reader.takeBuffered();
-    let fragments: Uint8Array[] = [];
-    let fragmentOpcode = 0;
-    let fragmentBytes = 0;
-    const need = async (n: number) => {
-      while (buffer.length < n) {
-        const chunk = await stream.read(READ_CHUNK);
-        if (chunk === null) throw new Error("Connection closed");
-        buffer = buffer.length === 0 ? chunk : concatBytes([buffer, chunk]);
-      }
-    };
+    const frames = createFrameReader(stream, reader.takeBuffered(), maxMessage);
+    const messages = createMessageAssembler(maxMessage);
     try {
-      while (!closed) {
-        await need(2);
-        const fin = (buffer[0] & 0x80) !== 0;
-        const opcode = buffer[0] & 0x0f;
-        const masked = (buffer[1] & 0x80) !== 0;
-        let length = buffer[1] & 0x7f;
-        let offset = 2;
-        if (length === 126) {
-          await need(4);
-          length = (buffer[2] << 8) | buffer[3];
-          offset = 4;
-        } else if (length === 127) {
-          await need(10);
-          const view = new DataView(buffer.buffer, buffer.byteOffset + 2, 8);
-          length = view.getUint32(0) * 0x100000000 + view.getUint32(4);
-          offset = 10;
-        }
-        if (length > maxMessage) throw new Error("WebSocket frame too large");
-        const maskOffset = offset;
-        if (masked) offset += 4;
-        await need(offset + length);
-        let payload = buffer.slice(offset, offset + length);
-        if (masked) {
-          for (let i = 0; i < payload.length; i++) payload[i] ^= buffer[maskOffset + (i & 3)];
-        }
-        buffer = buffer.subarray(offset + length);
-
-        if (opcode === OP_PING) {
-          void sendFrame(OP_PONG, payload).catch(() => undefined);
+      for (;;) {
+        if (closed) return;
+        const frame = await frames.next();
+        if (frame.opcode === OP_PING) {
+          void sendFrame(OP_PONG, frame.payload).catch(() => undefined);
           continue;
         }
-        if (opcode === OP_PONG) continue;
-        if (opcode === OP_CLOSE) {
-          const code = payload.length >= 2 ? (payload[0] << 8) | payload[1] : 1005;
-          const reason = payload.length > 2 ? fromUtf8(payload.subarray(2)) : "";
+        if (frame.opcode === OP_PONG) continue;
+        if (frame.opcode === OP_CLOSE) {
+          const { code, reason } = parseClosePayload(frame.payload);
           sendClose(code === 1005 ? 1000 : code, "");
           finish(code, reason);
           return;
         }
-        if (opcode === OP_CONTINUATION) {
-          if (fragmentOpcode === 0) throw new Error("Unexpected continuation frame");
-        } else if (opcode === OP_TEXT || opcode === OP_BINARY) {
-          if (fragmentOpcode !== 0) throw new Error("Interleaved WebSocket message");
-          fragmentOpcode = opcode;
-        } else {
-          throw new Error(`Unknown WebSocket opcode ${opcode}`);
+        const message = messages.push(frame);
+        if (message) {
+          events.onMessage(
+            message.isBinary ? message.data : fromUtf8(message.data),
+            message.isBinary,
+          );
         }
-        fragments.push(payload);
-        fragmentBytes += payload.length;
-        if (fragmentBytes > maxMessage) throw new Error("WebSocket message too large");
-        if (!fin) continue;
-        payload = fragments.length === 1 ? fragments[0] : concatBytes(fragments);
-        const isBinary = fragmentOpcode === OP_BINARY;
-        fragments = [];
-        fragmentOpcode = 0;
-        fragmentBytes = 0;
-        events.onMessage(isBinary ? payload : fromUtf8(payload), isBinary);
       }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));

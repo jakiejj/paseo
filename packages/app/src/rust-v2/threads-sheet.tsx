@@ -5,13 +5,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input/types";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { MutedSpinner } from "./spinner";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/contexts/toast-context";
 import { useHosts } from "@/runtime/host-runtime";
@@ -86,12 +87,7 @@ export function ThreadsSheet({ serverId, workspaceId, source, onClose }: Threads
     [back, openTitle, t],
   );
   return (
-    <AdaptiveModalSheet
-      visible
-      onClose={onClose}
-      header={header}
-      testID="rust-threads-sheet"
-    >
+    <AdaptiveModalSheet visible onClose={onClose} header={header} testID="rust-threads-sheet">
       {openThread ? (
         <ThreadView
           serverId={serverId}
@@ -164,7 +160,7 @@ function ThreadList({ serverId, workspaceId, source, threads, loading, onOpen }:
           {create.isPending ? t("rustV2.threads.creating") : t("rustV2.threads.create")}
         </Button>
       </View>
-      {loading ? <LoadingSpinner /> : null}
+      {loading ? <MutedSpinner /> : null}
       {!loading && threads.length === 0 ? (
         <Text style={styles.meta}>{t("rustV2.threads.empty")}</Text>
       ) : null}
@@ -296,7 +292,8 @@ function ThreadView({ serverId, workspaceId, source, thread }: ThreadViewProps) 
   );
   const memberIds = new Set(thread.members.map((member) => member.agent));
   const candidates = agents.filter(
-    (agent) => !memberIds.has(agent.id) && !thread.members.some((m) => m.agent.endsWith(`/${agent.id}`)),
+    (agent) =>
+      !memberIds.has(agent.id) && !thread.members.some((m) => m.agent.endsWith(`/${agent.id}`)),
   );
 
   return (
@@ -331,17 +328,12 @@ function ThreadView({ serverId, workspaceId, source, thread }: ThreadViewProps) 
             />
           ))}
       <View style={styles.divider} />
-      {postsState.status === "loading" ? <LoadingSpinner /> : null}
+      {postsState.status === "loading" ? <MutedSpinner /> : null}
       {postsState.status !== "loading" && posts.length === 0 ? (
         <Text style={styles.meta}>{t("rustV2.threads.noPosts")}</Text>
       ) : null}
       {posts.map((entry) => (
-        <PostView
-          key={entry.id}
-          post={entry}
-          members={thread.members}
-          callerName={callerName}
-        />
+        <PostView key={entry.id} post={entry} members={thread.members} callerName={callerName} />
       ))}
       {thread.archived ? (
         <StatusBadge label={t("rustV2.threads.archived")} />
@@ -472,10 +464,11 @@ function MentionRow({
 }) {
   const handlePress = useCallback(() => onPick(member.agent), [member.agent, onPick]);
   return (
-    <Pressable
+    <PressHighlight
       onPress={handlePress}
       accessibilityRole="button"
       style={styles.suggestion}
+      highlightStyle={styles.suggestionPressed}
       testID={`rust-thread-mention-${member.agent}`}
     >
       <Text style={styles.memberName} numberOfLines={1}>
@@ -484,7 +477,7 @@ function MentionRow({
       <Text style={styles.meta} numberOfLines={1}>
         {host}
       </Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -524,6 +517,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
   },
+  suggestionPressed: {
+    backgroundColor: theme.colors.surface3,
+  },
   body: {
     gap: theme.spacing[3],
   },
@@ -560,7 +556,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionLabel: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
   memberRow: {

@@ -84,7 +84,7 @@ function createSource(pages: (params: Record<string, unknown>) => Page) {
     call,
   };
   const open = () => {
-    const sub = subs.filter((entry) => !entry.closed).at(-1);
+    const sub = subs.findLast((entry) => !entry.closed);
     if (!sub) throw new Error("no open subscription");
     return sub;
   };
@@ -295,7 +295,10 @@ describe("store timeline owner", () => {
   it("indexes prompts and finds text across pages the chat has not loaded", async () => {
     const host = createSource((params) =>
       params.before === undefined
-        ? { items: [user(2, "deploy the app"), assistant(3, "**Deployed** the app")], has_more: true }
+        ? {
+            items: [user(2, "deploy the app"), assistant(3, "**Deployed** the app")],
+            has_more: true,
+          }
         : {
             items: [user(0, "build the app"), assistant(1, "Built the app.\n\nThe app runs.")],
             has_more: false,

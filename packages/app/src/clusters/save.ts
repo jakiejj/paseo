@@ -27,7 +27,10 @@ export async function saveClusterForm(
       return { status: "failed", reason: "save", detail: errorDetail(error) };
     }
     const updated = list.getCluster(mode.cluster.id);
-    if (updated) getClusterConnector().connect(updated).catch(() => undefined);
+    if (updated)
+      getClusterConnector()
+        .connect(updated)
+        .catch(() => undefined);
     return { status: "saved" };
   }
 

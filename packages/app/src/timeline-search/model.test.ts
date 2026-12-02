@@ -18,13 +18,17 @@ function wire(overrides: Partial<WireTimelineSearchHit> = {}): WireTimelineSearc
     kind: "assistant_message",
     rev: 7,
     snippet: "the [build] passes",
-    rank: -2,
+    score: 2,
     created_at: Date.UTC(2026, 10, 30, 12),
     ...overrides,
   };
 }
 
-const laptop: TimelineSearchHostRef = { serverId: "laptop", hostLabel: "Laptop", clusterName: null };
+const laptop: TimelineSearchHostRef = {
+  serverId: "laptop",
+  hostLabel: "Laptop",
+  clusterName: null,
+};
 const server: TimelineSearchHostRef = {
   serverId: "server",
   hostLabel: "Server",
@@ -74,15 +78,15 @@ describe("toTimelineSearchHit", () => {
 });
 
 describe("mergeTimelineSearchHits", () => {
-  it("orders hits from every host by rank, then newest first, and cuts to the limit", () => {
+  it("orders hits from every host by score, then newest first, and cuts to the limit", () => {
     const fromLaptop = [
-      toTimelineSearchHit(laptop, wire({ item_id: "l-best", rank: -9 })),
-      toTimelineSearchHit(laptop, wire({ item_id: "l-old", rank: -3, created_at: 1_000 })),
+      toTimelineSearchHit(laptop, wire({ item_id: "l-best", score: 9 })),
+      toTimelineSearchHit(laptop, wire({ item_id: "l-old", score: 3, created_at: 1_000 })),
     ];
     const fromServer = [
-      toTimelineSearchHit(server, wire({ item_id: "s-mid", rank: -5 })),
-      toTimelineSearchHit(server, wire({ item_id: "s-new", rank: -3, created_at: 2_000 })),
-      toTimelineSearchHit(server, wire({ item_id: "s-worst", rank: -1 })),
+      toTimelineSearchHit(server, wire({ item_id: "s-mid", score: 5 })),
+      toTimelineSearchHit(server, wire({ item_id: "s-new", score: 3, created_at: 2_000 })),
+      toTimelineSearchHit(server, wire({ item_id: "s-worst", score: 1 })),
     ];
     expect(mergeTimelineSearchHits([fromLaptop, fromServer], 4).map((hit) => hit.id)).toEqual([
       "laptop:a1:l-best",

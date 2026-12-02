@@ -7,7 +7,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { MutedSpinner } from "./spinner";
 import { useToast } from "@/contexts/toast-context";
 import type { TopicSource } from "@/subscriptions/source";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -29,7 +29,12 @@ interface CheckpointsSheetProps {
   onClose: () => void;
 }
 
-export function CheckpointsSheet({ serverId, workspaceId, source, onClose }: CheckpointsSheetProps) {
+export function CheckpointsSheet({
+  serverId,
+  workspaceId,
+  source,
+  onClose,
+}: CheckpointsSheetProps) {
   const { t } = useTranslation();
   const [diffOf, setDiffOf] = useState<Checkpoint | null>(null);
   const closeDiff = useCallback(() => setDiffOf(null), []);
@@ -45,12 +50,7 @@ export function CheckpointsSheet({ serverId, workspaceId, source, onClose }: Che
     [closeDiff, diffOf, t],
   );
   return (
-    <AdaptiveModalSheet
-      visible
-      onClose={onClose}
-      header={header}
-      testID="rust-checkpoints-sheet"
-    >
+    <AdaptiveModalSheet visible onClose={onClose} header={header} testID="rust-checkpoints-sheet">
       {diffOf ? (
         <CheckpointDiff
           serverId={serverId}
@@ -187,7 +187,7 @@ function CheckpointList({
             : t("rustV2.checkpoints.create")}
         </Button>
       </View>
-      {checkpoints.isLoading ? <LoadingSpinner /> : null}
+      {checkpoints.isLoading ? <MutedSpinner /> : null}
       {checkpoints.isError ? (
         <Text style={styles.meta}>{t("rustV2.checkpoints.loadFailed")}</Text>
       ) : null}
@@ -274,7 +274,7 @@ function CheckpointDiff({
 }: Omit<CheckpointsSheetProps, "onClose"> & { checkpoint: Checkpoint }) {
   const { t } = useTranslation();
   const diff = useCheckpointDiff(serverId, source, workspaceId, checkpoint.id);
-  if (diff.isLoading) return <LoadingSpinner />;
+  if (diff.isLoading) return <MutedSpinner />;
   if (diff.isError) {
     return (
       <Text style={styles.meta}>
@@ -283,7 +283,8 @@ function CheckpointDiff({
     );
   }
   const files = diff.data?.files ?? [];
-  if (files.length === 0) return <Text style={styles.meta}>{t("rustV2.checkpoints.diffEmpty")}</Text>;
+  if (files.length === 0)
+    return <Text style={styles.meta}>{t("rustV2.checkpoints.diffEmpty")}</Text>;
   return (
     <View style={styles.body}>
       {files.map((file) => (
@@ -295,7 +296,8 @@ function CheckpointDiff({
 
 function DiffFileView({ file }: { file: DiffFile }) {
   const { t } = useTranslation();
-  const path = file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
+  const path =
+    file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
   return (
     <View style={styles.file}>
       <View style={styles.fileHeader}>
@@ -387,7 +389,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   patch: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontFamily: theme.fontFamily.mono,
   },
 }));

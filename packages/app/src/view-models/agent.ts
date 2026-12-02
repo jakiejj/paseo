@@ -137,7 +137,7 @@ function isTurnOpen(status: WireAgent["status"]): boolean {
  * the app would show the raw id; null shows the app's "Default".
  */
 function agentModel(model: string | undefined): string | null {
-  if (model === undefined || model === "default") return null;
+  if (model == null || model === "default") return null;
   return splitEffort(model).model;
 }
 
@@ -164,7 +164,7 @@ function optionControls(
       choices: o.choices.map((c) => ({ value: c.id, label: c.name })),
     })),
     options: Object.fromEntries(
-      shown.flatMap((o) => (o.current === undefined ? [] : [[o.id, o.current]])),
+      shown.flatMap((o) => (o.current == null ? [] : [[o.id, o.current]])),
     ),
   };
 }
@@ -186,7 +186,11 @@ function baseName(p: string): string {
 
 type Checkout = ProjectPlacementPayload["checkout"];
 
-function workspaceCheckout(workspace: WireWorkspace, isGit: boolean, projectPath: string): Checkout {
+function workspaceCheckout(
+  workspace: WireWorkspace,
+  isGit: boolean,
+  projectPath: string,
+): Checkout {
   const cwd = workspace.path;
   const currentBranch = workspace.branch ?? null;
   if (!isGit) {

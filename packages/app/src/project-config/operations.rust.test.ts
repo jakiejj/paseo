@@ -113,7 +113,11 @@ describe("project config", () => {
       },
       "file.write": () => ({ path: ".paseo/config.toml", size: 1 }),
     });
-    await writeHostProjectConfig(host.client, { repoRoot: "/repo", config: {} });
+    await writeHostProjectConfig(host.client, {
+      repoRoot: "/repo",
+      config: {},
+      expectedRevision: null,
+    });
     expect(host.callsTo("file.write")[0]).toMatchObject({ overwrite: false });
     expect(host.callsTo("file.write")[0]).not.toHaveProperty("if_mtime");
   });

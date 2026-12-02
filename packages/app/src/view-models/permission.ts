@@ -84,8 +84,7 @@ export function toPermissionRequest(
   tool?: WireTimelineItem,
 ): AgentPermissionRequest {
   const permission = item ?? rowItem(row);
-  const source =
-    permission.data.kind !== undefined || permission.data.detail ? permission : tool;
+  const source = permission.data.kind !== undefined || permission.data.detail ? permission : tool;
   const detail = source ? toolCallDetail(source) : undefined;
   let input = source?.data.input as Table | undefined;
   if (input !== undefined && (typeof input !== "object" || input === null)) input = undefined;

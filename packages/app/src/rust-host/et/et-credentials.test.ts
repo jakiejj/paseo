@@ -23,7 +23,8 @@ function address(text: string): EtAddress {
 
 function nodeEd25519() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const fromUrl = (s: string | undefined) => base64Decode((s ?? "").replace(/-/g, "+").replace(/_/g, "/"));
+  const fromUrl = (s: string | undefined) =>
+    base64Decode((s ?? "").replace(/-/g, "+").replace(/_/g, "/"));
   return {
     seed: fromUrl(privateKey.export({ format: "jwk" }).d),
     publicKey: fromUrl(publicKey.export({ format: "jwk" }).x),
@@ -34,7 +35,11 @@ describe("ET credentials", () => {
   it("generates, reloads and replaces the client key", async () => {
     const store = memorySecretStore();
     expect(await loadClientKey(store)).toBeNull();
-    const key = await generateClientKey(store, { generate: nodeEd25519, comment: "paseo@phone", checkInt: 7 });
+    const key = await generateClientKey(store, {
+      generate: nodeEd25519,
+      comment: "paseo@phone",
+      checkInt: 7,
+    });
     expect(key.publicKeyLine).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI\S+ paseo@phone$/);
     expect((await loadClientKey(store))?.publicKeyLine).toBe(key.publicKeyLine);
 

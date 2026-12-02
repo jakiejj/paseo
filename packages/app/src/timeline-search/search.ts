@@ -154,7 +154,11 @@ export class TimelineSearch {
     } catch (error) {
       return {
         ok: false,
-        failure: { serverId: host.serverId, hostLabel: host.hostLabel, message: errorMessage(error) },
+        failure: {
+          serverId: host.serverId,
+          hostLabel: host.hostLabel,
+          message: errorMessage(error),
+        },
       };
     }
   }

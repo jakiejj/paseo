@@ -51,7 +51,22 @@ export interface TopicSource {
     handlers: TopicHandlers,
     options?: TopicSubscribeOptions,
   ): TopicHandle;
-  call(method: string, params: unknown): Promise<unknown>;
+  /** `timeoutMs` replaces the connection's default call timeout (`project.clone` runs long). */
+  call(method: string, params: unknown, options?: TopicCallOptions): Promise<unknown>;
+  /**
+   * `listener(method, params)` after each call on this connection succeeds, the app's own and the
+   * adapter's: state read with calls (an agent's session options) refetches after a change.
+   */
+  onCalled?(listener: (method: string, params: unknown) => void): () => void;
+  /**
+   * The name the daemon knows this client by (the token's name): the author name it records on
+   * this client's posts, checkpoints and prompts. Null before the connection's first welcome.
+   */
+  callerName?(): string | null;
+}
+
+export interface TopicCallOptions {
+  timeoutMs?: number;
 }
 
 interface RustTopicSourceProvider {

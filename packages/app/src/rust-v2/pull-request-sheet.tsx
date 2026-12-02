@@ -10,7 +10,7 @@ import { SettingsSwitch } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { MutedSpinner } from "./spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/contexts/toast-context";
@@ -42,7 +42,12 @@ function forgeErrorMessage(error: unknown, t: Translate): string {
   return t("rustV2.pr.failed", { message: failure.message });
 }
 
-export function PullRequestSheet({ serverId, workspaceId, source, onClose }: PullRequestSheetProps) {
+export function PullRequestSheet({
+  serverId,
+  workspaceId,
+  source,
+  onClose,
+}: PullRequestSheetProps) {
   const { t } = useTranslation();
   const statusState = useForgeStatus(serverId, source, workspaceId, true);
   const status = topicValue(statusState);
@@ -60,7 +65,7 @@ export function PullRequestSheet({ serverId, workspaceId, source, onClose }: Pul
   } else {
     content = (
       <View style={styles.loading}>
-        <LoadingSpinner />
+        <MutedSpinner />
         <Text style={styles.meta}>{t("rustV2.pr.loading")}</Text>
       </View>
     );
@@ -69,12 +74,7 @@ export function PullRequestSheet({ serverId, workspaceId, source, onClose }: Pul
   const branch = status?.branch ?? undefined;
   const header = useMemo(() => ({ title: t("rustV2.pr.title"), subtitle: branch }), [branch, t]);
   return (
-    <AdaptiveModalSheet
-      visible
-      onClose={onClose}
-      header={header}
-      testID="rust-pull-request-sheet"
-    >
+    <AdaptiveModalSheet visible onClose={onClose} header={header} testID="rust-pull-request-sheet">
       <View style={styles.body}>
         {content}
         {/* Without gh or a GitHub remote the daemon never sees the merge, so the switch would do nothing. */}
@@ -276,7 +276,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionLabel: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
   checks: {

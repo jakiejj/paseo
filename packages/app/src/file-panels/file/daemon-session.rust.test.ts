@@ -74,9 +74,12 @@ it("follows the file's fs.file topic and reports its deletion as missing", async
   await vi.waitFor(() => expect(host.open()).toBeDefined());
   const sub = host.open()!;
   expect(sub.params).toEqual({ workspace_id: "w1", path: "src/a.ts" });
-  sub.handlers.snapshot({ text: "one", size: 3, binary: false, mtime: 86_400_000 }, {
-    resumed: false,
-  });
+  sub.handlers.snapshot(
+    { text: "one", size: 3, binary: false, mtime: 86_400_000 },
+    {
+      resumed: false,
+    },
+  );
   const { initial, unsubscribe } = await pending;
   expect(initial).toEqual({
     status: "ready",
@@ -95,9 +98,12 @@ it("follows the file's fs.file topic and reports its deletion as missing", async
 
   // The store reopens a closed subscription, so a recreated file comes back.
   await vi.waitFor(() => expect(host.open()).toBeDefined());
-  host.open()!.handlers.snapshot({ text: "new", size: 3, binary: false, mtime: 86_402_000 }, {
-    resumed: false,
-  });
+  host.open()!.handlers.snapshot(
+    { text: "new", size: 3, binary: false, mtime: 86_402_000 },
+    {
+      resumed: false,
+    },
+  );
   expect(observed[2]).toMatchObject({ status: "ready", modifiedAt: "1970-01-02T00:00:02.000Z" });
 
   unsubscribe();
@@ -108,9 +114,12 @@ it("classifies binary files by extension", async () => {
   const host = createHost();
   const pending = session(host.client).observe({ cwd: "/repo", path: "logo.png" }, () => {});
   await vi.waitFor(() => expect(host.open()).toBeDefined());
-  host.open()!.handlers.snapshot({ base64: "", size: 0, binary: true, mtime: 0 }, {
-    resumed: false,
-  });
+  host.open()!.handlers.snapshot(
+    { base64: "", size: 0, binary: true, mtime: 0 },
+    {
+      resumed: false,
+    },
+  );
   const { initial, unsubscribe } = await pending;
   expect(initial).toMatchObject({ status: "ready", kind: "image", mimeType: "image/png" });
   unsubscribe();

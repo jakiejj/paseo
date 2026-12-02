@@ -191,7 +191,9 @@ export const agentTimelineTopic: TopicDefinition<AgentTimeline> = {
   snapshot: (value) => mergeTimelineItems(EMPTY_TIMELINE, parse(snapshotSchema, value)),
   delta(state, value) {
     const delta = parse(wireTimelineDelta, value);
-    return delta.op === "upsert" ? mergeTimelineItems(state, [delta.item]) : applyAppend(state, delta);
+    return delta.op === "upsert"
+      ? mergeTimelineItems(state, [delta.item])
+      : applyAppend(state, delta);
   },
   resume: {
     load: (source, params) => loadLatestTimelinePage(source, agentIdOf(params)),

@@ -118,9 +118,13 @@ describe("timeline view model", () => {
     const [other] = toStreamItems(delivery, "claude", { callerName: "someone-else" });
     const [unknown] = toStreamItems(delivery, "claude");
     // A prompt you sent yourself keeps its text, even when it looks like a delivery.
-    const [direct] = toStreamItems(item(1, "user_message", { text, sender: "qa-browser" }), "claude", {
-      callerName: "qa-browser",
-    });
+    const [direct] = toStreamItems(
+      item(1, "user_message", { text, sender: "qa-browser" }),
+      "claude",
+      {
+        callerName: "qa-browser",
+      },
+    );
 
     expect(own).toMatchObject({
       text: 'New post in thread "Plan" from You:\n\nship it\n\nReply with `thread.post` (id `t1`).',
@@ -199,7 +203,9 @@ describe("timeline view model", () => {
   });
 
   it("passes plan, plain_text and questions through", () => {
-    const plan = toolCallDetail(item(0, "tool_call", { detail: { type: "plan", text: "1. do it" } }));
+    const plan = toolCallDetail(
+      item(0, "tool_call", { detail: { type: "plan", text: "1. do it" } }),
+    );
     expect(plan).toEqual({ type: "plan", text: "1. do it" });
     const asked = toolData(
       item(0, "tool_call", {

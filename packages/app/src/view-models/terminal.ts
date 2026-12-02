@@ -12,7 +12,9 @@ import type { Collection } from "@/subscriptions/collection";
 export type TerminalListEntry = ListTerminalsResponse["payload"]["terminals"][number];
 
 /** Each terminal's `terminal_waiting` item: it went quiet or finished while nobody watched. */
-export function waitingByTerminal(items: Iterable<WireAttention>): ReadonlyMap<string, WireAttention> {
+export function waitingByTerminal(
+  items: Iterable<WireAttention>,
+): ReadonlyMap<string, WireAttention> {
   const byTerminal = new Map<string, WireAttention>();
   for (const item of items) {
     if (item.kind === "terminal_waiting") byTerminal.set(item.target, item);

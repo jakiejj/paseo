@@ -60,7 +60,10 @@ describe("toParsedDiffFile", () => {
   });
 
   it("leaves binary and truncated files without hunks", () => {
-    expect(toParsedDiffFile({ ...file, binary: true })).toMatchObject({ status: "binary", hunks: [] });
+    expect(toParsedDiffFile({ ...file, binary: true })).toMatchObject({
+      status: "binary",
+      hunks: [],
+    });
     expect(toParsedDiffFile({ ...file, status: "untracked", truncated: true })).toMatchObject({
       status: "too_large",
       isNew: true,

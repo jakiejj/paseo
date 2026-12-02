@@ -7,7 +7,16 @@ const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
 
 // The Rust CLI's global flags (`rust/crates/daemon/src/main.rs`, `struct Cli`) and clap's help and
 // version. Any other leading flag is Chromium's or Electron's (`--user-data-dir=…`, `--enable-…`).
-const CLI_LEADING_FLAGS = ["--json", "--url", "--token", "--host", "--help", "-h", "--version", "-V"];
+const CLI_LEADING_FLAGS = [
+  "--json",
+  "--url",
+  "--token",
+  "--host",
+  "--help",
+  "-h",
+  "--version",
+  "-V",
+];
 const SUBCOMMAND = /^[a-z][a-z0-9-]*$/;
 
 function looksLikeCli(arg: string): boolean {

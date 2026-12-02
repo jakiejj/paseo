@@ -4,8 +4,7 @@
 
 import type { ScriptStatusUpdateMessage } from "@getpaseo/protocol/messages";
 import type { Collection } from "@/subscriptions/collection";
-import type { WireTerminal } from "@/subscriptions/wire";
-import type { WireScriptInfo } from "@/subscriptions/wire-pending";
+import type { WireScriptInfo, WireTerminal } from "@/subscriptions/wire";
 
 export type WorkspaceScripts = ScriptStatusUpdateMessage["payload"]["scripts"];
 

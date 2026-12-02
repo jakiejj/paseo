@@ -178,13 +178,17 @@ export type PullRequestLabel =
   | "approved"
   | "open";
 
-export function pullRequestBadge(pr: PullRequest): { label: PullRequestLabel; tone: PullRequestTone } {
+export function pullRequestBadge(pr: PullRequest): {
+  label: PullRequestLabel;
+  tone: PullRequestTone;
+} {
   if (pr.state === "merged") return { label: "merged", tone: "success" };
   if (pr.state === "closed") return { label: "closed", tone: "muted" };
   if (pr.draft) return { label: "draft", tone: "muted" };
   if (pr.mergeable === "conflicting") return { label: "conflicting", tone: "error" };
   if (pr.checks_state === "failure") return { label: "checksFailing", tone: "error" };
-  if (pr.review_decision === "changes_requested") return { label: "changesRequested", tone: "error" };
+  if (pr.review_decision === "changes_requested")
+    return { label: "changesRequested", tone: "error" };
   if (pr.checks_state === "pending") return { label: "checksPending", tone: "warning" };
   if (pr.review_decision === "approved") return { label: "approved", tone: "success" };
   return { label: "open", tone: "muted" };
@@ -220,7 +224,12 @@ export function rewindPoints(items: readonly TimelineItem[]): RewindPoint[] {
   let lastRev: number | null = null;
   for (const item of ordered) {
     if (item.kind === "user_message" && lastRev !== null) {
-      points.push({ itemId: item.id, text: textOf(item), createdAt: item.created_at, rev: lastRev });
+      points.push({
+        itemId: item.id,
+        text: textOf(item),
+        createdAt: item.created_at,
+        rev: lastRev,
+      });
     }
     if (typeof item.rev === "number") lastRev = Math.max(lastRev ?? item.rev, item.rev);
   }
@@ -264,7 +273,11 @@ export function transcriptSize(
 /** 0..1 when the phase reports progress, else null (an indeterminate phase). */
 export function cloneFraction(progress: CloneProgress): number | null {
   if (typeof progress.percent === "number") return Math.max(0, Math.min(1, progress.percent / 100));
-  if (typeof progress.current === "number" && typeof progress.total === "number" && progress.total > 0) {
+  if (
+    typeof progress.current === "number" &&
+    typeof progress.total === "number" &&
+    progress.total > 0
+  ) {
     return Math.max(0, Math.min(1, progress.current / progress.total));
   }
   return null;
@@ -276,4 +289,99 @@ export function isCloneFinished(progress: CloneProgress): boolean {
 
 export function newMoveId(): string {
   return `move-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * The rev a fork at `itemId` keeps: the newest rev up to and including the item, or null when the
+ * item is not in `items` (fork at the latest rev).
+ */
+export function revAtItem(items: readonly TimelineItem[], itemId: string): number | null {
+  const ordered = [...items].sort((a, b) => a.index - b.index);
+  const at = ordered.findIndex((item) => item.id === itemId);
+  if (at === -1) return null;
+  let rev: number | null = null;
+  for (const item of ordered.slice(0, at + 1)) {
+    if (typeof item.rev === "number") rev = Math.max(rev ?? item.rev, item.rev);
+  }
+  return rev;
+}
+
+/** The thread ids with an open `thread_post` attention item (its target is the thread id). */
+export function unreadThreadIds(
+  attention: Collection<{ kind: string; target: string }> | null,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!attention) return ids;
+  for (const item of attention.values()) {
+    if (item.kind === "thread_post") ids.add(item.target);
+  }
+  return ids;
+}
+
+// ---------------------------------------------------------------- agent refs
+
+export interface AgentRef {
+  /** The agent's host id, which is also its host's server id in the app; null for this host. */
+  host: string | null;
+  /** The bare agent id, what `agent.get` and `agent.timeline.page` take on the agent's host. */
+  id: string;
+}
+
+/** `<host>/<agent id>`, or a bare id on this host. */
+export function parseAgentRef(ref: string): AgentRef {
+  const slash = ref.lastIndexOf("/");
+  if (slash < 0) return { host: null, id: ref };
+  return { host: ref.slice(0, slash) || null, id: ref.slice(slash + 1) };
+}
+
+// ---------------------------------------------------------------- seeded conversations
+
+/**
+ * The part of a source agent's timeline a seeded agent carried over: everything up to and
+ * including the newest item at or before `rev`, oldest first. This is the daemon's cut
+ * (`read_items` in rust/crates/agents/src/seed.rs), where an item without a rev counts as rev 0.
+ * Without a rev the whole timeline was carried.
+ */
+export function itemsUpToRev<T extends { index: number; rev?: number }>(
+  items: readonly T[],
+  rev: number | undefined,
+): T[] {
+  const ordered = [...items].sort((a, b) => a.index - b.index);
+  if (rev === undefined) return ordered;
+  for (let at = ordered.length - 1; at >= 0; at -= 1) {
+    if ((ordered[at]?.rev ?? 0) <= rev) return ordered.slice(0, at + 1);
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------- authors
+
+/**
+ * Whether a thread post is this client's own. The daemon records the client's token name as the
+ * author (`callerName`); without it (before a welcome) a user post counts as yours.
+ */
+export function isOwnPost(
+  post: Pick<Post, "author_kind" | "author_name">,
+  callerName: string | null,
+): boolean {
+  if (post.author_kind !== "user") return false;
+  return callerName === null || post.author_name === callerName;
+}
+
+export type CheckpointAuthor =
+  | { kind: "you" }
+  | { kind: "agent"; ref: AgentRef }
+  | { kind: "name"; name: string };
+
+/**
+ * Who saved a checkpoint: `created_by` is the agent's `<host>/<agent id>`, or the client's token
+ * name, which is you when it is this client's.
+ */
+export function checkpointAuthor(createdBy: string, callerName: string | null): CheckpointAuthor {
+  if (createdBy === "user" || (callerName !== null && createdBy === callerName)) {
+    return { kind: "you" };
+  }
+  const ref = parseAgentRef(createdBy);
+  if (ref.host && ref.id.startsWith("agt_")) return { kind: "agent", ref };
+  return { kind: "name", name: createdBy };
 }

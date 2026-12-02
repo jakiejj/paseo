@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EtClientKey } from "@/rust-host/et/et-credentials";
-import {
-  type AddEtHostDeps,
-  type EtHostKeyInfo,
-  openAddEtHostForm,
-} from "./add-et-host-model";
+import { type AddEtHostDeps, type EtHostKeyInfo, openAddEtHostForm } from "./add-et-host-model";
 
 const KEY: EtClientKey = {
   privateKey: "pem",
   passphrase: null,
-  info: { publicKeyBlob: new Uint8Array([1]), keyType: "ssh-ed25519", encrypted: false, comment: "" },
+  info: {
+    publicKeyBlob: new Uint8Array([1]),
+    keyType: "ssh-ed25519",
+    encrypted: false,
+    comment: "",
+  },
   publicKeyLine: "ssh-ed25519 AAAA phone",
 };
 

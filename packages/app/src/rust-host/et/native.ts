@@ -95,7 +95,10 @@ export function nativeErrorCode(error: unknown): string | null {
 }
 
 /** A ByteStream over a native stream id (tunnel or TCP). `close` is idempotent. */
-export function nativeByteStream(native: PaseoEtTunnelNative, id: number): ByteStream & {
+export function nativeByteStream(
+  native: PaseoEtTunnelNative,
+  id: number,
+): ByteStream & {
   pathChanged(): void;
 } {
   let closed = false;

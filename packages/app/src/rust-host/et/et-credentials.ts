@@ -68,10 +68,19 @@ export async function importClientKey(
 /** Make and store a fresh ed25519 key; replaces any existing one. */
 export async function generateClientKey(
   store: SecretStore,
-  input: { generate: () => { seed: Uint8Array; publicKey: Uint8Array }; comment: string; checkInt: number },
+  input: {
+    generate: () => { seed: Uint8Array; publicKey: Uint8Array };
+    comment: string;
+    checkInt: number;
+  },
 ): Promise<EtClientKey> {
   const { seed, publicKey } = input.generate();
-  const privateKey = encodeEd25519PrivateKey({ seed, publicKey, comment: input.comment, checkInt: input.checkInt });
+  const privateKey = encodeEd25519PrivateKey({
+    seed,
+    publicKey,
+    comment: input.comment,
+    checkInt: input.checkInt,
+  });
   seed.fill(0);
   const result = await importClientKey(store, { privateKey, passphrase: null });
   if (!result.ok) throw new Error(`Generated key did not parse: ${result.error}`);
@@ -83,7 +92,10 @@ export async function deleteClientKey(store: SecretStore): Promise<void> {
   await store.delete(CLIENT_KEY_PASSPHRASE);
 }
 
-export async function getPinnedHostKey(store: SecretStore, address: EtAddress): Promise<Uint8Array | null> {
+export async function getPinnedHostKey(
+  store: SecretStore,
+  address: EtAddress,
+): Promise<Uint8Array | null> {
   const value = await store.get(HOST_KEY_PREFIX + etHostKeyPinKey(address).toLowerCase());
   if (!value) return null;
   try {
@@ -93,7 +105,11 @@ export async function getPinnedHostKey(store: SecretStore, address: EtAddress): 
   }
 }
 
-export async function pinHostKey(store: SecretStore, address: EtAddress, blob: Uint8Array): Promise<void> {
+export async function pinHostKey(
+  store: SecretStore,
+  address: EtAddress,
+  blob: Uint8Array,
+): Promise<void> {
   await store.set(HOST_KEY_PREFIX + etHostKeyPinKey(address).toLowerCase(), base64Encode(blob));
 }
 
@@ -103,7 +119,11 @@ export async function forgetHostKey(store: SecretStore, address: EtAddress): Pro
 
 export type HostKeyCheck = "unpinned" | "match" | "mismatch";
 
-export async function checkHostKey(store: SecretStore, address: EtAddress, blob: Uint8Array): Promise<HostKeyCheck> {
+export async function checkHostKey(
+  store: SecretStore,
+  address: EtAddress,
+  blob: Uint8Array,
+): Promise<HostKeyCheck> {
   const pinned = await getPinnedHostKey(store, address);
   if (!pinned) return "unpinned";
   return bytesEqual(pinned, blob) ? "match" : "mismatch";

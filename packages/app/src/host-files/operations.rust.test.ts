@@ -134,7 +134,13 @@ describe("reading", () => {
     expect(listing).toEqual({
       path: ".",
       entries: [
-        { name: "src", path: "src", kind: "directory", size: 0, modifiedAt: new Date(0).toISOString() },
+        {
+          name: "src",
+          path: "src",
+          kind: "directory",
+          size: 0,
+          modifiedAt: new Date(0).toISOString(),
+        },
         {
           name: "a.ts",
           path: "a.ts",
@@ -345,12 +351,15 @@ describe("writing", () => {
       to: "src/b.ts",
     });
 
-    const duplicated = await duplicateHostFileEntry(host.client, { cwd: "/repo", path: "src/a.ts" });
+    const duplicated = await duplicateHostFileEntry(host.client, {
+      cwd: "/repo",
+      path: "src/a.ts",
+    });
     expect(duplicated).toMatchObject({ duplicatedPath: "src/a copy.ts", success: true });
 
-    expect(await deleteHostFileEntry(host.client, { cwd: "/repo", path: "src/a.ts" })).toMatchObject(
-      { success: true, error: null },
-    );
+    expect(
+      await deleteHostFileEntry(host.client, { cwd: "/repo", path: "src/a.ts" }),
+    ).toMatchObject({ success: true, error: null });
     expect(await deleteHostFileEntry(host.client, { cwd: "/repo", path: "nope" })).toMatchObject({
       success: false,
       error: "no such file",

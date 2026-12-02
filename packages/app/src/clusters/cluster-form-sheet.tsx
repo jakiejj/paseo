@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View, type PressableStateCallbackType, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Text,
+  View,
+  type PressableStateCallbackType,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Eye, EyeOff } from "lucide-react-native";
 import { create } from "zustand";
@@ -123,9 +129,12 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
   }, [isPending, onClose]);
 
   const handleSubmit = useCallback(() => {
-    void form.submit((submission) => saveClusterForm(mode, submission)).then((saved) => {
-      if (saved) onClose();
-    });
+    void form
+      .submit((submission) => saveClusterForm(mode, submission))
+      .then((saved) => {
+        if (saved) onClose();
+        return saved;
+      });
   }, [form, mode, onClose]);
 
   const handleRemove = useCallback(async () => {
@@ -176,12 +185,7 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
   const error = submitError(state, t);
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      visible
-      onClose={handleClose}
-      testID="cluster-form-sheet"
-    >
+    <AdaptiveModalSheet header={header} visible onClose={handleClose} testID="cluster-form-sheet">
       <Text style={styles.helper}>{t("rustHost.clusters.form.helper")}</Text>
       <Field
         label={t("rustHost.clusters.form.name")}
@@ -259,7 +263,12 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
         </Text>
       ) : null}
       <View style={styles.actions}>
-        <Button style={FLEX_ONE_STYLE} variant="secondary" onPress={handleClose} disabled={isPending}>
+        <Button
+          style={FLEX_ONE_STYLE}
+          variant="secondary"
+          onPress={handleClose}
+          disabled={isPending}
+        >
           {t("rustHost.clusters.form.cancel")}
         </Button>
         <Button
@@ -296,7 +305,7 @@ const styles = StyleSheet.create((theme) => {
       fontSize: theme.fontSize.sm,
     },
     error: {
-      color: theme.colors.destructive,
+      color: theme.colors.palette.red[300],
       fontSize: theme.fontSize.sm,
     },
     tokenRow: {

@@ -726,7 +726,6 @@ export function toParsedDiffFile(f: GitDiffFile) {
   };
 }
 
-
 /**
  * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry
  * (the Rust daemon has no per-provider switch, so each is enabled); the rest describe what the

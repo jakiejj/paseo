@@ -2,7 +2,9 @@
   "platforms": ["android", "ios"],
   "android": {
     "modules": ["sh.paseo.ettunnel.PaseoEtTunnelModule"],
-    "gradleAarProjects": [{ "name": "et-tunnel-sdk", "aarFilePath": "android/vendor/et-tunnel-sdk.aar" }]
+    "gradleAarProjects": [
+      { "name": "et-tunnel-sdk", "aarFilePath": "android/vendor/et-tunnel-sdk.aar" }
+    ]
   },
   "ios": {
     "modules": ["PaseoEtTunnelModule"],

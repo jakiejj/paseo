@@ -21,7 +21,9 @@ const MESSAGES: Record<string, string> = {
 
 export function describeEtError(error: unknown): string {
   const code =
-    error && typeof error === "object" && "code" in error ? (error as { code: unknown }).code : null;
+    error && typeof error === "object" && "code" in error
+      ? (error as { code: unknown }).code
+      : null;
   if (typeof code === "string" && MESSAGES[code]) return MESSAGES[code];
   return error instanceof Error ? error.message : String(error);
 }

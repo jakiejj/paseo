@@ -91,7 +91,12 @@ export function useCheckpoints(serverId: string, source: TopicSource | null, wor
     queryKey: checkpointsKey(serverId, workspaceId),
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
-      return callRust(source, "workspace.checkpoints", { workspace: workspaceId }, checkpointsSchema);
+      return callRust(
+        source,
+        "workspace.checkpoints",
+        { workspace: workspaceId },
+        checkpointsSchema,
+      );
     },
     enabled: Boolean(source && workspaceId),
     dataShape: "list",
@@ -110,7 +115,9 @@ export function useCheckpointActions(
   const create = useMutation({
     mutationFn: (label: string) => {
       if (!source) throw new Error("No Rust host source");
-      const params = label.trim() ? { workspace: workspaceId, label: label.trim() } : { workspace: workspaceId };
+      const params = label.trim()
+        ? { workspace: workspaceId, label: label.trim() }
+        : { workspace: workspaceId };
       return callRust(source, "workspace.checkpoint", params, checkpointSchema);
     },
     onSettled: refresh,
@@ -184,7 +191,12 @@ export function useForgeActions(source: TopicSource | null, workspaceId: string)
   const merge = useMutation({
     mutationFn: (method: "merge" | "squash" | "rebase") => {
       if (!source) throw new Error("No Rust host source");
-      return callRust(source, "forge.pr.merge", { workspace: workspaceId, method }, forgeStatusSchema);
+      return callRust(
+        source,
+        "forge.pr.merge",
+        { workspace: workspaceId, method },
+        forgeStatusSchema,
+      );
     },
   });
   return { create, merge };
@@ -196,7 +208,11 @@ export function useThreads(serverId: string, source: TopicSource | null, enabled
   return topicValue(useRustTopic(serverId, source, threadsTopic, enabled ? NO_PARAMS : null));
 }
 
-export function useThreadPosts(serverId: string, source: TopicSource | null, threadId: string | null) {
+export function useThreadPosts(
+  serverId: string,
+  source: TopicSource | null,
+  threadId: string | null,
+) {
   return useRustTopic(serverId, source, threadPostsTopic, threadId ? { id: threadId } : null);
 }
 
@@ -211,7 +227,12 @@ export function useAgentTimelinePage(
     queryKey: ["rust-v2-timeline-page", serverId, agentId],
     queryFn: () => {
       if (!source || !agentId) throw new Error("No Rust host source");
-      return callRust(source, "agent.timeline.page", { id: agentId, limit: 500 }, timelinePageSchema);
+      return callRust(
+        source,
+        "agent.timeline.page",
+        { id: agentId, limit: 500 },
+        timelinePageSchema,
+      );
     },
     enabled: Boolean(source && agentId),
     dataShape: "value",
@@ -221,6 +242,72 @@ export function useAgentTimelinePage(
 
 // ---------------------------------------------------------------- moves
 
-export function useCloneProgress(serverId: string, source: TopicSource | null, cloneId: string | null) {
+export function useCloneProgress(
+  serverId: string,
+  source: TopicSource | null,
+  cloneId: string | null,
+) {
   return useRustTopic(serverId, source, cloneTopic, cloneId ? { clone_id: cloneId } : null);
+}
+
+// ---------------------------------------------------------------- pickers
+
+export function useRustProviders(serverId: string, source: TopicSource | null, enabled: boolean) {
+  return useFetchQuery({
+    queryKey: ["rust-v2-providers", serverId],
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "provider.list", { probe: false }, providersSchema);
+    },
+    enabled: Boolean(source) && enabled,
+    dataShape: "list",
+    staleTimeMs: 60_000,
+  });
+}
+
+export function useRustWorkspaces(serverId: string, source: TopicSource | null, enabled: boolean) {
+  return useFetchQuery({
+    queryKey: ["rust-v2-workspaces", serverId],
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "workspace.list", NO_PARAMS, workspacesSchema);
+    },
+    enabled: Boolean(source) && enabled,
+    dataShape: "list",
+    staleTimeMs: 15_000,
+  });
+}
+
+/** The other members of the host's cluster (`host.list` through the Rust host client). */
+export function useClusterHosts(serverId: string, enabled: boolean) {
+  const client = useHostRuntimeClient(serverId);
+  const rustHost = getRustHostClient(client);
+  return useFetchQuery({
+    queryKey: ["rust-v2-cluster-hosts", serverId],
+    queryFn: () => {
+      if (!rustHost) throw new Error("No Rust host client");
+      return rustHost.listClusterHosts();
+    },
+    enabled: Boolean(rustHost) && enabled,
+    dataShape: "list",
+    staleTimeMs: 30_000,
+  });
+}
+
+/** The workspace's unarchived agents, from the `agents` topic. */
+export function useWorkspaceAgents(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string,
+): WireAgent[] {
+  const agents = topicValue(useRustTopic(serverId, source, agentsTopic, NO_PARAMS));
+  return useMemo(
+    () =>
+      agents
+        ? [...agents.values()].filter(
+            (agent) => agent.workspace_id === workspaceId && !agent.archived,
+          )
+        : [],
+    [agents, workspaceId],
+  );
 }

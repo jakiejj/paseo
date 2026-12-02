@@ -172,7 +172,11 @@ export class SubscriptionStore {
     };
   }
 
-  read<State>(host: string, definition: TopicDefinition<State>, params: unknown): TopicState<State> {
+  read<State>(
+    host: string,
+    definition: TopicDefinition<State>,
+    params: unknown,
+  ): TopicState<State> {
     const entry = this.entries.get(entryKey(host, definition.topic, params));
     return (entry?.state ?? LOADING) as TopicState<State>;
   }
@@ -182,7 +186,11 @@ export class SubscriptionStore {
    * when its connection stalls, or when the host goes offline (`setSource(host, null)`, also
    * before any source arrived). A dropped socket that is reconnecting keeps it waiting.
    */
-  whenLive<State>(host: string, definition: TopicDefinition<State>, params: unknown): Promise<void> {
+  whenLive<State>(
+    host: string,
+    definition: TopicDefinition<State>,
+    params: unknown,
+  ): Promise<void> {
     const entry = this.entries.get(entryKey(host, definition.topic, params));
     if (!entry) return Promise.reject(new TopicReleasedError(definition.topic));
     if (entry.state.status === "live") return Promise.resolve();
@@ -270,9 +278,7 @@ export class SubscriptionStore {
     const current = () => entry.opening === opening;
     const resume = entry.definition.resume;
     // Read on every (re)send, so a reconnect resumes from what the entry holds then.
-    const params = resume
-      ? () => resume.params(entry.params, valueOf(entry.state))
-      : entry.params;
+    const params = resume ? () => resume.params(entry.params, valueOf(entry.state)) : entry.params;
     entry.handle = source.subscribe(
       entry.definition.topic,
       params,
@@ -288,28 +294,28 @@ export class SubscriptionStore {
           } else if (resume && previous !== undefined) {
             if (!this.apply(entry, () => resume.snapshot(previous, value))) return;
           } else if (!this.apply(entry, () => entry.definition.snapshot(value))) return;
-        entry.failures = 0;
-        const waiters = entry.waiters;
-        entry.waiters = [];
-        for (const waiter of waiters) waiter.resolve();
-        this.notify();
-      },
-      delta: (value) => {
-        if (!current()) return;
-        const previous = valueOf(entry.state);
-        // Deltas only follow a snapshot; one without a base cannot be applied.
-        if (previous === undefined) return;
-        if (this.apply(entry, () => entry.definition.delta(previous, value))) this.notify();
-      },
-      closed: (error) => {
-        if (!current()) return;
-        entry.handle = null;
-        entry.opening = null;
-        this.markNotLive(entry, error);
-        this.rejectWaiters(entry, error);
-        this.scheduleReopen(entry);
-        this.notify();
-      },
+          entry.failures = 0;
+          const waiters = entry.waiters;
+          entry.waiters = [];
+          for (const waiter of waiters) waiter.resolve();
+          this.notify();
+        },
+        delta: (value) => {
+          if (!current()) return;
+          const previous = valueOf(entry.state);
+          // Deltas only follow a snapshot; one without a base cannot be applied.
+          if (previous === undefined) return;
+          if (this.apply(entry, () => entry.definition.delta(previous, value))) this.notify();
+        },
+        closed: (error) => {
+          if (!current()) return;
+          entry.handle = null;
+          entry.opening = null;
+          this.markNotLive(entry, error);
+          this.rejectWaiters(entry, error);
+          this.scheduleReopen(entry);
+          this.notify();
+        },
       },
       resume ? { resume: false } : undefined,
     );
@@ -365,7 +371,8 @@ export class SubscriptionStore {
 
   private rejectHostWaiters(host: string): void {
     for (const entry of this.entries.values()) {
-      if (entry.host === host) this.rejectWaiters(entry, new TopicReleasedError(entry.definition.topic));
+      if (entry.host === host)
+        this.rejectWaiters(entry, new TopicReleasedError(entry.definition.topic));
     }
   }
 

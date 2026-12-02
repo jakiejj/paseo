@@ -1,1 +1,25 @@
-{"baseRefName":"main","headRefName":"wip","headRefOid":"","isDraft":true,"mergeStateStatus":"DRAFT","mergeable":"CONFLICTING","mergedAt":"0001-01-01T00:00:00Z","number":7,"reviewDecision":"","state":"CLOSED","statusCheckRollup":{"contexts":[{"__typename":"StatusContext","context":"deploy/preview","createdAt":"2026-11-29T08:00:00Z","state":"SUCCESS","targetUrl":"https://preview.example.com/7"}]},"title":"WIP experiment","url":"https://github.com/acme/app/pull/7"}
+{
+  "baseRefName": "main",
+  "headRefName": "wip",
+  "headRefOid": "",
+  "isDraft": true,
+  "mergeStateStatus": "DRAFT",
+  "mergeable": "CONFLICTING",
+  "mergedAt": "0001-01-01T00:00:00Z",
+  "number": 7,
+  "reviewDecision": "",
+  "state": "CLOSED",
+  "statusCheckRollup": {
+    "contexts": [
+      {
+        "__typename": "StatusContext",
+        "context": "deploy/preview",
+        "createdAt": "2026-11-29T08:00:00Z",
+        "state": "SUCCESS",
+        "targetUrl": "https://preview.example.com/7"
+      }
+    ]
+  },
+  "title": "WIP experiment",
+  "url": "https://github.com/acme/app/pull/7"
+}

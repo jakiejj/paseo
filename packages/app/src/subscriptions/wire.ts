@@ -1,18 +1,54 @@
 // Rust daemon wire shapes the app reads from the subscription store, parsed at the boundary.
-// These mirror crates/protocol/src/types.rs (and rust/app-adapter/src/wire.ts). Swap them for the
-// generated `@paseo-rs/client` types once rust/client-ts/src/generated lands.
+// Every schema is checked against the generated `@paseo-rs/client` type, so daemon drift is a
+// compile error: `satisfies z.ZodType<T>` where the schema is the whole type, `parses<T>()` where
+// it reads a subset or keeps a field open.
 //
 // Fields stay open where a newer daemon may add values (attention kinds), so an old app keeps
 // parsing a new daemon's snapshots; the view models ignore what they do not know.
 
 import { z } from "zod";
-// Type-only: the generated `@paseo-rs/client` types; the app has no runtime dependency on it.
 import type {
+  Agent,
+  Attention,
+  Chunk,
+  Choice,
+  CloneProgress,
+  ConfigOption,
+  DiffResult,
+  DownloadToken,
+  Entry,
+  FileContent,
+  GitStatus,
+  HostStatus,
+  OptionsList,
+  OutputSnapshot,
+  PendingPermission,
+  PermissionOption,
+  Project,
+  ProviderInfo,
+  ScriptInfo,
+  SetupCommand,
+  SetupSummary,
+  Terminal,
   TimelineDelta,
   TimelineItem,
   TimelineKind,
   TimelinePage,
-} from "../../../../rust/client-ts/src/generated/types";
+  Workspace,
+  WorkspaceSetup,
+} from "@paseo-rs/client";
+
+/**
+ * Ties a schema to the generated type `G`: compiles only when every `G` value is valid input, so a
+ * schema may read a subset of the fields and keep enums open as strings, but not require a field
+ * the daemon may omit or retype one. A missing-argument error at a call site means drift.
+ */
+export function parses<G>() {
+  return <S extends z.ZodType>(
+    schema: S,
+    ..._drift: [G] extends [z.input<S>] ? [] : [generatedTypeDoesNotParse: never]
+  ): S => schema;
+}
 
 export const wireProject = z.object({
   id: z.string(),
@@ -21,8 +57,8 @@ export const wireProject = z.object({
   git: z.boolean(),
   created_at: z.number(),
   /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
-  remote: z.string().nullish(),
-});
+  remote: z.string().optional(),
+}) satisfies z.ZodType<Project>;
 export type WireProject = z.infer<typeof wireProject>;
 
 export const wireWorkspace = z.object({
@@ -38,74 +74,195 @@ export const wireWorkspace = z.object({
   created_at: z.number(),
   /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */
   auto_archive_on_merge: z.boolean().optional(),
-});
+}) satisfies z.ZodType<Workspace>;
 export type WireWorkspace = z.infer<typeof wireWorkspace>;
 
-export const wireAgentStatus = z.enum(["starting", "idle", "running", "blocked", "error", "closed"]);
+export const wireAgentStatus = z.enum([
+  "starting",
+  "idle",
+  "running",
+  "blocked",
+  "error",
+  "closed",
+]);
 export type WireAgentStatus = z.infer<typeof wireAgentStatus>;
 
-export const wireAgent = z.object({
-  id: z.string(),
-  workspace_id: z.string(),
-  provider: z.string(),
-  title: z.string(),
-  status: wireAgentStatus,
-  model: z.string().optional(),
-  mode: z.string().optional(),
-  parent: z.string().optional(),
-  capabilities: z.array(z.string()),
-  session_id: z.string().optional(),
-  archived: z.boolean(),
-  created_at: z.number(),
-  updated_at: z.number(),
-});
+export const wireAgent = parses<Agent>()(
+  z.object({
+    id: z.string(),
+    workspace_id: z.string(),
+    provider: z.string(),
+    title: z.string(),
+    status: wireAgentStatus,
+    model: z.string().optional(),
+    mode: z.string().optional(),
+    parent: z.string().optional(),
+    capabilities: z.array(z.string()),
+    session_id: z.string().optional(),
+    archived: z.boolean(),
+    created_at: z.number(),
+    updated_at: z.number(),
+  }),
+);
 export type WireAgent = z.infer<typeof wireAgent>;
 
-export const wireAttention = z.object({
-  id: z.string(),
-  /** `agent_finished`, `permission_pending`, `agent_error`, `terminal_waiting`, ... */
-  kind: z.string(),
-  target: z.string(),
-  workspace_id: z.string(),
-  title: z.string(),
-  created_at: z.number(),
-  reason: z.string().optional(),
-});
+export const wireAttention = parses<Attention>()(
+  z.object({
+    id: z.string(),
+    /** `agent_finished`, `permission_pending`, `agent_error`, `terminal_waiting`, ... */
+    kind: z.string(),
+    target: z.string(),
+    workspace_id: z.string(),
+    title: z.string(),
+    created_at: z.number(),
+    reason: z.string().optional(),
+  }),
+);
 export type WireAttention = z.infer<typeof wireAttention>;
 
-export const wireTerminal = z.object({
-  id: z.string(),
-  workspace_id: z.string(),
-  title: z.string(),
-  cols: z.number(),
-  rows: z.number(),
-  running: z.boolean(),
-  exit_code: z.number().nullish(),
-  /** Set when started from project config `scripts.<name>`. */
-  script: z.string().nullish(),
-  created_at: z.number(),
-  /** Shell integration: `idle`, `running`, `needs_input`, ... */
-  activity: z.string().nullish(),
-  last_exit_code: z.number().nullish(),
-});
-export type WireTerminal = z.infer<typeof wireTerminal>;
+/** The generated `Terminal`, with `activity` left open so a newer daemon's values still parse. */
+export type WireTerminal = Omit<Terminal, "activity"> & { activity?: string };
 
-export const wireTerminal = z.object({
+export const wireTerminal: z.ZodType<WireTerminal> = z.object({
   id: z.string(),
   workspace_id: z.string(),
   title: z.string(),
   cols: z.number(),
   rows: z.number(),
   running: z.boolean(),
-  exit_code: z.number().nullish(),
+  exit_code: z.number().optional(),
   /** Set when started from project config `scripts.<name>`. */
-  script: z.string().nullish(),
+  script: z.string().optional(),
   created_at: z.number(),
   /** Shell integration: `idle`, `running`, `needs_input`, ... */
-  activity: z.string().nullish(),
-  last_exit_code: z.number().nullish(),
+  activity: z.string().optional(),
+  last_exit_code: z.number().optional(),
 });
-export type WireTerminal = z.infer<typeof wireTerminal>;
+
+/** The `terminal.output` snapshot; the topic's deltas are raw binary frames. */
+export type WireTerminalOutputSnapshot = OutputSnapshot;
+
+export const wireSetupState = z.enum(["pending", "running", "succeeded", "failed"]);
+
+/** An item of the `workspace.setups` collection; `id` is the workspace id. */
+export const wireSetupSummary = z.object({
+  id: z.string(),
+  status: wireSetupState,
+}) satisfies z.ZodType<SetupSummary>;
+export type WireSetupSummary = z.infer<typeof wireSetupSummary>;
+
+/** One setup command of a `workspace.setup` run. */
+export const wireSetupCommand = z.object({
+  command: z.string(),
+  status: wireSetupState,
+  /** Stdout and stderr interleaved; the last 64 KiB. */
+  log: z.string(),
+  truncated: z.boolean().optional(),
+  exit_code: z.number().optional(),
+  duration_ms: z.number().optional(),
+}) satisfies z.ZodType<SetupCommand>;
+
+/** The `workspace.setup` topic, `{workspace_id}`: null before any run; each delta is the whole run. */
+export const wireWorkspaceSetup = z.object({
+  workspace_id: z.string(),
+  status: wireSetupState,
+  commands: z.array(wireSetupCommand),
+  started_at: z.number(),
+  finished_at: z.number().optional(),
+  error: z.string().optional(),
+}) satisfies z.ZodType<WorkspaceSetup>;
+export type WireWorkspaceSetup = z.infer<typeof wireWorkspaceSetup>;
+
+/** The `clone` topic, `{clone_id}`; ends after `done` or `failed`. */
+export const wireCloneProgress = z.object({
+  /** `pending` (subscribed before the call), `running`, `done` or `failed`. */
+  state: z.string(),
+  phase: z.string().optional(),
+  percent: z.number().optional(),
+  current: z.number().optional(),
+  total: z.number().optional(),
+  error: z.string().optional(),
+}) satisfies z.ZodType<CloneProgress>;
+export type WireCloneProgress = z.infer<typeof wireCloneProgress>;
+
+/** `git.status`, `{workspace_id}`; each delta is the whole new status. */
+export const wireGitStatus = z.object({
+  branch: z.string().optional(),
+  upstream: z.string().optional(),
+  /** The upstream branch was deleted; ahead/behind are then 0. */
+  upstream_gone: z.boolean().optional(),
+  ahead: z.number(),
+  behind: z.number(),
+  /** HEAD against the workspace's base branch; omitted without one. */
+  base: z.object({ ref: z.string(), ahead: z.number(), behind: z.number() }).optional(),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      old_path: z.string().optional(),
+      index: z.string(),
+      worktree: z.string(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+}) satisfies z.ZodType<GitStatus>;
+export type WireGitStatus = z.infer<typeof wireGitStatus>;
+
+/** `git.diff`'s answer. `status` is added/deleted/renamed/modified/untracked. */
+export const wireDiffResult = z.object({
+  files: z.array(
+    z.object({
+      path: z.string(),
+      old_path: z.string().optional(),
+      status: z.string(),
+      binary: z.boolean(),
+      additions: z.number(),
+      deletions: z.number(),
+      patch: z.string(),
+      /** The patch was left out: the file is too big, or past the untracked-file cap. */
+      truncated: z.boolean().optional(),
+    }),
+  ),
+}) satisfies z.ZodType<DiffResult>;
+export type WireDiffFile = z.infer<typeof wireDiffResult>["files"][number];
+
+/** `file.read`, and the `fs.file` topic's snapshot and deltas: `text` for UTF-8, else `base64`. */
+export const wireFileContent = z.object({
+  text: z.string().optional(),
+  base64: z.string().optional(),
+  size: z.number(),
+  binary: z.boolean(),
+  /** ms since the epoch. */
+  mtime: z.number(),
+}) satisfies z.ZodType<FileContent>;
+export type WireFileContent = z.infer<typeof wireFileContent>;
+
+/** A `file.list` entry, also what `fs.entry.*` answer with. `path` is workspace-relative. */
+export const wireFileEntry = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** `file`, `dir` or `symlink`. */
+  kind: z.string(),
+  size: z.number(),
+  mtime: z.number(),
+}) satisfies z.ZodType<Entry>;
+export type WireFileEntry = z.infer<typeof wireFileEntry>;
+
+/** A `file.download` chunk. */
+export const wireFileChunk = z.object({
+  base64: z.string(),
+  offset: z.number(),
+  size: z.number(),
+  eof: z.boolean(),
+}) satisfies z.ZodType<Chunk>;
+
+export const wireDownloadToken = parses<DownloadToken>()(
+  z.object({
+    token: z.string(),
+    file_name: z.string(),
+    mime_type: z.string(),
+    size: z.number(),
+  }),
+);
 
 /**
  * One `agent.timeline` item: the generated `TimelineItem`, with `kind` left open so a newer
@@ -123,7 +280,7 @@ export const wireTimelineItem: z.ZodType<WireTimelineItem> = z.object({
   data: z.record(z.string(), z.unknown()),
   done: z.boolean(),
   created_at: z.number(),
-  rev: z.number().nullish(),
+  rev: z.number().optional(),
 });
 
 /** `agent.timeline.page` → the latest items before `before`, oldest first. */
@@ -144,29 +301,67 @@ export const wireTimelineDelta: z.ZodType<WireTimelineDelta> = z.discriminatedUn
     id: z.string(),
     offset: z.number(),
     text: z.string(),
-    rev: z.number().nullish(),
+    rev: z.number().optional(),
   }),
 ]);
 
 /** A model, mode or option choice (`provider.list`, `agent.options.list`). */
-export interface WireChoice {
-  id: string;
-  name: string;
-  description?: string;
-  is_default?: boolean;
-  thinking_options?: WireChoice[];
-  default_thinking_option_id?: string;
-}
+export type WireChoice = Choice;
+
+export const wireChoice: z.ZodType<WireChoice> = z.lazy(() =>
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string().optional(),
+    is_default: z.boolean().optional(),
+    thinking_options: z.array(wireChoice).optional(),
+    default_thinking_option_id: z.string().optional(),
+  }),
+);
 
 /** A session select config option, from `agent.options.list`. */
-export interface WireAgentOption {
-  id: string;
-  name: string;
-  /** ACP category: `mode`, `model`, `thought_level`, or another. */
-  category?: string;
-  current?: string;
-  choices: WireChoice[];
-}
+export type WireAgentOption = ConfigOption;
+
+/** `agent.options.list`: empty until the agent's adapter has started once. */
+export const wireOptionsList = z.object({
+  options: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      category: z.string().optional(),
+      current: z.string().optional(),
+      choices: z.array(wireChoice),
+    }) satisfies z.ZodType<ConfigOption>,
+  ),
+}) satisfies z.ZodType<OptionsList>;
+
+/** The `provider.list` fields the agent view model reads: each provider's modes. */
+export const wireProviderModes = z.array(
+  z.object({ id: z.string(), modes: z.array(wireChoice) }) satisfies z.ZodType<
+    Pick<ProviderInfo, "id" | "modes">
+  >,
+);
+
+export const wirePermissionOption = z.object({
+  id: z.string(),
+  /** ACP option kind: `allow_once`, `allow_always`, `reject_once`, `reject_always`. */
+  kind: z.string(),
+  name: z.string(),
+}) satisfies z.ZodType<PermissionOption>;
+
+/** One row of `agent.permissions`: a request still waiting for an answer. */
+export const wirePendingPermission = z.object({
+  agent_id: z.string(),
+  request_id: z.string(),
+  title: z.string(),
+  tool_call_id: z.string().optional(),
+  options: z.array(wirePermissionOption),
+  item_id: z.string(),
+  created_at: z.number(),
+  /** A question item's `detail.questions` (snake_case keys). */
+  questions: z.array(z.unknown()).optional(),
+}) satisfies z.ZodType<PendingPermission>;
+export type WirePendingPermission = z.infer<typeof wirePendingPermission>;
 
 /** One `hosts` topic item (`host.list`): a cluster member as this host sees it. */
 export const wireHostStatus = z.object({
@@ -177,6 +372,9 @@ export const wireHostStatus = z.object({
   hops: z.number().optional(),
   /** Why a direct link is down (e.g. versions differ). */
   error: z.string().optional(),
+  /** Runs an older version than the cluster's newest; it stays linked and needs an update. */
+  update_required: z.boolean(),
+  version: z.string().optional(),
 }) satisfies z.ZodType<HostStatus>;
 export type WireHostStatus = z.infer<typeof wireHostStatus>;
 
