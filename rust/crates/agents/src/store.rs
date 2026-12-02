@@ -2,93 +2,76 @@
 
 use std::collections::BTreeMap;
 
+use paseo_core::db::Migrations;
 use paseo_core::{ApiResult, Ctx, internal};
 use paseo_protocol::types::{Agent, AgentStatus, TimelineItem, TimelineKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+/// This crate's tables (W2): `agents`, `timeline_items`, `prompt_ops`,
+/// `timeline_fts`, `provider_profiles`, `external_sessions`, `agent_seeds`,
+/// `agent_processes`, `npx_bins`, `provider_cache`. Append steps; never edit
+/// a released one.
+pub static MIGRATIONS: Migrations = Migrations {
+    owner: "agents",
+    steps: &[
+        // 1: the v3.0 baseline.
+        baseline,
+    ],
+};
+
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
-    ctx.db.with(|c| {
-        c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS agents (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                archived INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                -- Still named after its first prompt (no explicit title given).
-                auto_title INTEGER NOT NULL DEFAULT 0,
-                json TEXT NOT NULL,
-                -- Session config options asked for (`agent.set_option`), JSON object.
-                options TEXT NOT NULL DEFAULT '{}',
-                -- The adapter's last `configOptions`, so they outlive a restart.
-                config_options TEXT NOT NULL DEFAULT 'null',
-                -- `agent.create`'s `op`: a retry returns this row.
-                create_op TEXT,
-                created_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS timeline_items (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT NOT NULL,
-                idx INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                data TEXT NOT NULL,
-                done INTEGER NOT NULL,
-                created_at INTEGER NOT NULL,
-                rev INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS timeline_items_agent ON timeline_items(agent_id, idx);
-             -- `agent.prompt`'s `op`: a retry returns `result` instead of sending again.
-             CREATE TABLE IF NOT EXISTS prompt_ops (
-                agent_id TEXT NOT NULL,
-                op TEXT NOT NULL,
-                result TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                PRIMARY KEY (agent_id, op));",
-        )?;
-        // Databases from builds before `options`.
-        let has_options: bool = c.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('agents') WHERE name='options'",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_options {
-            c.execute_batch("ALTER TABLE agents ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")?;
-        }
-        // Databases from builds before `config_options`.
-        let has_config: bool = c.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('agents') WHERE name='config_options'",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_config {
-            c.execute_batch(
-                "ALTER TABLE agents ADD COLUMN config_options TEXT NOT NULL DEFAULT 'null'",
-            )?;
-        }
-        // Databases from builds before `create_op`.
-        let has_op: bool = c.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('agents') WHERE name='create_op'",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_op {
-            c.execute_batch("ALTER TABLE agents ADD COLUMN create_op TEXT")?;
-        }
-        c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS agents_create_op ON agents(create_op)")?;
-        // Databases from builds before `rev`.
-        let has_rev: bool = c.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('timeline_items') WHERE name='rev'",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_rev {
-            c.execute_batch(
-                "ALTER TABLE timeline_items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0",
-            )?;
-        }
-        c.execute_batch(
-            "CREATE INDEX IF NOT EXISTS timeline_items_rev ON timeline_items(agent_id, rev)",
-        )?;
-        Ok(())
-    })
+    ctx.db.migrate(&[&MIGRATIONS])
+}
+
+fn baseline(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agents (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            archived INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            -- Still named after its first prompt (no explicit title given).
+            auto_title INTEGER NOT NULL DEFAULT 0,
+            json TEXT NOT NULL,
+            -- Session config options asked for (`agent.set_option`), JSON object.
+            options TEXT NOT NULL DEFAULT '{}',
+            -- The adapter's last `configOptions`, so they outlive a restart.
+            config_options TEXT NOT NULL DEFAULT 'null',
+            -- `agent.create`'s `op`: a retry returns this row.
+            create_op TEXT,
+            created_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS timeline_items (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            idx INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            data TEXT NOT NULL,
+            done INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            rev INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS timeline_items_agent ON timeline_items(agent_id, idx);
+         -- `agent.prompt`'s `op`: a retry returns `result` instead of sending again.
+         CREATE TABLE IF NOT EXISTS prompt_ops (
+            agent_id TEXT NOT NULL,
+            op TEXT NOT NULL,
+            result TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (agent_id, op));",
+    )?;
+    c.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS agents_create_op ON agents(create_op);
+         CREATE INDEX IF NOT EXISTS timeline_items_rev ON timeline_items(agent_id, rev);",
+    )?;
+    // V12: timeline search, provider profiles, external session offsets.
+    crate::search::init_schema(c)?;
+    crate::profiles::init_schema(c)?;
+    crate::external_sessions::init_schema(c)?;
+    crate::seed::init_schema(c)?;
+    crate::procs::init_schema(c)?;
+    crate::npx::init_schema(c)?;
+    crate::providers::init_schema(c)?;
+    Ok(())
 }
 
 fn enum_str<T: serde::Serialize>(v: T) -> String {
@@ -285,6 +268,8 @@ pub async fn interrupted_agents(ctx: &Ctx) -> ApiResult<Vec<Agent>> {
 pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
     c.execute("DELETE FROM timeline_items WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM prompt_ops WHERE agent_id=?1", [id])?;
+    c.execute("DELETE FROM external_sessions WHERE agent_id=?1", [id])?;
+    c.execute("DELETE FROM agent_seeds WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM agents WHERE id=?1", [id])?;
     Ok(())
 }

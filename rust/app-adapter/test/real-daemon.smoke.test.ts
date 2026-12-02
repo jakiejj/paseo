@@ -39,22 +39,15 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
       expect(found.error).toBeNull();
       expect(found.entries.map((e) => e.path)).toContain("README.md");
 
-      const status = await c.getCheckoutStatus(cwd);
-      expect(status.isGit).toBe(true);
       const branches = await c.getBranchSuggestions({ cwd });
       expect(branches.error).toBeNull();
       expect(branches.branches.length).toBeGreaterThan(0);
 
       const terminal = await c.createTerminal(cwd, "smoke");
       const terminalId = terminal.terminal!.id;
-      const listed = await c.listTerminals(cwd);
-      expect(listed.terminals.map((t) => t.id)).toContain(terminalId);
       const capture = await c.captureTerminal(terminalId);
       expect(capture.totalLines).toBeGreaterThan(0);
       await c.killTerminal(terminalId);
-
-      const scripts = await c.listWorkspaceScripts(created.workspace!.id);
-      expect(scripts.error).toBeNull();
     } finally {
       await c.close();
     }

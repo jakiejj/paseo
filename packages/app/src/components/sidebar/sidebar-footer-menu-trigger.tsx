@@ -6,6 +6,7 @@ import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { density } from "@/styles/density";
+import { getStatusDotColor } from "@/utils/status-dot-color";
 import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
 
 /**
@@ -17,11 +18,14 @@ export function SidebarFooterMenuTrigger({
   label,
   menuOpen,
   testID,
+  attention = false,
 }: {
   icon: LucideIcon;
   label: string;
   menuOpen: boolean;
   testID: string;
+  /** Marks the icon with the needs-input dot: something behind this menu waits on the user. */
+  attention?: boolean;
 }): ReactElement {
   return (
     <Tooltip delayDuration={300} enabledOnDesktop={!menuOpen}>
@@ -41,6 +45,9 @@ export function SidebarFooterMenuTrigger({
                   size="md"
                   color={hovered ? "foreground" : "foregroundMuted"}
                 />
+                {attention ? (
+                  <View style={styles.attentionDot} testID={`${testID}-attention`} />
+                ) : null}
               </>
             )}
           </DropdownMenuTrigger>
@@ -61,6 +68,17 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[1],
+  },
+  attentionDot: {
+    position: "absolute",
+    top: theme.spacing[1],
+    right: theme.spacing[1],
+    width: 8,
+    height: 8,
+    borderRadius: theme.borderRadius.full,
+    borderWidth: 1.5,
+    borderColor: theme.colors.surfaceSidebar,
+    backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
   },
   tooltipText: {
     fontSize: theme.fontSize.base,

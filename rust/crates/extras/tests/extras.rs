@@ -131,6 +131,7 @@ async fn daemon(
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("config.toml"), toml)?;
     let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+    paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
     paseo_extras::init(&ctx, &mut reg).await?;
     assert!(
@@ -269,6 +270,65 @@ async fn llm_generate_json() -> anyhow::Result<()> {
         .await
         .err();
     assert_eq!(err.map(|e| e.code), Some("forbidden".into()));
+    Ok(())
+}
+
+/// `[llm] base_url`: any OpenAI-compatible server (V3 W7). It needs no key, and
+/// a stored Groq key is never sent to it.
+#[tokio::test]
+async fn llm_base_url_is_any_openai_compatible_server() -> anyhow::Result<()> {
+    let (url, hits) = mock().await?;
+    let cfg = format!(
+        "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\nbase_url = \"{url}/v1/\"\nmodel = \"llama3.2\"\n"
+    );
+    let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
+    assert!(ctx.registry().capabilities.iter().any(|c| c == "llm"));
+    ctx.call_local(
+        client(),
+        "groq.key.set",
+        json!({"key": "gsk_GROQ_ONLY"}),
+        None,
+        None,
+    )
+    .await?;
+    let schema = json!({"type": "object", "properties": {"name": {"type": "string"}}});
+    let out = ctx
+        .generate_json(None, "Name the branch", "fix the login bug", schema)
+        .await?;
+    assert_eq!(out, json!({"name": "fix-login"}));
+    let hit = hits_of(&hits)
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("no chat request"))?;
+    assert_eq!(hit.path, "/v1/chat/completions");
+    assert!(
+        hit.headers.get("authorization").is_none(),
+        "{:?}",
+        hit.headers
+    );
+    let req: Value = serde_json::from_slice(&hit.body)?;
+    assert_eq!(req["model"], "llama3.2");
+
+    // With its own key, that key goes on the wire.
+    let cfg = format!(
+        "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\nbase_url = \"{url}/v1\"\nmodel = \"m\"\napi_key = \"sk_own\"\n"
+    );
+    let (_dir2, ctx) = daemon(&cfg, |_| {}).await?;
+    let params = json!({"instructions": "x", "input": "y", "schema": {}});
+    ctx.call_local(Caller::Internal, "llm.generate", params, None, None)
+        .await?;
+    let hit = hits_of(&hits)
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("no chat request"))?;
+    assert_eq!(
+        hit.headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer sk_own")
+    );
+
+    // A base_url without a model fails init.
+    let cfg = format!("[llm]\nbase_url = \"{url}/v1\"\n");
+    assert!(daemon(&cfg, |_| {}).await.is_err());
     Ok(())
 }
 
@@ -604,6 +664,7 @@ async fn notify_config_set_turns_on_and_persists() -> anyhow::Result<()> {
     let ctx2 = {
         let db = ctx.db.clone();
         let ctx2 = Ctx::with_db(Config::load(dir.path())?, db)?;
+        paseo_core::secrets::use_sqlite(&ctx2);
         let mut reg = ctx2.new_registry();
         paseo_extras::init(&ctx2, &mut reg).await?;
         ctx2.install_registry(reg);
@@ -857,6 +918,7 @@ async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     // Both survive a restart on the same database.
     let reopen = |c: &Ctx, dir: &std::path::Path| -> anyhow::Result<Ctx> {
         let c2 = Ctx::with_db(Config::load(dir)?, c.db.clone())?;
+        paseo_core::secrets::use_sqlite(&c2);
         Ok(c2)
     };
     let ctx2 = reopen(&ctx, dir.path())?;
@@ -923,6 +985,7 @@ async fn cluster_host(name: &str, toml: &str) -> anyhow::Result<ClusterHost> {
     config.host_name = Some(name.into());
     config.server.listen = "127.0.0.1:0".into();
     let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
+    paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
     paseo_cluster::init(&ctx, &mut reg).await?;
     paseo_extras::init(&ctx, &mut reg).await?;
@@ -1290,6 +1353,7 @@ async fn daemon_on(toml: &str, db: Db) -> anyhow::Result<(tempfile::TempDir, Ctx
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("config.toml"), toml)?;
     let ctx = Ctx::with_db(Config::load(dir.path())?, db)?;
+    paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
     paseo_extras::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);

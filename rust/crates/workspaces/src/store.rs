@@ -1,69 +1,84 @@
 //! `projects` and `workspaces` tables, plus their collection topics.
 
+use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
 use paseo_protocol::types::{Project, Workspace, WorkspaceKind};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::json;
 
 pub const PROJECTS: &str = "projects";
 pub const WORKSPACES: &str = "workspaces";
 
+/// This crate's tables (W2): `projects`, `workspaces`, `checkpoints`.
+/// Append steps; never edit a released one.
+pub static MIGRATIONS: Migrations = Migrations {
+    owner: "workspaces",
+    steps: &[
+        // 1: the v3.0 baseline.
+        baseline,
+    ],
+};
+
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
-    ctx.db.with(|c| {
-        c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS projects (
-                id TEXT PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                git INTEGER NOT NULL,
-                created_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS workspaces (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                path TEXT NOT NULL,
-                title TEXT NOT NULL,
-                branch TEXT,
-                archived INTEGER NOT NULL DEFAULT 0,
-                created_by_daemon INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL,
-                -- `<host>/<agent id>` of the agent that created it (agent scope).
-                created_by TEXT,
-                base TEXT,
-                -- `workspace.create`'s `op`: a retry returns this row.
-                create_op TEXT,
-                -- 1 while the branch is a generated placeholder autoname may rename.
-                auto_branch INTEGER NOT NULL DEFAULT 0,
-                -- 1 while the title is one the daemon made up (the branch name)
-                -- and autoname may replace it, once.
-                title_auto INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project_id);",
-        )?;
-        // Databases from builds before `create_op` / `auto_branch` / `title_auto`.
-        for (col, ty) in [
-            ("create_op", "TEXT"),
-            ("auto_branch", "INTEGER NOT NULL DEFAULT 0"),
-            ("title_auto", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            let has: bool = c.query_row(
-                "SELECT COUNT(*) > 0 FROM pragma_table_info('workspaces') WHERE name=?1",
-                [col],
-                |r| r.get(0),
-            )?;
-            if !has {
-                c.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {col} {ty}"))?;
-            }
-        }
-        c.execute_batch(
-            "CREATE UNIQUE INDEX IF NOT EXISTS workspaces_create_op ON workspaces(create_op)",
-        )?;
-        Ok(())
-    })
+    ctx.db.migrate(&[&MIGRATIONS])
 }
 
-const PROJECT_COLS: &str = "id, path, name, git, created_at";
-const WS_COLS: &str =
-    "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base";
+fn baseline(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            git INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            -- Normalized remote URL (`remote::normalize`); not unique:
+            -- two clones of one remote are two projects.
+            remote TEXT);
+         CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            path TEXT NOT NULL,
+            title TEXT NOT NULL,
+            branch TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_by_daemon INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            -- `<host>/<agent id>` of the agent that created it (agent scope).
+            created_by TEXT,
+            base TEXT,
+            -- `workspace.create`'s `op`: a retry returns this row.
+            create_op TEXT,
+            -- 1 while the branch is a generated placeholder autoname may rename.
+            auto_branch INTEGER NOT NULL DEFAULT 0,
+            -- 1 while the title is one the daemon made up (the branch name)
+            -- and autoname may replace it, once.
+            title_auto INTEGER NOT NULL DEFAULT 0,
+            -- 1: archive when its pull request merges (V7, paseo-forge).
+            auto_archive_on_merge INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project_id);
+         -- File checkpoints (V3); each commit is kept alive by
+         -- `refs/paseo/checkpoints/<workspace>/<id>`.
+         CREATE TABLE IF NOT EXISTS checkpoints (
+            id TEXT PRIMARY KEY,
+            workspace TEXT NOT NULL,
+            label TEXT,
+            commit_sha TEXT NOT NULL,
+            -- `<host>/<agent id>` for agents, else the client's name.
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS checkpoints_workspace ON checkpoints(workspace);",
+    )?;
+    c.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS workspaces_create_op ON workspaces(create_op);
+         CREATE INDEX IF NOT EXISTS projects_remote ON projects(remote);",
+    )?;
+    Ok(())
+}
+
+const PROJECT_COLS: &str = "id, path, name, git, created_at, remote";
+const WS_COLS: &str = "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base, auto_archive_on_merge";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -72,6 +87,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         name: r.get(2)?,
         git: r.get(3)?,
         created_at: r.get(4)?,
+        remote: r.get(5)?,
     })
 }
 
@@ -92,6 +108,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         created_by_daemon: r.get(7)?,
         created_at: r.get(8)?,
         base: r.get(9)?,
+        auto_archive_on_merge: r.get(10)?,
     })
 }
 
@@ -124,6 +141,42 @@ pub async fn project_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Project>
         .map_err(internal)
 }
 
+/// Projects whose normalized remote is `remote`, oldest first.
+pub async fn projects_by_remote(ctx: &Ctx, remote: &str) -> ApiResult<Vec<Project>> {
+    let remote = remote.to_string();
+    let q = format!("SELECT {PROJECT_COLS} FROM projects WHERE remote=?1 ORDER BY created_at");
+    ctx.db
+        .call(move |c| {
+            Ok(c.prepare(&q)?
+                .query_map([&remote], project_row)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(internal)
+}
+
+/// Record a project's normalized remote; publishes the row when it changed.
+pub async fn set_project_remote(ctx: &Ctx, id: &str, remote: Option<String>) -> ApiResult<Project> {
+    let id = id.to_string();
+    let found = ctx
+        .changes
+        .write(move |tx| {
+            let n = tx.execute(
+                "UPDATE projects SET remote=?2 WHERE id=?1 AND remote IS NOT ?2",
+                params![id, remote],
+            )?;
+            let q = format!("SELECT {PROJECT_COLS} FROM projects WHERE id=?1");
+            let p = tx.query_row(&q, [&id], project_row).optional()?;
+            if let (Some(p), true) = (&p, n > 0) {
+                tx.upsert(PROJECTS, p)?;
+            }
+            Ok(p)
+        })
+        .await
+        .map_err(internal)?;
+    found.ok_or_else(|| ApiError::not_found("no such project"))
+}
+
 pub async fn projects(ctx: &Ctx) -> ApiResult<Vec<Project>> {
     let q = format!("SELECT {PROJECT_COLS} FROM projects ORDER BY created_at");
     ctx.db
@@ -143,6 +196,7 @@ pub async fn insert_project(
     name: &str,
     git: bool,
     branch: Option<String>,
+    remote: Option<String>,
 ) -> ApiResult<(Project, Workspace)> {
     let now = now_ms();
     let p = Project {
@@ -151,6 +205,7 @@ pub async fn insert_project(
         name: name.into(),
         git,
         created_at: now,
+        remote,
     };
     let w = Workspace {
         id: new_id("wks"),
@@ -163,13 +218,14 @@ pub async fn insert_project(
         created_by_daemon: false,
         base: None,
         created_at: now,
+        auto_archive_on_merge: false,
     };
     let (pp, ww) = (p.clone(), w.clone());
     ctx.changes
         .write(move |tx| {
             tx.execute(
-                "INSERT INTO projects (id, path, name, git, created_at) VALUES (?1,?2,?3,?4,?5)",
-                params![pp.id, pp.path, pp.name, pp.git, pp.created_at],
+                "INSERT INTO projects (id, path, name, git, created_at, remote) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![pp.id, pp.path, pp.name, pp.git, pp.created_at, pp.remote],
             )?;
             insert_ws_row(tx, &ww, &Insert::default())?;
             tx.upsert(PROJECTS, &pp)?;
@@ -261,13 +317,16 @@ pub enum WsField {
     Archived(bool),
     /// The ref `git.status` and `git.log since_base` compare against.
     Base(String),
+    /// Archive when the workspace's pull request merges (paseo-forge watches it).
+    AutoArchiveOnMerge(bool),
 }
 
 /// Apply one field change; publishes the row when it changed. Returns the
 /// current row either way.
 pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspace> {
     let id = id.to_string();
-    let found = ctx
+    let branch = matches!(field, WsField::Branch(_));
+    let (found, changed) = ctx
         .changes
         .write(move |tx| {
             let n = match &field {
@@ -287,6 +346,10 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                     "UPDATE workspaces SET base=?2 WHERE id=?1 AND base IS NOT ?2",
                     params![id, b],
                 )?,
+                WsField::AutoArchiveOnMerge(a) => tx.execute(
+                    "UPDATE workspaces SET auto_archive_on_merge=?2 WHERE id=?1 AND auto_archive_on_merge<>?2",
+                    params![id, a],
+                )?,
                 WsField::Archived(a) => tx.execute(
                     "UPDATE workspaces SET archived=?2 WHERE id=?1 AND archived<>?2",
                     params![id, a],
@@ -297,11 +360,20 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
             if let (Some(w), true) = (&w, n > 0) {
                 tx.upsert(WORKSPACES, w)?;
             }
-            Ok(w)
+            Ok((w, n > 0))
         })
         .await
         .map_err(internal)?;
-    found.ok_or_else(|| ApiError::not_found("no such workspace"))
+    let w = found.ok_or_else(|| ApiError::not_found("no such workspace"))?;
+    // Lifecycle hooks (`checkout_changed`): a switch, a rename, or a branch
+    // change the `git.status` watcher noticed.
+    if branch && changed {
+        ctx.events.emit(
+            "workspace.checkout_changed",
+            json!({"workspace_id": w.id, "branch": w.branch}),
+        );
+    }
+    Ok(w)
 }
 
 /// The workspace an earlier `workspace.create` with this `op` made.
@@ -338,6 +410,24 @@ pub async fn created_by(ctx: &Ctx, id: &str, agent: &str) -> ApiResult<bool> {
             Ok(c.query_row(
                 "SELECT 1 FROM workspaces WHERE id=?1 AND created_by=?2",
                 [&id, &agent],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+        })
+        .await
+        .map_err(internal)
+}
+
+/// Whether autoname has anything left to replace: an active workspace whose
+/// title or branch is still a placeholder.
+pub async fn has_placeholder(ctx: &Ctx, id: &str) -> ApiResult<bool> {
+    let id = id.to_string();
+    ctx.db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT 1 FROM workspaces WHERE id=?1 AND archived=0 AND (title_auto=1 OR auto_branch=1)",
+                [&id],
                 |_| Ok(()),
             )
             .optional()?

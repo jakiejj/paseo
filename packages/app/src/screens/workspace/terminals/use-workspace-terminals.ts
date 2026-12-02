@@ -8,6 +8,8 @@ import { useTranslation } from "react-i18next";
 import { useReplicaQuery } from "@/data/query";
 import { workspaceTerminalsPushRoute } from "@/data/push-router";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
+import { createHostTerminal } from "@/terminal/commands";
+import { listTerminalDirectory } from "@/terminal/directory";
 import {
   buildTerminalsQueryKey,
   canCreateWorkspaceTerminal,
@@ -92,12 +94,11 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      if (paneWorkspaceId) {
-        return await client.listTerminals(workspaceDirectory, undefined, {
-          workspaceId: paneWorkspaceId,
-        });
-      }
-      return await client.listTerminals(workspaceDirectory, undefined, {});
+      return await listTerminalDirectory(client, {
+        serverId: normalizedServerId,
+        cwd: workspaceDirectory,
+        ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
+      });
     },
   });
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);
@@ -134,18 +135,12 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const profile = _input.profile ? resolveTerminalProfileLaunch(_input.profile, "") : undefined;
-      const defaultColors = getActiveTerminalDefaultColors();
-      const payload = profile
-        ? await client.createTerminal(workspaceDirectory, profile.name, undefined, {
-            command: profile.command,
-            args: profile.args,
-            workspaceId: normalizedWorkspaceId || undefined,
-            defaultColors,
-          })
-        : await client.createTerminal(workspaceDirectory, undefined, undefined, {
-            workspaceId: normalizedWorkspaceId || undefined,
-            defaultColors,
-          });
+      const payload = await createHostTerminal(client, {
+        cwd: workspaceDirectory,
+        workspaceId: normalizedWorkspaceId || undefined,
+        defaultColors: getActiveTerminalDefaultColors(),
+        ...(profile ? { name: profile.name, command: profile.command, args: profile.args } : {}),
+      });
       // The daemon reports a failed spawn (e.g. a profile command that isn't
       // installed) via payload.error with a null terminal. Surface it instead
       // of silently treating the create as a no-op success.

@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import { useTranslation } from "react-i18next";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import { getRustHostClient, type UntrustedProject, useRustHostFeature } from "./client";
+import { getRustHostClient, useRustHostFeature } from "./client";
 import { ConfirmSheet, ConfirmSheetList } from "./confirm-sheet";
 import {
   IDLE_TRUST_FLOW,
@@ -17,6 +17,7 @@ import {
   selectUntrustedProjectPath,
   trustFlowForPath,
 } from "./project-trust-model";
+import { useUntrustedProjects } from "./use-untrusted-projects";
 
 /**
  * Shows a sidebar callout while the active workspace's project has `project_untrusted` attention
@@ -38,17 +39,9 @@ export function ProjectTrustCalloutSource() {
     selection?.workspaceId ?? null,
     (workspace) => workspace.projectRootPath,
   );
-  const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
+  const untrusted = useUntrustedProjects(serverId, client !== null);
   const [state, dispatch] = useReducer(reduceTrustFlow, IDLE_TRUST_FLOW);
   const callouts = useSidebarCallouts();
-
-  useEffect(() => {
-    setUntrusted([]);
-    if (!client) {
-      return;
-    }
-    return client.observeUntrustedProjects(setUntrusted);
-  }, [client]);
 
   const path = selectUntrustedProjectPath(untrusted, {
     workspaceId,

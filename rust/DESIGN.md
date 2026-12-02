@@ -2,7 +2,7 @@
 
 `DAEMON-SPEC.md` catalogs what Paseo does. This doc proposes how the new daemon should be shaped where Paseo's shape is accidental. Each section has the Paseo pattern, the proposal, why, and what it costs. Accept or reject each one; the spec's feature list still decides _what_ gets built.
 
-Where the build differs from the proposal, a **Built:** note says how. [API.md](API.md) has the names and behavior as built.
+Where the build differs from the proposal, a **Built:** note says how. [V2-SPEC.md](V2-SPEC.md) built the items this doc left for later versions, and its status lines say where v2 differs from its own proposal. [API.md](API.md) has the names and behavior as built.
 
 ## D1. One protocol shape: calls and subscriptions
 
@@ -24,7 +24,7 @@ Where the build differs from the proposal, a **Built:** note says how. [API.md](
 
 - Every topic follows one contract: subscribe with an optional `from` sequence, get either the missed deltas or a fresh snapshot, then live deltas. Reconnect is "resubscribe with your last seq", for every topic.
 - Topics: `agents`, `agent.timeline`, `agent.permissions`, `workspaces`, `workspace.git`, `workspace.diff`, `workspace.files`, `terminals`, `terminal` (binary), `schedules`, `attention`.
-  **Built:** the topics are `agents`, `agent.timeline`, `projects`, `workspaces`, `clone`, `git.status`, `fs.file`, `terminals`, `terminal.output` (binary), `attention` and `hosts`. Pending permissions and diffs are calls (`agent.permissions`, `git.diff`); there are no schedules. Not every topic resumes from `from`: `agent.timeline` resumes with its own `since_rev`, `terminal.output` resumes from a byte offset while those bytes are still kept, and `git.status` and `fs.file` always start with a snapshot.
+  **Built:** the topics are `agents`, `agent.timeline`, `agent.queue`, `projects`, `workspaces`, `workspace.setup`, `workspace.setups`, `clone`, `git.status`, `forge.status`, `fs.file`, `terminals`, `terminal.output` (binary), `attention`, `threads`, `thread` and `hosts`. Pending permissions and diffs are calls (`agent.permissions`, `git.diff`); there are no schedules. Not every topic resumes from `from`: `agent.timeline` resumes with its own `since_rev`, `terminal.output` resumes from a byte offset while those bytes are still kept, and `git.status` and `fs.file` always start with a snapshot.
 - Binary frames keep a one-byte channel header and belong to a subscription (terminal output, file chunks). **Built:** the header is a flags byte (compressed, end) and a 16-bit channel; channels carry terminal output and uploads (files, dictation audio), and file downloads are base64 calls.
 - Names are `noun.verb`. One style, enforced by the method registry. **Built:** a debug assertion when a method or topic registers (`crates/core/src/registry.rs`).
 
@@ -41,7 +41,7 @@ Most of the bytes are text: terminal output, file contents, diffs, and agent tex
 - **Keep JSON on the control channel.** With a shared stream context, repeated keys cost a few bits each, which removes most of the size gap between JSON and MessagePack. Keep FlatBuffers out: React copies every field into plain objects anyway, and MCP and the CLI need JSON. Revisit only if profiling shows parse time matters.
 - **Resume ignores compression.** Sequence numbers and terminal byte offsets count uncompressed data. A reconnect starts fresh compressors, and `from` works the same way.
 - **Memory cap.** Bound the window, e.g. zstd `windowLog=20` (1 MiB), and drop idle stream contexts after a timeout. Thousands of open terminals must not cost a MiB each. **Built:** a 128 KiB window at level 1, which compresses terminal output about as well for less than half the memory; an encoder idle for 30 s is parked (its frame ended and its state freed) and restarts on the channel's next frame. `crates/protocol/src/codec.rs` has the numbers; `paseo-bench codec-mem` measures them.
-- **Decode natively on mobile.** Pure-JS zstd in Hermes is the one unknown cost; the app already ships native Rust (the ET tunnel SDK), so decode there or in a small native module and skip the question. Profile only if decode shows up on a phone. **Built:** native decode is after v1. It needs a native module in the app build, and the stage 1 adapter runs in JS on every platform. v1 offers deflate only and inflates with `fflate`, which runs the same on Hermes, the browser and Electron; it still sends text and uncompressed uploads. Add the native zstd decoder if decode shows up when profiling on a phone.
+- **Decode natively on mobile.** Pure-JS zstd in Hermes is the one unknown cost; the app already ships native Rust (the ET tunnel SDK), so decode there or in a small native module and skip the question. Profile only if decode shows up on a phone. **Built:** the iOS and Android app decodes zstd in its `paseo-et-tunnel` native module and offers zstd first; web and Electron offer deflate and inflate with `fflate`. Clients still send text and uncompressed uploads.
 
 **Later, if repaint-heavy terminals dominate:** have the daemon run the terminal emulator (`alacritty_terminal`) and send screen diffs, like mosh. This conflicts with "xterm owns the grid" in the app (`docs/terminal-rendering.md`), so leave it out of v1.
 
@@ -60,9 +60,9 @@ async fn create_workspace(ctx: &Ctx, p: CreateWorkspace) -> Result<Workspace, Er
 
 The registry generates the WS dispatch, MCP tool schemas (`schemars`), `clap` subcommands for the CLI, and TypeScript types for the client (`ts-rs` or JSON Schema). A feature that is compiled out disappears from all four.
 
-**Built:** no macro; each crate registers its methods with a plain function call, and `schemars` gives the schemas that `rpc.list` and MCP serve. The CLI reaches every method through the generic `paseo call` and `paseo sub`; its other commands are hand-written aliases. No TypeScript is generated in v1 (it comes with D10 stage 2); the app adapter maps types by hand.
+**Built:** no macro; each crate registers its methods with a plain function call, and `schemars` gives the schemas that `rpc.list` and MCP serve. The CLI reaches every method through the generic `paseo call` and `paseo sub`; its other commands are hand-written aliases. TypeScript comes from the same schemas: `paseo-codegen ts` writes the types and method maps of `@paseo-rs/client` (`client-ts/`), and CI fails when the checked-in output is stale (README "Generated TypeScript client").
 
-Compiling features out is after v1: every implemented crate is a KEEP row and dropped features are not implemented, so there is nothing to leave out yet. The design when one is: each optional feature crate becomes an optional dependency of `crates/daemon` behind a Cargo feature of the same name, and `build()` in `crates/daemon/src/lib.rs` wraps that crate's `init` and `start` calls in `#[cfg(feature = "…")]`. Its methods then never register, so they vanish from `rpc.list`, MCP and `paseo call`.
+Each optional feature crate is an optional dependency of `crates/daemon` behind a Cargo feature of the same name, and `build()` in `crates/daemon/src/lib.rs` wraps its `init` and `start` in `#[cfg(feature = "…")]`. Its methods never register, so they vanish from `rpc.list`, MCP and `paseo call` (README "Smaller builds").
 
 **Why:** one place per operation; agents, the CLI and the app can never drift apart.
 
@@ -77,7 +77,7 @@ Compiling features out is after v1: every implemented crate is a KEEP row and dr
 - Terminal output stays in per-terminal ring buffers (optionally spilled to a file), resumed by byte offset. SQLite holds terminal metadata only.
 - `changes` is pruned (about 24h, or N rows per topic); an older `from` gets a snapshot. **Built:** 24h and at most the newest 100k rows across all topics. There is one `pruned_through` watermark for the whole log, so a per-topic cap would need a watermark per topic.
 - One global `seq` (the `changes` rowid). One writer task owns the connection; readers use a small pool. **Built:** one connection behind a mutex, used from the blocking pool.
-- No migrations framework: `PRAGMA user_version` plus ordered SQL steps. Pre-1.0, wiping the database is allowed. **Built:** additive only: each crate creates its tables with `CREATE TABLE IF NOT EXISTS` and adds missing columns at startup. Ordered steps are after v1, for the first change that is not additive.
+- No migrations framework: `PRAGMA user_version` plus ordered SQL steps. Pre-1.0, wiping the database is allowed. **Built (V3 W2):** an upgrade keeps data. Each crate that owns tables keeps an ordered list of steps (`db::Migrations`) next to its `CREATE TABLE` setup; step 1 is the v3.0 baseline. Several crates share one file, so a `schema_migrations` row per crate counts its applied steps and `user_version` holds the file format (`db::FORMAT_VERSION`). The daemon applies every crate's missing steps in one transaction at start. A file from a newer build (higher format, or a crate ahead of its list) is refused, never written, so a downgrade cannot corrupt it. Files from before v3.0 are moved aside and the daemon starts empty; that was the last wipe. A schema change is a new step, never an edit to a released one: `crates/daemon/tests/migrations.lock` pins the schema each step produces.
 - Owning timelines enables fork, handoff and shared threads (spec 2.20, 2.21, priority P1).
 
 **Paseo:** one JSON file per agent, schedule and record; workspaces in one big JSON file with a two-phase transaction file for labels; agent timelines kept only in memory and rebuilt from each provider's own history on resume; unbounded `runs[]` arrays.
@@ -90,7 +90,7 @@ Compiling features out is after v1: every implemented crate is a KEEP row and dr
 - The timeline is persisted in our own provider-neutral format, so resume does not depend on parsing each provider's history files (`~/.claude/projects/*.jsonl`, Codex rollouts). Timeline search becomes a query (FTS5).
 - D1's `from` sequence comes for free.
 
-**Cost:** losing "read the agent JSON with `cat`". Add a `debug dump` command instead. **Built:** `paseo debug dump [TABLE...]` opens `paseo.db` read-only and prints every table as JSON, secrets (hashes, keys, link secret) shown as `<redacted>`. FTS5 search is after v1. Terminal metadata has no table: terminals do not outlive the daemon (no pty-holder in v1), so they live in memory.
+**Cost:** losing "read the agent JSON with `cat`". Add a `debug dump` command instead. **Built:** `paseo debug dump [TABLE...]` opens `paseo.db` read-only and prints every table as JSON, secrets (hashes, keys, link secret) shown as `<redacted>`. Timeline search is an FTS5 index (`agent.search`). Terminal metadata has a `terminals` table, since terminals outlive the daemon in the pty-holder (D7).
 
 ## D4. Providers speak ACP; native adapters only where ACP falls short
 
@@ -103,7 +103,7 @@ Compiling features out is after v1: every implemented crate is a KEEP row and dr
 - The adapter interface is the ACP wire protocol itself: the agent runtime drives each adapter through the ACP client in `crates/agents/src/acp.rs` (`acp::Handler` for adapter-to-daemon requests, `Conn` for daemon-to-adapter calls). A Rust trait waits for the second, native adapter; it will be ACP-shaped with optional extension hooks, so a native adapter implements ACP's surface plus the extras instead of a second interface.
 - v1 steering fallback: `agent.steer` returns `unsupported`; a message sent with `agent.prompt` during a turn is queued and sent when the turn ends.
 
-**Built:** model, mode and other select options (thinking level) switch mid-session (`agent.set_model`, `agent.set_mode`, `agent.set_option`) through ACP session config options, or `session/set_model` / `session/set_mode` when the adapter has no such option, gated on the `set_model`, `set_mode` and `set_option` capabilities the session reports. Steering, rewind and background-task control return `unsupported`.
+**Built:** model, mode and other select options (thinking level) switch mid-session (`agent.set_model`, `agent.set_mode`, `agent.set_option`) through ACP session config options, or `session/set_model` / `session/set_mode` when the adapter has no such option, gated on the `set_model`, `set_mode` and `set_option` capabilities the session reports. v2 needed no native adapter: steering goes over ACP's steering extension, which `claude-agent-acp` and `codex-acp` support (`steer`); rewind is a fork at a rev, for every provider, and file restore is a separate checkpoint (V3). `agent.task.stop` still returns `unsupported`: the adapters publish the task ids it needs only to JetBrains AIR clients.
 
 **Paseo:** a custom `AgentClient`/`AgentSession` interface with about 25 methods and six separate adapters totalling ~43k LOC (Claude 9.5k, Codex 11k, OpenCode 10k, ACP 5.5k, Pi 3.6k, OMP 3.8k).
 
@@ -132,7 +132,7 @@ Native adapters are a later, optional layer, added only for capabilities ACP lac
 - One `attention` table and topic holds everything that wants you (finished, waiting, error, untrusted).
 - No checkout sessions: the daemon creates and removes worktrees and never switches the main checkout's branch.
 - Several agents may share a workspace. The daemon does not coordinate their edits, lock files or track which agent changed what. Isolation is a worktree, chosen when the agent is created.
-- Workspaces outlive agents. Archiving an agent never touches its workspace; only archiving the workspace removes a worktree. Any agent, from any provider, can later be started in a workspace and continues from its files, uncommitted changes and branch. Carrying the previous agent's conversation over is 2.20 (seed from timeline).
+- Workspaces outlive agents. Archiving an agent never touches its workspace; only archiving the workspace removes a worktree. Any agent, from any provider, can later be started in a workspace and continues from its files, uncommitted changes and branch. Carrying the previous agent's conversation over is a seeded `agent.create` (V1).
 
 **Paseo:** Project, Workspace (three kinds: directory, local checkout, worktree), Worktree metadata in `.git/paseo/worktree.json`, Checkout sessions, labels, pins, attention, unread, background workspaces, kept-commit refs.
 
@@ -164,7 +164,7 @@ Labels, pins, kept-commit refs and background workspaces are left out until a ne
 - Prompts, answers and cancels record the caller's token name, so a shared cluster shows who sent what.
 - `paseo token list|issue|revoke`. No expiry, no passwords, no pairing.
 
-**Open:** if ET can forward to a Unix socket, the OS permission check could replace client tokens on that path. Check `et-tunnel-sdk`.
+**Open:** if ET can forward to a Unix socket, the OS permission check could replace client tokens on that path. Check `et-tunnel-sdk`. **Built:** local callers already skip the token: the daemon also listens on `$PASEO_RS_HOME/paseo.sock` (mode 0600), and the CLI uses it when present. ET still forwards to TCP and needs a token.
 
 **Why:** most of Paseo's permission machinery exists for the relay, the Hub and per-user scopes, which this design does not have.
 
@@ -174,7 +174,7 @@ Labels, pins, kept-commit refs and background workspaces are left out until a ne
 
 - One binary, run by systemd or launchd. Install with `cargo install` or a copied binary; no updater, no packaging pipeline. One daemon runs per home, held by a lock on `daemon.pid`, which `paseo daemon stop` signals.
 - Every host runs the same build. On a version mismatch the handshake refuses the connection with "versions differ, update this host"; no compatibility ranges, no partial membership.
-- No `pty-holder` in v1: restarting the daemon kills open terminals (agents are unaffected; their state is in SQLite). The holder is a later option if that becomes annoying, and since it would also run the same build, it needs no versioned protocol either.
+- No `pty-holder` in v1: restarting the daemon kills open terminals (agents are unaffected; their state is in SQLite). The holder is a later option if that becomes annoying, and since it would also run the same build, it needs no versioned protocol either. **Built (V6):** the holder exists, and its protocol is versioned after all, because updating the binary while a holder runs is the normal case. Its socket is `pty-<version>.sock`, so an old and a new holder run side by side after an upgrade, and the old one exits with its last terminal.
 
 **Paseo:** supervisor process plus worker, IPC heartbeats, PID lock with heartbeat, detached terminal worker with its own versioned protocol and drain logic.
 
@@ -193,7 +193,7 @@ Labels, pins, kept-commit refs and background workspaces are left out until a ne
 - **Agent tools:** configure extra MCP servers per project; the daemon passes them to agents.
 - **Automation:** any program can connect as a client (D1/D2) or run CLI commands.
 
-Add lifecycle hooks later as shell commands in project config (`worktree.setup` already works this way).
+Add lifecycle hooks later as shell commands in project config (`worktree.setup` already works this way). **Built (V11):** `[hooks]` in `.paseo/config.toml` (README "Lifecycle hooks"); there is still no plugin runtime.
 
 ## D9. Project config in the repo, TOML
 
@@ -206,7 +206,7 @@ Add lifecycle hooks later as shell commands in project config (`worktree.setup` 
 - v1 keys: `worktree.setup` and `worktree.teardown` (shell commands run when the daemon creates or removes a worktree), `scripts.<name>` (run in a terminal), `mcp.<name>` (extra MCP servers passed to agents, the D8 extension point).
 - The file travels with the repo, so every host in the cluster gets the same config with no syncing.
 - Per-host overrides (secrets, local paths, ports) live in the daemon's own TOML under `[projects."<path>"]`, never in the repo.
-- **Built, not in the proposal:** a cloned repo's file can run any command, so its `worktree.*`, `scripts` and `mcp` sections stay off until you trust the project, and turn off again when they change (README "Trust").
+- **Built, not in the proposal:** a cloned repo's file can run any command, so its `worktree.*`, `scripts`, `mcp` and `hooks` sections stay off until you trust the project, and turn off again when they change (README "Trust").
 - Dropped: `servicePorts` allocation (scripts read their port from the environment) and `metadataGeneration` (titles come from the agent).
 
 ## D10. Reuse the Paseo app's UI behind a new data layer
@@ -214,8 +214,10 @@ Add lifecycle hooks later as shell commands in project config (`worktree.setup` 
 **Status:** accepted 2026-11-29, staged so the existing app source is used directly first:
 
 1. **Stage 1, app source unchanged** ([app-adapter](app-adapter/README.md), built for v1: the Paseo RS APK, web and desktop builds run on it, and `test/real-daemon.smoke.test.ts` checks it against a live daemon): fork the app and replace only the inside of `@getpaseo/client` with an adapter that implements the methods and events the app uses on top of the new protocol. Methods for dropped features return `unsupported` and their UI is hidden behind a flag. The app runs against the new daemon with its data layer and UI untouched. The adapter is client code and temporary; the protocol never changes to make it easier.
-2. **Stage 2, view models (after v1):** move the UI's types into `app/src/view-models/`, as in step 3 below.
-3. **Stage 3, data layer (after v1):** replace `host-runtime`, `session-store`, `directory-sync` and `replica-cache` with the generic subscription store, one area at a time, deleting the matching adapter code as each area moves. The adapter is gone when stage 3 ends.
+2. **Stage 2, view models:** move the UI's types into `app/src/view-models/`, as in step 3 below.
+3. **Stage 3, data layer:** replace `host-runtime`, `session-store`, `directory-sync` and `replica-cache` with the generic subscription store, one area at a time, deleting the matching adapter code as each area moves. The adapter is gone when stage 3 ends.
+
+**Built (v2):** stages 2 and 3 are done for the data that comes from topics. `packages/app/src/view-models/` maps the generated `@paseo-rs/client` types, and one store keyed by `(host, topic, params)` (`packages/app/src/subscriptions/`) holds every topic in Rust builds, so the adapter holds no subscriptions. The adapter stays as the connection and the old client's calls, and `host-runtime`, `session-store`, `directory-sync` and `replica-cache` stay too, because the same app still serves the TypeScript daemon. Rust-only paths sit in `.rust.ts` files behind `PASEO_RS_ADAPTER=1`.
 
 The hardest part of stage 1 is emulating old resync behavior (timeline epochs, terminal snapshot/replay) from D1's `seq`. Where emulation gets ugly, move that area to stage 3 early instead.
 
@@ -276,9 +278,9 @@ So the UI mostly needs the _shapes_ of agents, timeline items, workspaces and so
 - **Delegation** is ordinary calls with `host` set: an agent on A calls `agent.create {host: "B", …}` over MCP. Its agent token's scope covers its children on any host.
 - **Joining:** `paseo cluster create`, then `paseo cluster join <member address>` on the new host (over SSH/ET, which proves you control both). The app adds a cluster by connecting to any member. **Built:** `paseo cluster invite` on a member prints a one-time code (24 h), and `paseo cluster join <code>` uses it. `paseo cluster leave` has a neighbour remove this host and then forgets the cluster locally, so the host can create or join another cluster. Its id stays removed from the one it left.
 
-**v1 scope:** the app connects to one cluster. No cluster list or switcher; adding hosts means joining them to that cluster. A host belongs to at most one cluster in any version. Supporting several clusters in the app later is a client change only.
+**v1 scope:** the app connects to one cluster. No cluster list or switcher; adding hosts means joining them to that cluster. A host belongs to at most one cluster in any version. Supporting several clusters in the app later is a client change only. **Built (V10):** the app keeps a list of clusters and a switcher in the sidebar, with no daemon change.
 
-**Later (not v1):** moving a workspace between hosts (push the branch, pull it on the other host, seed the new agent with 2.20).
+**Later (not v1):** moving a workspace between hosts (push the branch, pull it on the other host, seed the new agent with 2.20). **Built (V8):** `workspace.move` streams a `git bundle` over the cluster link, so no shared remote is needed.
 
 **Why:** one list instead of two, no authority intersection, no data replication, and hosts behind NAT or a bastion are reachable through any host that can reach them. A host that is down only hides its own agents.
 
@@ -286,17 +288,17 @@ So the UI mostly needs the _shapes_ of agents, timeline items, workspaces and so
 
 ## Later versions
 
-Deferred, not dropped. v1 keeps the seams named here.
+Deferred from v1, not dropped. v1 kept the seams named here; [V2-SPEC.md](V2-SPEC.md) built on them.
 
-| Item                                           | Seam kept in v1                                            | Source              |
-| ---------------------------------------------- | ---------------------------------------------------------- | ------------------- |
-| Steering, file rewind, background-task control | Agent capabilities; methods reserved, return `unsupported` | D4                  |
-| Fork and handoff, shared threads (priority P1) | Daemon-owned timeline                                      | D3, spec 2.20, 2.21 |
-| Moving a workspace between hosts               | Host-qualified IDs                                         | D11                 |
-| Consensus (Raft) for the cluster record        | `ClusterLog` trait                                         | D11                 |
-| Several clusters in the app                    | Cluster ID on every host                                   | D11                 |
-| `pty-holder` (terminals survive restart)       | Terminal output addressed by byte offset                   | D7                  |
-| Plugins                                        | Everything is reachable through the D2 API                 | D8                  |
+| Item                                           | Seam kept in v1                                            | Source              | v2                                       |
+| ---------------------------------------------- | ---------------------------------------------------------- | ------------------- | ---------------------------------------- |
+| Steering, file rewind, background-task control | Agent capabilities; methods reserved, return `unsupported` | D4                  | V9, V3; `agent.task.stop` still deferred |
+| Fork and handoff, shared threads (priority P1) | Daemon-owned timeline                                      | D3, spec 2.20, 2.21 | V1, V2                                   |
+| Moving a workspace between hosts               | Host-qualified IDs                                         | D11                 | V8                                       |
+| Consensus (Raft) for the cluster record        | `ClusterLog` trait                                         | D11                 | Still deferred                           |
+| Several clusters in the app                    | Cluster ID on every host                                   | D11                 | V10                                      |
+| `pty-holder` (terminals survive restart)       | Terminal output addressed by byte offset                   | D7                  | V6                                       |
+| Plugins                                        | Everything is reachable through the D2 API                 | D8                  | V11 hooks instead                        |
 
 ## What stays as Paseo has it
 
@@ -309,7 +311,7 @@ These are already sound; borrow them as they are:
 - Schedule semantics: skip missed slots, no overlap, run output capture.
 - Service proxy hostname rules and health checks.
 
-  **Built:** none of these three are in v1; the DAEMON-SPEC selection sheet has forges as later and schedules and the service proxy as dropped.
+  **Built:** schedules and the service proxy are dropped (DAEMON-SPEC selection sheet). Forges came in v2 as GitHub through `gh` only (V7); GitLab and Gitea stay dropped.
 
 - Managed process records with identity checks before killing.
 - The push notification plan (suppress if focused, else in-app, else push). **Built:** ntfy posts unless a client watches the agent or terminal; there is no in-app step (README "Notifications").
@@ -326,7 +328,7 @@ These are already sound; borrow them as they are:
 | 2.12 MCP server        | Generated from D2                                       |
 | 3.1–3.4 Workspaces     | D5                                                      |
 | 4.2 Terminal worker    | D7 `pty-holder`                                         |
-| 7.4 Plugins, 7.6 Usage | D8: not in v1                                           |
+| 7.4 Plugins, 7.6 Usage | D8: no plugin runtime; V11 lifecycle hooks              |
 | 6.3 Connected hosts    | Replaced by D11 clusters (required)                     |
 | 6.1 Relay, 6.4 Hub     | Not in this design                                      |
 | Client                 | D10: Paseo app UI kept, client and data layer rewritten |

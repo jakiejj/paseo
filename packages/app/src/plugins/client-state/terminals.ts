@@ -1,6 +1,7 @@
 import type { PluginTerminalSnapshot } from "@getpaseo/plugin";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TerminalsChanged } from "@getpaseo/protocol/messages";
+import { observeTerminalDirectory } from "@/terminal/directory";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { entityRefs } from "./refs";
 import type { PluginTerminalsSource } from "./source";
@@ -79,26 +80,21 @@ export function createPluginTerminalsSource(hosts: TerminalHostsSource): PluginT
       observations.set(hostId, observation);
       try {
         // The SDK owns the capability gate; a failed host is reported only to terminal readers.
-        const subscription = client.observeTerminals({});
-        const unsubscribe = subscription.subscribe({
-          snapshot: (payload) => receive(hostId, observation, payload),
-          update: (message) => {
-            if (message.type === "terminals_changed") receive(hostId, observation, message.payload);
+        observation.release = observeTerminalDirectory(
+          client,
+          { serverId: hostId },
+          {
+            terminals: (payload) => receive(hostId, observation, payload),
+            error: (error) => {
+              if (observations.get(hostId) !== observation) return;
+              errors = new Map(errors).set(
+                hostId,
+                error instanceof Error ? error : new Error(String(error)),
+              );
+              publish();
+            },
           },
-          error: (error) => {
-            if (observations.get(hostId) !== observation) return;
-            errors = new Map(errors).set(
-              hostId,
-              error instanceof Error ? error : new Error(String(error)),
-            );
-            publish();
-          },
-        });
-        void subscription.ready.catch(() => {}); // Observer owns error delivery.
-        observation.release = () => {
-          unsubscribe();
-          void subscription.release().catch(() => {});
-        };
+        );
       } catch (error) {
         errors = new Map(errors).set(
           hostId,

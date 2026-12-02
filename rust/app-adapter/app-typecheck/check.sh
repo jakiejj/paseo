@@ -6,7 +6,8 @@
 # Usage: ./check.sh [--rebaseline]
 set -euo pipefail
 cd "$(dirname "$0")"
-TSC=../node_modules/.bin/tsc
+# The repo root's tsc: the adapter has no node_modules of its own in the workspace checkout.
+TSC=../../../node_modules/.bin/tsc
 IGNORE='TS(2709|2347|2503|2694|2591|2315|2578)'
 filter() { grep -E 'error TS' | grep -Ev "$IGNORE" | grep -v '^\.\./\.\./\.\./packages/client/' | sort -u; }
 

@@ -43,8 +43,15 @@ interface NewFolderDraft {
 
 export type AddProjectSubmission =
   | { status: "idle" }
-  | { status: "submitting"; tab: AddProjectTab }
+  | { status: "submitting"; tab: AddProjectTab; progress?: AddProjectProgress }
   | { status: "failed"; tab: AddProjectTab; message: string };
+
+/** A running clone's progress, where the host reports it. */
+export interface AddProjectProgress {
+  phase: string | null;
+  /** 0..1, or null for a phase without a count. */
+  fraction: number | null;
+}
 
 export interface AddProjectFlowState {
   hosts: AddProjectHost[];
@@ -92,6 +99,14 @@ export function isAddProjectSubmitting(state: AddProjectFlowState): boolean {
 }
 
 /** The failure to show on the current tab, if the last submission there failed. */
+/** The running submission's progress line, as `Receiving objects 42%`. */
+export function addProjectProgressLabel(state: AddProjectFlowState): string | null {
+  const { submission } = state;
+  if (submission.status !== "submitting" || !submission.progress?.phase) return null;
+  const { phase, fraction } = submission.progress;
+  return fraction === null ? phase : `${phase} ${Math.round(fraction * 100)}%`;
+}
+
 export function addProjectFailure(state: AddProjectFlowState): string | null {
   const { submission } = state;
   return submission.status === "failed" && submission.tab === state.tab ? submission.message : null;
@@ -191,6 +206,14 @@ export function selectAddProjectRow(
 export function startAddProjectSubmission(state: AddProjectFlowState): AddProjectFlowState {
   if (isAddProjectSubmitting(state)) return state;
   return { ...state, submission: { status: "submitting", tab: state.tab } };
+}
+
+export function progressAddProjectSubmission(
+  state: AddProjectFlowState,
+  progress: AddProjectProgress,
+): AddProjectFlowState {
+  if (state.submission.status !== "submitting") return state;
+  return { ...state, submission: { ...state.submission, progress } };
 }
 
 export function failAddProjectSubmission(

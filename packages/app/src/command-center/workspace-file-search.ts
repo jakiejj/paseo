@@ -11,6 +11,7 @@ import {
   describeWorkspaceFilePath,
   type WorkspaceFileSearchEntry,
 } from "./workspace-file-search-model";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 
 interface DirectorySuggestionEntry {
   path: string;
@@ -88,7 +89,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
     }));
     async function search(): Promise<void> {
       try {
-        const payload = await activeClient.getDirectorySuggestions({
+        const payload = await getHostDirectorySuggestions(activeClient, {
           cwd: activeCwd,
           query: input.query,
           includeFiles: true,

@@ -4,6 +4,7 @@ import { useEffect, useMemo } from "react";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { readHostProjectConfig } from "@/project-config/operations";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
@@ -37,7 +38,7 @@ export function WorktreeSetupCalloutSource() {
       if (!client || !activeProject) {
         throw new Error("Project config query requires an active git workspace");
       }
-      return client.readProjectConfig(activeProject.repoRoot);
+      return readHostProjectConfig(client, activeProject.repoRoot);
     },
     enabled: Boolean(client && isConnected && activeProject),
     retry: false,

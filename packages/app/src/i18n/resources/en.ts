@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
@@ -2255,6 +2256,10 @@ export const en = {
         title: "Eternal Terminal",
         description: "Connect through the desktop Eternal Terminal client.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "Connect over et:// with an SSH key on this device.",
+      },
       scanQr: {
         title: "Scan QR code",
         description: "Encrypted relay connection.",
@@ -2348,6 +2353,57 @@ export const en = {
         targetRequired: "SSH host is required",
         invalidTarget: "Enter a valid ssh:// host",
         failedToConnect: "Unable to connect over SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "Connect to the Paseo daemon on a host running etserver.",
+      fields: {
+        address: "ET address",
+      },
+      key: {
+        title: "SSH key on this device",
+        loading: "Loading key...",
+        missing: "No SSH key yet. Generate one or import an OpenSSH private key.",
+        authorizedKeysHint: "Add this line to ~/.ssh/authorized_keys on the host.",
+        fields: {
+          privateKey: "OpenSSH private key",
+          passphrase: "Passphrase",
+          optional: "Optional",
+        },
+        actions: {
+          copy: "Copy public key",
+          copied: "Copied",
+          generate: "Generate key",
+          import: "Import key",
+          save: "Save key",
+        },
+        errors: {
+          notOpenSsh: "Paste a key in OpenSSH format (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "Paste a single key",
+          passphraseRequired: "This key is encrypted. Enter its passphrase",
+          malformed: "This key could not be read",
+          storage: "Could not read the key store. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "First connection to this host. Check that the host key matches before you trust it.",
+        mismatch:
+          "The host key changed since you trusted it. Someone may be intercepting the connection. Trust the new key only if you know why it changed.",
+        trust: "Trust and connect",
+      },
+      actions: {
+        cancel: "Cancel",
+        connect: "Connect",
+        connecting: "Connecting...",
+      },
+      errors: {
+        addressRequired: "ET address is required",
+        invalidAddress: "Enter an address like et://user@host",
+        userRequired: "Add the SSH user: et://user@host",
+        keyRequired: "Generate or import an SSH key first",
+        failedToConnect: "Unable to connect over ET. {{detail}}",
       },
     },
     link: {
@@ -4027,7 +4083,46 @@ export const en = {
       },
     },
   },
+  rustV2: rustV2.en,
   rustHost: {
+    clusters: {
+      trigger: "Clusters",
+      allClusters: "All clusters",
+      addCluster: "Add cluster",
+      needsAttention: "Needs attention",
+      editCluster: "Edit {{name}}",
+      offline: "Offline",
+      form: {
+        addTitle: "Add cluster",
+        editTitle: "Edit cluster",
+        helper:
+          "Paste addresses of hosts in the cluster. Paseo tries them in order and uses the first that answers.",
+        name: "Name",
+        namePlaceholder: "Home",
+        addresses: "Entry addresses",
+        addressesHint: "One per line: host:port, or a ws:// or wss:// URL",
+        token: "Client token",
+        tokenKeepHint: "Leave empty to keep the saved token",
+        showToken: "Show token",
+        hideToken: "Hide token",
+        cancel: "Cancel",
+        save: "Save",
+        saving: "Connecting...",
+        remove: "Remove cluster",
+        removeConfirmTitle: "Remove {{name}}?",
+        removeConfirmMessage:
+          "Paseo forgets its addresses and token and stops showing its agents. The hosts keep running.",
+        removeConfirm: "Remove",
+        errors: {
+          nameRequired: "Enter a name",
+          addressesRequired: "Enter at least one address",
+          addressesInvalid: "Can't read {{addresses}}",
+          tokenRequired: "Enter the client token",
+          unreachable: "Couldn't connect: {{detail}}",
+          save: "Unable to save the cluster",
+        },
+      },
+    },
     daemon: {
       title: "Daemon",
       loadFailed: "Couldn't load daemon status",

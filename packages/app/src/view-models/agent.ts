@@ -1,0 +1,314 @@
+// The agent as the app shows it, and its mapping from the Rust daemon's wire shapes (D10 stage 2).
+// The TypeScript daemon's path still builds the same `Agent` from its snapshot payload
+// (utils/agent-snapshots.ts).
+
+import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
+import type {
+  AgentCapabilityFlags,
+  AgentMetric,
+  AgentMode,
+  AgentOptionControl,
+  AgentPermissionRequest,
+  AgentPersistenceHandle,
+  AgentProvider,
+  AgentUsage,
+  JsonValue,
+  ProviderOptions,
+} from "@getpaseo/protocol/agent-types";
+import type {
+  AgentBackgroundWorkSummary,
+  ProjectPlacementPayload,
+} from "@getpaseo/protocol/messages";
+import { TURN_LIVENESS_IDLE, type TurnLiveness } from "@/timeline/turn-liveness";
+import type {
+  WireAgent,
+  WireAgentOption,
+  WireChoice,
+  WireProject,
+  WireWorkspace,
+} from "@/subscriptions/wire";
+import type { AgentAttention } from "./attention";
+
+export interface AgentRuntimeInfo {
+  provider: AgentProvider;
+  sessionId: string | null;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  extra?: Record<string, unknown>;
+}
+
+export interface Agent {
+  serverId: string;
+  id: string;
+  provider: AgentProvider;
+  status: AgentLifecycleStatus;
+  backgroundWork?: AgentBackgroundWorkSummary;
+  turn: TurnLiveness;
+  createdAt: Date;
+  updatedAt: Date;
+  lastUserMessageAt: Date | null;
+  lastActivityAt: Date;
+  capabilities: AgentCapabilityFlags;
+  currentModeId: string | null;
+  availableModes: AgentMode[];
+  pendingPermissions: AgentPermissionRequest[];
+  persistence: AgentPersistenceHandle | null;
+  runtimeInfo?: AgentRuntimeInfo;
+  usageScopeKey?: string;
+  lastUsage?: AgentUsage;
+  /** What the provider reports about the session, as label and value rows. */
+  sessionMetrics?: AgentMetric[];
+  lastError?: string | null;
+  title: string | null;
+  cwd: string;
+  workspaceId?: string;
+  model: string | null;
+  options?: ProviderOptions;
+  controls?: AgentOptionControl[];
+  thinkingOptionId?: string | null;
+  requiresAttention?: boolean;
+  attentionReason?: "finished" | "error" | "permission" | null;
+  attentionTimestamp?: Date | null;
+  archivedAt?: Date | null;
+  /** Background agents stay out of tabs, the subagent track and agent lists. Open them by id. */
+  background?: boolean;
+  parentAgentId: string | null;
+  labels: Record<string, string>;
+  metadata?: Record<string, JsonValue>;
+  projectPlacement?: ProjectPlacementPayload | null;
+}
+
+/**
+ * What the Rust daemon keeps outside the `agents` topic: pending permissions, the prompt time,
+ * provider modes and session options. The agent feed reads them with calls
+ * (runtime/directory-sync/rust-agent-extras.ts).
+ */
+export interface AgentExtras {
+  pendingPermissions: AgentPermissionRequest[];
+  /** When the turn in progress began, else the last prompt; ms since the epoch. */
+  lastUserMessageAt?: number;
+  /** The provider's modes from `provider.list`, once loaded. */
+  providerModes?: WireChoice[];
+  /** The session's select options from `agent.options.list`, once loaded. */
+  options?: WireAgentOption[];
+}
+
+export interface AgentViewContext {
+  serverId: string;
+  workspace?: WireWorkspace;
+  project?: WireProject;
+  attention?: AgentAttention;
+  extras: AgentExtras;
+}
+
+const PARENT_LABEL = "paseo.parent-agent-id";
+
+/** Categories with their own picker: mode, model and the thinking level (`thinkingOptionId`). */
+const PICKER_CATEGORIES = new Set(["mode", "model", "thought_level"]);
+
+/** codex-acp lists one model per reasoning effort: `gpt-5[high]`. */
+const EFFORT_ID = /^(.+)\[([^\]]+)\]$/;
+
+/** `gpt-5[high]` → `{model: "gpt-5", effort: "high"}`; other ids have no effort. */
+export function splitEffort(id: string): { model: string; effort: string | null } {
+  const m = EFFORT_ID.exec(id);
+  return m ? { model: m[1], effort: m[2] } : { model: id, effort: null };
+}
+
+/** A blocked agent is mid-turn waiting on a permission: running, with pending permissions. */
+export function agentStatus(status: WireAgent["status"]): AgentLifecycleStatus {
+  switch (status) {
+    case "starting":
+      return "initializing";
+    case "blocked":
+      return "running";
+    default:
+      return status;
+  }
+}
+
+function isTurnOpen(status: WireAgent["status"]): boolean {
+  return status === "running" || status === "blocked";
+}
+
+/**
+ * ACP sessions report the provider's default model as the id `default`. No provider lists it, so
+ * the app would show the raw id; null shows the app's "Default".
+ */
+function agentModel(model: string | undefined): string | null {
+  if (model === undefined || model === "default") return null;
+  return splitEffort(model).model;
+}
+
+/** The effort of a `model[effort]` id, else the session's `thought_level` option. */
+function agentThinking(agent: WireAgent, options: WireAgentOption[] | undefined): string | null {
+  const effort = agent.model ? splitEffort(agent.model).effort : null;
+  return effort ?? options?.find((o) => o.category === "thought_level")?.current ?? null;
+}
+
+/**
+ * Session select options as the composer's select controls; the values are `current`. Mode, model
+ * and thinking have their own pickers.
+ */
+function optionControls(
+  options: WireAgentOption[] | undefined,
+): Pick<Agent, "controls" | "options"> {
+  if (!options) return {};
+  const shown = options.filter((o) => !PICKER_CATEGORIES.has(o.category ?? ""));
+  return {
+    controls: shown.map((o) => ({
+      type: "select" as const,
+      key: o.id,
+      label: o.name,
+      choices: o.choices.map((c) => ({ value: c.id, label: c.name })),
+    })),
+    options: Object.fromEntries(
+      shown.flatMap((o) => (o.current === undefined ? [] : [[o.id, o.current]])),
+    ),
+  };
+}
+
+function availableModes(current: string | undefined, modes: WireChoice[] = []): AgentMode[] {
+  const list: AgentMode[] = modes.map((m) => ({
+    id: m.id,
+    label: m.name,
+    ...(m.description ? { description: m.description } : {}),
+  }));
+  if (current && !list.some((m) => m.id === current)) list.push({ id: current, label: current });
+  return list;
+}
+
+function baseName(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+type Checkout = ProjectPlacementPayload["checkout"];
+
+function workspaceCheckout(workspace: WireWorkspace, isGit: boolean, projectPath: string): Checkout {
+  const cwd = workspace.path;
+  const currentBranch = workspace.branch ?? null;
+  if (!isGit) {
+    return {
+      cwd,
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    };
+  }
+  if (workspace.kind === "worktree") {
+    return {
+      cwd,
+      isGit: true,
+      currentBranch,
+      remoteUrl: null,
+      worktreeRoot: cwd,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: projectPath,
+    };
+  }
+  return {
+    cwd,
+    isGit: true,
+    currentBranch,
+    remoteUrl: null,
+    worktreeRoot: cwd,
+    isPaseoOwnedWorktree: false,
+    mainRepoRoot: null,
+  };
+}
+
+/** Where the agent sits in the sidebar: its workspace, under its project. */
+export function workspacePlacement(
+  workspace: WireWorkspace,
+  project: WireProject | undefined,
+): ProjectPlacementPayload {
+  const isGit = project?.git ?? Boolean(workspace.branch);
+  const projectPath = project?.path ?? workspace.path;
+  return {
+    projectKey: workspace.project_id,
+    projectName: project?.name ?? baseName(projectPath),
+    workspaceName: workspace.title,
+    checkout: workspaceCheckout(workspace, isGit, projectPath),
+  };
+}
+
+/** An agent whose workspace the host has not sent: keyed by the workspace id, with no checkout. */
+function unknownPlacement(workspaceId: string): ProjectPlacementPayload {
+  return {
+    projectKey: workspaceId,
+    projectName: workspaceId,
+    checkout: {
+      cwd: "",
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    },
+  };
+}
+
+export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
+  const caps = new Set(agent.capabilities);
+  const { extras, attention } = ctx;
+  const updatedAt = new Date(agent.updated_at);
+  const lastUserMessageAt =
+    extras.lastUserMessageAt === undefined ? null : new Date(extras.lastUserMessageAt);
+  const turn: TurnLiveness = isTurnOpen(agent.status)
+    ? { phase: "open", turnId: null, startedAt: lastUserMessageAt, cancellationRequestId: null }
+    : TURN_LIVENESS_IDLE;
+  return {
+    serverId: ctx.serverId,
+    id: agent.id,
+    provider: agent.provider,
+    status: agentStatus(agent.status),
+    turn,
+    createdAt: new Date(agent.created_at),
+    updatedAt,
+    lastUserMessageAt,
+    lastActivityAt: updatedAt,
+    // The daemon names what a session can do once it starts (`set_mode`, `set_model`,
+    // `set_option`). It hands every session Paseo's MCP endpoint, so MCP is always on. Rewind is
+    // unsupported in v1.
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: agent.session_id !== undefined,
+      supportsDynamicModes: caps.has("set_mode"),
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsRewindConversation: false,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+    },
+    currentModeId: agent.mode ?? null,
+    availableModes: availableModes(agent.mode, extras.providerModes),
+    pendingPermissions: extras.pendingPermissions,
+    persistence: agent.session_id
+      ? { provider: agent.provider, sessionId: agent.session_id }
+      : null,
+    lastError: null,
+    title: agent.title || null,
+    cwd: ctx.workspace?.path ?? "",
+    workspaceId: agent.workspace_id,
+    model: agentModel(agent.model),
+    ...optionControls(extras.options),
+    thinkingOptionId: agentThinking(agent, extras.options),
+    requiresAttention: attention !== undefined,
+    attentionReason: attention?.reason ?? null,
+    attentionTimestamp: attention?.at ?? null,
+    archivedAt: agent.archived ? updatedAt : null,
+    background: false,
+    parentAgentId: agent.parent ?? null,
+    labels: agent.parent ? { [PARENT_LABEL]: agent.parent } : {},
+    projectPlacement: ctx.workspace
+      ? workspacePlacement(ctx.workspace, ctx.project)
+      : unknownPlacement(agent.workspace_id),
+  };
+}

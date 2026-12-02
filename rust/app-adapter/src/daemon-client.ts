@@ -9,15 +9,12 @@ import type {
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import type { PaseoConfigRaw, ProjectConfigRpcError } from "@getpaseo/protocol/paseo-config-schema";
 import type {
   AgentSkillSelection,
   AgentSkillsSaveResult,
   AgentSkillsStatus,
   AgentSnapshotPayload,
   CreationSnapshot,
-  FileVersion,
-  FileWriteResult,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
   PluginListItem,
@@ -38,10 +35,7 @@ import {
 } from "./errors";
 import {
   iso,
-  attentionReason,
-  type TerminalInfo,
   toAgentSnapshot,
-  toCheckoutStatus,
   toDaemonConfig,
   agentModelId,
   splitEffort,
@@ -55,50 +49,36 @@ import {
   pickPermissionOption,
   questionAnswers,
   toProjectDescriptor,
-  diffParams,
-  toSetupSnapshot,
-  toTerminalInfo,
   toUsageReportEntry,
   toWorkspaceDescriptor,
-  workspaceBucket,
 } from "./map";
-import { Collection, type CollectionChange } from "./mirror";
 import { createOwned, type OwnedController, type OwnedSubscription } from "./owned";
-import { type PendingPermission, TimelineProjector, type StreamMessage } from "./timeline";
 import type { DaemonTransport, DaemonTransportFactory, WebSocketFactory } from "./transport-types";
 import type {
   CreateAgentRequestOptions,
   CreateWorkspaceRequestOptions,
   FetchAgentHistoryOptions,
-  FileReadResult,
   OldDaemonClient,
   OldDaemonClientConfig,
 } from "./old-client";
 import { installAbsent } from "./absent";
-import { PROJECT_CONFIG_PATH, paseoConfigToToml, tomlToPaseoConfig } from "./project-config";
 import { installUnsupported } from "./unsupported";
 import { createWebSocketTransportFactory, defaultWebSocketFactory } from "./websocket-transport";
 import type {
   Agent,
-  AgentOption,
   Attention,
   AttentionKind,
-  DirSuggestion,
-  FileChunk,
   GroqKeyStatus,
   NotifyConfig,
   NotifySubscribeUrl,
   ProjectTrust,
   PermissionRow,
-  FileContent,
-  FileEntry,
   GitBranches,
   SkillList,
   SkillSelection,
   DaemonStatus,
   ProviderInfo,
   ProviderSession,
-  ScriptInfo,
   GitDiffFile,
   GitLogEntry,
   GitStatus,
@@ -106,12 +86,10 @@ import type {
   HostInfoResult,
   PluginInfo,
   Project,
-  SetupSummary,
   Terminal,
   UsageReportWire,
   Welcome,
   Workspace,
-  WorkspaceSetup,
 } from "./wire";
 
 export {
@@ -179,6 +157,35 @@ type Outbound<T extends SessionOutboundMessage["type"]> = Extract<
   { type: T }
 >;
 
+/** Rust-only: one host's calls and subscriptions, for the app's subscription store. */
+export interface RustTopicSource {
+  subscribe(
+    topic: string,
+    params: unknown,
+    handlers: {
+      snapshot(value: unknown, info: { resumed: boolean; seq?: number }): void;
+      delta(value: unknown): void;
+      binary?(payload: Uint8Array): void;
+      closed(error: Error): void;
+      /** The socket dropped; the connection resubscribes after it reconnects. */
+      interrupted?(error: Error): void;
+      /** No reconnect is coming (auth failure, version mismatch) or the client was disposed. */
+      stalled?(error: Error): void;
+    },
+    /** `resume: false`: the params (a function, read on every send) carry the resume point. */
+    options?: { from?: number; resume?: boolean },
+  ): { close(): void };
+  /** `timeoutMs` replaces the connection's default call timeout (`project.clone` runs long). */
+  call(method: string, params: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
+  /** `listener(method, params)` after each call of this client succeeds. */
+  onCalled(listener: (method: string, params: unknown) => void): () => void;
+  /**
+   * The name the daemon knows this client by (welcome `caller`, the token's name), which it
+   * records as the author of the client's posts, checkpoints and prompts. Null before a welcome.
+   */
+  callerName(): string | null;
+}
+
 export interface FetchAgentsEntry {
   agent: AgentSnapshotPayload;
   project: ProjectPlacementPayload;
@@ -203,22 +210,6 @@ export interface FetchAgentsOptions {
   timeout?: number;
   [key: string]: unknown;
 }
-/** No `timelines` freshness answer: the projector always replays from the daemon. */
-type TimelineSubscriptionPayload = Outbound<"agent.timeline.set_subscription.response">["payload"];
-type WorkspaceSetupSubscribePayload = Outbound<"workspace.setup.subscribe.response">["payload"];
-type WorkspaceSetupStatusPayload = Outbound<"workspace_setup_status_response">["payload"];
-export type FetchWorkspacesPayload = Outbound<"fetch_workspaces_response">["payload"];
-export interface FetchWorkspacesOptions {
-  filter?: { includeBackground?: boolean; [key: string]: unknown };
-  includeBackground?: boolean;
-  sort?: unknown;
-  page?: { limit?: number; cursor?: string };
-  sync?: unknown;
-  subscribe?: unknown;
-  signal?: AbortSignal;
-  requestId?: string;
-  [key: string]: unknown;
-}
 export interface FetchAgentResult {
   agent: AgentSnapshotPayload;
   project: ProjectPlacementPayload | null;
@@ -228,17 +219,6 @@ export interface FetchAgentOptions {
   requestId?: string;
   timeout?: number;
 }
-export interface FetchAgentTimelineOptions {
-  wholeTurns?: boolean;
-  direction?: "tail" | "before" | "after";
-  cursor?: { epoch: string; seq: number };
-  limit?: number;
-  projection?: "projected" | "canonical";
-  mergeWindow?: boolean;
-  requestId?: string;
-  timeout?: number;
-}
-export type FetchAgentTimelinePayload = Outbound<"fetch_agent_timeline_response">["payload"];
 export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
   activeTurnBehavior?: string;
@@ -259,20 +239,6 @@ export interface WaitForFinishResult {
   error: string | null;
   lastMessage: string | null;
 }
-export type TerminalStreamEvent = { terminalId: string; subscriptionId: string } & (
-  | { type: "output"; data: Uint8Array }
-  | {
-      type: "replay";
-      replay:
-        | { type: "begin"; rows?: number; cols?: number }
-        | { type: "data"; data: Uint8Array }
-        | { type: "end" };
-    }
-);
-export type TerminalInputMessage =
-  | { type: "input"; data: string }
-  | { type: "resize"; rows: number; cols: number; intent?: "claim" | "update" }
-  | { type: "mouse"; row: number; col: number; button: number; action: "down" | "up" | "move" };
 // The app imports these names; the adapter has no implementation behind them,
 // so they keep the old client's shapes.
 export type {
@@ -281,6 +247,7 @@ export type {
   FileReadResult,
   AgentForkContextOptions,
   AgentTimelinePromptIndexPayload,
+  AgentTimelineSearchOptions,
   AgentTimelineSearchPayload,
   CreatePaseoWorktreeInput,
   CreateScheduleOptions,
@@ -318,9 +285,16 @@ export type DaemonEvent =
   | { type: "error"; message: string };
 export type DaemonEventHandler = (event: DaemonEvent) => void;
 
-/** A blocked agent is mid-turn, waiting on a permission. */
-function isTurnActive(agent: Agent): boolean {
-  return agent.status === "running" || agent.status === "blocked";
+/** An old `agent_stream` payload. The adapter sends none: Rust builds read `agent.timeline`. */
+interface StreamMessage {
+  type: "agent_stream";
+  payload: {
+    agentId: string;
+    event: Record<string, unknown> & { type: string };
+    timestamp: string;
+    seq?: number;
+    epoch?: string;
+  };
 }
 
 /**
@@ -377,61 +351,13 @@ function finishStatus(status: string): WaitForFinishResult["status"] {
   return status === "running" || status === "starting" ? "timeout" : "idle";
 }
 
-/** The row a mirror change is about: the new one for an upsert, the old one for a remove. */
-function changedItem<T>(change: CollectionChange<T>): T | undefined {
-  if (change.kind === "upsert") return change.item;
-  return change.kind === "remove" ? change.prev : undefined;
-}
-
 function skillsState(notInstalled: boolean, opCount: number): AgentSkillsStatus["state"] {
   if (notInstalled) return "not-installed";
   return opCount > 0 ? "drift" : "up-to-date";
 }
 
-function fileKind(isText: boolean, mime: string): "text" | "image" | "binary" {
-  if (isText) return "text";
-  return mime.startsWith("image/") ? "image" : "binary";
-}
-
-const IMAGE_MIME: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  svg: "image/svg+xml",
-};
-
-function imageMime(path: string): string | undefined {
-  return IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
-}
-
-/** `file.write` takes at most 5 MiB; larger writes go through `file.upload`. */
-const FILE_WRITE_MAX = 5 * 1024 * 1024;
+/** `file.upload` sends bytes in chunks of this size. */
 const UPLOAD_CHUNK = 256 * 1024;
-
-const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
-
-/** `owner/repo` becomes a GitHub URL; a URL or scp-style address passes through. */
-function cloneUrl(repo: string, protocol: "https" | "ssh" | undefined): string {
-  if (/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-    const path = repo.replace(/\.git$/, "");
-    return protocol === "ssh" ? `git@github.com:${path}.git` : `https://github.com/${path}.git`;
-  }
-  return repo;
-}
-
-function repoName(repo: string): string {
-  return (
-    repo
-      .replace(/[\\/]+$/, "")
-      .split(/[/:]/)
-      .pop()
-      ?.replace(/\.git$/, "") ?? repo
-  );
-}
 
 const PAGE_INFO = { nextCursor: null, prevCursor: null, hasMore: false };
 /** The attention kinds that marking read clears. */
@@ -456,38 +382,6 @@ function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
     timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
-}
-
-function isAbsolutePath(p: string): boolean {
-  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
-}
-
-/** `p` with `\\` as `/`, `.`/`..`/empty segments folded and no trailing slash. */
-function lexicalPath(p: string): string {
-  const parts = p.replace(/\\/g, "/").split("/");
-  const out: string[] = [];
-  for (const [i, part] of parts.entries()) {
-    if (part === "..") {
-      if (out.length > 1) out.pop();
-    } else if (part !== "." && (part !== "" || i === 0)) out.push(part);
-  }
-  return out.length === 1 && out[0] === "" ? "/" : out.join("/");
-}
-
-/** The non-archived workspace with the longest root that contains `abs` (already lexical). */
-function deepestWorkspace(list: Iterable<Workspace>, abs: string): Workspace | undefined {
-  let best: Workspace | undefined;
-  let bestLen = -1;
-  for (const ws of list) {
-    if (ws.archived) continue;
-    const root = lexicalPath(ws.path);
-    const inside = abs === root || abs.startsWith(root === "/" ? "/" : `${root}/`);
-    if (inside && root.length > bestLen) {
-      best = ws;
-      bestLen = root.length;
-    }
-  }
-  return best;
 }
 
 function decodeBase64(b64: string): Uint8Array {
@@ -532,24 +426,6 @@ function formAnswers(response: AgentPermissionResponse): Record<string, unknown>
     : null;
 }
 
-/** The app's `restore` option (`SubscribeTerminalRequest["restore"]`), loosely read. */
-function readTerminalRestore(value: unknown): {
-  mode?: string;
-  size?: { rows: number; cols: number };
-} {
-  if (!value || typeof value !== "object") return {};
-  const r = value as { mode?: unknown; size?: { rows?: unknown; cols?: unknown } };
-  const rows = r.size?.rows;
-  const cols = r.size?.cols;
-  return {
-    mode: typeof r.mode === "string" ? r.mode : undefined,
-    size:
-      typeof rows === "number" && typeof cols === "number" && rows > 0 && cols > 0
-        ? { rows, cols }
-        : undefined,
-  };
-}
-
 function isCode(error: unknown, ...codes: string[]): boolean {
   return error instanceof DaemonRpcError && codes.includes(error.code);
 }
@@ -576,23 +452,7 @@ class AdapterDaemonClient {
   private serverInfoLoad: Promise<void> | null = null;
   private disposed = false;
   /** The host's home directory, learned from `fs.suggest` for `~` paths; "" when unknown. */
-  private homeDir: string | null = null;
-  /** `client` for `terminal.resize`: stable for this client's life. */
-  private readonly terminalClientId = `app-${Math.random().toString(36).slice(2, 12)}`;
   private readonly detach: (() => void)[] = [];
-
-  private readonly projects: Collection<Project>;
-  private readonly workspaces: Collection<Workspace>;
-  private readonly agents: Collection<Agent>;
-  private readonly attention: Collection<Attention>;
-  private readonly terminals: Collection<Terminal>;
-  private readonly setups: Collection<SetupSummary>;
-  private readonly projectors = new Map<string, TimelineProjector>();
-  /** Pending permissions by agent id, then request id, from `agent.permissions`. */
-  private permissions = new Map<string, Map<string, PendingPermission>>();
-  /** The `agent.permissions` refetch in flight, and whether another is wanted after it. */
-  private permissionsLoad: Promise<void> | null = null;
-  private permissionsDirty = false;
 
   private readonly eventHandlers = new Set<DaemonEventHandler>();
   private readonly rawHandlers = new Set<(message: SessionOutboundMessage) => void>();
@@ -600,32 +460,18 @@ class AdapterDaemonClient {
     string,
     Set<(message: SessionOutboundMessage) => void>
   >();
-  /** `agent.options.list` per agent with the `set_option` capability; see loadAgentOptions. */
-  private readonly agentOptions = new Map<string, AgentOption[]>();
-  /**
-   * When each agent's turn in progress began, from its status turning `running` (the daemon
-   * sets it with the prompt's user item). Used while no timeline projector knows the prompt.
-   */
-  private readonly turnStarts = new Map<string, number>();
-  private readonly agentOptionsLoading = new Set<string>();
+  /** Agents each `archiveWorkspace` archived, for `undoWorkspaceArchive`. */
+  private readonly archivedWorkspaceAgents = new Map<string, string[]>();
   /** Stops for everything this client holds open, so `close()` ends them on a shared connection. */
   private readonly live = new Set<() => void>();
   private readonly eventFeeds = new Set<OwnedController<unknown>>();
-  private readonly agentFeeds = new Set<{
-    ctl: OwnedController<FetchAgentsPayload>;
-    includeArchived: boolean;
-  }>();
-  private readonly workspaceFeeds = new Set<OwnedController<FetchWorkspacesPayload>>();
-  private readonly timelineFeeds = new Set<{
-    ctl: OwnedController<unknown>;
-    agentIds: Set<string>;
-  }>();
-  private readonly lastWorkspaceJson = new Map<string, string>();
+  /** See RustTopicSource.onCalled. */
+  private readonly callListeners = new Set<(method: string, params: unknown) => void>();
+  private topicSource: RustTopicSource | null = null;
   private readonly dictation = new Map<string, DictationSession>();
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
-  private scriptWatch: { users: number; stop: () => void } | null = null;
   /** `git.commit.diff` results by workspace and sha, oldest first; see commitDiff. */
   private readonly commitDiffs = new Map<string, Promise<{ files: GitDiffFile[] }>>();
 
@@ -657,28 +503,9 @@ class AdapterDaemonClient {
       this.host = undefined;
       this.ownsConnection = true;
     }
-    this.projects = new Collection(this.conn, "projects", this.host);
-    this.workspaces = new Collection(this.conn, "workspaces", this.host);
-    this.agents = new Collection(this.conn, "agents", this.host);
-    this.attention = new Collection(this.conn, "attention", this.host);
-    this.terminals = new Collection(this.conn, "terminals", this.host);
-    this.setups = new Collection(this.conn, "workspace.setups", this.host);
-
     this.detach.push(
       this.conn.onWelcome((welcome) => {
         this.serverInfoLoad = this.refreshServerInfo(welcome);
-      }),
-      this.agents.onChange((change) => this.onAgentsChange(change)),
-      this.workspaces.onChange((change) => this.onWorkspacesChange(change)),
-      this.attention.onChange((change) => this.onAttentionChange(change)),
-      this.terminals.onChange((change) => {
-        if (change.kind === "reset") return;
-        const item = change.kind === "upsert" ? change.item : change.prev;
-        if (item) this.reemitWorkspace(item.workspace_id);
-      }),
-      this.setups.onChange((change) => {
-        if (change.kind === "reset") return;
-        this.reemitWorkspace(change.kind === "upsert" ? change.item.id : change.id);
       }),
     );
   }
@@ -709,8 +536,6 @@ class AdapterDaemonClient {
     this.disposed = true;
     for (const stop of Array.from(this.live)) stop();
     for (const d of this.detach) d();
-    for (const p of this.projectors.values()) p.dispose();
-    this.projectors.clear();
     if (this.ownsConnection) this.conn.close();
   }
 
@@ -808,11 +633,11 @@ class AdapterDaemonClient {
       features: {
         connectedHosts: true,
         diffSubscription: true,
-        // "All changes" (merge-base vs worktree); see diffParams.
+        // "All changes" (merge-base vs worktree); see view-models/git-diff.ts diffParams.
         checkoutDiffAll: true,
         terminalCollection: true,
-        // observeTerminal honours `restore` (see there). Without this flag the pane
-        // refuses to attach.
+        // The pane reads `terminal.output` itself (terminal-stream-controller.rust.ts); it
+        // refuses to attach without this flag.
         "terminal-restore-modes": true,
         // Project ids are stable and `project.open` registers a folder (addProject).
         projectAdd: true,
@@ -828,8 +653,11 @@ class AdapterDaemonClient {
         "terminal-input-mode-replay": true,
         // terminal.resize takes intent claim/update and a client id; see sendTerminalInput.
         "terminal-size-ownership": true,
-        // file.write / fs.file / fs.entry.*; see writeFile and observeFile.
+        // file.write / fs.file / fs.entry.*, served by the app's host-files (packages/app/src/host-files).
         workspaceFileEditing: true,
+        // The chat outline and find, served from the store's timeline
+        // (packages/app/src/timeline/store-timeline-owner.rust.ts).
+        agentTimelinePromptIndex: true,
         fileByteWrites: true,
         fsEntryOps: true,
         fsEntryDuplicate: true,
@@ -849,24 +677,17 @@ class AdapterDaemonClient {
         daemonDiagnostics: true,
         // workspace.set_base; see setWorkspaceBaseBranch.
         workspaceBaseBranch: true,
-        // workspace.setups / workspace.setup / workspace.setup.run; see observeWorkspaceSetup.
+        // workspace.setups / workspace.setup / workspace.setup.run; the app holds the topics
+        // (panels/use-workspace-setup-snapshot.rust.ts).
         workspaceSetupObservation: true,
         workspaceSetupRun: true,
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
+        // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
+        workspaceArchiveUndo: true,
       },
     } as ServerInfoStatusPayload;
     this.dispatch({ type: "status", payload: this.serverInfo });
-    // Agent snapshots list their provider's modes; re-send them once known.
-    if (!this.providerList) {
-      this.loadProviders().then(
-        () => {
-          for (const agent of this.agents.items.values()) this.emitAgentUpsert(agent);
-          return undefined;
-        },
-        (error) => this.logger.debug({ err: error }, "provider.list failed"),
-      );
-    }
   }
 
   // ---------------------------------------------------------------- events
@@ -904,10 +725,8 @@ class AdapterDaemonClient {
     _events: unknown[],
     options?: { signal?: AbortSignal; notifications?: boolean },
   ): OwnedSubscription<{ requestId: string }> {
-    const unwatch = this.watchScripts();
     const ctl = this.own<{ requestId: string }>(() => {
       this.eventFeeds.delete(ctl as OwnedController<unknown>);
-      unwatch();
     }, options?.signal);
     this.eventFeeds.add(ctl as OwnedController<unknown>);
     ctl.snapshot({ requestId: this.requestId() });
@@ -971,90 +790,96 @@ class AdapterDaemonClient {
   }
 
   private call<T>(method: string, params: unknown, timeoutMs?: number): Promise<T> {
-    return this.conn.call<T>(method, params, { host: this.host, timeoutMs });
-  }
-
-  private projector(agentId: string): TimelineProjector {
-    const existing = this.projectors.get(agentId);
-    if (existing) return existing;
-    const p: TimelineProjector = new TimelineProjector(
-      agentId,
-      this.conn,
-      this.host,
-      () => this.agents.items.get(agentId)?.provider ?? "unknown",
-      {
-        stream: (message) => this.onStream(message),
-        permissionChanged: () => void this.refreshPermissions(),
-        idle: (id) => {
-          if (this.projectors.get(id) === p && !p.held) this.projectors.delete(id);
-        },
-      },
-    );
-    this.projectors.set(agentId, p);
-    return p;
-  }
-
-  private onStream(message: StreamMessage): void {
-    for (const feed of Array.from(this.timelineFeeds)) {
-      if (feed.agentIds.has(message.payload.agentId)) feed.ctl.update(message);
-    }
-    this.dispatch(message);
+    const result = this.conn.call<T>(method, params, { host: this.host, timeoutMs });
+    if (this.callListeners.size === 0) return result;
+    return result.then((value) => {
+      for (const listener of Array.from(this.callListeners)) listener(method, params);
+      return value;
+    });
   }
 
   /** The workspace id for an old cwd-keyed request. */
   private async workspaceIdFor(cwd: string): Promise<string> {
     const want = normalizePath(cwd);
-    const find = (list: Iterable<Workspace>) => {
-      for (const ws of list) if (normalizePath(ws.path) === want && !ws.archived) return ws;
-      return undefined;
-    };
-    const hit = find(this.workspaces.items.values());
-    if (hit) return hit.id;
     const listed = await this.call<Workspace[]>("workspace.list", {});
-    const found = find(listed);
+    const found = listed.find((ws) => normalizePath(ws.path) === want && !ws.archived);
     if (!found) throw new DaemonRpcError("not_found", `No workspace at ${cwd}`);
     return found.id;
   }
 
   private async workspaceById(id: string): Promise<Workspace | undefined> {
-    return (
-      this.workspaces.items.get(id) ??
-      (await this.call<Workspace>("workspace.get", { id }).catch(() => undefined))
-    );
+    return this.call<Workspace>("workspace.get", { id }).catch(() => undefined);
   }
 
   private async projectById(id: string): Promise<Project | undefined> {
-    const hit = this.projects.items.get(id);
-    if (hit) return hit;
     const list = await this.call<Project[]>("project.list", {}).catch(() => [] as Project[]);
     return list.find((p) => p.id === id);
   }
 
   // ---------------------------------------------------------------- agents
 
-  private agentSnapshot(agent: Agent): AgentSnapshotPayload {
-    const attention = [...this.attention.items.values()].find((a) => a.target === agent.id);
-    const projector = this.projectors.get(agent.id);
-    const pending = this.permissions.get(agent.id);
-    return toAgentSnapshot(agent, {
-      workspace: this.workspaces.items.get(agent.workspace_id),
-      attention,
-      pendingPermissions: pending ? Array.from(pending.values(), (p) => p.request) : [],
-      // While a turn runs the app times it from `lastUserMessageAt`: send the turn's prompt time.
-      lastUserMessageAt:
-        (isTurnActive(agent)
-          ? (projector?.turnStartedAt ?? this.turnStarts.get(agent.id))
-          : undefined) ??
-        projector?.lastUserMessageAt ??
-        undefined,
-      providerModes: this.providerList?.find((p) => p.id === agent.provider)?.modes,
-      options: this.agentOptions.get(agent.id),
-    });
+  /**
+   * An agent as the old snapshot. Pending permissions, session options, provider modes, the
+   * prompt time and attention are the app's agent feed's (agent-feed.rust.ts), so they are empty.
+   */
+  private async loadAgentSnapshot(agent: Agent): Promise<AgentSnapshotPayload> {
+    return toAgentSnapshot(agent, { workspace: await this.workspaceById(agent.workspace_id) });
   }
 
-  private agentEntry(agent: Agent): FetchAgentsEntry {
-    const ws = this.workspaces.items.get(agent.workspace_id);
-    const project = ws ? this.projects.items.get(ws.project_id) : undefined;
+  /**
+   * Rust-only, for the app's subscription store (packages/app/src/subscriptions): this client's
+   * connection as calls and subscriptions on its host. The connection reconnects and resumes each
+   * subscription from its last `seq`. One object per client, so the store can tell it is the same.
+   */
+  rustTopicSource(): RustTopicSource {
+    this.topicSource ??= {
+      subscribe: (topic, params, handlers, options) =>
+        this.conn.subscribe(
+          topic,
+          params,
+          {
+            snapshot: (value, info) =>
+              handlers.snapshot(value, {
+                resumed: info.resumed,
+                ...(info.seq !== undefined ? { seq: info.seq } : {}),
+              }),
+            delta: (value) => handlers.delta(value),
+            binary: (payload) => handlers.binary?.(payload),
+            // A disposed connection never answers again: a reopen on it would close at once,
+            // forever. Stalled, the store waits for the host's next source instead.
+            closed: (error) =>
+              this.conn.getState().status === "disposed" && handlers.stalled
+                ? handlers.stalled(error)
+                : handlers.closed(error),
+            interrupted: (error) => handlers.interrupted?.(error),
+            stalled: (error) => handlers.stalled?.(error),
+          },
+          {
+            host: this.host,
+            ...(options?.from !== undefined ? { from: options.from } : {}),
+            ...(options?.resume === false ? { resume: false } : {}),
+          },
+        ),
+      call: (method, params, options) => this.call<unknown>(method, params, options?.timeoutMs),
+      onCalled: (listener) => {
+        this.callListeners.add(listener);
+        return () => {
+          this.callListeners.delete(listener);
+        };
+      },
+      callerName: () => this.conn.welcome?.caller || null,
+    };
+    return this.topicSource;
+  }
+
+  /** The agent with its placement, from the workspaces and projects listed. */
+  private agentEntry(
+    agent: Agent,
+    workspaces: ReadonlyMap<string, Workspace>,
+    projects: ReadonlyMap<string, Project>,
+  ): FetchAgentsEntry {
+    const ws = workspaces.get(agent.workspace_id);
+    const project = ws ? projects.get(ws.project_id) : undefined;
     const placement = ws
       ? toPlacement(ws, project)
       : ({
@@ -1070,214 +895,43 @@ class AdapterDaemonClient {
             mainRepoRoot: null,
           },
         } as ProjectPlacementPayload);
-    return { agent: this.agentSnapshot(agent), project: placement };
+    return { agent: toAgentSnapshot(agent, { workspace: ws }), project: placement };
   }
 
-  private async acquireDirectory(): Promise<() => void> {
-    const collections = [
-      this.projects,
-      this.workspaces,
-      this.agents,
-      this.attention,
-      this.terminals,
-      this.setups,
-    ];
-    const releases = collections.map((c) => c.acquire());
-    const release = () => {
-      for (const r of releases) r();
-    };
+  /** One `agent.get`; null when the agent is gone. */
+  private async agentById(id: string): Promise<Agent | null> {
     try {
-      await Promise.all(collections.map((c) => c.whenSynced()));
+      return await this.call<Agent>("agent.get", { id });
     } catch (error) {
-      release();
+      if (isCode(error, "not_found")) return null;
       throw error;
     }
-    return release;
   }
 
-  private agentsPayload(requestId: string, includeArchived: boolean): FetchAgentsPayload {
-    const entries = [...this.agents.items.values()]
-      .filter((a) => includeArchived || !a.archived)
-      .sort((a, b) => b.updated_at - a.updated_at)
-      .map((a) => this.agentEntry(a));
-    return { requestId, entries, pageInfo: PAGE_INFO };
+  /** `agent.permissions` of one agent, with the options to answer each. */
+  private async pendingPermissions(agentId: string): Promise<PermissionRow[]> {
+    const rows = await this.call<PermissionRow[]>("agent.permissions", { id: agentId });
+    return rows.filter((row) => row.agent_id === agentId);
   }
 
-  fetchAgents(
-    options: FetchAgentsOptions & { subscribe: {} },
-  ): Promise<FetchAgentsPayload & { subscription: OwnedSubscription<FetchAgentsPayload> }>;
-  fetchAgents(options?: FetchAgentsOptions): Promise<FetchAgentsPayload>;
-  async fetchAgents(
-    options?: FetchAgentsOptions,
-  ): Promise<FetchAgentsPayload & { subscription?: OwnedSubscription<FetchAgentsPayload> }> {
-    if (options?.subscribe) {
-      const subscription = this.observeAgents(options);
-      return { ...(await subscription.ready), subscription };
-    }
-    const release = await this.acquireDirectory();
-    try {
-      return this.agentsPayload(this.requestId(options?.requestId), wantsArchived(options));
-    } finally {
-      release();
-    }
-  }
-
-  observeAgents(options: FetchAgentsOptions = {}): OwnedSubscription<FetchAgentsPayload> {
-    let release: (() => void) | null = null;
-    const feed = {
-      ctl: this.own<FetchAgentsPayload>(() => {
-        this.agentFeeds.delete(feed);
-        release?.();
-      }, options.signal),
-      includeArchived: wantsArchived(options),
-    };
-    this.acquireDirectory().then(
-      (r) => {
-        if (feed.ctl.released) return r();
-        release = r;
-        this.agentFeeds.add(feed);
-        feed.ctl.snapshot(
-          this.agentsPayload(this.requestId(options.requestId), feed.includeArchived),
-        );
-        return undefined;
-      },
-      (error) => feed.ctl.fail(error),
+  /** A row as the app's request, for the question form's headers (see questionAnswers). */
+  private permissionRequest(row: PermissionRow): AgentPermissionRequest {
+    return toPermissionRequest(
+      {
+        data: {
+          request_id: row.request_id,
+          title: row.title,
+          options: row.options,
+          ...(row.questions
+            ? {
+                question: true,
+                detail: { type: "plain_text", label: row.title, questions: row.questions },
+              }
+            : {}),
+        },
+      } as never,
+      "unknown",
     );
-    return feed.ctl.subscription;
-  }
-
-  private trackTurnStart(agent: Agent, prev: Agent | undefined): void {
-    if (!isTurnActive(agent)) {
-      this.turnStarts.delete(agent.id);
-      // A turn that ended without a `turn_end` item (a crashed adapter) must not time the next.
-      if (prev && isTurnActive(prev)) this.projectors.get(agent.id)?.endTurn();
-    } else if (prev && !isTurnActive(prev)) this.turnStarts.set(agent.id, agent.updated_at);
-  }
-
-  private emitAgentUpsert(agent: Agent): void {
-    const entry = this.agentEntry(agent);
-    const message = {
-      type: "agent_update",
-      payload: { kind: "upsert", agent: entry.agent, project: entry.project },
-    };
-    for (const feed of this.agentFeeds) {
-      if (agent.archived && !feed.includeArchived) {
-        feed.ctl.update({ type: "agent_update", payload: { kind: "remove", agentId: agent.id } });
-      } else feed.ctl.update(message);
-    }
-    this.dispatch(message);
-  }
-
-  private reemitAgent(agentId: string): void {
-    const agent = this.agents.items.get(agentId);
-    if (agent) this.emitAgentUpsert(agent);
-  }
-
-  private onAgentsChange(change: CollectionChange<Agent>): void {
-    if (change.kind === "reset") {
-      this.refreshPermissions();
-      for (const agent of this.agents.items.values()) this.loadAgentOptions(agent);
-      return;
-    }
-    if (change.kind === "upsert") {
-      // Raising or answering a permission upserts the agent; refetch only when it may have changed.
-      const { item, prev } = change;
-      this.trackTurnStart(item, prev);
-      this.loadAgentOptions(item);
-      if (item.status === "blocked" || prev?.status === "blocked" || this.permissions.has(item.id))
-        this.refreshPermissions();
-      this.emitAgentUpsert(item);
-      this.reemitWorkspace(item.workspace_id);
-      return;
-    }
-    if (this.permissions.has(change.id)) this.refreshPermissions();
-    this.agentOptions.delete(change.id);
-    this.turnStarts.delete(change.id);
-    const message = { type: "agent_update", payload: { kind: "remove", agentId: change.id } };
-    for (const feed of this.agentFeeds) feed.ctl.update(message);
-    this.dispatch(message);
-    if (change.prev) this.reemitWorkspace(change.prev.workspace_id);
-  }
-
-  /**
-   * Refetch `agent.permissions` (every agent in scope) and send
-   * `agent_permission_request` / `agent_permission_resolved` for what changed.
-   * Calls while one is in flight coalesce into one more fetch after it.
-   */
-  private refreshPermissions(): Promise<void> {
-    if (this.disposed) return Promise.resolve();
-    if (this.permissionsLoad) {
-      this.permissionsDirty = true;
-      return this.permissionsLoad;
-    }
-    const load = async () => {
-      do {
-        this.permissionsDirty = false;
-        const rows = await this.call<PermissionRow[]>("agent.permissions", {});
-        this.applyPermissions(rows);
-      } while (this.permissionsDirty && !this.disposed);
-    };
-    this.permissionsLoad = load()
-      .catch((error: unknown) => this.logger.debug({ err: error }, "agent.permissions failed"))
-      .finally(() => {
-        this.permissionsLoad = null;
-      });
-    return this.permissionsLoad;
-  }
-
-  private applyPermissions(rows: PermissionRow[]): void {
-    const next = new Map<string, Map<string, PendingPermission>>();
-    for (const row of rows) {
-      const provider = this.agents.items.get(row.agent_id)?.provider ?? "unknown";
-      // The open timeline built the request from the permission item, with its tool details.
-      const projector = this.projectors.get(row.agent_id);
-      const request =
-        projector?.pending.get(row.request_id)?.request ??
-        toPermissionRequest(
-          {
-            data: {
-              request_id: row.request_id,
-              title: row.title,
-              options: row.options,
-              ...(row.questions
-                ? {
-                    question: true,
-                    detail: { type: "plain_text", label: row.title, questions: row.questions },
-                  }
-                : {}),
-            },
-          } as never,
-          provider,
-        );
-      let byId = next.get(row.agent_id);
-      if (!byId) next.set(row.agent_id, (byId = new Map()));
-      byId.set(row.request_id, { request, options: row.options });
-    }
-    const prev = this.permissions;
-    this.permissions = next;
-    const touched = new Set<string>();
-    for (const [agentId, byId] of next) {
-      for (const [requestId, pending] of byId) {
-        if (prev.get(agentId)?.has(requestId)) continue;
-        touched.add(agentId);
-        this.dispatch({
-          type: "agent_permission_request",
-          payload: { agentId, request: pending.request },
-        });
-      }
-    }
-    for (const [agentId, byId] of prev) {
-      for (const requestId of byId.keys()) {
-        if (next.get(agentId)?.has(requestId)) continue;
-        touched.add(agentId);
-        // The list does not say how it was answered; the app only drops the request.
-        this.dispatch({
-          type: "agent_permission_resolved",
-          payload: { agentId, requestId, resolution: { behavior: "allow" } },
-        });
-      }
-    }
-    for (const agentId of touched) this.reemitAgent(agentId);
   }
 
   async fetchAgent(
@@ -1286,25 +940,15 @@ class AdapterDaemonClient {
   ): Promise<FetchAgentResult | null> {
     void legacy;
     const agentId = typeof input === "string" ? input : input.agentId;
-    let agent: Agent;
-    try {
-      agent =
-        this.agents.items.get(agentId) ?? (await this.call<Agent>("agent.get", { id: agentId }));
-    } catch (error) {
-      if (isCode(error, "not_found")) return null;
-      throw error;
-    }
-    if (!this.workspaces.items.has(agent.workspace_id)) {
-      const ws = await this.workspaceById(agent.workspace_id);
-      if (ws) {
-        const project = await this.projectById(ws.project_id);
-        return {
-          agent: toAgentSnapshot(agent, { workspace: ws }),
-          project: toPlacement(ws, project),
-        };
-      }
-    }
-    return this.agentEntry(agent);
+    const agent = await this.agentById(agentId);
+    if (!agent) return null;
+    const ws = await this.workspaceById(agent.workspace_id);
+    const project = ws ? await this.projectById(ws.project_id) : undefined;
+    return this.agentEntry(
+      agent,
+      new Map(ws ? [[ws.id, ws]] : []),
+      new Map(project ? [[project.id, project]] : []),
+    );
   }
 
   async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {
@@ -1322,7 +966,7 @@ class AdapterDaemonClient {
     // The daemon reads the idempotency key from the params, not the envelope.
     if (options.idempotencyKey) params.op = options.idempotencyKey;
     const agent = await this.conn.call<Agent>("agent.create", params, { host: this.host });
-    const snapshot = this.agentSnapshot(agent);
+    const snapshot = await this.loadAgentSnapshot(agent);
     creationProgress(
       "agent",
       options.idempotencyKey ?? agent.id,
@@ -1358,6 +1002,15 @@ class AdapterDaemonClient {
     const images = (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data }));
     // The app's client message id makes a retry after a reconnect a no-op.
     const op = options.messageId;
+    // Steering goes into the running turn when the agent supports it; the daemon sends it as the
+    // next prompt when no turn runs. Without the capability it queues like any prompt.
+    const steer =
+      options.activeTurnBehavior === "steer" &&
+      ((await this.agentById(agentId))?.capabilities.includes("steer") ?? false);
+    if (steer) {
+      await this.call("agent.steer", { id: agentId, text, images });
+      return {};
+    }
     await this.call("agent.prompt", { id: agentId, text, images, ...(op ? { op } : {}) });
     return {};
   }
@@ -1385,8 +1038,7 @@ class AdapterDaemonClient {
 
   /** Unarchives an archived agent (`agent.unarchive`); a live one is only read (`agent.get`). */
   async refreshAgent(agentId: string, requestId?: string) {
-    const agent =
-      this.agents.items.get(agentId) ?? (await this.call<Agent>("agent.get", { id: agentId }));
+    const agent = await this.call<Agent>("agent.get", { id: agentId });
     if (agent.archived) await this.call("agent.unarchive", { id: agentId });
     return {
       status: "agent_refreshed" as const,
@@ -1434,32 +1086,34 @@ class AdapterDaemonClient {
   }
 
   /**
-   * The agent history screen: every agent, archived included, from the `agents` topic, newest
-   * first. `search` matches title, workspace, branch and project name. One page.
+   * The agent history screen: every agent, archived included (`agent.list`), newest first.
+   * `search` matches title, workspace, branch and project name. One page.
    */
   async fetchAgentHistory(
     options?: FetchAgentHistoryOptions,
   ): Promise<Outbound<"fetch_agent_history_response">["payload"]> {
-    const release = await this.acquireDirectory();
-    try {
-      const needle = options?.search?.trim().toLowerCase() ?? "";
-      const entries = [...this.agents.items.values()]
-        .sort((a, b) => b.updated_at - a.updated_at)
-        .map((a) => this.agentEntry(a))
-        .filter(
-          (e) =>
-            !needle ||
-            [
-              e.agent.title,
-              e.project.projectName,
-              e.project.checkout.currentBranch,
-              this.workspaces.items.get(e.agent.workspaceId ?? "")?.title,
-            ].some((s) => s?.toLowerCase().includes(needle)),
-        );
-      return { requestId: this.requestId(options?.requestId), entries, pageInfo: PAGE_INFO };
-    } finally {
-      release();
-    }
+    const [agents, workspaceList, projectList] = await Promise.all([
+      this.call<Agent[]>("agent.list", {}),
+      this.call<Workspace[]>("workspace.list", {}),
+      this.call<Project[]>("project.list", {}),
+    ]);
+    const workspaces = new Map(workspaceList.map((w) => [w.id, w]));
+    const projects = new Map(projectList.map((p) => [p.id, p]));
+    const needle = options?.search?.trim().toLowerCase() ?? "";
+    const entries = [...agents]
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .map((a) => this.agentEntry(a, workspaces, projects))
+      .filter(
+        (e) =>
+          !needle ||
+          [
+            e.agent.title,
+            e.project.projectName,
+            e.project.checkout.currentBranch,
+            workspaces.get(e.agent.workspaceId ?? "")?.title,
+          ].some((s) => s?.toLowerCase().includes(needle)),
+      );
+    return { requestId: this.requestId(options?.requestId), entries, pageInfo: PAGE_INFO };
   }
 
   async setAgentMode(agentId: string, modeId: string): Promise<null> {
@@ -1470,7 +1124,7 @@ class AdapterDaemonClient {
   /** A model listed as `model[effort]` variants keeps the agent's effort when it has one. */
   async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
     if (modelId === null) return;
-    const agent = this.agents.items.get(agentId);
+    const agent = await this.agentById(agentId);
     const models = agent ? await this.providerModels(agent.provider) : [];
     const effort = agent?.model ? splitEffort(agent.model).effort : null;
     await this.call("agent.set_model", {
@@ -1487,38 +1141,12 @@ class AdapterDaemonClient {
     }
   }
 
-  /**
-   * Fetch an agent's session options once it has the `set_option` capability, then re-send the
-   * agent with them as `controls`/`options`. A failed fetch leaves the agent without controls.
-   */
-  private loadAgentOptions(agent: Agent): void {
-    if (!agent.capabilities.includes("set_option")) return;
-    if (this.agentOptions.has(agent.id) || this.agentOptionsLoading.has(agent.id)) return;
-    void this.refreshAgentOptions(agent.id);
-  }
-
-  private async refreshAgentOptions(agentId: string): Promise<void> {
-    this.agentOptionsLoading.add(agentId);
-    try {
-      const { options } = await this.call<{ options: AgentOption[] }>("agent.options.list", {
-        id: agentId,
-      });
-      this.agentOptions.set(agentId, options);
-      this.reemitAgent(agentId);
-    } catch (error) {
-      this.logger.debug({ err: error, agentId }, "agent.options.list failed");
-    } finally {
-      this.agentOptionsLoading.delete(agentId);
-    }
-  }
-
   /** Each key is an `agent.set_option`. ACP options have no reset, so `null` is unsupported. */
   async setAgentOptions(agentId: string, patch: Record<string, unknown>): Promise<null> {
     for (const [key, value] of Object.entries(patch)) {
       if (value === null) throw notSupported("Resetting an agent option");
       await this.call("agent.set_option", { id: agentId, key, value });
     }
-    await this.refreshAgentOptions(agentId);
     return null;
   }
 
@@ -1526,7 +1154,7 @@ class AdapterDaemonClient {
   async setAgentThinkingOption(agentId: string, thinkingOptionId: string | null): Promise<null> {
     if (thinkingOptionId === null) throw notSupported("Resetting the thinking option");
     // codex-acp: the effort is part of the model id, `model[effort]`.
-    const current = this.agents.items.get(agentId)?.model;
+    const current = (await this.agentById(agentId))?.model;
     if (current && splitEffort(current).effort) {
       const model = `${splitEffort(current).model}[${thinkingOptionId}]`;
       await this.call("agent.set_model", { id: agentId, model });
@@ -1537,7 +1165,6 @@ class AdapterDaemonClient {
       key: "thought_level",
       value: thinkingOptionId,
     });
-    await this.refreshAgentOptions(agentId);
     return null;
   }
 
@@ -1547,13 +1174,11 @@ class AdapterDaemonClient {
     response: AgentPermissionResponse,
     timeoutMs?: number,
   ): Promise<void> {
+    const row = (await this.pendingPermissions(agentId)).find((r) => r.request_id === requestId);
     const answers = formAnswers(response);
     if (answers) {
       // A question form's answers: the daemon builds the elicitation reply from them.
-      const pending =
-        this.permissions.get(agentId)?.get(requestId) ??
-        this.projectors.get(agentId)?.pending.get(requestId);
-      const keyed = questionAnswers(pending?.request, answers);
+      const keyed = questionAnswers(row && this.permissionRequest(row), answers);
       if (Object.keys(keyed).length === 0) {
         throw new DaemonRpcError("bad_request", `No answers for question ${requestId}`);
       }
@@ -1569,18 +1194,7 @@ class AdapterDaemonClient {
       );
       return;
     }
-    const optionFor = () => {
-      const pending = this.permissions.get(agentId)?.get(requestId);
-      if (pending) return pickPermissionOption(pending.options, response as never);
-      return this.projectors.get(agentId)?.optionFor(requestId, response as never) ?? null;
-    };
-    let optionId = optionFor();
-    if (optionId === null) {
-      // Not seen yet (no agents feed open): ask the daemon what is pending.
-      this.permissionsDirty = true;
-      await this.refreshPermissions();
-      optionId = optionFor();
-    }
+    const optionId = row ? pickPermissionOption(row.options, response as never) : null;
     if (optionId === null) {
       throw new DaemonRpcError("not_found", `No matching option for permission ${requestId}`);
     }
@@ -1592,11 +1206,9 @@ class AdapterDaemonClient {
   }
 
   /**
-   * Like the old client, resolves once `agent_permission_resolved` for the
-   * request has gone out, so the app's pending list has already dropped it;
-   * rejects after `timeout` ms. `agent.permission.respond` returns once the
-   * daemon has answered the item; the adapter's pending list then catches up
-   * through `agent.permissions`.
+   * Like the old client, resolves once the request is no longer pending (`agent.permissions`);
+   * rejects after `timeout` ms. `agent.permission.respond` returns once the daemon has answered
+   * the item.
    */
   async respondToPermissionAndWait(
     agentId: string,
@@ -1606,15 +1218,16 @@ class AdapterDaemonClient {
   ): Promise<{ agentId: string; requestId: string; resolution: AgentPermissionResponse }> {
     const deadline = Date.now() + timeout;
     const timedOut = () => new Error(`Timed out waiting for permission ${requestId} to resolve`);
-    const pending = () => this.permissions.get(agentId)?.has(requestId) === true;
+    const pending = async (left: number) => {
+      const rows = await withDeadline(this.pendingPermissions(agentId), left);
+      return rows === undefined || rows.some((r) => r.request_id === requestId);
+    };
     await this.respondToPermission(agentId, requestId, response, timeout);
-    while (pending()) {
+    for (;;) {
       const left = deadline - Date.now();
       if (left <= 0 || this.disposed) throw timedOut();
-      this.permissionsDirty = true;
-      await withDeadline(this.refreshPermissions(), left);
-      if (pending())
-        await withDeadline(new Promise(() => {}), Math.min(100, deadline - Date.now()));
+      if (!(await pending(left))) break;
+      await withDeadline(new Promise(() => {}), Math.min(100, deadline - Date.now()));
     }
     return { agentId, requestId, resolution: response };
   }
@@ -1627,96 +1240,15 @@ class AdapterDaemonClient {
       { host: this.host, timeoutMs: hasTimeout ? timeout + 5000 : 24 * 3600_000 },
     );
     const status = finishStatus(agent.status);
-    return { status, final: this.agentSnapshot(agent), error: null, lastMessage: null };
-  }
-
-  async fetchAgentTimeline(
-    agentId: string,
-    options: FetchAgentTimelineOptions = {},
-  ): Promise<FetchAgentTimelinePayload> {
-    const projector = this.projector(agentId);
-    const release = projector.acquire();
-    try {
-      await projector.whenSynced();
-      // Older history comes from `agent.timeline.page` when the loaded rows run short.
-      const limit = Math.max(1, options.limit ?? 200);
-      if (options.direction === "before" && options.cursor?.epoch === projector.epoch) {
-        await projector.loadBefore(options.cursor.seq, limit);
-      } else if (options.direction !== "after") {
-        await projector.loadBefore(projector.nextSeq, limit);
-      }
-    } finally {
-      release();
-    }
-    const agent =
-      this.agents.items.get(agentId) ??
-      (await this.call<Agent>("agent.get", { id: agentId }).catch(() => null));
     return {
-      requestId: this.requestId(options.requestId),
-      agentId,
-      agent: agent ? this.agentSnapshot(agent) : null,
-      ...projector.page(options),
-    } as FetchAgentTimelinePayload;
-  }
-
-  /**
-   * `cursors` are ignored: the old daemon only read them under the
-   * `timelineFreshnessCheck` feature, which this adapter does not advertise, so
-   * the app never sends them and refetches the tail itself. Each projector
-   * resumes from the daemon's `agent.timeline` topic on its own.
-   */
-  observeTimeline(
-    agentIds: string[],
-    options?: { signal?: AbortSignal; cursors?: Record<string, { epoch: string; seq: number }> },
-  ): OwnedSubscription<TimelineSubscriptionPayload> {
-    const releases = agentIds.map((id) => this.projector(id).acquire());
-    const feed = {
-      ctl: this.own<unknown>(() => {
-        this.timelineFeeds.delete(feed);
-        for (const r of releases) r();
-      }, options?.signal),
-      agentIds: new Set(agentIds),
+      status,
+      final: await this.loadAgentSnapshot(agent),
+      error: null,
+      lastMessage: null,
     };
-    this.timelineFeeds.add(feed);
-    Promise.all(agentIds.map((id) => this.projector(id).whenSynced())).then(
-      () => feed.ctl.snapshot({ agentIds, requestId: this.requestId() }),
-      (error) => feed.ctl.fail(error),
-    );
-    return feed.ctl.subscription as OwnedSubscription<TimelineSubscriptionPayload>;
   }
 
   // ---------------------------------------------------------------- workspaces
-
-  private workspaceDescriptor(ws: Workspace): WorkspaceDescriptorPayload {
-    const agents = [...this.agents.items.values()].filter(
-      (a) => a.workspace_id === ws.id && !a.archived,
-    );
-    const attention = [...this.attention.items.values()].filter((a) => a.workspace_id === ws.id);
-    const terminals = [...this.terminals.items.values()].filter((t) => t.workspace_id === ws.id);
-    const activity = agents.reduce<number | null>(
-      (max, a) => (max === null || a.updated_at > max ? a.updated_at : max),
-      null,
-    );
-    return toWorkspaceDescriptor(
-      ws,
-      this.projects.items.get(ws.project_id),
-      workspaceBucket(agents, attention, terminals),
-      activity,
-      this.setups.items.get(ws.id)?.status ?? null,
-    );
-  }
-
-  private workspacesPayload(requestId: string): FetchWorkspacesPayload {
-    const entries = [...this.workspaces.items.values()]
-      .filter((ws) => !ws.archived)
-      .map((ws) => this.workspaceDescriptor(ws));
-    for (const e of entries) this.lastWorkspaceJson.set(e.id, JSON.stringify(e));
-    const used = new Set(entries.map((e) => e.projectId));
-    const emptyProjects = [...this.projects.items.values()]
-      .filter((p) => !used.has(p.id))
-      .map((p) => toProjectDescriptor(p));
-    return { requestId, entries, emptyProjects, pageInfo: PAGE_INFO };
-  }
 
   /** `project.open` registers the folder (and its Main workspace, which arrives on `workspaces`). */
   async addProject(cwd: string, requestId?: string) {
@@ -1767,9 +1299,10 @@ class AdapterDaemonClient {
     }
   }
 
-  /** `project.remove`; the files stay. The removed workspaces are the project's in the mirror. */
+  /** `project.remove`; the files stay. The removed workspaces are the project's, listed first. */
   async removeProject(projectId: string, _requestId?: string) {
-    const removedWorkspaceIds = [...this.workspaces.items.values()]
+    const listed = await this.call<Workspace[]>("workspace.list", {});
+    const removedWorkspaceIds = listed
       .filter((ws) => ws.project_id === projectId)
       .map((ws) => ws.id);
     await this.call("project.remove", { id: projectId });
@@ -1781,146 +1314,6 @@ class AdapterDaemonClient {
    * daemon does no `~` expansion, so a `~` path is resolved against the home
    * directory `fs.suggest` browses.
    */
-  async cloneGithubProject(
-    input: { repo: string; targetDirectory: string; cloneProtocol?: "https" | "ssh" },
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    const repo = input.repo.trim();
-    try {
-      const url = cloneUrl(repo, input.cloneProtocol);
-      const name = repoName(repo);
-      const parent = await this.expandHome(input.targetDirectory.trim().replace(/[\\/]+$/, ""));
-      const cloned = await this.call<{ project: Project; workspace: Workspace }>(
-        "project.clone",
-        { url, ...(parent ? { dir: `${parent}/${name}` } : {}) },
-        CLONE_TIMEOUT_MS,
-      );
-      return {
-        requestId: rid,
-        repo,
-        checkoutPath: cloned.workspace.path,
-        project: toProjectDescriptor(cloned.project),
-        error: null,
-      };
-    } catch (error) {
-      return {
-        requestId: rid,
-        repo,
-        checkoutPath: null,
-        project: null,
-        error: errorMessage(error),
-      };
-    }
-  }
-
-  /** `~` and `~/x` to absolute paths; empty when the home directory cannot be found. */
-  private async expandHome(dir: string): Promise<string> {
-    if (dir !== "~" && !dir.startsWith("~/")) return dir;
-    if (this.homeDir === null) {
-      const listed = await this.call<DirSuggestion[]>("fs.suggest", { query: "~/", limit: 1 });
-      const first = listed[0]?.path;
-      this.homeDir = first ? first.slice(0, first.lastIndexOf("/")) : "";
-    }
-    if (!this.homeDir) return "";
-    return dir === "~" ? this.homeDir : `${this.homeDir}${dir.slice(1)}`;
-  }
-
-  fetchWorkspaces(
-    options: FetchWorkspacesOptions & { subscribe: {} },
-  ): Promise<FetchWorkspacesPayload & { subscription: OwnedSubscription<FetchWorkspacesPayload> }>;
-  fetchWorkspaces(options?: FetchWorkspacesOptions): Promise<FetchWorkspacesPayload>;
-  async fetchWorkspaces(
-    options?: FetchWorkspacesOptions,
-  ): Promise<
-    FetchWorkspacesPayload & { subscription?: OwnedSubscription<FetchWorkspacesPayload> }
-  > {
-    if (options?.subscribe) {
-      const subscription = this.observeWorkspaces(options);
-      return { ...(await subscription.ready), subscription };
-    }
-    const release = await this.acquireDirectory();
-    try {
-      return this.workspacesPayload(this.requestId(options?.requestId));
-    } finally {
-      release();
-    }
-  }
-
-  observeWorkspaces(
-    options: FetchWorkspacesOptions = {},
-  ): OwnedSubscription<FetchWorkspacesPayload> {
-    let release: (() => void) | null = null;
-    const ctl = this.own<FetchWorkspacesPayload>(() => {
-      this.workspaceFeeds.delete(ctl);
-      release?.();
-    }, options.signal);
-    this.acquireDirectory().then(
-      (r) => {
-        if (ctl.released) return r();
-        release = r;
-        this.workspaceFeeds.add(ctl);
-        ctl.snapshot(this.workspacesPayload(this.requestId(options.requestId)));
-        return undefined;
-      },
-      (error) => ctl.fail(error),
-    );
-    return ctl.subscription;
-  }
-
-  private emitWorkspace(message: Message): void {
-    for (const ctl of this.workspaceFeeds) ctl.update(message);
-    this.dispatch(message);
-  }
-
-  /** Re-send a workspace when its derived status or activity changed. */
-  private reemitWorkspace(workspaceId: string): void {
-    const ws = this.workspaces.items.get(workspaceId);
-    if (!ws || ws.archived) return;
-    const descriptor = this.workspaceDescriptor(ws);
-    const json = JSON.stringify(descriptor);
-    if (this.lastWorkspaceJson.get(ws.id) === json) return;
-    this.lastWorkspaceJson.set(ws.id, json);
-    this.emitWorkspace({
-      type: "workspace_update",
-      payload: { kind: "upsert", workspace: descriptor },
-    });
-  }
-
-  private onWorkspacesChange(change: CollectionChange<Workspace>): void {
-    if (change.kind === "reset") return;
-    if (change.kind === "upsert" && !change.item.archived) {
-      this.reemitWorkspace(change.item.id);
-      return;
-    }
-    const id = change.kind === "upsert" ? change.item.id : change.id;
-    if (!this.lastWorkspaceJson.delete(id)) return;
-    this.emitWorkspace({ type: "workspace_update", payload: { kind: "remove", id } });
-  }
-
-  private onAttentionChange(change: CollectionChange<Attention>): void {
-    if (change.kind === "reset") return;
-    const item = change.kind === "upsert" ? change.item : change.prev;
-    if (!item) return;
-    this.reemitWorkspace(item.workspace_id);
-    if (this.agents.items.has(item.target)) this.reemitAgent(item.target);
-    if (change.kind === "upsert" && !change.prev) {
-      const reason = attentionReason(item.kind);
-      if (reason && this.agents.items.has(item.target)) {
-        // The Rust daemon sends its own push notification (ntfy), so the app should not notify too.
-        this.dispatch({
-          type: "agent_attention_required",
-          payload: {
-            agentId: item.target,
-            reason,
-            timestamp: iso(item.created_at),
-            shouldNotify: false,
-          },
-        });
-      }
-    }
-  }
-
   async createWorkspace(
     input: CreateWorkspaceRequestOptions,
     requestId?: string,
@@ -1997,61 +1390,6 @@ class AdapterDaemonClient {
   // ---------------------------------------------------------------- worktree setup
 
   /** The setup panel: the `workspace.setup` topic, whose snapshot is null before any run. */
-  observeWorkspaceSetup(
-    workspaceId: string,
-    options?: { signal?: AbortSignal },
-  ): OwnedSubscription<WorkspaceSetupSubscribePayload> {
-    const ctl = this.own<WorkspaceSetupSubscribePayload>(() => handle.close(), options?.signal);
-    const rid = this.requestId();
-    const snapshot = (setup: WorkspaceSetup | null) =>
-      setup ? toSetupSnapshot(setup, this.workspaces.items.get(workspaceId)) : null;
-    const handle = this.conn.subscribe(
-      "workspace.setup",
-      { workspace_id: workspaceId },
-      {
-        snapshot: (value) =>
-          ctl.snapshot({
-            requestId: rid,
-            workspaceId,
-            snapshot: snapshot(value as WorkspaceSetup | null),
-          }),
-        delta: (value) => {
-          const next = snapshot(value as WorkspaceSetup | null);
-          if (!next) return;
-          ctl.update({
-            type: "workspace_setup_progress",
-            payload: {
-              subscriptionId: ctl.subscription.subscriptionId ?? undefined,
-              workspaceId,
-              ...next,
-            },
-          });
-        },
-        closed: (error) => ctl.fail(error),
-      },
-      { host: this.host },
-    );
-    return ctl.subscription;
-  }
-
-  async fetchWorkspaceSetupStatus(
-    workspaceId: string,
-    requestId?: string,
-  ): Promise<WorkspaceSetupStatusPayload> {
-    const rid = this.requestId(requestId);
-    try {
-      const setup = await this.call<WorkspaceSetup>("workspace.setup.status", {
-        workspace_id: workspaceId,
-      });
-      const ws = this.workspaces.items.get(workspaceId);
-      return { requestId: rid, workspaceId, snapshot: toSetupSnapshot(setup, ws) };
-    } catch (error) {
-      // No run yet.
-      if (isCode(error, "not_found")) return { requestId: rid, workspaceId, snapshot: null };
-      throw error;
-    }
-  }
-
   /** Runs setup again; a refusal (already running, untrusted project) comes back as `error`. */
   async runWorkspaceSetup(workspaceId: string, requestId?: string) {
     const rid = this.requestId(requestId);
@@ -2065,13 +1403,33 @@ class AdapterDaemonClient {
   }
 
   async archiveWorkspace(workspaceId: string, requestId?: string) {
+    // The archive cascades to the workspace's agents; remember which were live for the undo.
+    const live = await this.call<Agent[]>("agent.list", { workspace_id: workspaceId }).catch(
+      () => [] as Agent[],
+    );
     await this.call("workspace.archive", { id: workspaceId });
+    this.archivedWorkspaceAgents.set(
+      workspaceId,
+      live.filter((agent) => !agent.archived).map((agent) => agent.id),
+    );
     return {
       requestId: this.requestId(requestId),
       workspaceId,
       archivedAt: new Date().toISOString(),
       error: null,
     };
+  }
+
+  /**
+   * The archive toast's Undo: `workspace.unarchive`, then `agent.unarchive` for each agent the
+   * archive took down. Rejects with the daemon's `conflict` (message names the branch) when the
+   * worktree folder is gone, which is the usual case for a daemon-made worktree.
+   */
+  async undoWorkspaceArchive(workspaceId: string, _requestId?: string): Promise<void> {
+    await this.call("workspace.unarchive", { id: workspaceId });
+    const agents = this.archivedWorkspaceAgents.get(workspaceId) ?? [];
+    this.archivedWorkspaceAgents.delete(workspaceId);
+    await Promise.allSettled(agents.map((id) => this.call("agent.unarchive", { id })));
   }
 
   /**
@@ -2106,16 +1464,6 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- attention
 
-  /** Marking read clears finished and error attention; a waiting permission stays. */
-  async clearAgentAttention(agentId: string | string[]): Promise<void> {
-    const ids = Array.isArray(agentId) ? agentId : [agentId];
-    await Promise.all(
-      ids.flatMap((id) =>
-        AGENT_READ_CLEARS.map((kind) => this.call("attention.clear", { target: id, kind })),
-      ),
-    );
-  }
-
   /** Mark as read; pending permissions and `project_untrusted` stay until answered or trusted. */
   async clearWorkspaceAttention(workspaceId: string | string[]): Promise<void> {
     const ids = new Set(Array.isArray(workspaceId) ? workspaceId : [workspaceId]);
@@ -2148,279 +1496,6 @@ class AdapterDaemonClient {
     return toHostDirectory(self.id, self.name, hosts);
   }
 
-  /** Saved cluster members become the old "connected hosts"; routed calls set `host`. */
-  observeHosts(): OwnedSubscription<HostDirectory> {
-    const hosts = new Collection<HostInfo>(this.conn, "hosts", this.host);
-    let release: (() => void) | null = null;
-    let stop: (() => void) | null = null;
-    const ctl = this.own<HostDirectory>(() => {
-      stop?.();
-      release?.();
-    });
-    const directory = () => {
-      const self = this.selfIdentity();
-      return toHostDirectory(self.id, self.name, [...hosts.items.values()]);
-    };
-    release = hosts.acquire();
-    hosts.whenSynced().then(
-      () => {
-        ctl.snapshot(directory());
-        stop = hosts.onChange(() => {
-          ctl.update({
-            type: "hosts.changed",
-            payload: { subscriptionId: ctl.subscription.subscriptionId, directory: directory() },
-          });
-        });
-        return undefined;
-      },
-      () => {
-        // No `hosts` topic: this host is not in a cluster.
-        ctl.snapshot(directory());
-      },
-    );
-    return ctl.subscription;
-  }
-
-  // ---------------------------------------------------------------- terminals
-
-  private terminalInfo(t: Terminal): TerminalInfo {
-    const waiting = [...this.attention.items.values()].find(
-      (a) => a.kind === "terminal_waiting" && a.target === t.id,
-    );
-    return toTerminalInfo(t, this.workspaces.items.get(t.workspace_id)?.path ?? "", waiting);
-  }
-
-  async listTerminals(cwd?: string, requestId?: string, options?: { workspaceId?: string }) {
-    const workspaceId = options?.workspaceId ?? (cwd ? await this.workspaceIdFor(cwd) : undefined);
-    const terminals = await this.call<Terminal[]>(
-      "terminal.list",
-      workspaceId ? { workspace_id: workspaceId } : {},
-    );
-    return {
-      ...(cwd ? { cwd } : {}),
-      terminals: terminals.map((t) => this.terminalInfo(t)),
-      requestId: this.requestId(requestId),
-    };
-  }
-
-  observeTerminals(input: { cwd?: string; workspaceId?: string; signal?: AbortSignal }) {
-    interface Payload {
-      workspaceId?: string;
-      cwd?: string;
-      terminals: TerminalInfo[];
-    }
-    const releases: (() => void)[] = [];
-    let stop: (() => void) | null = null;
-    const ctl = this.own<Payload>(() => {
-      stop?.();
-      for (const r of releases) r();
-    }, input.signal);
-    void (async () => {
-      releases.push(this.terminals.acquire(), this.workspaces.acquire(), this.attention.acquire());
-      await Promise.all([
-        this.terminals.whenSynced(),
-        this.workspaces.whenSynced(),
-        this.attention.whenSynced(),
-      ]);
-      const workspaceId =
-        input.workspaceId ?? (input.cwd ? await this.workspaceIdFor(input.cwd) : undefined);
-      const payload = (): Payload => ({
-        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-        terminals: [...this.terminals.items.values()]
-          .filter((t) => !workspaceId || t.workspace_id === workspaceId)
-          .map((t) => this.terminalInfo(t)),
-      });
-      if (ctl.released) return;
-      ctl.snapshot(payload());
-      const changed = () => ctl.update({ type: "terminals_changed", payload: payload() });
-      const offTerminals = this.terminals.onChange(changed);
-      // terminal_waiting attention marks a finished terminal nobody is watching.
-      const offAttention = this.attention.onChange((change) => {
-        const item = changedItem(change);
-        if (change.kind === "reset" || item?.kind === "terminal_waiting") changed();
-      });
-      stop = () => {
-        offTerminals();
-        offAttention();
-      };
-    })().catch((error) => ctl.fail(error));
-    return ctl.subscription;
-  }
-
-  async createTerminal(
-    cwd: string,
-    name?: string,
-    requestId?: string,
-    options?: {
-      agentId?: string;
-      command?: string;
-      args?: string[];
-      workspaceId?: string;
-      size?: { rows: number; cols: number };
-    },
-  ) {
-    const rid = this.requestId(requestId);
-    const workspaceId = options?.workspaceId ?? (await this.workspaceIdFor(cwd));
-    const params: Record<string, unknown> = { workspace_id: workspaceId };
-    if (name) params.title = name;
-    if (options?.command) params.command = options.command;
-    if (options?.args) params.args = options.args;
-    if (options?.size) {
-      params.cols = options.size.cols;
-      params.rows = options.size.rows;
-    }
-    try {
-      const terminal = await this.call<Terminal>("terminal.create", params);
-      return { terminal: toTerminalInfo(terminal, cwd), error: null, requestId: rid };
-    } catch (error) {
-      return { terminal: null, error: errorMessage(error), requestId: rid };
-    }
-  }
-
-  /**
-   * Replays the screen, then streams raw output from the `terminal.output`
-   * binary topic. A reconnect or resync starts over with a fresh replay.
-   *
-   * `restore`: the daemon has one snapshot, the screen plus its scrollback
-   * (bounded by its config). `full-snapshot` and `visible-snapshot` both get
-   * it; the app's emulator keeps its own `scrollbackLines` of it. `live`
-   * skips the first replay's content (the caller already shows the screen);
-   * later replays after a resync carry it, as bytes were lost. `size` is sent
-   * first as a resize claim, so the snapshot is drawn at the caller's size
-   * when the claim lands before the subscription.
-   */
-  observeTerminal(
-    terminalId: string,
-    receive: (event: TerminalStreamEvent) => void,
-    options?: { restore?: unknown; signal?: AbortSignal; requestId?: string },
-  ): OwnedSubscription<{ terminalId: string; slot: number; error: null; requestId: string }> {
-    options?.signal?.throwIfAborted();
-    const ctl = this.own<{ terminalId: string; slot: number; error: null; requestId: string }>(
-      () => handle.close(),
-      options?.signal,
-    );
-    const requestId = this.requestId(options?.requestId);
-    const restore = readTerminalRestore(options?.restore);
-    let skipReplay = restore.mode === "live";
-    if (restore.size) {
-      this.sendTerminalInput(terminalId, { type: "resize", ...restore.size, intent: "claim" });
-    }
-    const deliver = (event: TerminalStreamEvent) => {
-      try {
-        receive(event);
-      } catch (error) {
-        this.logger.error({ err: error }, "Terminal observer failed");
-      }
-    };
-    const subscriptionId = () => ctl.subscription.subscriptionId ?? "";
-    const handle = this.conn.subscribe(
-      "terminal.output",
-      { id: terminalId },
-      {
-        snapshot: (value, info) => {
-          const snap = value as { cols?: number; rows?: number; replay?: string } | undefined;
-          ctl.snapshot({ terminalId, slot: info.channel ?? 0, error: null, requestId });
-          const base = { terminalId, subscriptionId: subscriptionId() };
-          deliver({
-            ...base,
-            type: "replay",
-            replay: { type: "begin", rows: snap?.rows, cols: snap?.cols },
-          });
-          if (snap?.replay && !skipReplay) {
-            deliver({
-              ...base,
-              type: "replay",
-              replay: { type: "data", data: new TextEncoder().encode(snap.replay) },
-            });
-          }
-          deliver({ ...base, type: "replay", replay: { type: "end" } });
-          skipReplay = false;
-        },
-        binary: (payload) => {
-          deliver({ terminalId, subscriptionId: subscriptionId(), type: "output", data: payload });
-        },
-        closed: (error) => {
-          // not_found after removal is a normal exit; anything else is an observation failure.
-          const exit = {
-            terminalId,
-            ...(isCode(error, "not_found") ? {} : { error: error.message }),
-          };
-          ctl.update({ type: "terminal_stream_exit", payload: exit });
-          if (!ctl.subscription.subscriptionId) return;
-          queueMicrotask(() => void ctl.subscription.release());
-        },
-      },
-      { host: this.host, resume: false },
-    );
-    return ctl.subscription;
-  }
-
-  async subscribeTerminal(
-    terminalId: string,
-    options?: { restore?: unknown; signal?: AbortSignal; requestId?: string },
-  ) {
-    const subscription = this.observeTerminal(terminalId, () => {}, options);
-    return { ...(await subscription.ready), subscription };
-  }
-
-  sendTerminalInput(terminalId: string, message: TerminalInputMessage): void {
-    let p: Promise<unknown> | null = null;
-    if (message.type === "input")
-      p = this.call("terminal.input", { id: terminalId, data: message.data });
-    else if (message.type === "resize") {
-      // Size ownership is per app client: a claim (focus, interaction) takes the size, an
-      // update (layout change) applies only while this client holds the last claim.
-      p = this.call("terminal.resize", {
-        id: terminalId,
-        cols: message.cols,
-        rows: message.rows,
-        intent: message.intent ?? "claim",
-        client: this.terminalClientId,
-      });
-    }
-    // Mouse reports have no Rust equivalent; the PTY gets them as input escapes when the app sends them that way.
-    p?.catch((error) => this.logger.warn({ err: error, terminalId }, "terminal input failed"));
-  }
-
-  /** The old kill also dropped the terminal; `terminal.kill` keeps it listed, `terminal.remove` doesn't. */
-  async killTerminal(terminalId: string, requestId?: string) {
-    await this.call("terminal.remove", { id: terminalId });
-    return { terminalId, success: true, requestId: this.requestId(requestId) };
-  }
-
-  /** `terminal.rename`; the new title arrives on the `terminals` topic. */
-  async renameTerminal(input: { terminalId: string; title: string; requestId?: string }) {
-    const requestId = this.requestId(input.requestId);
-    try {
-      await this.call("terminal.rename", { id: input.terminalId, title: input.title.trim() });
-      return { requestId, success: true, error: null };
-    } catch (error) {
-      if (!(error instanceof DaemonRpcError)) throw error;
-      return { requestId, success: false, error: error.message };
-    }
-  }
-
-  /** The daemon ranges the lines: inclusive `end`, negative indices count from the bottom. */
-  async captureTerminal(
-    terminalId: string,
-    options: { start?: number; end?: number; stripAnsi?: boolean } = {},
-    requestId?: string,
-  ) {
-    const r = await this.call<{ lines?: string[]; total_lines: number }>("terminal.capture", {
-      id: terminalId,
-      start: options.start,
-      end: options.end,
-      strip_ansi: options.stripAnsi ?? true,
-    });
-    return {
-      terminalId,
-      lines: r.lines ?? [],
-      totalLines: r.total_lines,
-      requestId: this.requestId(requestId),
-    };
-  }
-
   // ---------------------------------------------------------------- git
 
   private async gitContext(cwd: string) {
@@ -2428,96 +1503,6 @@ class AdapterDaemonClient {
     const ws = await this.workspaceById(workspaceId);
     const project = ws ? await this.projectById(ws.project_id) : undefined;
     return { workspaceId, ws, project };
-  }
-
-  async getCheckoutStatus(cwd: string, options?: { requestId?: string }) {
-    const rid = this.requestId(options?.requestId);
-    const { workspaceId, ws, project } = await this.gitContext(cwd);
-    if (project && !project.git) return toCheckoutStatus(cwd, null, ws, project, rid);
-    try {
-      const status = await this.call<GitStatus>("git.status", { workspace_id: workspaceId });
-      return toCheckoutStatus(cwd, status, ws, project, rid);
-    } catch (error) {
-      if (isCode(error, "bad_request", "not_found"))
-        return toCheckoutStatus(cwd, null, ws, project, rid);
-      throw error;
-    }
-  }
-
-  /**
-   * The Rust daemon has no diff stream. Diff once, then diff again whenever the
-   * `git.status` topic reports a change, delivering each result as a new snapshot.
-   */
-  observeDiff(compare: {
-    cwd: string;
-    base: { kind: string; rev?: string };
-    head: { kind: string; rev?: string };
-    mergeBase?: boolean;
-    ignoreWhitespace?: boolean;
-  }): OwnedSubscription<DiffReady> {
-    let revision = 0;
-    let handle: { close(): void } | null = null;
-    const ctl = this.own<DiffReady>(() => handle?.close());
-    const params = diffParams(compare);
-    let workspaceId = "";
-    let inFlight = false;
-    let again = false;
-    const refresh = async () => {
-      if (inFlight) {
-        again = true;
-        return;
-      }
-      inFlight = true;
-      try {
-        do {
-          again = false;
-          const request = { workspace_id: workspaceId, ...params };
-          const r = await this.call<{ files: GitDiffFile[] }>("git.diff", request);
-          if (ctl.released) return;
-          revision += 1;
-          ctl.snapshot({
-            phase: "ready",
-            revision,
-            // The old client uses "" for a sha it does not know.
-            resolved: { baseSha: "", headSha: "", mergeBaseSha: "" },
-            diffTooLarge: false,
-            files: r.files.map(toParsedDiffFile),
-          } as DiffReady);
-        } while (again);
-      } catch (error) {
-        ctl.fail(error);
-      } finally {
-        inFlight = false;
-      }
-    };
-    this.workspaceIdFor(compare.cwd).then(
-      (id) => {
-        if (ctl.released) return;
-        workspaceId = id;
-        handle = this.conn.subscribe(
-          "git.status",
-          { workspace_id: workspaceId },
-          {
-            snapshot: () => void refresh(),
-            delta: () => void refresh(),
-            closed: (error) => ctl.fail(error),
-          },
-          { host: this.host },
-        );
-        return undefined;
-      },
-      (error) => ctl.fail(error),
-    );
-    return ctl.subscription;
-  }
-
-  async readDiff(compare: Parameters<AdapterDaemonClient["observeDiff"]>[0]): Promise<DiffReady> {
-    const observation = this.observeDiff(compare);
-    try {
-      return await observation.ready;
-    } finally {
-      void observation.release();
-    }
   }
 
   private async gitAction(
@@ -2602,9 +1587,7 @@ class AdapterDaemonClient {
       const { ws } = await this.gitContext(cwd);
       if (!ws?.branch) return fail("This workspace is not on a branch");
       const base = input.baseRef ?? ws.base ?? "main";
-      const all = this.workspaces.items.size
-        ? [...this.workspaces.items.values()]
-        : await this.call<Workspace[]>("workspace.list", {});
+      const all = await this.call<Workspace[]>("workspace.list", {});
       const target = all
         .filter((w) => w.project_id === ws.project_id && !w.archived && w.id !== ws.id)
         .find((w) => w.branch === base);
@@ -2830,9 +1813,8 @@ class AdapterDaemonClient {
     let dirs: string[];
     if (options?.cwd) dirs = [options.cwd];
     else {
-      const release = await this.acquireDirectory();
-      dirs = [...new Set([...this.workspaces.items.values()].map((w) => w.path))];
-      release();
+      const workspaces = await this.call<Workspace[]>("workspace.list", {});
+      dirs = [...new Set(workspaces.filter((w) => !w.archived).map((w) => w.path))];
     }
     const [lists, providers] = await Promise.all([
       Promise.all(
@@ -2891,7 +1873,7 @@ class AdapterDaemonClient {
       session_id: sessionId,
       workspace_id: workspaceId,
     });
-    return this.agentSnapshot(agent);
+    return this.loadAgentSnapshot(agent);
   }
 
   // ---------------------------------------------------------------- skills
@@ -2922,114 +1904,6 @@ class AdapterDaemonClient {
       installed,
       selection: list.selection ?? { mode: "all" },
     };
-  }
-
-  // Project config: the app's paseo.json editor reads and writes `.paseo/config.toml` in the
-  // workspace at `repoRoot`. The revision is the file's mtime and size; a write sends the mtime
-  // as `if_mtime`, so a file changed since the read is `stale_project_config`.
-
-  async readProjectConfig(
-    repoRoot: string,
-    requestId?: string,
-  ): Promise<Outbound<"read_project_config_response">["payload"]> {
-    const rid = this.requestId(requestId);
-    let workspaceId: string;
-    try {
-      workspaceId = await this.workspaceIdFor(repoRoot);
-    } catch {
-      return {
-        requestId: rid,
-        repoRoot,
-        ok: false as const,
-        error: { code: "project_not_found" as const },
-      };
-    }
-    const file = await this.readProjectConfigFile(workspaceId);
-    if (!file) return { requestId: rid, repoRoot, ok: true as const, config: null, revision: null };
-    try {
-      return {
-        requestId: rid,
-        repoRoot,
-        ok: true as const,
-        config: tomlToPaseoConfig(file.text),
-        revision: { mtimeMs: file.mtime, size: file.size },
-      };
-    } catch {
-      return {
-        requestId: rid,
-        repoRoot,
-        ok: false as const,
-        error: { code: "invalid_project_config" as const },
-      };
-    }
-  }
-
-  async writeProjectConfig(input: {
-    repoRoot: string;
-    config: PaseoConfigRaw;
-    expectedRevision: { mtimeMs: number; size: number } | null;
-    requestId?: string;
-  }): Promise<Outbound<"write_project_config_response">["payload"]> {
-    const { repoRoot } = input;
-    const rid = this.requestId(input.requestId);
-    const fail = (error: ProjectConfigRpcError) => ({
-      requestId: rid,
-      repoRoot,
-      ok: false as const,
-      error,
-    });
-    let workspaceId: string;
-    try {
-      workspaceId = await this.workspaceIdFor(repoRoot);
-    } catch {
-      return fail({ code: "project_not_found" });
-    }
-    const current = await this.readProjectConfigFile(workspaceId);
-    let text: string;
-    try {
-      text = paseoConfigToToml(input.config, current?.text ?? "");
-    } catch {
-      return fail({ code: "invalid_project_config" });
-    }
-    try {
-      await this.call("file.write", {
-        workspace_id: workspaceId,
-        path: PROJECT_CONFIG_PATH,
-        text,
-        ...(input.expectedRevision
-          ? { if_mtime: input.expectedRevision.mtimeMs }
-          : { overwrite: false }),
-      });
-    } catch (error) {
-      if (!isCode(error, "conflict")) return fail({ code: "write_failed" });
-      const data = (error as DaemonRpcError).data as { mtime?: number; size?: number } | undefined;
-      return fail({
-        code: "stale_project_config",
-        currentRevision:
-          data?.mtime !== undefined ? { mtimeMs: data.mtime, size: data.size ?? 0 } : null,
-      });
-    }
-    const written = await this.readProjectConfigFile(workspaceId);
-    return {
-      requestId: rid,
-      repoRoot,
-      ok: true as const,
-      config: tomlToPaseoConfig(written?.text ?? text),
-      revision: { mtimeMs: written?.mtime ?? 0, size: written?.size ?? 0 },
-    };
-  }
-
-  /** `.paseo/config.toml` in the workspace, or null when there is none. */
-  private async readProjectConfigFile(workspaceId: string) {
-    try {
-      return await this.call<{ text: string; size: number; mtime: number }>("file.read", {
-        workspace_id: workspaceId,
-        path: PROJECT_CONFIG_PATH,
-      });
-    } catch (error) {
-      if (isCode(error, "not_found")) return null;
-      throw error;
-    }
   }
 
   /**
@@ -3135,38 +2009,6 @@ class AdapterDaemonClient {
     if ("revoke" in options)
       return this.call<ProjectTrust>("project.trust", { path, revoke: true });
     return this.call<ProjectTrust>("project.trust", { path, hash: options.hash });
-  }
-
-  /**
-   * Calls `listener` with every `project_untrusted` attention item (target = project path) now
-   * and whenever they change. Returns the unsubscribe.
-   */
-  observeUntrustedProjects(
-    listener: (projects: { path: string; workspaceId: string }[]) => void,
-  ): () => void {
-    const release = this.attention.acquire();
-    let last = "";
-    const emit = () => {
-      const projects = [...this.attention.items.values()]
-        .filter((a) => a.kind === "project_untrusted")
-        .map((a) => ({ path: a.target, workspaceId: a.workspace_id }))
-        .sort((a, b) => a.path.localeCompare(b.path) || a.workspaceId.localeCompare(b.workspaceId));
-      const json = JSON.stringify(projects);
-      if (json === last) return;
-      last = json;
-      listener(projects);
-    };
-    const off = this.attention.onChange(emit);
-    this.attention
-      .whenSynced()
-      .then(emit, (error) => this.logger.debug({ err: error }, "attention subscription failed"));
-    const stop = () => {
-      this.live.delete(stop);
-      off();
-      release();
-    };
-    this.live.add(stop);
-    return stop;
   }
 
   // Daemon status. `daemon.status` answers both the settings page's status read and the
@@ -3403,308 +2245,8 @@ class AdapterDaemonClient {
   }
 
   // ---------------------------------------------------------------- files
-
-  /**
-   * The workspace and workspace-relative path for an old `(cwd, path)` pair.
-   * The app sends paths relative to `cwd` (`.` or empty for `cwd` itself),
-   * absolute ones (the file preview), and `~` ones with `cwd: "~"`. The Rust
-   * daemon serves files only inside a workspace, so the path is made absolute
-   * and looked up in the deepest workspace that contains it; anything outside
-   * every workspace is `forbidden` here rather than a wrong relative path.
-   */
-  private async fileTarget(
-    cwd: string,
-    path: string,
-  ): Promise<{ workspaceId: string; rel: string }> {
-    const trimmed = path.trim();
-    const home = (p: string) => p === "~" || p.startsWith("~/");
-    let abs: string;
-    if (home(trimmed) || isAbsolutePath(trimmed)) {
-      abs = await this.expandHome(trimmed);
-    } else {
-      const base = await this.expandHome(cwd.trim());
-      abs = base && isAbsolutePath(base) ? `${normalizePath(base)}/${trimmed}` : "";
-    }
-    if (!abs) {
-      throw new DaemonRpcError(
-        "bad_request",
-        `Cannot resolve ${path} against ${cwd}: the host's home directory is unknown`,
-      );
-    }
-    abs = lexicalPath(abs);
-    const ws =
-      deepestWorkspace(this.workspaces.items.values(), abs) ??
-      deepestWorkspace(await this.call<Workspace[]>("workspace.list", {}), abs);
-    if (!ws)
-      throw new DaemonRpcError("forbidden", `${path} is outside every workspace on this host`);
-    const root = lexicalPath(ws.path);
-    return {
-      workspaceId: ws.id,
-      rel: abs === root ? "" : abs.slice(root === "/" ? 1 : root.length + 1),
-    };
-  }
-
-  /** Like the old client: the listing itself, throwing when the directory cannot be listed. */
-  async listDirectory(cwd: string, path: string, _requestId?: string) {
-    const { workspaceId, rel } = await this.fileTarget(cwd, path);
-    const entries = await this.call<FileEntry[]>("file.list", {
-      workspace_id: workspaceId,
-      ...(rel ? { path: rel } : {}),
-    });
-    return {
-      path,
-      entries: entries.map((e) => ({
-        name: e.name,
-        path: e.path,
-        kind: e.kind === "dir" ? ("directory" as const) : ("file" as const),
-        size: e.size,
-        modifiedAt: iso(e.mtime),
-      })),
-    };
-  }
-
-  async readFile(
-    cwd: string,
-    path: string,
-    _requestId?: string,
-    maxBytes?: number,
-    timeout?: number,
-  ): Promise<FileReadResult> {
-    const { workspaceId, rel } = await this.fileTarget(cwd, path);
-    let r: FileContent;
-    try {
-      r = await this.call<FileContent>(
-        "file.read",
-        { workspace_id: workspaceId, path: rel },
-        timeout || undefined,
-      );
-    } catch (error) {
-      // file.read stops at 5 MiB; larger files come in file.download chunks.
-      if (!isCode(error, "bad_request")) throw error;
-      return this.downloadFile(workspaceId, rel, path, maxBytes, timeout);
-    }
-    const bytes =
-      r.text !== undefined ? new TextEncoder().encode(r.text) : decodeBase64(r.base64 ?? "");
-    const mime =
-      r.text !== undefined ? "text/plain" : (imageMime(rel) ?? "application/octet-stream");
-    return {
-      bytes:
-        maxBytes !== undefined && bytes.length > maxBytes ? bytes.subarray(0, maxBytes) : bytes,
-      mime,
-      size: r.size,
-      path,
-      kind: fileKind(r.text !== undefined, mime),
-      modifiedAt: iso(r.mtime),
-    };
-  }
-
-  /** The whole file (up to `maxBytes`) in 4 MiB `file.download` chunks. */
-  private async downloadFile(
-    workspaceId: string,
-    rel: string,
-    path: string,
-    maxBytes: number | undefined,
-    timeout: number | undefined,
-  ): Promise<FileReadResult> {
-    const chunks: Uint8Array[] = [];
-    let offset = 0;
-    let size = 0;
-    const limit = maxBytes ?? Number.POSITIVE_INFINITY;
-    for (;;) {
-      const c = await this.call<FileChunk>(
-        "file.download",
-        { workspace_id: workspaceId, path: rel, offset },
-        timeout || undefined,
-      );
-      const bytes = decodeBase64(c.base64);
-      chunks.push(bytes);
-      offset += bytes.length;
-      size = c.size;
-      if (c.eof || bytes.length === 0 || offset >= limit) break;
-    }
-    const all = new Uint8Array(offset);
-    let at = 0;
-    for (const c of chunks) {
-      all.set(c, at);
-      at += c.length;
-    }
-    const stat = await this.statEntry(workspaceId, rel).catch(() => undefined);
-    const mime = imageMime(rel) ?? "application/octet-stream";
-    return {
-      bytes: all.length > limit ? all.subarray(0, limit) : all,
-      mime,
-      size,
-      path,
-      kind: mime.startsWith("image/") ? "image" : "binary",
-      modifiedAt: iso(stat?.mtime),
-    };
-  }
-
-  /** One entry from its parent's `file.list`; undefined when it does not exist. */
-  private async statEntry(workspaceId: string, rel: string): Promise<FileEntry | undefined> {
-    const slash = rel.lastIndexOf("/");
-    const parent = slash < 0 ? "" : rel.slice(0, slash);
-    try {
-      const entries = await this.call<FileEntry[]>("file.list", {
-        workspace_id: workspaceId,
-        ...(parent ? { path: parent } : {}),
-      });
-      return entries.find((e) => e.path === rel || e.name === rel.slice(slash + 1));
-    } catch (error) {
-      if (isCode(error, "not_found")) return undefined;
-      throw error;
-    }
-  }
-
-  private static fileVersion(cwd: string, path: string, r: FileContent): FileVersion {
-    const mime =
-      r.text !== undefined ? "text/plain" : (imageMime(path) ?? "application/octet-stream");
-    return {
-      status: "ready",
-      cwd,
-      path,
-      size: r.size,
-      modifiedAt: iso(r.mtime),
-      kind: fileKind(r.text !== undefined, mime),
-      mimeType: mime,
-    };
-  }
-
-  /**
-   * The `fs.file` topic: its snapshot and deltas are file.read results, and it
-   * closes with `not_found` when the file is deleted.
-   */
-  observeFile(input: {
-    cwd: string;
-    path: string;
-    signal?: AbortSignal;
-  }): OwnedSubscription<{ initial: FileVersion; requestId: string }> {
-    let handle: { close(): void } | null = null;
-    const ctl = this.own<{ initial: FileVersion; requestId: string }>(
-      () => handle?.close(),
-      input.signal,
-    );
-    const rid = this.requestId();
-    const { cwd, path } = input;
-    let started = false;
-    const deliver = (version: FileVersion) => {
-      if (ctl.released) return;
-      if (!started) {
-        started = true;
-        ctl.snapshot({ initial: version, requestId: rid });
-        return;
-      }
-      ctl.update({
-        type: "fs.file.update",
-        payload: { subscriptionId: ctl.subscription.subscriptionId ?? "", version },
-      });
-    };
-    this.fileTarget(cwd, path).then(
-      ({ workspaceId, rel }) => {
-        if (ctl.released) return;
-        handle = this.conn.subscribe(
-          "fs.file",
-          { workspace_id: workspaceId, path: rel },
-          {
-            snapshot: (value) =>
-              deliver(AdapterDaemonClient.fileVersion(cwd, path, value as FileContent)),
-            delta: (value) =>
-              deliver(AdapterDaemonClient.fileVersion(cwd, path, value as FileContent)),
-            closed: (error) =>
-              deliver(
-                error.code === "not_found"
-                  ? { status: "missing", cwd, path }
-                  : { status: "error", cwd, path, error: error.message },
-              ),
-          },
-          { host: this.host },
-        );
-        return undefined;
-      },
-      (error) => ctl.fail(error),
-    );
-    return ctl.subscription;
-  }
-
-  async subscribeFile(
-    input: { cwd: string; path: string; signal?: AbortSignal },
-    onUpdate: (version: FileVersion) => void,
-  ) {
-    const subscription = this.observeFile(input);
-    const first = await subscription.ready;
-    let seenFirst = false;
-    subscription.subscribe({
-      snapshot: (snapshot) => {
-        // The first delivery is `initial`; a later one (re-delivery) is an update.
-        if (!seenFirst) {
-          seenFirst = true;
-          return;
-        }
-        onUpdate(snapshot.initial);
-      },
-      update: (message) => {
-        if (message.type === "fs.file.update") onUpdate(message.payload.version);
-      },
-    });
-    return {
-      initial: first.initial,
-      subscription,
-      unsubscribe: () => subscription.release(),
-    };
-  }
-
-  /**
-   * Compare-and-write: stat, then `file.write` (or `file.upload` over 5 MiB).
-   * The check is not atomic; the daemon has no `if_mtime` on writes yet.
-   */
-  async writeFile(input: {
-    cwd: string;
-    path: string;
-    content: string;
-    contentEncoding?: "utf-8" | "base64";
-    expectedModifiedAt: string;
-    expectedRevision?: string;
-  }): Promise<FileWriteResult> {
-    const { cwd, path } = input;
-    try {
-      const { workspaceId, rel } = await this.fileTarget(cwd, path);
-      const base64 = input.contentEncoding === "base64";
-      const bytes = base64 ? decodeBase64(input.content) : new TextEncoder().encode(input.content);
-      // The daemon checks the mtime and renames under one lock; a mismatch is `conflict`.
-      const if_mtime = Date.parse(input.expectedModifiedAt);
-      try {
-        if (bytes.length > FILE_WRITE_MAX) {
-          await this.upload(
-            { workspace_id: workspaceId, path: rel, overwrite: true, if_mtime },
-            bytes,
-          );
-        } else {
-          await this.call("file.write", {
-            workspace_id: workspaceId,
-            path: rel,
-            if_mtime,
-            ...(base64 ? { base64: input.content } : { text: input.content }),
-          });
-        }
-      } catch (error) {
-        if (!isCode(error, "conflict")) throw error;
-        const data = (error as DaemonRpcError).data as
-          | { mtime: number; size: number }
-          | { missing: true };
-        return {
-          status: "conflict",
-          version:
-            "missing" in data
-              ? { status: "missing", cwd, path }
-              : { status: "ready", cwd, path, size: data.size, modifiedAt: iso(data.mtime) },
-        };
-      }
-      const after = await this.statEntry(workspaceId, rel);
-      return { status: "written", modifiedAt: iso(after?.mtime), size: after?.size ?? 0 };
-    } catch (error) {
-      return { status: "error", error: errorMessage(error) };
-    }
-  }
+  // Workspace files moved to the app (packages/app/src/host-files, D10 stage 2); this keeps the
+  // upload channel, which the subscription store's source has no way to send on.
 
   /**
    * `file.upload`: bytes on the returned channel, `END` last, then `file.upload.finish`.
@@ -3725,252 +2267,12 @@ class AdapterDaemonClient {
     return { upload: started.upload, ...done };
   }
 
-  private async entryOp<T extends object>(
-    cwd: string,
-    path: string,
-    run: (workspaceId: string, rel: string) => Promise<T>,
-    failed: T,
-  ): Promise<T & { success: boolean; error: string | null; requestId: string }> {
-    const requestId = this.requestId();
-    try {
-      const { workspaceId, rel } = await this.fileTarget(cwd, path);
-      return { ...(await run(workspaceId, rel)), success: true, error: null, requestId };
-    } catch (error) {
-      return { ...failed, success: false, error: errorMessage(error), requestId };
-    }
-  }
-
-  async createFileEntry(input: {
-    cwd: string;
-    parentPath: string;
-    name: string;
-    kind: "file" | "directory";
-  }) {
-    const base = { cwd: input.cwd, parentPath: input.parentPath };
-    return this.entryOp(
-      input.cwd,
-      input.parentPath,
-      async (workspaceId, parent) => {
-        const e = await this.call<FileEntry>("fs.entry.create", {
-          workspace_id: workspaceId,
-          path: parent ? `${parent}/${input.name}` : input.name,
-          kind: input.kind === "directory" ? "dir" : "file",
-        });
-        return { ...base, path: e.path as string | null };
-      },
-      { ...base, path: null },
-    );
-  }
-
-  async renameFileEntry(input: { cwd: string; path: string; name: string }) {
-    const base = { cwd: input.cwd, path: input.path };
-    return this.entryOp(
-      input.cwd,
-      input.path,
-      async (workspaceId, rel) => {
-        const slash = rel.lastIndexOf("/");
-        const e = await this.call<FileEntry>("fs.entry.rename", {
-          workspace_id: workspaceId,
-          path: rel,
-          to: slash < 0 ? input.name : `${rel.slice(0, slash)}/${input.name}`,
-        });
-        return { ...base, renamedPath: e.path as string | null };
-      },
-      { ...base, renamedPath: null },
-    );
-  }
-
-  async duplicateFileEntry(input: { cwd: string; path: string }) {
-    const base = { cwd: input.cwd, path: input.path };
-    return this.entryOp(
-      input.cwd,
-      input.path,
-      async (workspaceId, rel) => {
-        const e = await this.call<FileEntry>("fs.entry.duplicate", {
-          workspace_id: workspaceId,
-          path: rel,
-        });
-        return { ...base, duplicatedPath: e.path as string | null };
-      },
-      { ...base, duplicatedPath: null },
-    );
-  }
-
-  async deleteFileEntry(input: { cwd: string; path: string }) {
-    const base = { cwd: input.cwd, path: input.path };
-    return this.entryOp(
-      input.cwd,
-      input.path,
-      async (workspaceId, rel) => {
-        await this.call("fs.entry.delete", {
-          workspace_id: workspaceId,
-          path: rel,
-        });
-        return base;
-      },
-      base,
-    );
-  }
-
-  /**
-   * `file.download_token`: a single-use token (5 min) for the daemon's
-   * `/api/files/download?token=…`, which the app builds from the host's HTTP base.
-   */
-  async requestDownloadToken(cwd: string, path: string, requestId?: string) {
-    const rid = this.requestId(requestId);
-    try {
-      const { workspaceId, rel } = await this.fileTarget(cwd, path);
-      const t = await this.call<{
-        token: string;
-        file_name: string;
-        mime_type: string;
-        size: number;
-      }>("file.download_token", {
-        workspace_id: workspaceId,
-        path: rel,
-      });
-      return {
-        cwd,
-        path,
-        token: t.token,
-        fileName: t.file_name,
-        mimeType: t.mime_type,
-        size: t.size,
-        error: null,
-        requestId: rid,
-      };
-    } catch (error) {
-      return {
-        cwd,
-        path,
-        token: null,
-        fileName: null,
-        mimeType: null,
-        size: null,
-        error: errorMessage(error),
-        requestId: rid,
-      };
-    }
-  }
-
-  /**
-   * Attachments: `file.upload` without a workspace stages the file under the daemon's home;
-   * `file.upload.finish` returns its absolute path, which the agent reads.
-   */
-  async uploadFile(input: {
-    fileName: string;
-    mimeType: string;
-    bytes: Uint8Array | ArrayBuffer;
-    requestId?: string;
-  }): ReturnType<OldDaemonClient["uploadFile"]> {
-    const requestId = this.requestId(input.requestId);
-    const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
-    try {
-      const { upload, path, size } = await this.upload({ path: input.fileName }, bytes);
-      return {
-        requestId,
-        file: {
-          type: "uploaded_file",
-          id: upload,
-          fileName: input.fileName,
-          mimeType: input.mimeType,
-          size,
-          path,
-        },
-        error: null,
-      };
-    } catch (error) {
-      return { requestId, file: null, error: errorMessage(error) };
-    }
-  }
-
-  /**
-   * With `cwd`: files in that workspace (`file.search`, which returns files only).
-   * Without: directories for adding a project (`fs.suggest`).
-   */
-  async getDirectorySuggestions(
-    options: {
-      query: string;
-      limit?: number;
-      cwd?: string;
-      includeFiles?: boolean;
-      includeDirectories?: boolean;
-      matchMode?: "fuzzy" | "suffix";
-    },
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    try {
-      if (options.cwd) {
-        if (options.includeFiles === false)
-          return { directories: [], entries: [], error: null, requestId: rid };
-        const workspaceId = await this.workspaceIdFor(options.cwd);
-        const paths = await this.call<string[]>("file.search", {
-          workspace_id: workspaceId,
-          query: options.query,
-          ...(options.limit ? { limit: options.limit } : {}),
-        });
-        return {
-          directories: [],
-          entries: paths.map((path) => ({ path, kind: "file" as const })),
-          error: null,
-          requestId: rid,
-        };
-      }
-      const dirs = await this.call<DirSuggestion[]>("fs.suggest", {
-        query: options.query,
-        ...(options.limit ? { limit: Math.min(options.limit, 100) } : {}),
-      });
-      return {
-        directories: dirs.map((d) => d.path),
-        entries: dirs.map((d) => ({ path: d.path, kind: "directory" as const })),
-        error: null,
-        requestId: rid,
-      };
-    } catch (error) {
-      return { directories: [], entries: [], error: errorMessage(error), requestId: rid };
-    }
+  /** Rust-only, for the app's host-files writes over `file.write`'s 5 MiB cap. */
+  rustFileUpload(params: Record<string, unknown>, bytes: Uint8Array) {
+    return this.upload(params, bytes);
   }
 
   // ---------------------------------------------------------------- scripts
-
-  private scriptPayload(workspaceId: string, s: ScriptInfo) {
-    // The newest exited run of this script, for its exit code.
-    let last: Terminal | undefined;
-    for (const t of this.terminals.items.values()) {
-      if (
-        t.workspace_id === workspaceId &&
-        t.script === s.name &&
-        (!last || t.created_at > last.created_at)
-      )
-        last = t;
-    }
-    return {
-      scriptName: s.name,
-      type: "script" as const,
-      hostname: "",
-      port: null,
-      proxyUrl: null,
-      lifecycle: s.terminal_id ? ("running" as const) : ("stopped" as const),
-      health: null,
-      exitCode: s.terminal_id ? null : (last?.exit_code ?? null),
-      terminalId: s.terminal_id ?? null,
-    };
-  }
-
-  private async scripts(workspaceId: string) {
-    const list = await this.call<ScriptInfo[]>("script.list", { workspace_id: workspaceId });
-    return list.map((s) => this.scriptPayload(workspaceId, s));
-  }
-
-  async listWorkspaceScripts(workspaceId: string, requestId?: string) {
-    const rid = this.requestId(requestId);
-    try {
-      return { requestId: rid, workspaceId, scripts: await this.scripts(workspaceId), error: null };
-    } catch (error) {
-      return { requestId: rid, workspaceId, error: errorMessage(error) };
-    }
-  }
 
   async startWorkspaceScript(workspaceId: string, scriptName: string, requestId?: string) {
     const rid = this.requestId(requestId);
@@ -3989,73 +2291,6 @@ class AdapterDaemonClient {
         error: errorMessage(error),
       };
     }
-  }
-
-  private async scriptOperation(
-    method: "script.start" | "script.stop",
-    workspaceId: string,
-    scriptName: string,
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    try {
-      await this.call<Terminal>(method, { workspace_id: workspaceId, name: scriptName });
-      const scripts = await this.scripts(workspaceId);
-      return {
-        requestId: rid,
-        workspaceId,
-        scriptName,
-        script: scripts.find((s) => s.scriptName === scriptName) ?? null,
-        scripts,
-        error: null,
-      };
-    } catch (error) {
-      return { requestId: rid, workspaceId, scriptName, error: errorMessage(error) };
-    }
-  }
-
-  async startWorkspaceScriptWithStatus(
-    workspaceId: string,
-    scriptName: string,
-    requestId?: string,
-  ) {
-    return this.scriptOperation("script.start", workspaceId, scriptName, requestId);
-  }
-
-  async stopWorkspaceScript(workspaceId: string, scriptName: string, requestId?: string) {
-    return this.scriptOperation("script.stop", workspaceId, scriptName, requestId);
-  }
-
-  /**
-   * While anyone observes events, watch the terminals collection and push a
-   * `script_status_update` when a script's terminal starts or exits. The Rust
-   * daemon has no script event; a script run is a terminal with `script` set.
-   */
-  private watchScripts(): () => void {
-    if (!this.scriptWatch) {
-      const release = this.terminals.acquire();
-      const off = this.terminals.onChange((change) => {
-        const t = changedItem(change);
-        if (!t?.script) return;
-        if (change.kind === "upsert" && change.prev && change.prev.running === t.running) return;
-        void this.scripts(t.workspace_id).then(
-          (scripts) =>
-            this.dispatch({
-              type: "script_status_update",
-              payload: { workspaceId: t.workspace_id, scripts },
-            }),
-          (error) => this.logger.warn({ err: error }, "script status refresh failed"),
-        );
-      });
-      this.scriptWatch = { users: 0, stop: () => (off(), release()) };
-    }
-    const watch = this.scriptWatch;
-    watch.users++;
-    return () => {
-      if (--watch.users > 0 || this.scriptWatch !== watch) return;
-      this.scriptWatch = null;
-      watch.stop();
-    };
   }
 
   // ---------------------------------------------------------------- dictation
@@ -4107,14 +2342,6 @@ class AdapterDaemonClient {
   }
 }
 
-export interface DiffReady {
-  phase: "ready";
-  revision: number;
-  resolved: { baseSha: string; headSha: string; mergeBaseSha: string };
-  diffTooLarge: boolean;
-  files: ReturnType<typeof toParsedDiffFile>[];
-}
-
 /** The agent settings of a create request: each top-level option wins over `config`. */
 function createAgentSettings(options: CreateAgentRequestOptions) {
   return {
@@ -4123,11 +2350,6 @@ function createAgentSettings(options: CreateAgentRequestOptions) {
     mode: options.modeId ?? options.config?.modeId,
     title: options.title ?? options.config?.title,
   };
-}
-
-function wantsArchived(options: FetchAgentsOptions | undefined): boolean {
-  const f = options?.filter;
-  return f?.includeArchived === true || f?.archived === true || options?.scope === "all";
 }
 
 installAbsent(AdapterDaemonClient.prototype);

@@ -29,6 +29,10 @@ pub struct DaemonStatus {
     pub terminals: Option<usize>,
     /// Active (unarchived) workspaces; null when the count failed.
     pub workspaces: Option<usize>,
+    /// The pty-holders this daemon is connected to (they own the terminals'
+    /// processes across restarts); an older version's after an upgrade.
+    #[serde(default)]
+    pub pty_holders: Vec<paseo_terminals::HolderStatus>,
     pub providers: Vec<ProviderStatus>,
 }
 
@@ -54,9 +58,26 @@ pub fn register(reg: &mut Registry) {
     reg.method(
         "daemon.status",
         MethodOpts::client("Daemon process diagnostics: version, uptime, paths, counts, providers"),
-        move |req, _: Empty| {
+        {
             let last = last.clone();
-            async move { Ok(status(&req.ctx, started, &last).await) }
+            move |req, _: Empty| {
+                let last = last.clone();
+                async move { Ok(status(&req.ctx, started, &last).await) }
+            }
+        },
+    );
+    reg.method(
+        "daemon.diagnostics",
+        MethodOpts::client(
+            "Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status",
+        ),
+        move |req, p: crate::diagnostics::DiagnosticsParams| {
+            let last = last.clone();
+            async move {
+                let st = serde_json::to_value(status(&req.ctx, started, &last).await)
+                    .unwrap_or(Value::Null);
+                crate::diagnostics::diagnostics(&req.ctx, st, p).await
+            }
         },
     );
 }
@@ -115,7 +136,7 @@ async fn status(ctx: &Ctx, started: Instant, last: &LastProviders) -> DaemonStat
     DaemonStatus {
         host_id: ctx.host_id.clone(),
         host_name: ctx.host_name.clone(),
-        version: paseo_core::protocol::BUILD_VERSION.into(),
+        version: ctx.version.clone(),
         uptime_secs: started.elapsed().as_secs(),
         pid: std::process::id(),
         home: ctx.config.home.display().to_string(),
@@ -132,6 +153,11 @@ async fn status(ctx: &Ctx, started: Instant, last: &LastProviders) -> DaemonStat
             .get::<paseo_terminals::Manager>()
             .map(|m| m.list(|_| true).len()),
         workspaces: len_of(ctx, "workspace.list", json!({})).await,
+        pty_holders: ctx
+            .services
+            .get::<paseo_terminals::Manager>()
+            .map(|m| m.holders())
+            .unwrap_or_default(),
         providers,
     }
 }

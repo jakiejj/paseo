@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { router } from "expo-router";
 import type { WorkspaceProjectDescriptorPayload } from "@getpaseo/protocol/messages";
 import { pickDirectory } from "@/desktop/pick-directory";
 import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
+import type { CloneProjectProgress } from "@/hooks/clone-project";
 import { useCloneGithubProject, useOpenProject } from "@/hooks/use-open-project";
 import { getHostRuntimeStore, useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
@@ -11,6 +19,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   failAddProjectSubmission,
+  progressAddProjectSubmission,
   startAddProjectSubmission,
   type AddProjectFlowState,
   type GithubRepositoryChoice,
@@ -19,6 +28,18 @@ import {
 /** A failure found before any work starts, shown the same way as one the host reports. */
 function rejectSubmission(state: AddProjectFlowState, message: string): AddProjectFlowState {
   return failAddProjectSubmission(startAddProjectSubmission(state), message);
+}
+
+/** Records clone progress while the submission running now is still the current one. */
+function cloneProgress(
+  submissionRef: RefObject<symbol | null>,
+  setState: Dispatch<SetStateAction<AddProjectFlowState>>,
+): (progress: CloneProjectProgress) => void {
+  const submission = submissionRef.current;
+  return (progress) => {
+    if (submissionRef.current !== submission) return;
+    setState((state) => progressAddProjectSubmission(state, progress));
+  };
 }
 
 export interface AddProjectActions {
@@ -137,6 +158,7 @@ export function useAddProjectActions(input: {
             repository.cloneUrl,
             location,
             repository.cloneProtocol,
+            cloneProgress(submissionRef, setState),
           );
           if (!result.ok) return { ok: false, error: result.error ?? "Unable to clone project" };
           rememberLocation(hostId, location);
@@ -145,7 +167,7 @@ export function useAddProjectActions(input: {
         "Unable to clone project",
       );
     },
-    [cloneGithubProject, hostId, rememberLocation, run],
+    [cloneGithubProject, hostId, rememberLocation, run, setState],
   );
 
   const createFolder = useCallback(

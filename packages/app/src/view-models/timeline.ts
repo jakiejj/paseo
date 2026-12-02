@@ -1,0 +1,471 @@
+// The chat rows of a Rust daemon agent timeline (`agent.timeline`, subscriptions/timeline.ts), as
+// the stream items the TypeScript daemon's projected timeline gives the chat.
+//
+// Every row carries the wire item's id: `id`, and `messageId` on user and assistant rows, which is
+// how fork and rewind find an item's `rev` (rust-v2/rewind-button.tsx). Its `timelineCursor` is
+// `{epoch: RUST_TIMELINE_EPOCH, seq: index}`. Rows are cached per wire item object, and the store
+// keeps an unchanged item's object, so a streamed append maps one item.
+
+import type { AgentProvider, AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { i18n } from "@/i18n/i18next";
+import type { WireTimelineItem } from "@/subscriptions/wire";
+import {
+  reduceStreamUpdate,
+  type AssistantMessageItem,
+  type NotificationItem,
+  type StreamItem,
+  type ThoughtItem,
+  type UserMessageItem,
+} from "@/types/stream";
+
+/** The epoch of every Rust timeline cursor: an item's index never changes. */
+export const RUST_TIMELINE_EPOCH = "rs";
+
+type Table = Record<string, unknown>;
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function textOf(item: WireTimelineItem): string {
+  return typeof item.data.text === "string" ? item.data.text : "";
+}
+
+function revOf(item: WireTimelineItem): { rev?: number } {
+  return item.rev == null ? {} : { rev: item.rev };
+}
+
+// ---------------------------------------------------------------- tool calls
+
+function toolStatus(status: unknown): "running" | "completed" | "failed" | "canceled" {
+  switch (status) {
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "canceled":
+    case "cancelled":
+      return "canceled";
+    default:
+      return "running";
+  }
+}
+
+/** ACP tool call content: text blocks, file diffs, embedded terminals. */
+type ToolContent =
+  | { type: "content"; content?: { type?: string; text?: string } }
+  | { type: "diff"; path: string; oldText?: string | null; newText: string }
+  | { type: string };
+type DiffContent = Extract<ToolContent, { type: "diff" }>;
+
+interface AcpToolCall {
+  title?: string;
+  kind?: string;
+  input?: unknown;
+  output?: unknown;
+  content?: ToolContent[];
+  locations?: { path: string; line?: number }[];
+}
+
+/** The text blocks of a tool call's content, else a string raw output. */
+function toolText(call: AcpToolCall): string | undefined {
+  const blocks = (call.content ?? []).flatMap((block) => {
+    const text =
+      block.type === "content" ? (block as { content?: { text?: unknown } }).content?.text : null;
+    return typeof text === "string" ? [text] : [];
+  });
+  return blocks.join("\n") || str(call.output);
+}
+
+function editDetail(
+  diff: DiffContent | undefined,
+  path: string | undefined,
+  input: Table,
+): ToolCallDetail | null {
+  if (diff && (diff.oldText === null || diff.oldText === undefined)) {
+    return { type: "write", filePath: diff.path, content: diff.newText };
+  }
+  if (diff) {
+    return {
+      type: "edit",
+      filePath: diff.path,
+      oldString: diff.oldText ?? "",
+      newString: diff.newText,
+    };
+  }
+  if (!path) return null;
+  return {
+    type: "edit",
+    filePath: path,
+    oldString: str(input.old_string),
+    newString: str(input.new_string) ?? str(input.content),
+  };
+}
+
+function readDetail(call: AcpToolCall, path: string | undefined, input: Table): ToolCallDetail | null {
+  if (!path) return null;
+  return {
+    type: "read",
+    filePath: path,
+    content: toolText(call),
+    offset: num(input.offset),
+    limit: num(input.limit),
+  };
+}
+
+function acpPath(call: AcpToolCall, diff: DiffContent | undefined, input: Table): string | undefined {
+  return diff?.path ?? call.locations?.[0]?.path ?? str(input.file_path) ?? str(input.path);
+}
+
+/** The ACP tool call (`kind`, `input`, `content`, `locations`) as a typed detail. */
+function acpDetail(call: AcpToolCall): ToolCallDetail | null {
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Table;
+  const diff = call.content?.find((block): block is DiffContent => block.type === "diff");
+  const title = call.title ?? "";
+  switch (call.kind) {
+    case "edit":
+    case "delete":
+    case "move":
+      return editDetail(diff, acpPath(call, diff, input), input);
+    case "read":
+      return readDetail(call, acpPath(call, diff, input), input);
+    case "execute":
+      return { type: "shell", command: str(input.command) ?? title, output: toolText(call) };
+    case "search":
+      return {
+        type: "search",
+        query: str(input.pattern) ?? str(input.query) ?? title,
+        content: toolText(call),
+      };
+    case "fetch":
+      return {
+        type: "fetch",
+        url: str(input.url) ?? title,
+        prompt: str(input.prompt),
+        result: toolText(call),
+      };
+    default:
+      return null;
+  }
+}
+
+function camelKeys(table: Table): Table {
+  const out: Table = {};
+  for (const [key, value] of Object.entries(table)) {
+    out[key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = value;
+  }
+  return out;
+}
+
+/** The daemon's `detail` is the app's ToolCallDetail with snake_case keys, question keys too. */
+function fromDaemonDetail(raw: Table): ToolCallDetail {
+  const out = camelKeys(raw);
+  if (Array.isArray(raw.questions)) {
+    out.questions = raw.questions.map((question) =>
+      question && typeof question === "object" ? camelKeys(question as Table) : question,
+    );
+  }
+  return out as unknown as ToolCallDetail;
+}
+
+/** The daemon's `detail` when it sends one, else the detail read from the ACP tool call. */
+export function toolCallDetail(item: WireTimelineItem): ToolCallDetail {
+  const raw = item.data.detail;
+  if (raw && typeof raw === "object" && typeof (raw as Table).type === "string") {
+    return fromDaemonDetail(raw as Table);
+  }
+  const call = item.data as AcpToolCall;
+  return acpDetail(call) ?? { type: "unknown", input: call.input ?? null, output: call.output ?? null };
+}
+
+function toolCallEvent(item: WireTimelineItem): AgentTimelineItem {
+  const data = item.data as {
+    tool_call_id?: string;
+    title?: string;
+    kind?: string;
+    status?: string;
+    tool_name?: string;
+    error?: string;
+  };
+  const status = toolStatus(data.status);
+  return {
+    type: "tool_call",
+    callId: data.tool_call_id ?? item.id,
+    name: data.tool_name || data.title || data.kind || "tool",
+    status,
+    error: status === "failed" ? { message: data.error ?? "Tool call failed" } : null,
+    detail: toolCallDetail(item),
+  } as AgentTimelineItem;
+}
+
+function planEvent(item: WireTimelineItem): AgentTimelineItem {
+  const entries = Array.isArray(item.data.entries)
+    ? (item.data.entries as { content?: unknown; status?: unknown }[])
+    : [];
+  return {
+    type: "todo",
+    items: entries.map((entry) => ({
+      text: String(entry.content ?? ""),
+      completed: entry.status === "completed",
+      status:
+        entry.status === "completed" || entry.status === "in_progress" ? entry.status : "pending",
+    })),
+  } as AgentTimelineItem;
+}
+
+/**
+ * Tool calls and plans go through the stream reducer, which owns their row rules (task tools,
+ * TodoWrite as a task list). The rows take the wire item's id.
+ */
+function reducedRows(
+  item: WireTimelineItem,
+  event: AgentTimelineItem,
+  provider: AgentProvider,
+): StreamItem[] {
+  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index };
+  const rows = reduceStreamUpdate(
+    [],
+    { type: "timeline", provider, item: event },
+    new Date(item.created_at),
+    { source: "canonical", timelineCursor },
+  );
+  // The rows are new; they take the wire id.
+  for (const [at, row] of rows.entries()) row.id = at === 0 ? item.id : `${item.id}:${at}`;
+  return rows;
+}
+
+// ---------------------------------------------------------------- notices
+
+function notice(
+  item: WireTimelineItem,
+  level: NotificationItem["level"],
+  message: string,
+): NotificationItem {
+  return {
+    kind: "notification",
+    sourceType: level === "error" ? "error" : "notification",
+    id: item.id,
+    timelineCursor: { epoch: RUST_TIMELINE_EPOCH, seq: item.index },
+    timestamp: new Date(item.created_at),
+    level,
+    message,
+  };
+}
+
+/** `seeded_from {agent: "<host>/<id>", rev, mode}`: the agent started from another's transcript. */
+export function seededFromMessage(data: Table): string {
+  const agent = str(data.agent) ?? "?";
+  const rev = num(data.rev);
+  const summary = data.mode === "summary";
+  if (rev === undefined) {
+    return i18n.t(summary ? "rustV2.agent.seededFrom.summary" : "rustV2.agent.seededFrom.full", {
+      agent,
+    });
+  }
+  return i18n.t(
+    summary ? "rustV2.agent.seededFrom.summaryAtRev" : "rustV2.agent.seededFrom.fullAtRev",
+    { agent, rev },
+  );
+}
+
+/**
+ * `data.from_agent = "<host>/<id>"`: the prompt came from another agent (`agent.prompt` by an
+ * agent). The chat attributes it the way the TypeScript daemon's agent messages are attributed.
+ * A thread delivery (`sender: "thread:<id>"`) has no agent and says so in its text.
+ */
+export function promptSender(data: Table): AgentMessage["sender"] | undefined {
+  const ref = str(data.from_agent);
+  if (!ref) return undefined;
+  const slash = ref.lastIndexOf("/");
+  if (slash < 0) return { id: ref };
+  const id = ref.slice(slash + 1);
+  const serverId = ref.slice(0, slash);
+  if (!id) return undefined;
+  return serverId ? { id, serverId } : { id };
+}
+
+// ---------------------------------------------------------------- rows
+
+/**
+ * A thread delivery prompt names the post's author (rust/crates/threads/src/api.rs): `New post in
+ * thread "<title>" from <author>:`. Your own posts name you by your token, which reads as someone
+ * else; this says "You" instead, as the thread does.
+ */
+export function threadDeliveryText(text: string, callerName: string | null | undefined): string {
+  if (!callerName) return text;
+  const lineEnd = text.indexOf("\n");
+  const firstLine = lineEnd < 0 ? text : text.slice(0, lineEnd);
+  const suffix = ` from ${callerName}:`;
+  if (!firstLine.startsWith("New post in thread ") || !firstLine.endsWith(suffix)) return text;
+  const you = i18n.t("rustV2.threads.you");
+  return `${firstLine.slice(0, -suffix.length)} from ${you}:${lineEnd < 0 ? "" : text.slice(lineEnd)}`;
+}
+
+export interface TimelineRowOptions {
+  /** This client's name on the daemon (`TopicSource.callerName`), to show its own posts as yours. */
+  callerName?: string | null;
+}
+
+/** One wire item's rows; none for kinds the chat does not show (`permission`, `turn_end`). */
+export function toStreamItems(
+  item: WireTimelineItem,
+  provider: AgentProvider,
+  options: TimelineRowOptions = {},
+): StreamItem[] {
+  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index };
+  const timestamp = new Date(item.created_at);
+  switch (item.kind) {
+    case "user_message": {
+      const sender = promptSender(item.data);
+      const fromThread = str(item.data.sender)?.startsWith("thread:") ?? false;
+      const row: UserMessageItem = {
+        kind: "user_message",
+        id: item.id,
+        messageId: item.id,
+        timelineCursor,
+        text: fromThread ? threadDeliveryText(textOf(item), options.callerName) : textOf(item),
+        timestamp,
+        ...(sender ? { sender } : {}),
+        ...(item.data.steered === true ? { steered: true } : {}),
+        ...revOf(item),
+      };
+      return [row];
+    }
+    case "assistant_message": {
+      const row: AssistantMessageItem = {
+        kind: "assistant_message",
+        id: item.id,
+        messageId: item.id,
+        timelineCursor,
+        text: textOf(item),
+        timestamp,
+        ...revOf(item),
+      };
+      return [row];
+    }
+    case "thought": {
+      const row: ThoughtItem = {
+        kind: "thought",
+        id: item.id,
+        timelineCursor,
+        text: textOf(item),
+        timestamp,
+        status: item.done ? "ready" : "loading",
+      };
+      return [row];
+    }
+    case "tool_call":
+      return reducedRows(item, toolCallEvent(item), provider);
+    case "plan":
+      return reducedRows(item, planEvent(item), provider);
+    case "system":
+      return [notice(item, "info", String(item.data.text ?? item.data.message ?? ""))];
+    case "error":
+      return [notice(item, "error", String(item.data.message ?? "error"))];
+    case "seeded_from":
+      return [notice(item, "info", seededFromMessage(item.data))];
+    default:
+      return [];
+  }
+}
+
+interface CachedRows {
+  provider: AgentProvider;
+  /** Notices are translated when mapped. */
+  language: string;
+  callerName: string | null;
+  rows: readonly StreamItem[];
+}
+
+const rowsByItem = new WeakMap<WireTimelineItem, CachedRows>();
+/** A row moved to its turn's end; keyed by the row, then by the end time. */
+const stretchedRows = new WeakMap<StreamItem, { at: number; row: StreamItem }>();
+
+function cachedRows(
+  item: WireTimelineItem,
+  provider: AgentProvider,
+  options: TimelineRowOptions,
+): readonly StreamItem[] {
+  const cached = rowsByItem.get(item);
+  const { language } = i18n;
+  const callerName = options.callerName ?? null;
+  if (
+    cached &&
+    cached.provider === provider &&
+    cached.language === language &&
+    cached.callerName === callerName
+  ) {
+    return cached.rows;
+  }
+  const rows = toStreamItems(item, provider, options);
+  rowsByItem.set(item, { provider, language, callerName, rows });
+  return rows;
+}
+
+/**
+ * Items carry their start time only. The row before a `turn_end` takes the turn's end time, so
+ * the chat's turn duration (timeline/turn-time.ts) counts the whole reply.
+ */
+function stretchTo(row: StreamItem, at: number): StreamItem {
+  if (row.kind === "user_message" || row.timestamp.getTime() >= at) return row;
+  const cached = stretchedRows.get(row);
+  if (cached && cached.at === at) return cached.row;
+  const stretched = { ...row, timestamp: new Date(at) } as StreamItem;
+  stretchedRows.set(row, { at, row: stretched });
+  return stretched;
+}
+
+/** A trailing item still streaming: its row belongs in the head, which changes every frame. */
+function isLive(item: WireTimelineItem): boolean {
+  return !item.done && (item.kind === "assistant_message" || item.kind === "thought");
+}
+
+export interface TimelineRows {
+  /** Settled rows; an unchanged list keeps its array, so the chat's tail walks stay cached. */
+  tail: StreamItem[];
+  /** The trailing rows still streaming. */
+  head: StreamItem[];
+}
+
+/** The chat's tail and head from the items held, oldest first. */
+export function toTimelineRows(
+  items: readonly WireTimelineItem[],
+  provider: AgentProvider,
+  options: TimelineRowOptions = {},
+): TimelineRows {
+  let split = items.length;
+  while (split > 0 && isLive(items[split - 1] as WireTimelineItem)) split -= 1;
+  const tail: StreamItem[] = [];
+  const head: StreamItem[] = [];
+  items.forEach((item, at) => {
+    const into = at < split ? tail : head;
+    if (item.kind === "turn_end") {
+      const last = tail.length - 1;
+      if (last >= 0 && into === tail) {
+        tail[last] = stretchTo(tail[last] as StreamItem, item.created_at);
+      }
+      return;
+    }
+    for (const row of cachedRows(item, provider, options)) into.push(row);
+  });
+  return { tail, head };
+}
+
+/**
+ * When the turn in progress began: the `created_at` of the user item that opened it, the last
+ * prompt not steered into a running turn. Undefined when a `turn_end` follows it, or no prompt is
+ * held. The daemon pushes that item before it marks the agent running.
+ */
+export function openTurnStartedAt(items: readonly WireTimelineItem[]): number | undefined {
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at] as WireTimelineItem;
+    if (item.kind === "turn_end") return undefined;
+    if (item.kind === "user_message" && item.data.steered !== true) return item.created_at;
+  }
+  return undefined;
+}

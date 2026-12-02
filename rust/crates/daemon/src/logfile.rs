@@ -28,6 +28,11 @@ fn open_append(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// `daemon.log.<n>`: the `n`th newest rotated file.
+pub fn rotated_path(path: &Path, n: usize) -> PathBuf {
+    rotated(path, n)
+}
+
 fn rotated(path: &Path, n: usize) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(format!(".{n}"));

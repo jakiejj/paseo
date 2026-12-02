@@ -20,8 +20,14 @@ export function buildWorkingDirectorySuggestions(
   );
 
   // Server paths are already ranked by the daemon. Recommended paths use the
-  // same shared matcher, then keep their existing recommendation order.
-  return uniquePaths([...matchingRecommended, ...input.serverPaths]);
+  // same shared matcher, then keep their existing recommendation order. The
+  // folder the user typed in full goes first: a fuzzy recommendation such as
+  // `/tmp/a-b-c` for `/tmp/a-c` must not become the default pick over it.
+  const paths = uniquePaths([...matchingRecommended, ...input.serverPaths]);
+  const typed = normalizePath(query).replace(/\/+$/, "");
+  const exact = paths.findIndex((path) => normalizePath(path).replace(/\/+$/, "") === typed);
+  if (exact <= 0) return paths;
+  return [paths[exact], ...paths.slice(0, exact), ...paths.slice(exact + 1)];
 }
 
 function uniquePaths(paths: string[]): string[] {

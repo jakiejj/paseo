@@ -104,6 +104,8 @@ pub struct Git<'a> {
     timeout: Duration,
     ok_codes: &'a [i32],
     lane: Lane,
+    /// Extra environment, e.g. `GIT_INDEX_FILE` for a temporary index.
+    env: Vec<(&'static str, std::ffi::OsString)>,
 }
 
 pub fn git(cwd: &Path) -> Git<'_> {
@@ -112,6 +114,7 @@ pub fn git(cwd: &Path) -> Git<'_> {
         timeout: LOCAL_TIMEOUT,
         ok_codes: &[0],
         lane: Lane::Normal,
+        env: Vec::new(),
     }
 }
 
@@ -128,6 +131,11 @@ impl<'a> Git<'a> {
         self
     }
 
+    pub fn env(mut self, key: &'static str, value: impl Into<std::ffi::OsString>) -> Self {
+        self.env.push((key, value.into()));
+        self
+    }
+
     pub fn ok_codes(mut self, codes: &'a [i32]) -> Self {
         self.ok_codes = codes;
         self
@@ -137,6 +145,7 @@ impl<'a> Git<'a> {
         let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
         let _slot = self.lane.permit().await?;
         let mut cmd = command(self.cwd, &args);
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.kill_on_drop(true);
         let out = tokio::time::timeout(self.timeout, cmd.output())
             .await
@@ -171,6 +180,7 @@ impl<'a> Git<'a> {
         let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
         let _slot = self.lane.permit().await?;
         let mut cmd = command(self.cwd, &args);
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.kill_on_drop(true)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());

@@ -11,13 +11,13 @@ use axum::routing::post;
 use paseo_core::auth::LINK_TOKEN_PREFIX;
 use paseo_core::ids::{new_id, now_ms, secret};
 use paseo_core::{ApiError, ApiResult, Caller, Done, Empty, MethodOpts, Registry, internal};
-use paseo_protocol::{BUILD_VERSION, code};
+use paseo_protocol::code;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::code::{JoinCode, accept_url, ws_url};
-use crate::runtime::{Cluster, HostStatus, LinkReport, dial, version_check};
+use crate::runtime::{Cluster, HostStatus, LinkReport, dial};
 use crate::state::{ClusterCmd, ClusterState, Entry, LinkInfo, MemberInfo, link_key};
 
 /// HTTP path of the join handshake. It is not a WebSocket method because the
@@ -267,7 +267,14 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             p.host_id
         )));
     }
-    version_check(&p.version, &p.host_id)?;
+    // Another version may join; it shows `update_required` until updated (V3 W3).
+    if p.version != c.ctx.version {
+        tracing::info!(
+            host = p.host_id,
+            version = p.version,
+            "admitting a host on another version"
+        );
+    }
     let state = c.log.state();
     if state.cluster().is_none() {
         return Err(ApiError::not_found("this host is not in a cluster"));
@@ -313,7 +320,7 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
         // One commit: a member without its link could never sync.
         cmds.push(ClusterCmd::AddMember {
             host_id: p.host_id.clone(),
-            name: p.name,
+            name: state.unique_member_name(&p.name),
             address: p.address.map(|a| ws_url(&a)),
         });
         cmds.push(ClusterCmd::AddLink {
@@ -363,7 +370,23 @@ async fn removed_http(State(c): State<Arc<Cluster>>, Json(p): Json<RemovedParams
 }
 
 /// Run the handshake against the inviting member at `address` (a WebSocket URL).
-async fn post_accept(address: &str, p: &AcceptParams) -> ApiResult<AcceptResult> {
+async fn post_accept(
+    home: &std::path::Path,
+    address: &str,
+    p: &AcceptParams,
+) -> ApiResult<AcceptResult> {
+    if crate::et::is_et(address) {
+        let body = serde_json::to_vec(p).map_err(internal)?;
+        let (status, body) =
+            crate::et::post_json(home, address, ACCEPT_PATH, &body, Duration::from_secs(60))
+                .await
+                .map_err(|e| ApiError::unavailable(format!("connect {address}: {e:#}")))?;
+        if (200..300).contains(&status) {
+            return serde_json::from_slice(&body).map_err(internal);
+        }
+        return Err(serde_json::from_slice::<ApiError>(&body)
+            .unwrap_or_else(|_| ApiError::unavailable(format!("{address}: HTTP {status}"))));
+    }
     let url = accept_url(address);
     let res = reqwest::Client::new()
         .post(&url)
@@ -481,9 +504,9 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                         .self_address
                         .map(|a| ws_url(&a))
                         .or_else(|| c.default_address.clone()),
-                    version: BUILD_VERSION.into(),
+                    version: c.ctx.version.clone(),
                 };
-                let res = post_accept(&address, &accept).await?;
+                let res = post_accept(&c.ctx.config.home, &address, &accept).await?;
                 let mut incoming = ClusterState::default();
                 for e in &res.entries {
                     incoming.merge(e.clone());
@@ -520,7 +543,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 let secret = c
                     .link_secret()
                     .ok_or_else(|| ApiError::internal("this host has no link token"))?;
-                let client = dial(&ws_url(&p.address), &secret).await?;
+                let client = dial(&c.ctx.config.home, &ws_url(&p.address), &secret).await?;
                 let peer = client.welcome.host.clone();
                 if peer == c.me() {
                     return Err(ApiError::bad_request("that address is this host"));
@@ -734,6 +757,9 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     .await
             }
         },
+    );
+    reg.topic_events::<Vec<HostStatus>, paseo_core::protocol::CollectionChange<HostStatus>>(
+        "hosts",
     );
 
     let cl = c.clone();

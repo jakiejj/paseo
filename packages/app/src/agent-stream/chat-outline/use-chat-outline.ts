@@ -104,13 +104,11 @@ export function useChatOutline({
       setIndex(null);
       return;
     }
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) return;
     let active = true;
     const refresh = () => {
       const requestId = ++nextIndexRequestIdRef.current;
-      void client
-        .listAgentTimelinePrompts(agentId)
+      void getHostRuntimeStore()
+        .listAgentTimelinePrompts(serverId, agentId)
         .then((payload) => {
           if (
             active &&

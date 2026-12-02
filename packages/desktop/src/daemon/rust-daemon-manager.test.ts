@@ -1,5 +1,13 @@
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -116,6 +124,34 @@ describe("chooseRustDaemonListen", () => {
   });
 });
 
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntilGone(pid: number, timeoutMs = 15_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !isAlive(pid);
+}
+
+describe("rustDaemonStopArgs", () => {
+  it("ends terminals only when the app quits", async () => {
+    const { rustDaemonStopArgs } = await import("./rust-daemon-manager.js");
+    expect(rustDaemonStopArgs("quit")).toContain("--kill-terminals");
+    for (const reason of ["restart", "app_update", "version_mismatch", "manual_ipc"] as const) {
+      expect(rustDaemonStopArgs(reason)).not.toContain("--kill-terminals");
+    }
+  });
+});
+
 describe("windowsStopCommand", () => {
   it("ends the daemon with its agents and terminals", () => {
     expect(windowsStopCommand(1234)).toEqual({
@@ -204,11 +240,41 @@ describe.skipIf(!existsSync(binary))("rust daemon manager", () => {
       settings.manageBuiltInDaemon = true;
     }
 
+    // A terminal lives in the pty-holder, which outlives a plain daemon stop.
+    const cli = (...args: string[]): string =>
+      execFileSync(binary, ["--url", `ws://127.0.0.1:${port}/ws`, "--json", ...args], {
+        env: { ...process.env, PASEO_RS_HOME: home },
+        encoding: "utf8",
+      });
+    const repo = path.join(home, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "init",
+    ]);
+    const opened = JSON.parse(cli("project", "open", repo)) as { workspace: { id: string } };
+    cli("terminal", "create", "--workspace", opened.workspace.id, "--", "sh", "-c", "exec cat");
+    const status = JSON.parse(cli("daemon", "status")) as { pty_holders: { pid: number }[] };
+    const holderPid = status.pty_holders[0].pid;
+    expect(isAlive(holderPid)).toBe(true);
+
+    // Quitting with "Keep daemon running after quit" off ends the terminals too.
     const stopped = (await handlers.stop_desktop_daemon({ reason: "quit" })) as Record<
       string,
       unknown
     >;
     expect(stopped.status).toBe("stopped");
+    expect(await waitUntilGone(holderPid)).toBe(true);
     expect(await handlers.desktop_local_credential({ listen: `localhost:${port}` })).toBeNull();
   }, 60_000);
 });

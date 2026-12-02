@@ -432,6 +432,35 @@ async fn removing_the_inviter_keeps_its_joiners_linked() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Two daemons on one machine both default to its hostname: the joiner's
+/// name gets a `-2` so `--host <name>` tells them apart.
+#[tokio::test]
+async fn a_joiner_with_a_taken_name_gets_a_suffix() -> anyhow::Result<()> {
+    let (a, b) = (host("box").await?, host("box").await?);
+    create(&a).await?;
+    join(&b, &a).await?;
+    let members = call(&a, "cluster.get", Value::Null).await?["members"].clone();
+    let name_of = |id: &str| {
+        members
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["host_id"] == json!(id))
+            .map(|m| m["name"].clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(name_of(&a.id()), json!("box"), "{members}");
+    assert_eq!(name_of(&b.id()), json!("box-2"), "{members}");
+    // The joiner lists itself under its cluster name.
+    assert_eq!(host_entry(&b, &b.id()).await["name"], json!("box-2"));
+    // Each name routes to its own host, from either side.
+    for h in [&a, &b] {
+        assert_eq!(h.ctx.resolve_host("box"), a.id());
+        assert_eq!(h.ctx.resolve_host("box-2"), b.id());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn one_invite_admits_one_host_even_concurrently() -> anyhow::Result<()> {
     let (a, b, c) = (
@@ -809,12 +838,6 @@ async fn guards() -> anyhow::Result<()> {
     let accept = |secret: &str, host_id: &str, version: &str| json!({"secret": secret, "host_id": host_id, "name": "other", "version": version});
     let (status, body) = post_accept(&a, accept("inv_nope", OTHER, "0.0.0-other")).await?;
     assert_eq!((status, body["code"].clone()), (403, json!("forbidden")));
-    // A host on another build is refused at the handshake (D7).
-    let (status, body) = post_accept(&a, accept(&secret, OTHER, "0.0.0-other")).await?;
-    assert_eq!(
-        (status, body["code"].clone()),
-        (409, json!("version_mismatch"))
-    );
     // Joiner ids must look like `hst_<16 lowercase hex>`, or they could pass
     // for `local` or break `<host>/<agent>` refs. The invite is not spent.
     for bad in [
@@ -967,6 +990,7 @@ fn stale_report(host: &str) -> LinkReport {
         host: host.into(),
         at: paseo_core::ids::now_ms() + 3_600_000,
         up: vec![],
+        version: None,
     }
 }
 
@@ -1008,6 +1032,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             host: newcomer.into(),
             at: paseo_core::ids::now_ms(),
             up: vec![c.id()],
+            version: None,
         }],
         &c.id(),
     );
@@ -1229,6 +1254,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             host: far.into(),
             at: i64::MAX,
             up: vec![],
+            version: None,
         }],
         "hst_0000000000000000",
     );
@@ -1239,6 +1265,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             host: a.id(),
             at: i64::MAX,
             up: vec!["x".into()],
+            version: None,
         }],
         "hst_0000000000000000",
     );
@@ -1329,6 +1356,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         host: "hst_00000000000000fd".into(),
         at: paseo_core::ids::now_ms(),
         up: vec![b.id()],
+        version: None,
     };
     let params = json!({"reports": [report], "full": false});
     let as_caller = |caller: Caller, p: Value| {
@@ -1401,97 +1429,44 @@ async fn forward_stops_at_the_hop_limit() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A WebSocket server that welcomes every connection as host `id` on build
-/// `version`, then holds it open until the client goes.
-async fn fake_peer(id: &'static str, version: &'static str) -> anyhow::Result<String> {
-    use futures::SinkExt;
-    use tokio_tungstenite::tungstenite::Message;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("ws://{}/ws", listener.local_addr()?);
-    tokio::spawn(async move {
-        while let Ok((tcp, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
-                    return;
-                };
-                // The first message is the client's hello.
-                if ws.next().await.is_none() {
-                    return;
-                }
-                let welcome = json!({"welcome": {
-                    "protocol": paseo_protocol::PROTOCOL_VERSION,
-                    "version": version,
-                    "host": id,
-                    "capabilities": [],
-                    "caller": "link",
-                }});
-                if ws
-                    .send(Message::Text(welcome.to_string().into()))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                while let Some(Ok(_)) = ws.next().await {}
-            });
-        }
-    });
-    Ok(url)
-}
-
-/// A member on another build is refused when a link dials it, not only at
-/// the join handshake: `cluster.link` fails with `version_mismatch`, and the
-/// link task leaves the host unreachable with the reason in `host.list`.
+/// A host on another version joins and links (V3 W3): every member learns
+/// each host's version from the gossiped link reports, and the one behind
+/// the newest shows `update_required` in `host.list` while calls still reach it.
 #[tokio::test]
-async fn link_dial_refuses_another_build() -> anyhow::Result<()> {
-    const OTHER: &str = "hst_00000000000000b1";
-    const VERSION: &str = "0.0.0-other";
-    let a = host("alpha").await?;
-    create(&a).await?;
-    let fake = fake_peer(OTHER, VERSION).await?;
-
-    // Not yet a member: the version is checked before membership.
-    let err = call(&a, "cluster.link", json!({"address": fake}))
-        .await
-        .err();
-    assert_eq!(
-        err.as_ref().map(|e| e.code.as_str()),
-        Some("version_mismatch")
-    );
-    assert!(
-        err.as_ref()
-            .is_some_and(|e| e.message.contains("versions differ") && e.message.contains(VERSION)),
-        "{err:?}"
-    );
-
-    // Admit it claiming this build; A's link task then dials it and finds
-    // out otherwise.
-    let accept = json!({
-        "secret": secret_of(&invite(&a).await?),
-        "host_id": OTHER,
-        "name": "other",
-        "address": fake,
-        "version": BUILD_VERSION,
-    });
-    let (status, res) = post_accept(&a, accept).await?;
-    assert_eq!(status, 200, "{res}");
-    eventually("A's link reports the other build", || async {
-        let e = host_entry(&a, OTHER).await;
-        e["reachable"] == json!(false)
-            && e["error"]
-                .as_str()
-                .is_some_and(|m| m.contains("versions differ") && m.contains(VERSION))
-    })
+async fn another_version_links_and_shows_update_required() -> anyhow::Result<()> {
+    let old = host_cfg(
+        "old",
+        |cfg| {
+            if let Ok(v) = toml::from_str::<toml::Value>("report_version = \"0.0.1\"") {
+                cfg.sections.insert("update".into(), v);
+            }
+        },
+        |_, _| {},
+    )
     .await?;
-    let err = a
+    assert_eq!(old.ctx.version, "0.0.1");
+    let (a, b, c) = chain().await?;
+    let _ = &b;
+    join(&old, &c).await?;
+    let old_id = old.id();
+    for h in [&a, &b, &c, &old] {
+        eventually("every host sees the old one behind", || async {
+            let e = host_entry(h, &old_id).await;
+            all_reachable(h, 4).await
+                && e["version"] == json!("0.0.1")
+                && e["update_required"] == json!(true)
+        })
+        .await?;
+    }
+    let a_entry = host_entry(&old, &a.id()).await;
+    assert_eq!(a_entry["version"], json!(BUILD_VERSION));
+    assert_eq!(a_entry["update_required"], json!(false));
+    // Three hops from A, still routable.
+    let info = a
         .ctx
-        .call(&client(), Some(OTHER), "host.info", Value::Null)
-        .await
-        .err();
-    assert_eq!(err.map(|e| e.code), Some("unavailable".into()));
-    // The link stays refused across redials.
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(host_entry(&a, OTHER).await["reachable"], json!(false));
+        .call(&client(), Some(&old_id), "host.info", Value::Null)
+        .await?;
+    assert_eq!(info["version"], json!("0.0.1"));
     Ok(())
 }
 

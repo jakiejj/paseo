@@ -24,7 +24,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight } from "lucide-react-native";
+import { Check, ChevronRight, MessageSquareText } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetFlatList, type BottomSheetFlatListMethods } from "@gorhom/bottom-sheet";
 import { resolveAgentLabel } from "@/agent-presentation";
@@ -89,6 +89,7 @@ import {
   type CommandCenterFileResult,
   type CommandCenterListRow,
   type CommandCenterResult,
+  type CommandCenterTimelineResult,
   type CommandCenterWorkspaceAgent,
   type CommandCenterWorkspaceResult,
 } from "./results";
@@ -101,6 +102,8 @@ import {
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
+import { timelineSearchAvailable, useTimelineSearch } from "@/timeline-search/use-timeline-search";
+import type { TimelineSearchHit } from "@/timeline-search/model";
 
 const ThemedBottomSheetTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
@@ -110,6 +113,9 @@ const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
 }));
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const ThemedMessageSquareText = withUnistyles(MessageSquareText, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
@@ -349,6 +355,7 @@ interface CommandCenterState {
   inputRef: React.RefObject<EditingTextInputHandle | null>;
   fileSearchLoading: boolean;
   fileSearchError: string | null;
+  timelineSearchLoading: boolean;
   close(): void;
   select(result: CommandCenterResult): void;
   key(event: { key: string; shiftKey?: boolean }): boolean;
@@ -370,7 +377,10 @@ function useCommandCenterState(
   const { query, activeId } = useSyncExternalStore(interaction.subscribe, interaction.getSnapshot);
   const activeWorkspace = useActiveWorkspaceSelection();
   const hasWorkspace = activeWorkspace !== null;
-  const tabs = useMemo(() => availableCommandCenterTabs({ hasWorkspace }), [hasWorkspace]);
+  const tabs = useMemo(
+    () => availableCommandCenterTabs({ hasWorkspace, hasTimelineSearch: timelineSearchAvailable }),
+    [hasWorkspace],
+  );
   const tab = resolveCommandCenterTab(requestedTab, tabs);
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const listsWorkspaces = tab === "all" || tab === "workspaces";
@@ -406,6 +416,18 @@ function useCommandCenterState(
       })),
     [fileSearchEntries, openFile],
   );
+  const timelineSearch = useTimelineSearch({
+    enabled:
+      open &&
+      tabs.includes("messages") &&
+      (tab === "messages" || tab === "all") &&
+      Boolean(query.trim()),
+    query,
+  });
+  const messages = useMemo(
+    () => timelineSearch.hits.map((hit) => timelineResult(hit, timelineSearch.open)),
+    [timelineSearch.hits, timelineSearch.open],
+  );
   const sections = useMemo(
     () =>
       open
@@ -420,10 +442,12 @@ function useCommandCenterState(
             currentWorkspaceId,
             contributions: snapshot.contributions,
             files,
+            messages,
             titles: {
               recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
               workspaces: t("shell.commandCenter.workspaces"),
               files: t("shell.commandCenter.files"),
+              messages: t("rustV2.timelineSearch.section"),
             },
           })
         : [],
@@ -431,6 +455,7 @@ function useCommandCenterState(
       archivedSearch.matchedByHost,
       currentWorkspaceId,
       files,
+      messages,
       open,
       query,
       rankWorkspaces,
@@ -446,7 +471,9 @@ function useCommandCenterState(
     [listMetrics, sections],
   );
   const loading =
-    fileSearchLoading || (listsWorkspaces && (archivedSearch.pending || workspaceRows.loading));
+    fileSearchLoading ||
+    timelineSearch.loading ||
+    (listsWorkspaces && (archivedSearch.pending || workspaceRows.loading));
   useLayoutEffect(() => {
     interaction.update({ open, tab, query, projection, loading });
   }, [interaction, open, tab, query, projection, loading]);
@@ -539,9 +566,28 @@ function useCommandCenterState(
     inputRef,
     fileSearchLoading,
     fileSearchError,
+    timelineSearchLoading: timelineSearch.loading,
     close,
     select,
     key,
+  };
+}
+
+/** A timeline hit as a row: the snippet, then the agent and where it runs. */
+function timelineResult(
+  hit: TimelineSearchHit,
+  open: (hit: TimelineSearchHit) => void,
+): CommandCenterTimelineResult {
+  return {
+    kind: "timeline",
+    id: `timeline:${hit.id}`,
+    serverId: hit.serverId,
+    agentId: hit.agentId,
+    title: hit.text,
+    titleRanges: hit.ranges,
+    subtitle: joinSubtitleParts([hit.agentTitle, hit.clusterName, hit.hostLabel]),
+    activityAt: hit.createdAt,
+    run: () => open(hit),
   };
 }
 
@@ -567,7 +613,7 @@ const ResultRow = memo(function ResultRow({
       ? result.contribution.presentation
       : null;
   const accessibilityLabel =
-    result.kind === "file"
+    result.kind === "file" || result.kind === "timeline"
       ? [result.title, result.subtitle].filter(Boolean).join(" ")
       : choice?.path.join(" › ");
   const accessibilityState = useMemo(
@@ -590,9 +636,7 @@ const ResultRow = memo(function ResultRow({
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
       aria-pressed={isWeb ? choice?.selected : undefined}
-      testID={
-        result.kind === "file" ? `command-center-file-row-${result.filePath}` : choice?.testId
-      }
+      testID={resultRowTestId(result) ?? choice?.testId}
     >
       {(state) => (
         <ResultContent
@@ -610,6 +654,12 @@ const ResultRow = memo(function ResultRow({
     </Pressable>
   );
 });
+
+function resultRowTestId(result: CommandCenterResult): string | undefined {
+  if (result.kind === "file") return `command-center-file-row-${result.filePath}`;
+  if (result.kind === "timeline") return `command-center-timeline-row-${result.id}`;
+  return undefined;
+}
 
 /**
  * Text with the query's terms marked. Marks use the same matcher options the rows were ranked
@@ -760,6 +810,32 @@ function ResultContent({
       </View>
     );
   }
+  if (result.kind === "timeline") {
+    return (
+      <View style={styles.rowContent}>
+        <View style={styles.rowMain}>
+          <View style={styles.iconSlot}>
+            <ThemedMessageSquareText size={16} />
+          </View>
+          <View style={styles.textContent}>
+            <HighlightedText
+              text={result.title}
+              ranges={result.titleRanges}
+              style={styles.title}
+              numberOfLines={1}
+              testID="command-center-timeline-snippet"
+            />
+            <SubtitleWithTimestamp
+              query={query}
+              subtitle={result.subtitle}
+              activityAt={result.activityAt}
+              testID="command-center-timeline-subtitle"
+            />
+          </View>
+        </View>
+      </View>
+    );
+  }
   if (result.kind === "workspace") {
     const key = result.id.slice("workspace:".length);
     return (
@@ -886,6 +962,7 @@ function SectionRow({ row }: { row: Extract<CommandCenterListRow, { kind: "secti
 const TAB_PLACEHOLDER_KEYS = {
   all: "shell.commandCenter.placeholder",
   workspaces: "shell.commandCenter.workspacePlaceholder",
+  messages: "rustV2.timelineSearch.placeholder",
   files: "shell.commandCenter.filePlaceholder",
   actions: "shell.commandCenter.actionPlaceholder",
 } as const satisfies Record<CommandCenterTab, string>;
@@ -1029,7 +1106,10 @@ export function CommandCenter() {
     () =>
       state.tabs.map((tab) => ({
         value: tab,
-        label: t(`shell.commandCenter.tabs.${tab}`),
+        label:
+          tab === "messages"
+            ? t("rustV2.timelineSearch.tab")
+            : t(`shell.commandCenter.tabs.${tab}`),
         testID: `command-center-tab-${tab}`,
       })),
     [state.tabs, t],
@@ -1044,6 +1124,9 @@ export function CommandCenter() {
     />
   );
   const placeholder = t(placeholderKey(state.tab, state.tabs));
+  const searchingLabel = state.fileSearchLoading
+    ? t("shell.commandCenter.searchingFiles")
+    : t("rustV2.timelineSearch.searching");
 
   if (showBottomSheet) {
     return (
@@ -1080,8 +1163,8 @@ export function CommandCenter() {
                 autoFocus
               />
               <FileSearchLoadingIndicator
-                loading={state.fileSearchLoading}
-                label={t("shell.commandCenter.searchingFiles")}
+                loading={state.fileSearchLoading || state.timelineSearchLoading}
+                label={searchingLabel}
               />
             </View>
           </View>
@@ -1113,8 +1196,8 @@ export function CommandCenter() {
                   autoFocus
                 />
                 <FileSearchLoadingIndicator
-                  loading={state.fileSearchLoading}
-                  label={t("shell.commandCenter.searchingFiles")}
+                  loading={state.fileSearchLoading || state.timelineSearchLoading}
+                  label={searchingLabel}
                 />
               </View>
             </View>

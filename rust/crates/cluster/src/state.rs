@@ -297,6 +297,25 @@ impl ClusterState {
             .collect()
     }
 
+    /// `wanted`, or `wanted-2`, `wanted-3`, … when a live member already has
+    /// that name, so `--host <name>` tells members apart (two daemons on one
+    /// machine both default to its hostname). A removed member's name is free.
+    pub fn unique_member_name(&self, wanted: &str) -> String {
+        let taken: HashSet<String> = self
+            .members()
+            .into_iter()
+            .filter(|m| !m.removed)
+            .map(|m| m.name)
+            .collect();
+        if !taken.contains(wanted) {
+            return wanted.to_string();
+        }
+        (2..)
+            .map(|n| format!("{wanted}-{n}"))
+            .find(|n| !taken.contains(n))
+            .unwrap_or_else(|| wanted.to_string())
+    }
+
     pub fn member(&self, host: &str) -> Option<MemberInfo> {
         self.members().into_iter().find(|m| m.host_id == host)
     }
@@ -442,6 +461,32 @@ mod tests {
             name: h.into(),
             address: None,
         }
+    }
+
+    #[test]
+    fn member_names_are_made_unique() {
+        let mut s = ClusterState::default();
+        let named = |id: &str, name: &str| ClusterCmd::AddMember {
+            host_id: id.into(),
+            name: name.into(),
+            address: None,
+        };
+        assert_eq!(s.unique_member_name("box"), "box");
+        apply(&mut s, named("a", "box"), 1, "a");
+        assert_eq!(s.unique_member_name("box"), "box-2");
+        assert_eq!(s.unique_member_name("other"), "other");
+        apply(&mut s, named("b", "box-2"), 2, "a");
+        assert_eq!(s.unique_member_name("box"), "box-3");
+        // A removed member's name is free again.
+        apply(
+            &mut s,
+            ClusterCmd::RemoveMember {
+                host_id: "a".into(),
+            },
+            3,
+            "b",
+        );
+        assert_eq!(s.unique_member_name("box"), "box");
     }
 
     #[test]

@@ -1,6 +1,5 @@
 import { checkoutDiffSnapshot, type CheckoutDiffSnapshot } from "@/git/diff-snapshot";
-import type { DiffState } from "@getpaseo/client";
-import type { OwnedSubscription } from "@getpaseo/client";
+import { observeCheckoutDiff } from "@/git/checkout-diff-observation";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { Query, QueryCacheNotifyEvent, QueryClient, QueryKey } from "@tanstack/react-query";
 import type {
@@ -16,6 +15,7 @@ import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { observeTerminalDirectory } from "@/terminal/directory";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   normalizeProvidersSnapshotCwd,
@@ -49,7 +49,7 @@ interface CheckoutDiffRoute {
 }
 
 interface CheckoutDiffRegistration extends CheckoutDiffRoute {
-  subscription: OwnedSubscription<DiffState>;
+  stop(): void;
 }
 
 interface WorkspaceTerminalsRoute {
@@ -61,7 +61,7 @@ interface WorkspaceTerminalsRoute {
 }
 
 interface WorkspaceTerminalsRegistration extends WorkspaceTerminalsRoute {
-  subscription: OwnedSubscription<TerminalsChangedMessage["payload"]>;
+  release(): void;
 }
 
 type ServerDataRoute = CheckoutDiffRoute | WorkspaceTerminalsRoute;
@@ -328,12 +328,10 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     unsubscribeQueryCache();
     void events.release().catch(console.error);
     for (const current of activeCheckoutDiffSubscriptions.values()) {
-      void current.subscription.release().catch(console.error);
+      current.stop();
     }
     activeCheckoutDiffSubscriptions.clear();
-    for (const route of activeTerminalSubscriptions.values()) {
-      void route.subscription.release().catch(console.error);
-    }
+    for (const route of activeTerminalSubscriptions.values()) route.release();
     activeTerminalSubscriptions.clear();
   };
 }
@@ -349,44 +347,47 @@ function reconcileCheckoutDiffSubscriptions(input: {
     const desired = input.desired.get(key);
     if (desired && areCheckoutDiffRoutesEqual(current, desired)) continue;
     input.active.delete(key);
-    void current.subscription.release().catch(console.error);
+    current.stop();
   }
   for (const [key, desired] of input.desired) {
     if (input.active.has(key)) continue;
     const { mode, baseRef, ignoreWhitespace } = desired.compare;
     const revision = mode === "uncommitted" ? "HEAD" : baseRef;
     if (!revision) continue;
-    const subscription = input.client.observeDiff({
-      cwd: desired.cwd,
-      base: { kind: "rev", rev: revision },
-      head: mode === "base" ? { kind: "rev", rev: "HEAD" } : { kind: "worktree" },
-      mergeBase: mode !== "uncommitted",
-      ignoreWhitespace,
-    });
-    const registration = { ...desired, subscription };
+    const registration: CheckoutDiffRegistration = { ...desired, stop: () => {} };
     input.active.set(key, registration);
-    subscription.subscribe({
-      snapshot: (state) => {
-        if (input.active.get(key) !== registration) return;
-        const snapshot = checkoutDiffSnapshot(desired.cwd, state);
-        setCheckoutDiffPayload({
-          activeCheckoutDiffSubscriptions: input.active,
-          queryClient: input.queryClient,
-          serverId: input.serverId,
-          subscriptionId: key,
-          payload: { ...snapshot, files: orderCheckoutDiffFiles(snapshot.files) },
-        });
+    registration.stop = observeCheckoutDiff(
+      input.client,
+      input.serverId,
+      {
+        cwd: desired.cwd,
+        base: { kind: "rev", rev: revision },
+        head: mode === "base" ? { kind: "rev", rev: "HEAD" } : { kind: "worktree" },
+        mergeBase: mode !== "uncommitted",
+        ignoreWhitespace,
       },
-      update: () => {},
-      error: (error) => {
-        if (input.active.get(key) === registration) input.active.delete(key);
-        console.error("[server-data] observeDiff failed", {
-          serverId: input.serverId,
-          cwd: desired.cwd,
-          error,
-        });
+      {
+        diff: (state) => {
+          if (input.active.get(key) !== registration) return;
+          const snapshot = checkoutDiffSnapshot(desired.cwd, state);
+          setCheckoutDiffPayload({
+            activeCheckoutDiffSubscriptions: input.active,
+            queryClient: input.queryClient,
+            serverId: input.serverId,
+            subscriptionId: key,
+            payload: { ...snapshot, files: orderCheckoutDiffFiles(snapshot.files) },
+          });
+        },
+        error: (error) => {
+          if (input.active.get(key) === registration) input.active.delete(key);
+          console.error("[server-data] observeDiff failed", {
+            serverId: input.serverId,
+            cwd: desired.cwd,
+            error,
+          });
+        },
       },
-    });
+    );
   }
 }
 
@@ -400,26 +401,29 @@ function reconcileTerminalSubscriptions(input: {
     const desired = input.desired.get(key);
     if (desired && areWorkspaceTerminalsRoutesEqual(current, desired)) continue;
     input.active.delete(key);
-    void current.subscription.release().catch(console.error);
+    current.release();
   }
   for (const [key, desired] of input.desired) {
     if (input.active.has(key)) continue;
-    const subscription = input.client.observeTerminals(workspaceTerminalSubscriptionInput(desired));
-    const registration = { ...desired, subscription };
+    const registration: WorkspaceTerminalsRegistration = { ...desired, release: () => {} };
     input.active.set(key, registration);
-    const apply = (payload: TerminalsChangedMessage["payload"]) => {
-      if (input.active.get(key) === registration) input.apply(desired, payload);
-    };
-    subscription.subscribe({
-      snapshot: apply,
-      update: (message) => {
-        if (message.type === "terminals_changed") apply(message.payload);
+    registration.release = observeTerminalDirectory(
+      input.client,
+      {
+        serverId: desired.serverId,
+        cwd: desired.cwd,
+        ...(desired.workspaceId ? { workspaceId: desired.workspaceId } : {}),
       },
-      error: (error) => {
-        if (input.active.get(key) === registration) input.active.delete(key);
-        console.error("[server-data] observeTerminals failed", { cwd: desired.cwd, error });
+      {
+        terminals: (payload) => {
+          if (input.active.get(key) === registration) input.apply(desired, payload);
+        },
+        error: (error) => {
+          if (input.active.get(key) === registration) input.active.delete(key);
+          console.error("[server-data] observeTerminals failed", { cwd: desired.cwd, error });
+        },
       },
-    });
+    );
   }
 }
 
@@ -725,16 +729,6 @@ function areWorkspaceTerminalsRoutesEqual(
 
 function workspaceTerminalSubscriptionKey(route: WorkspaceTerminalsRoute): string {
   return `${route.cwd}\u0000${route.workspaceId ?? ""}`;
-}
-
-function workspaceTerminalSubscriptionInput(route: WorkspaceTerminalsRoute): {
-  cwd: string;
-  workspaceId?: string;
-} {
-  return {
-    cwd: route.cwd,
-    ...(route.workspaceId ? { workspaceId: route.workspaceId } : {}),
-  };
 }
 
 function isQueryForServer(queryKey: QueryKey, kind: string, serverId: string): boolean {

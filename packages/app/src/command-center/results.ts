@@ -1,5 +1,6 @@
 import {
   type MatchClass,
+  type MatchRange,
   scoreMatch,
   textFieldsMatchClass,
   tokenizeQuery,
@@ -109,6 +110,22 @@ export interface CommandCenterFileResult {
   run(): void;
 }
 
+/** A message or tool call found by timeline search on one host (rust/V2-SPEC.md V12). */
+export interface CommandCenterTimelineResult {
+  kind: "timeline";
+  id: string;
+  serverId: string;
+  agentId: string;
+  /** The matching text around the hit. */
+  title: string;
+  /** Where the daemon matched `title`: its own words, not the client's matcher. */
+  titleRanges: readonly MatchRange[];
+  /** The agent, and the cluster and host it runs on. */
+  subtitle: string;
+  activityAt: Date | null;
+  run(): void;
+}
+
 export interface CommandCenterContributionResult {
   kind: "contribution";
   id: string;
@@ -121,6 +138,7 @@ export interface CommandCenterContributionResult {
 export type CommandCenterResult =
   | CommandCenterWorkspaceResult
   | CommandCenterFileResult
+  | CommandCenterTimelineResult
   | CommandCenterContributionResult;
 
 export interface CommandCenterResultSection {
@@ -248,6 +266,7 @@ function contributionSearchFields(
 function resultLineCount(result: CommandCenterResult): 1 | 2 | 3 {
   if (result.kind === "workspace") return result.matchedAgent ? 3 : 2;
   if (result.kind === "file") return 1;
+  if (result.kind === "timeline") return 2;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && presentation.subtitle ? 2 : 1;
 }

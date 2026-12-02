@@ -5,6 +5,7 @@ export {
 } from "./parse";
 export {
   AssistantFileLinkResolverProvider,
+  canReadFiles,
   useAssistantFileLinkEnvironment,
   useAssistantFileLinkEnvironmentBridge,
   type AssistantFileLinkResolverProviderProps,

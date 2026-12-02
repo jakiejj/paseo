@@ -50,11 +50,14 @@ export class FakeDaemon {
   cluster: string | undefined;
   /** Refuse new sockets, as an unreachable host would. */
   down = false;
-  /** Codecs this fake can pick from a hello's offer (only `deflate`). Empty: never compress. */
+  /** Codecs this fake can pick from a hello's offer (`deflate`, or `zstd` as a passthrough). Empty: never compress. */
   codecs: string[] = [];
   /** Codec picked per socket, in connection order. */
   negotiated: (string | undefined)[] = [];
-  private readonly deflaters = new WeakMap<WebSocket, DeflateSender>();
+  private readonly deflaters = new WeakMap<
+    WebSocket,
+    { send(channel: number, bytes: Uint8Array): void }
+  >();
   received: Json[] = [];
   uploads: Upload[] = [];
   /** `emit` streams an event on the call before its answer (`{id, event, data}`). */
@@ -73,6 +76,11 @@ export class FakeDaemon {
   private readonly logs = new Map<
     string,
     { seq: number; deltas: { seq: number; delta: unknown }[] }
+  >();
+  /** Per binary topic key: the byte offset of the next byte and the bytes kept for `from` resume. */
+  private readonly outputs = new Map<
+    string,
+    { offset: number; chunks: { start: number; bytes: Uint8Array }[] }
   >();
   private nextChannel = 1;
 
@@ -131,9 +139,20 @@ export class FakeDaemon {
     }
   }
 
-  /** Forget old deltas, so a resume from before them needs a full snapshot. */
+  private output(key: string) {
+    let out = this.outputs.get(key);
+    if (!out) {
+      out = { offset: 0, chunks: [] };
+      this.outputs.set(key, out);
+    }
+    return out;
+  }
+
+  /** Forget old deltas (or kept output bytes), so a resume from before them needs a full snapshot. */
   truncateLog(topic: string, params: Json): void {
-    this.log(FakeDaemon.key(topic, params)).deltas = [];
+    const key = FakeDaemon.key(topic, params);
+    this.log(key).deltas = [];
+    this.output(key).chunks = [];
   }
 
   resync(topic: string, params: Json): void {
@@ -151,18 +170,42 @@ export class FakeDaemon {
     }
   }
 
-  /** Send raw bytes on the channel of every subscriber to a binary topic. */
+  /** Send raw bytes on the channel of every subscriber to a binary topic; they advance its offset. */
   sendBinary(topic: string, params: Json, bytes: Uint8Array): void {
     const key = FakeDaemon.key(topic, params);
+    const out = this.output(key);
+    out.chunks.push({ start: out.offset, bytes });
+    out.offset += bytes.length;
     for (const s of this.subs) {
-      if (s.key !== key || s.channel === undefined) continue;
-      const deflater = this.deflaters.get(s.ws);
-      if (deflater) {
-        deflater.send(s.channel, bytes);
-        continue;
-      }
-      s.ws.send(frame(0, s.channel, bytes), { binary: true });
+      if (s.key === key) this.sendOnChannel(s, bytes);
     }
+  }
+
+  /** seq is a byte offset: `from` resumes while the bytes after it are kept. */
+  private subscribeBinary(sub: Sub, snapshot: unknown, from: number | undefined): void {
+    const channel = this.nextChannel++;
+    sub.channel = channel;
+    const out = this.output(sub.key);
+    const kept = out.chunks[0]?.start ?? out.offset;
+    if (from === undefined || from < kept || from > out.offset) {
+      this.sendJson(sub.ws, { id: sub.wireId, snapshot, seq: out.offset, channel });
+      return;
+    }
+    this.sendJson(sub.ws, { id: sub.wireId, seq: from, channel });
+    for (const c of out.chunks) {
+      const skip = Math.max(0, from - c.start);
+      if (skip < c.bytes.length) this.sendOnChannel(sub, c.bytes.subarray(skip));
+    }
+  }
+
+  private sendOnChannel(s: Sub, bytes: Uint8Array): void {
+    if (s.channel === undefined) return;
+    const deflater = this.deflaters.get(s.ws);
+    if (deflater) {
+      deflater.send(s.channel, bytes);
+      return;
+    }
+    s.ws.send(frame(0, s.channel, bytes), { binary: true });
   }
 
   /** Send control JSON: text, or a compressed frame on channel 0 after deflate was picked. */
@@ -202,7 +245,9 @@ export class FakeDaemon {
         }
         welcomed = true;
         const offered = ((msg.hello as Json).codecs as string[] | undefined) ?? [];
-        const codec = this.codecs.find((c) => c === "deflate" && offered.includes(c));
+        const codec = this.codecs.find(
+          (c) => (c === "deflate" || c === "zstd") && offered.includes(c),
+        );
         this.negotiated.push(codec);
         ws.send(
           JSON.stringify({
@@ -217,7 +262,12 @@ export class FakeDaemon {
             },
           }),
         );
-        if (codec) this.deflaters.set(ws, new DeflateSender(ws));
+        if (codec) {
+          this.deflaters.set(
+            ws,
+            codec === "zstd" ? new PassthroughSender(ws) : new DeflateSender(ws),
+          );
+        }
         return;
       }
       this.onMessage(ws, msg);
@@ -274,12 +324,11 @@ export class FakeDaemon {
         return;
       }
       this.subs.add(sub);
+      const from = msg.from as number | undefined;
       if (topic.binary) {
-        sub.channel = this.nextChannel++;
-        this.sendJson(ws, { id, snapshot, channel: sub.channel });
+        this.subscribeBinary(sub, snapshot, from);
         return;
       }
-      const from = msg.from as number | undefined;
       const oldest = l.deltas[0]?.seq ?? l.seq + 1;
       if (from !== undefined && from >= oldest - 1 && from <= l.seq) {
         // Resume: no snapshot, replay the missed deltas.
@@ -306,6 +355,19 @@ function frame(flags: number, channel: number, payload: Uint8Array): Uint8Array 
   out[2] = channel & 0xff;
   out.set(payload, 3);
   return out;
+}
+
+/**
+ * Stands in for the daemon's zstd streams: flags frames compressed but sends the bytes as
+ * they are, for a test-registered decoder that passes them through.
+ */
+class PassthroughSender {
+  constructor(private readonly ws: WebSocket) {}
+
+  send(channel: number, bytes: Uint8Array): void {
+    if (this.ws.readyState === WebSocket.OPEN)
+      this.ws.send(frame(1, channel, bytes), { binary: true });
+  }
 }
 
 /**

@@ -180,7 +180,37 @@ pub fn ran_in(provider: &str, state_dir: &Path, cwd: &Path, session_id: &str) ->
     })
 }
 
-fn canonical(p: &Path) -> PathBuf {
+/// The transcript a session writes to (V12 external session watch): Claude
+/// Code's `<id>.jsonl` in the cwd's project folder (whether or not it exists
+/// yet), Codex's `rollout-*-<id>.jsonl` once it exists.
+pub fn transcript_path(
+    provider: &str,
+    state_dir: &Path,
+    cwd: &Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    match provider {
+        "claude" => Some(
+            state_dir
+                .join("projects")
+                .join(encode(&canonical(cwd)))
+                .join(format!("{session_id}.jsonl")),
+        ),
+        "codex" => {
+            let suffix = format!("-{session_id}.jsonl");
+            jsonl_files(&state_dir.join("sessions"), 3)
+                .into_iter()
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(&suffix))
+                })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
@@ -209,7 +239,7 @@ fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
 
 /// Claude Code's project directory name for a cwd (a port of the Agent
 /// SDK's encoding; see `packages/server/.../claude/project-dir.ts`).
-fn encode(cwd: &Path) -> String {
+pub(crate) fn encode(cwd: &Path) -> String {
     let s = cwd.to_string_lossy();
     let replaced: String = s
         .encode_utf16()
@@ -466,7 +496,7 @@ impl Acc {
 }
 
 /// Text Codex injects as a user message (context, instructions).
-fn is_codex_noise(text: &str) -> bool {
+pub(crate) fn is_codex_noise(text: &str) -> bool {
     let t = text.trim_start();
     t.starts_with('<') || t.starts_with("# AGENTS.md") || t.starts_with("Caveat:")
 }
@@ -604,7 +634,7 @@ fn command_prompt_name(text: &str) -> Option<String> {
 
 /// `normalizeClaudeUserPromptText`: a slash command's wrapper becomes
 /// `/name args`.
-fn user_prompt_text(t: &str) -> Option<String> {
+pub(crate) fn user_prompt_text(t: &str) -> Option<String> {
     if tag_body(t, "command-message").is_none() {
         return (!t.is_empty()).then(|| t.to_string());
     }
@@ -617,7 +647,7 @@ fn user_prompt_text(t: &str) -> Option<String> {
 
 /// A text the user typed, trimmed and without reminder blocks; `None` for
 /// blanks and noise.
-fn typed_text(text: &str) -> Option<&str> {
+pub(crate) fn typed_text(text: &str) -> Option<&str> {
     let t = strip_reminders(text);
     (!t.is_empty() && !is_transcript_noise(t)).then_some(t)
 }

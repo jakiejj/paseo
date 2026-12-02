@@ -93,31 +93,27 @@ pub fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+/// Table `tokens`: part of core's baseline step ([`crate::ctx::MIGRATIONS`]).
+pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tokens (
+            id TEXT PRIMARY KEY,
+            hash TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            agent_id TEXT,
+            workspace_id TEXT,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            issuer TEXT,
+            expires_at INTEGER);",
+    )?;
+    Ok(())
+}
+
 impl Auth {
     pub fn open(db: &Db, host: &str, events: Events) -> anyhow::Result<Self> {
-        db.with(|c| {
-            c.execute_batch(
-                "CREATE TABLE IF NOT EXISTS tokens (
-                    id TEXT PRIMARY KEY,
-                    hash TEXT NOT NULL UNIQUE,
-                    name TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    agent_id TEXT,
-                    workspace_id TEXT,
-                    created_at INTEGER NOT NULL,
-                    revoked_at INTEGER);",
-            )?;
-            // Columns added after the first release of the table.
-            for (col, ty) in [("issuer", "TEXT"), ("expires_at", "INTEGER")] {
-                let has: bool = c
-                    .prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name=?1")?
-                    .exists([col])?;
-                if !has {
-                    c.execute_batch(&format!("ALTER TABLE tokens ADD COLUMN {col} {ty};"))?;
-                }
-            }
-            Ok(())
-        })?;
+        db.migrate(&[&crate::ctx::MIGRATIONS])?;
         Ok(Self {
             db: db.clone(),
             host: host.into(),

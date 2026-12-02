@@ -41,3 +41,22 @@ describe("command center tabs", () => {
     expect(resolveCommandCenterTab("actions", NO_WORKSPACE)).toBe("actions");
   });
 });
+
+describe("command center tabs with timeline search", () => {
+  it("offers Messages after Workspaces when the hosts search timelines", () => {
+    expect(availableCommandCenterTabs({ hasWorkspace: true, hasTimelineSearch: true })).toEqual([
+      "all",
+      "workspaces",
+      "messages",
+      "files",
+      "actions",
+    ]);
+    expect(availableCommandCenterTabs({ hasWorkspace: false, hasTimelineSearch: true })).toEqual([
+      "all",
+      "workspaces",
+      "messages",
+      "actions",
+    ]);
+    expect(resolveCommandCenterTab("messages", IN_WORKSPACE)).toBe("all");
+  });
+});

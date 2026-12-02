@@ -120,6 +120,12 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   webUtils: {
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
   },
+  secrets: {
+    get: (key: string) => ipcRenderer.invoke("paseo:secrets:get", key) as Promise<string | null>,
+    set: (key: string, value: string) =>
+      ipcRenderer.invoke("paseo:secrets:set", key, value) as Promise<void>,
+    delete: (key: string) => ipcRenderer.invoke("paseo:secrets:delete", key) as Promise<void>,
+  },
   menu: {
     showContextMenu: (input?: Record<string, unknown>) =>
       ipcRenderer.invoke("paseo:menu:showContextMenu", input),

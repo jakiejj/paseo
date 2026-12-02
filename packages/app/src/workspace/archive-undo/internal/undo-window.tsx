@@ -138,7 +138,7 @@ class UndoWindow {
       );
       if (failed.length > 0) {
         console.warn("[workspace-archive-undo] undo failed", failed[0]?.reason);
-        this.input.toast.error(i18n.t("sidebar.workspace.toasts.undoArchiveFailed"));
+        this.input.toast.error(undoFailureMessage(failed[0]?.reason));
       }
     })();
     return true;
@@ -147,6 +147,17 @@ class UndoWindow {
   private release(): void {
     if (latest === this) latest = null;
   }
+}
+
+/**
+ * A host that refuses the undo with `conflict` says why (the Rust daemon: the worktree folder is
+ * gone, and the message names the branch to check out again); show that instead of the generic text.
+ */
+function undoFailureMessage(reason: unknown): string {
+  if (reason instanceof Error && Reflect.get(reason, "code") === "conflict" && reason.message) {
+    return reason.message;
+  }
+  return i18n.t("sidebar.workspace.toasts.undoArchiveFailed");
 }
 
 export interface WorkspaceArchiveBatchFailure {

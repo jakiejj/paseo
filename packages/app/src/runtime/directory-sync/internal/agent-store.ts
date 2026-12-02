@@ -137,6 +137,38 @@ export class AgentStoreProjection {
       serverId: this.serverId,
       entries,
     });
+    const agents = this.writeAgents(fetched);
+    const store = useSessionStore.getState();
+    store.setPendingPermissions(this.serverId, new Map(pendingPermissions));
+    store.setHasHydratedAgents(this.serverId, true);
+    return agents;
+  }
+
+  /**
+   * Replaces the directory with whole agents a feed built. The agents carry their pending
+   * permissions, so the pending list follows them.
+   */
+  replaceAgents(next: Map<string, Agent>): Map<string, Agent> {
+    const agents = this.writeAgents(next);
+    const store = useSessionStore.getState();
+    store.setPendingPermissions(this.serverId, (current) => {
+      const pending = new Map<string, PendingPermission>();
+      for (const agent of agents.values()) {
+        for (const request of agent.pendingPermissions) {
+          const key = derivePendingPermissionKey(agent.id, request);
+          pending.set(key, { key, agentId: agent.id, request });
+        }
+      }
+      const same =
+        pending.size === current.size &&
+        Array.from(pending).every(([key, entry]) => current.get(key)?.request === entry.request);
+      return same ? current : pending;
+    });
+    store.setHasHydratedAgents(this.serverId, true);
+    return agents;
+  }
+
+  private writeAgents(fetched: Map<string, Agent>): Map<string, Agent> {
     const store = useSessionStore.getState();
     const current = store.sessions[this.serverId]?.agents ?? new Map<string, Agent>();
     const agents = new Map<string, Agent>();
@@ -163,8 +195,6 @@ export class AgentStoreProjection {
     store.setAgentLastActivityBatch(
       new Map(Array.from(agents.values(), (agent) => [agent.id, agent.lastActivityAt])),
     );
-    store.setPendingPermissions(this.serverId, new Map(pendingPermissions));
-    store.setHasHydratedAgents(this.serverId, true);
     return agents;
   }
 

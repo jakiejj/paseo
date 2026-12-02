@@ -3,10 +3,11 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { QrCode, Link2, ClipboardPaste, Terminal } from "lucide-react-native";
+import { QrCode, Link2, ClipboardPaste, Terminal, Cable } from "lucide-react-native";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { isFdroidBuild } from "@/constants/build-profile";
 import { getIsElectron, getSupportsDesktopEt, isNative } from "@/constants/platform";
+import { isEtTunnelSupported } from "@/rust-host/et/native";
 import type { Theme } from "@/styles/theme";
 import { isNativeEtAvailable } from "@/hosts/native-et";
 
@@ -14,6 +15,7 @@ const ThemedQrCode = withUnistyles(QrCode);
 const ThemedLink2 = withUnistyles(Link2);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const ThemedTerminal = withUnistyles(Terminal);
+const ThemedCable = withUnistyles(Cable);
 const foregroundIconMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 
 const styles = StyleSheet.create((theme) => ({
@@ -48,6 +50,8 @@ export interface AddHostMethodModalProps {
   onDirectConnection: () => void;
   onRemoteSsh: () => void;
   onRemoteEt: () => void;
+  /** The Rust daemon over the native ET tunnel; shown only in builds that have it. */
+  onEtTunnel?: () => void;
   onScanQr: () => void;
   onPasteLink: () => void;
 }
@@ -58,6 +62,7 @@ export function AddHostMethodModal({
   onDirectConnection,
   onRemoteSsh,
   onRemoteEt,
+  onEtTunnel,
   onScanQr,
   onPasteLink,
 }: AddHostMethodModalProps) {
@@ -71,6 +76,10 @@ export function AddHostMethodModal({
   const handleScan = useCallback(() => {
     onScanQr();
   }, [onScanQr]);
+
+  const handleEtTunnel = useCallback(() => {
+    onEtTunnel?.();
+  }, [onEtTunnel]);
 
   const handlePaste = useCallback(() => {
     onPasteLink();
@@ -102,6 +111,24 @@ export function AddHostMethodModal({
       {getIsElectron() ? <RemoteHostMethodRow method="ssh" onPress={onRemoteSsh} /> : null}
       {getSupportsDesktopEt() || isNativeEtAvailable() ? (
         <RemoteHostMethodRow method="et" onPress={onRemoteEt} />
+      ) : null}
+
+      {onEtTunnel && isEtTunnelSupported() ? (
+        <PressHighlight
+          style={styles.option}
+          onPress={handleEtTunnel}
+          accessibilityRole="button"
+          accessibilityLabel={t("pairing.connectionMethods.et.title")}
+          testID="add-host-method-et"
+        >
+          <ThemedCable size={18} uniProps={foregroundIconMapping} />
+          <View style={styles.optionBody}>
+            <Text style={styles.optionText}>{t("pairing.connectionMethods.et.title")}</Text>
+            <Text style={styles.optionSubtext}>
+              {t("pairing.connectionMethods.et.description")}
+            </Text>
+          </View>
+        </PressHighlight>
       ) : null}
 
       {isNative && !isFdroidBuild ? (

@@ -12,6 +12,7 @@ import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisit
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { readHostFile } from "@/host-files/operations";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
@@ -62,6 +63,7 @@ export function useMarkdownSource(
     [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
+  const client = context.client;
   const acquisitions = sources.map((source) => {
     if (httpsOnly) return null;
     const resolved = resolveMarkdownPreviewImageSource({
@@ -70,9 +72,9 @@ export function useMarkdownSource(
       workspaceRoot: context.workspaceRoot,
     });
     return createAssistantImageFileAcquisition({
-      port: context.client
+      port: client
         ? {
-            readFile: (cwd, path) => context.client!.readFile(cwd, path),
+            readFile: (cwd, path) => readHostFile(client, { cwd, path }),
             persist: persistAttachmentFromBytes,
           }
         : null,

@@ -70,6 +70,8 @@ interface SidebarViewStoreState {
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
+  /** Narrows the sidebar to a set of hosts, such as one cluster's members. Empty shows all. */
+  focusHosts: (serverIds: readonly string[]) => void;
   toggleProjectFilter: (viewKey: string) => void;
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
@@ -209,6 +211,8 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
         set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
+      focusHosts: (serverIds) =>
+        set({ hostFilters: [...serverIds], projectFilters: [], labelFilter: emptyLabelFilter() }),
       toggleProjectFilter: (viewKey) =>
         set((state) => ({ projectFilters: toggleFilterEntry(state.projectFilters, viewKey) })),
       clearProjectFilters: () => set({ projectFilters: [] }),

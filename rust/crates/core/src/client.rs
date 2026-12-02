@@ -216,9 +216,50 @@ impl Client {
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         // TCP_NODELAY, so small messages are not held back by Nagle.
         tcp.set_nodelay(true)?;
-        let tcp = Tracked::new(tcp);
-        let progress = tcp.progress().clone();
-        let (ws, _) = tokio_tungstenite::client_async_with_config(req, tcp, None).await?;
+        Self::over(req, Tracked::new(tcp), ping, idle).await
+    }
+
+    /// [`Client::connect_with_keepalive`] over a byte stream the caller
+    /// already opened (an ET tunnel to the daemon's port, say). `url` only
+    /// fills the request line and `Host` header.
+    pub async fn connect_stream<S>(
+        url: &str,
+        token: &str,
+        io: S,
+        ping: Duration,
+        idle: Duration,
+    ) -> anyhow::Result<Self>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut req = url.into_client_request()?;
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {token}").parse()?);
+        Self::over(req, Tracked::new(io), ping, idle).await
+    }
+
+    /// Connect over the daemon's local Unix socket (`$PASEO_RS_HOME/paseo.sock`).
+    /// No token: the socket's file mode (0600) is the authority, and the
+    /// daemon treats the caller as a client.
+    #[cfg(unix)]
+    pub async fn connect_unix(path: &std::path::Path) -> anyhow::Result<Self> {
+        let stream = tokio::net::UnixStream::connect(path).await?;
+        let req = "ws://localhost/ws".into_client_request()?;
+        Self::over(req, Tracked::new(stream), PING_INTERVAL, IDLE_TIMEOUT).await
+    }
+
+    /// Speak the protocol over an open byte stream.
+    async fn over<S>(
+        req: tokio_tungstenite::tungstenite::handshake::client::Request,
+        io: Tracked<S>,
+        ping: Duration,
+        idle: Duration,
+    ) -> anyhow::Result<Self>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let progress = io.progress().clone();
+        let (ws, _) = tokio_tungstenite::client_async_with_config(req, io, None).await?;
         let (mut sink, mut stream) = ws.split();
         let hello = ClientMsg {
             hello: Some(Hello {

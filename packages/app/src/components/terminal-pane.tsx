@@ -58,6 +58,9 @@ import type { DroppedItem } from "@/components/file-drop/types";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { getDesktopHost } from "@/desktop/host";
 import { routeTerminalDrop } from "@/terminal/drop/terminal-file-drop";
+import { sendHostTerminalInput } from "@/terminal/commands";
+import { uploadHostFile } from "@/attachments/upload";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 import { prepareDroppedPathsForTerminal } from "@/terminal/drop/terminal-path";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -76,6 +79,7 @@ import {
 import {
   TerminalStreamController,
   type TerminalStreamControllerStatus,
+  type TerminalStreamCursor,
 } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
 import { usePanelStore } from "@/stores/panel-store";
@@ -686,6 +690,12 @@ export function TerminalPane({
     }),
   );
 
+  // Where the mounted emulator's output ends. A new stream key or renderer means a new emulator.
+  const streamCursorRef = useRef<TerminalStreamCursor>({ offset: null });
+  useEffect(() => {
+    streamCursorRef.current = { offset: null };
+  }, [terminalStreamKey, rendererReadyStreamKey]);
+
   useEffect(() => {
     streamControllerRef.current?.dispose();
     streamControllerRef.current = null;
@@ -706,6 +716,7 @@ export function TerminalPane({
       onExit: handleStreamExit,
       getRestoreOptions: getStreamRestoreOptions,
       onStatusChange: handleStreamControllerStatus,
+      getCursor: () => streamCursorRef.current,
     });
 
     streamControllerRef.current = controller;
@@ -766,7 +777,7 @@ export function TerminalPane({
       }
 
       if (entry.type === "data") {
-        client.sendTerminalInput(currentTerminalId, {
+        sendHostTerminalInput(client, currentTerminalId, {
           type: "input",
           data: entry.data,
         });
@@ -777,7 +788,7 @@ export function TerminalPane({
         keyInput: entry.input,
         inputMode: inputModeRef.current,
         sendData: (data) =>
-          client.sendTerminalInput(currentTerminalId, {
+          sendHostTerminalInput(client, currentTerminalId, {
             type: "input",
             data,
           }),
@@ -949,7 +960,7 @@ export function TerminalPane({
         if (!client || !isConnected) {
           throw new Error(t("workspace.terminal.hostDisconnected"));
         }
-        const response = await client.uploadFile(upload);
+        const response = await uploadHostFile(client, upload);
         if (!response.file) {
           throw new Error(response.error ?? "Upload failed");
         }
@@ -996,7 +1007,7 @@ export function TerminalPane({
     let sent = false;
     if (client && terminalId && claim.shouldSend) {
       lastSentTerminalSizeRef.current = nextSize;
-      client.sendTerminalInput(terminalId, {
+      sendHostTerminalInput(client, terminalId, {
         type: "resize",
         rows: input.rows,
         cols: input.cols,
@@ -1107,7 +1118,7 @@ export function TerminalPane({
           token: resolution.token,
           target: resolution.target,
           workspaceRoot: cwd,
-          getDirectorySuggestions: (input) => client.getDirectorySuggestions(input),
+          getDirectorySuggestions: (input) => getHostDirectorySuggestions(client, input),
         });
       } catch {
         return null;

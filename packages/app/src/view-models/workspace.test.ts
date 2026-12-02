@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import type {
+  WireAgent,
+  WireAttention,
+  WireProject,
+  WireTerminal,
+  WireWorkspace,
+} from "@/subscriptions/wire";
+import { toWorkspaceDirectory, workspaceStatus } from "./workspace";
+
+const project: WireProject = {
+  id: "p1",
+  path: "/repo",
+  name: "repo",
+  git: true,
+  created_at: 1,
+  remote: "github.com/acme/repo",
+};
+
+function workspace(id: string, overrides: Partial<WireWorkspace> = {}): WireWorkspace {
+  return {
+    id,
+    project_id: "p1",
+    kind: "main",
+    path: "/repo",
+    title: "",
+    branch: "main",
+    archived: false,
+    created_by_daemon: false,
+    created_at: 1,
+    ...overrides,
+  };
+}
+
+function agent(id: string, status: WireAgent["status"], archived = false): WireAgent {
+  return {
+    id,
+    workspace_id: "w1",
+    provider: "claude",
+    title: id,
+    status,
+    capabilities: [],
+    archived,
+    created_at: 1,
+    updated_at: 2,
+  };
+}
+
+function attention(kind: string): WireAttention {
+  return { id: kind, kind, target: "x", workspace_id: "w1", title: "", created_at: 1 };
+}
+
+function terminal(activity: string | null): WireTerminal {
+  return {
+    id: "t1",
+    workspace_id: "w1",
+    title: "",
+    cols: 80,
+    rows: 24,
+    running: true,
+    created_at: 1,
+    activity,
+  };
+}
+
+describe("workspaceStatus", () => {
+  it("counts terminals like agents and ignores attention about the project or a thread", () => {
+    expect(workspaceStatus([], [attention("project_untrusted")], [])).toBe("done");
+    expect(workspaceStatus([], [attention("thread_post")], [])).toBe("done");
+    expect(workspaceStatus([], [], [terminal("running")])).toBe("running");
+    expect(workspaceStatus([], [], [terminal("needs_input")])).toBe("needs_input");
+    expect(workspaceStatus([], [attention("terminal_waiting")], [terminal("idle")])).toBe(
+      "attention",
+    );
+    expect(workspaceStatus([], [], [terminal("idle")])).toBe("done");
+  });
+
+  it("ranks needs input over failed over running", () => {
+    expect(workspaceStatus([agent("a", "running"), agent("b", "blocked")], [], [])).toBe(
+      "needs_input",
+    );
+    expect(workspaceStatus([agent("a", "running"), agent("b", "error")], [], [])).toBe("failed");
+    expect(workspaceStatus([agent("a", "starting")], [attention("agent_finished")], [])).toBe(
+      "running",
+    );
+  });
+});
+
+describe("toWorkspaceDirectory", () => {
+  it("maps rows, skips archived workspaces and keeps projects without workspaces", () => {
+    const other: WireProject = { id: "p2", path: "/other", name: "", git: false, created_at: 2 };
+    const directory = toWorkspaceDirectory({
+      workspaces: [
+        workspace("w1", { auto_archive_on_merge: true }),
+        workspace("w2", { kind: "worktree", path: "/wt/feature", branch: "feature" }),
+        workspace("w3", { archived: true }),
+      ],
+      projects: [project, other],
+      // An archived agent does not light its workspace.
+      agents: [agent("a1", "running", true)],
+      attention: [],
+      terminals: [],
+      setups: new Map([["w2", { id: "w2", status: "succeeded" as const }]]),
+    });
+
+    expect([...directory.workspaces.keys()]).toEqual(["w1", "w2"]);
+    expect(directory.workspaces.get("w1")).toMatchObject({
+      projectId: "p1",
+      projectDisplayName: "repo",
+      workspaceKind: "local_checkout",
+      name: "main",
+      status: "done",
+      setupStatus: null,
+      autoArchiveOnMerge: true,
+      gitRuntime: { currentBranch: "main", remoteUrl: "https://github.com/acme/repo" },
+    });
+    expect(directory.workspaces.get("w2")).toMatchObject({
+      workspaceKind: "worktree",
+      worktreeSlug: "feature",
+      setupStatus: "completed",
+      autoArchiveOnMerge: false,
+    });
+    expect(directory.projects.get("p1")).toMatchObject({ remote: "github.com/acme/repo" });
+    expect(directory.projects.get("p2")).toMatchObject({
+      projectDisplayName: "other",
+      projectKind: "directory",
+      remote: null,
+    });
+  });
+});

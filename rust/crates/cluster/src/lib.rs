@@ -11,8 +11,8 @@
 //!   reconnects with backoff, or at once when the neighbour's own half of the
 //!   link syncs with this host. A link is up only after a full anti-entropy
 //!   exchange, which repeats every 5 minutes; a failed exchange or flood
-//!   redials. Links to a host running a different build are refused and the
-//!   reason shows in `host.list`.
+//!   redials. A host on another version links too; its version travels in
+//!   its link report and `host.list` marks the ones behind `update_required`.
 //! - **Joining**: `cluster.invite` stores a hashed one-time invite secret on
 //!   this host (24h) and packs it with the cluster id and this host's address
 //!   into a join code. `cluster.join` on the new host posts it to
@@ -33,14 +33,15 @@
 //!   `cluster.leave` does.
 //!
 //! **Transport.** Addresses are WebSocket URLs (`ws://host:port`, `/ws` is
-//! appended). Nothing here is ET-specific: to link over Eternal Terminal, keep
-//! the daemon on loopback and forward a local port with `et -t <local>:<remote>
-//! user@host`, then use `ws://127.0.0.1:<local>` as that member's address. Both
-//! ends of a link dial each other, so each must be able to reach the other's
-//! address (forward in both directions, or set `[cluster] address` per host).
+//! appended) or `et://[user@]host[:et_port]` ([`et`], feature `et`): the link
+//! SSHes to the host, opens an Eternal Terminal tunnel to the daemon's
+//! loopback port there and speaks WebSocket over it, so the daemon can stay on
+//! loopback. Both ends of a link dial each other, so each must be able to
+//! reach the other's address (set `[cluster] address` per host).
 
 pub mod api;
 pub mod code;
+pub mod et;
 pub mod log;
 pub mod runtime;
 pub mod state;
@@ -48,7 +49,7 @@ pub mod state;
 use paseo_core::{Ctx, Registry};
 
 pub use log::{ClusterLog, Committed, ProposeError};
-pub use runtime::{Cluster, HostStatus};
+pub use runtime::{Cluster, HostStatus, MIGRATIONS};
 pub use state::{ClusterCmd, ClusterState};
 
 /// Create tables, register methods and topics, store services.

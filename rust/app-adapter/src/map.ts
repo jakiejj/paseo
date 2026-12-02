@@ -7,22 +7,18 @@ import type {
   AgentModelDefinition,
   AgentPermissionRequest,
   AgentSelectOption,
-  AgentTimelineItem,
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
-import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type {
   AgentSnapshotPayload,
-  CheckoutStatusResponse,
   MutableDaemonConfig,
   PluginListItem,
   ProjectPlacementPayload,
   UsageReportEntry,
   WorkspaceDescriptorPayload,
   WorkspaceProjectDescriptorPayload,
-  WorkspaceSetupSnapshot,
 } from "@getpaseo/protocol/messages";
 import type {
   Agent,
@@ -30,18 +26,15 @@ import type {
   Attention,
   Choice,
   GitDiffFile,
-  GitStatus,
   HostInfo,
   PermissionOption,
   PluginInfo,
   Project,
   ProviderInfo,
   SetupState,
-  Terminal,
   TimelineItem,
   UsageReportWire,
   Workspace,
-  WorkspaceSetup,
 } from "./wire";
 
 export function iso(ms: number | undefined | null): string {
@@ -354,32 +347,6 @@ function workspaceKind(ws: Workspace, isGit: boolean) {
 
 export type WorkspaceBucket = WorkspaceDescriptorPayload["status"];
 
-/**
- * The sidebar status of a workspace, from its agents, terminals and attention items. Terminals
- * count like agents (docs/terminal-activity.md): a running command is running, a prompt is
- * needs input, and `terminal_waiting` is finished. `project_untrusted` is about the project, not
- * the work in the workspace, so it does not light the row.
- */
-export function workspaceBucket(
-  agents: Agent[],
-  attention: Attention[],
-  terminals: Terminal[],
-): WorkspaceBucket {
-  if (
-    agents.some((a) => a.status === "blocked") ||
-    terminals.some((t) => t.activity === "needs_input")
-  )
-    return "needs_input";
-  if (agents.some((a) => a.status === "error")) return "failed";
-  if (
-    agents.some((a) => a.status === "running" || a.status === "starting") ||
-    terminals.some((t) => t.activity === "running")
-  )
-    return "running";
-  if (attention.some((a) => a.kind !== "project_untrusted")) return "attention";
-  return "done";
-}
-
 export function toWorkspaceDescriptor(
   ws: Workspace,
   project: Project | undefined,
@@ -421,40 +388,6 @@ function setupStatus(state: SetupState): "running" | "completed" | "failed" {
   return "running";
 }
 
-/**
- * The setup panel's snapshot. Commands that have not started yet are left out: the old daemon
- * listed a command once it ran. `index` is 1-based.
- */
-export function toSetupSnapshot(
-  setup: WorkspaceSetup,
-  ws: Workspace | undefined,
-): WorkspaceSetupSnapshot {
-  const cwd = ws?.path ?? "";
-  const started = setup.commands
-    .map((c, i) => ({ c, index: i + 1 }))
-    .filter(({ c }) => c.status !== "pending");
-  return {
-    status: setupStatus(setup.status),
-    detail: {
-      type: "worktree_setup",
-      worktreePath: cwd,
-      branchName: ws?.branch ?? "",
-      log: started.map(({ c }) => c.log).join(""),
-      commands: started.map(({ c, index }) => ({
-        index,
-        command: c.command,
-        cwd,
-        log: c.log,
-        status: setupStatus(c.status),
-        exitCode: c.exit_code ?? null,
-        durationMs: c.duration_ms,
-      })),
-      ...(setup.commands.some((c) => c.truncated) ? { truncated: true } : {}),
-    },
-    error: setup.error ?? null,
-  };
-}
-
 /** A project row; the Rust project id is stable, so it is also the key. */
 export function toProjectDescriptor(project: Project): WorkspaceProjectDescriptorPayload {
   return {
@@ -469,56 +402,6 @@ export function toProjectDescriptor(project: Project): WorkspaceProjectDescripto
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
-}
-
-// ---------------------------------------------------------------- terminals
-
-export interface TerminalInfo {
-  id: string;
-  name: string;
-  cwd: string;
-  workspaceId?: string;
-  title?: string;
-  createdAt?: string | null;
-  isScript?: boolean;
-  activity?: TerminalActivity | null;
-}
-
-/**
- * Shell integration's `activity` drives the indicator: `running` is working and `needs_input`
- * asks for input. At a prompt, `terminal_waiting` attention (raised while nobody watched) shows its
- * reason: `finished` when the command-done mark arrived, `needs_input` when it went quiet after input. The old model has no exit code, so
- * `last_exit_code` is not shown.
- */
-function terminalActivity(
-  t: Terminal,
-  waiting: Attention | undefined,
-  changedAt: number,
-): TerminalActivity | null {
-  if (t.activity === "needs_input") {
-    return { state: "attention", attentionReason: "needs_input", changedAt };
-  }
-  if (t.activity === "running") return { state: "working", changedAt };
-  if (waiting) {
-    return { state: "attention", attentionReason: waiting.reason ?? "finished", changedAt };
-  }
-  if (t.activity === "idle") return { state: "idle", changedAt };
-  return null;
-}
-
-export function toTerminalInfo(t: Terminal, cwd: string, waiting?: Attention): TerminalInfo {
-  const changedAt = waiting?.created_at ?? t.created_at;
-  const activity = terminalActivity(t, waiting, changedAt);
-  return {
-    activity,
-    id: t.id,
-    name: t.script ?? t.title,
-    title: t.title,
-    cwd,
-    workspaceId: t.workspace_id,
-    createdAt: iso(t.created_at),
-    isScript: t.script !== undefined,
-  };
 }
 
 // ---------------------------------------------------------------- hosts
@@ -661,20 +544,6 @@ export function pickPermissionOption(
   return loose?.id ?? null;
 }
 
-function toolStatus(s: unknown): "running" | "completed" | "failed" | "canceled" {
-  switch (s) {
-    case "completed":
-      return "completed";
-    case "failed":
-      return "failed";
-    case "canceled":
-    case "cancelled":
-      return "canceled";
-    default:
-      return "running";
-  }
-}
-
 /** ACP tool call content: text blocks, file diffs, embedded terminals. */
 type ToolContent =
   | { type: "content"; content?: { type?: string; text?: string } }
@@ -809,47 +678,6 @@ function typedDetail(d: AcpToolCall): ToolCallDetail | null {
   }
 }
 
-export function toToolCallItem(item: TimelineItem): AgentTimelineItem {
-  const d = item.data as {
-    tool_call_id?: string;
-    title?: string;
-    kind?: string;
-    status?: string;
-    tool_name?: string;
-    error?: string;
-  };
-  const status = toolStatus(d.status);
-  return {
-    type: "tool_call",
-    callId: d.tool_call_id ?? item.id,
-    name: d.tool_name || d.title || d.kind || "tool",
-    status,
-    error: status === "failed" ? { message: d.error ?? "Tool call failed" } : null,
-    detail: toToolDetail(item),
-  } as AgentTimelineItem;
-}
-
-export function toTodoItem(item: TimelineItem): AgentTimelineItem {
-  const entries = (item.data.entries as { content: string; status: string }[] | undefined) ?? [];
-  return {
-    type: "todo",
-    items: entries.map((e) => ({
-      text: e.content,
-      completed: e.status === "completed",
-      status: e.status === "completed" || e.status === "in_progress" ? e.status : "pending",
-    })),
-  };
-}
-
-export type TurnEndEvent = "turn_completed" | "turn_canceled" | "turn_failed";
-
-export function turnEndEvent(reason: unknown): TurnEndEvent {
-  const r = String(reason ?? "");
-  if (r.includes("cancel")) return "turn_canceled";
-  if (r.includes("error") || r.includes("fail") || r.includes("refus")) return "turn_failed";
-  return "turn_completed";
-}
-
 // ---------------------------------------------------------------- git
 
 export interface DiffHunk {
@@ -885,36 +713,6 @@ export function parseHunks(patch: string): DiffHunk[] {
   return hunks;
 }
 
-/** What the app asks to compare; mirrors the old client's observeDiff input. */
-export interface DiffCompare {
-  base: { kind: string; rev?: string };
-  head: { kind: string; rev?: string };
-  mergeBase?: boolean;
-}
-
-/**
- * `git.diff` params for one comparison. A diff that ends at the working tree
- * lists untracked files too.
- * - uncommitted (HEAD vs worktree): no base.
- * - base (merge-base..HEAD): `base...HEAD`, committed changes only.
- * - all (base vs worktree): `base`, from the merge-base when asked.
- */
-export function diffParams(compare: DiffCompare): {
-  base?: string;
-  staged?: true;
-  merge_base?: true;
-} {
-  if (compare.head.kind === "index") return { staged: true };
-  const rev = compare.base.kind === "rev" ? compare.base.rev : undefined;
-  if (compare.head.kind === "rev") {
-    const head = compare.head.rev || "HEAD";
-    if (!rev) return { base: head };
-    return { base: compare.mergeBase ? `${rev}...${head}` : `${rev}..${head}` };
-  }
-  if (!rev || rev === "HEAD") return {};
-  return compare.mergeBase ? { base: rev, merge_base: true } : { base: rev };
-}
-
 export function toParsedDiffFile(f: GitDiffFile) {
   return {
     path: f.path,
@@ -928,92 +726,6 @@ export function toParsedDiffFile(f: GitDiffFile) {
   };
 }
 
-type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
-
-// The old payload ties "Paseo-owned worktree" to having a main checkout and a base branch.
-function worktreeOwnership(
-  status: GitStatus,
-  ws: Workspace | undefined,
-  project: Project | undefined,
-) {
-  const upstreamBranch = status.upstream?.replace(/^[^/]+\//, "") ?? null;
-  if (ws?.kind === "worktree" && project) {
-    return {
-      isPaseoOwnedWorktree: true as const,
-      mainRepoRoot: project.path,
-      baseRef: ws.base ?? status.base?.ref ?? upstreamBranch ?? "main",
-    };
-  }
-  return {
-    isPaseoOwnedWorktree: false as const,
-    mainRepoRoot: project?.path ?? null,
-    baseRef: status.base?.ref ?? upstreamBranch,
-  };
-}
-
-function upstreamState(gone: boolean, tracked: boolean): "gone" | "tracked" | "none" {
-  if (gone) return "gone";
-  return tracked ? "tracked" : "none";
-}
-
-function aheadBehind(
-  status: GitStatus,
-  tracked: boolean,
-): { ahead: number; behind: number } | null {
-  if (status.base) return { ahead: status.base.ahead, behind: status.base.behind };
-  return tracked ? { ahead: status.ahead, behind: status.behind } : null;
-}
-
-export function toCheckoutStatus(
-  cwd: string,
-  status: GitStatus | null,
-  ws: Workspace | undefined,
-  project: Project | undefined,
-  requestId: string,
-): CheckoutStatusPayload {
-  if (!status) {
-    return {
-      cwd,
-      error: null,
-      requestId,
-      isGit: false,
-      isPaseoOwnedWorktree: false,
-      repoRoot: null,
-      currentBranch: null,
-      isDirty: null,
-      baseRef: null,
-      aheadBehind: null,
-      aheadOfOrigin: null,
-      behindOfOrigin: null,
-      hasRemote: false,
-      remoteUrl: null,
-    };
-  }
-  const gone = status.upstream_gone === true;
-  const tracked = status.upstream !== undefined && !gone;
-  const owned = worktreeOwnership(status, ws, project);
-  return {
-    cwd,
-    error: null,
-    requestId,
-    isGit: true,
-    ...owned,
-    repoRoot: ws?.path ?? cwd,
-    currentBranch: status.branch ?? null,
-    isDirty: status.files.length > 0,
-    // The branch "All changes" compares against: the upstream, else a worktree's base branch.
-    comparisonBaseRef: status.upstream ?? (owned.isPaseoOwnedWorktree ? owned.baseRef : null),
-    upstreamRef: tracked ? `refs/remotes/${status.upstream}` : null,
-    upstreamState: upstreamState(gone, tracked),
-    // The old payload counts aheadBehind against the base branch and *OfOrigin against the
-    // upstream. Without a base, the upstream counts stand in, as before `base` existed.
-    aheadBehind: aheadBehind(status, tracked),
-    aheadOfOrigin: tracked ? status.ahead : null,
-    behindOfOrigin: tracked ? status.behind : null,
-    hasRemote: status.upstream !== undefined,
-    remoteUrl: null,
-  };
-}
 
 /**
  * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry

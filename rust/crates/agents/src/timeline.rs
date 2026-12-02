@@ -160,6 +160,12 @@ impl Timeline {
         }]
     }
 
+    /// Finish the streaming text item, if any: text that arrived outside a
+    /// turn, or text the next prompt or steer must not be appended to.
+    pub fn finish_open(&mut self) -> Vec<Effect> {
+        self.close_open()
+    }
+
     fn close_open(&mut self) -> Vec<Effect> {
         match self.open.take() {
             Some(mut o) => {

@@ -2,6 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SubscribeTerminalRequest } from "@getpaseo/protocol/messages";
 import type { TerminalOutputData } from "./terminal-emulator-runtime";
 import { i18n } from "@/i18n/i18next";
+import { sendHostTerminalInput } from "@/terminal/commands";
 
 export type TerminalStreamControllerClient = Pick<
   DaemonClient,
@@ -30,6 +31,16 @@ export interface TerminalStreamControllerOptions {
   }) => void;
   getRestoreOptions?: () => SubscribeTerminalRequest["restore"] | undefined;
   onStatusChange?: (status: TerminalStreamControllerStatus) => void;
+  /**
+   * Where the emulator's output ends, as a byte offset into the terminal's output. Rust builds
+   * (terminal-stream-controller.rust.ts) resume the stream from it; this controller ignores it.
+   */
+  getCursor?: () => TerminalStreamCursor;
+}
+
+/** Owned by the emulator it describes: a fresh emulator needs a fresh cursor. */
+export interface TerminalStreamCursor {
+  offset: number | null;
 }
 
 const TERMINAL_EXITED_ERROR = "Terminal exited";
@@ -72,7 +83,7 @@ export class TerminalStreamController {
       const restore = this.options.getRestoreOptions?.();
       const preferredSize = restore?.size ?? this.options.getPreferredSize();
       if (preferredSize)
-        this.options.client.sendTerminalInput(nextTerminalId, {
+        sendHostTerminalInput(this.options.client, nextTerminalId, {
           type: "resize",
           ...preferredSize,
           intent: "claim",

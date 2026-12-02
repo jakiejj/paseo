@@ -12,6 +12,7 @@ import {
   resolveWorkspaceScriptLink,
   type WorkspaceScriptLinkTarget,
 } from "@/utils/workspace-script-links";
+import { killHostTerminal } from "@/terminal/commands";
 
 type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
@@ -157,7 +158,7 @@ export function useWorkspaceScriptActions({
       if (!terminalId) {
         throw new Error(t("workspace.scripts.states.stopFailed", { scriptName }));
       }
-      const result = await client.killTerminal(terminalId);
+      const result = await killHostTerminal(client, terminalId);
       if (!result.success) {
         throw new Error(t("workspace.scripts.states.stopFailed", { scriptName }));
       }

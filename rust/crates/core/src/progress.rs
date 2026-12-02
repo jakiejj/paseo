@@ -37,18 +37,18 @@ impl Progress {
     }
 }
 
-/// A TCP stream that records [`Progress`] on every byte read, and on a write
+/// A stream (TCP, or the local Unix socket) that records [`Progress`] on every byte read, and on a write
 /// that completes after the send buffer was full (the peer acked data).
 /// A write straight into a buffer with room proves nothing: our own pings to
 /// a dead peer land there for minutes.
-pub(crate) struct Tracked {
-    inner: TcpStream,
+pub(crate) struct Tracked<S = TcpStream> {
+    inner: S,
     progress: Progress,
     write_blocked: bool,
 }
 
-impl Tracked {
-    pub(crate) fn new(inner: TcpStream) -> Self {
+impl<S> Tracked<S> {
+    pub(crate) fn new(inner: S) -> Self {
         Self {
             inner,
             progress: Progress::default(),
@@ -61,7 +61,7 @@ impl Tracked {
     }
 }
 
-impl AsyncRead for Tracked {
+impl<S: AsyncRead + Unpin> AsyncRead for Tracked<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -76,7 +76,7 @@ impl AsyncRead for Tracked {
     }
 }
 
-impl AsyncWrite for Tracked {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Tracked<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

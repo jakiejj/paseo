@@ -6,6 +6,7 @@ import {
 import { clearFileFilter } from "@/file-explorer/filter";
 import { useExplorerRevealStore } from "@/file-explorer/reveal-request";
 import { revealExplorerEntry } from "@/file-explorer/tree";
+import { listHostDirectory } from "@/host-files/operations";
 import { i18n } from "@/i18n/i18next";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
@@ -88,7 +89,7 @@ export function listWorkspaceExplorerDirectory(
       }
       const client = useSessionStore.getState().sessions[tree.serverId]?.client;
       if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-      return client.listDirectory(tree.workspaceRoot, normalizedPath);
+      return listHostDirectory(client, { cwd: tree.workspaceRoot, path: normalizedPath });
     },
   });
 }

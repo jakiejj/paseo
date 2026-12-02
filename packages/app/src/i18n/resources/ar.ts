@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2222,6 +2223,10 @@ export const ar: TranslationResources = {
         title: "SSH عن بُعد",
         description: "الاتصال عبر عميل SSH لسطح المكتب.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "الاتصال عبر et:// باستخدام مفتاح SSH على هذا الجهاز.",
+      },
       scanQr: {
         title: "مسح رمز QR",
         description: "اتصال التتابع المشفر.",
@@ -2316,6 +2321,56 @@ export const ar: TranslationResources = {
         targetRequired: "مضيف SSH مطلوب",
         invalidTarget: "أدخل مضيف ssh:// صالحًا",
         failedToConnect: "تعذر الاتصال عبر SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "الاتصال بخادم Paseo على مضيف يشغّل etserver.",
+      fields: {
+        address: "عنوان ET",
+      },
+      key: {
+        title: "مفتاح SSH على هذا الجهاز",
+        loading: "جارٍ تحميل المفتاح...",
+        missing: "لا يوجد مفتاح SSH بعد. أنشئ مفتاحًا أو استورد مفتاح OpenSSH خاصًا.",
+        authorizedKeysHint: "أضف هذا السطر إلى ~/.ssh/authorized_keys على المضيف.",
+        fields: {
+          privateKey: "مفتاح OpenSSH الخاص",
+          passphrase: "عبارة المرور",
+          optional: "خياري",
+        },
+        actions: {
+          copy: "نسخ المفتاح العام",
+          copied: "تم النسخ",
+          generate: "إنشاء مفتاح",
+          import: "استيراد مفتاح",
+          save: "حفظ المفتاح",
+        },
+        errors: {
+          notOpenSsh: "الصق مفتاحًا بتنسيق OpenSSH (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "الصق مفتاحًا واحدًا فقط",
+          passphraseRequired: "هذا المفتاح مشفّر. أدخل عبارة المرور الخاصة به",
+          malformed: "تعذرت قراءة هذا المفتاح",
+          storage: "تعذرت قراءة مخزن المفاتيح. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown: "هذا أول اتصال بهذا المضيف. تحقق من تطابق مفتاح المضيف قبل أن تثق به.",
+        mismatch:
+          "تغيّر مفتاح المضيف منذ أن وثقت به. ربما يعترض شخص ما الاتصال. لا تثق بالمفتاح الجديد إلا إذا كنت تعرف سبب تغيّره.",
+        trust: "الثقة والاتصال",
+      },
+      actions: {
+        cancel: "إلغاء",
+        connect: "اتصال",
+        connecting: "جارٍ الاتصال...",
+      },
+      errors: {
+        addressRequired: "عنوان ET مطلوب",
+        invalidAddress: "أدخل عنوانًا مثل et://user@host",
+        userRequired: "أضف مستخدم SSH: et://user@host",
+        keyRequired: "أنشئ مفتاح SSH أو استورده أولًا",
+        failedToConnect: "تعذر الاتصال عبر ET. {{detail}}",
       },
     },
     link: {
@@ -3903,7 +3958,45 @@ export const ar: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.ar,
   rustHost: {
+    clusters: {
+      trigger: "المجموعات",
+      allClusters: "كل المجموعات",
+      addCluster: "إضافة مجموعة",
+      needsAttention: "يحتاج إلى انتباه",
+      editCluster: "تعديل {{name}}",
+      offline: "غير متصل",
+      form: {
+        addTitle: "إضافة مجموعة",
+        editTitle: "تعديل المجموعة",
+        helper: "الصق عناوين مضيفات المجموعة. يجربها Paseo بالترتيب ويستخدم أول عنوان يستجيب.",
+        name: "الاسم",
+        namePlaceholder: "المنزل",
+        addresses: "عناوين الدخول",
+        addressesHint: "عنوان في كل سطر: host:port، أو عنوان URL من نوع ws:// أو wss://",
+        token: "رمز العميل",
+        tokenKeepHint: "اتركه فارغًا للإبقاء على الرمز المحفوظ",
+        showToken: "إظهار الرمز",
+        hideToken: "إخفاء الرمز",
+        cancel: "إلغاء",
+        save: "حفظ",
+        saving: "جارٍ الاتصال...",
+        remove: "إزالة المجموعة",
+        removeConfirmTitle: "إزالة {{name}}؟",
+        removeConfirmMessage:
+          "ينسى Paseo عناوينها ورمزها ويتوقف عن عرض وكلائها. تستمر المضيفات في العمل.",
+        removeConfirm: "إزالة",
+        errors: {
+          nameRequired: "أدخل اسمًا",
+          addressesRequired: "أدخل عنوانًا واحدًا على الأقل",
+          addressesInvalid: "تعذرت قراءة {{addresses}}",
+          tokenRequired: "أدخل رمز العميل",
+          unreachable: "تعذر الاتصال: {{detail}}",
+          save: "تعذر حفظ المجموعة",
+        },
+      },
+    },
     daemon: {
       title: "الخدمة الخلفية",
       loadFailed: "تعذّر تحميل حالة الخدمة الخلفية",

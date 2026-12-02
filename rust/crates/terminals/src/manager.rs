@@ -1,31 +1,31 @@
-//! In-memory terminal table (D7: no pty-holder in v1, terminals die with the daemon).
+//! The daemon's terminal table (V6). The processes and their ptys live in a
+//! `pty-holder` ([`crate::holder`]), so they outlive a daemon restart; the
+//! daemon keeps the emulator, titles and activity, and the `terminals` table
+//! ([`crate::store`]) so a restarted daemon can put them back.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use filedescriptor::{FileDescriptor, Pipe};
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::protocol::types::{AttentionKind, AttentionReason, Terminal, TerminalActivity};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Subscription, attention, internal, lock};
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::{Action, Activity};
 use crate::agent_hooks::{self, HookState};
+use crate::holder_client::{self, HolderClient, HolderSettings, HolderWriter, StreamEv};
+use crate::holder_proto::{Size, TermEntry};
 use crate::output::{self, Output};
 use crate::screen::{Effects, Screen, ShellMark};
-use crate::{procs, reader};
+use crate::store;
 
 pub const TOPIC: &str = "terminals";
 
@@ -33,8 +33,8 @@ pub const TOPIC: &str = "terminals";
 /// subscriber never waits long for it.
 const MIRROR_BATCH: usize = 16 * 1024;
 
-/// How long a kill waits for the process group to exit after SIGHUP, and
-/// then after SIGKILL.
+/// How long a kill waits for the exit to be processed once the holder
+/// reports the process gone.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
 /// Window titles a program sets settle this long before they show, so a
@@ -78,6 +78,9 @@ pub struct TerminalsConfig {
     /// Output bytes queued per `terminal.output` subscriber before it is
     /// dropped with a resync.
     pub output_buffer: usize,
+    /// How long the pty-holder stays up with only exited terminals once no
+    /// daemon is connected, so a restarting daemon still gets their output.
+    pub holder_linger_ms: u64,
 }
 
 impl Default for TerminalsConfig {
@@ -87,6 +90,7 @@ impl Default for TerminalsConfig {
             scrollback: 2000,
             output_buffer: 4 << 20,
             agent_hooks: false,
+            holder_linger_ms: crate::holder::LINGER.as_millis() as u64,
         }
     }
 }
@@ -119,29 +123,6 @@ pub struct Spec {
     /// The program loads shell integration (OSC 633 marks): input waits for
     /// its first prompt.
     pub integrated: bool,
-}
-
-/// Reap the child and return its exit code, `128 + signal` when a signal
-/// killed it, as shells report it, and the signal. portable-pty's own `wait`
-/// reports every signal death as 1.
-fn wait_child(
-    child: &mut (dyn portable_pty::Child + Send + Sync),
-) -> std::io::Result<(i32, Option<i32>)> {
-    use nix::errno::Errno;
-    use nix::sys::wait::{WaitStatus, waitpid};
-    let Some(pid) = child.process_id() else {
-        return child.wait().map(|s| (s.exit_code() as i32, None));
-    };
-    loop {
-        match waitpid(Pid::from_raw(pid as i32), None) {
-            Ok(WaitStatus::Exited(_, code)) => return Ok((code, None)),
-            Ok(WaitStatus::Signaled(_, sig, _)) => {
-                return Ok((128 + sig as i32, Some(sig as i32)));
-            }
-            Ok(_) | Err(Errno::EINTR) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
 }
 
 /// Input for the pty, acknowledged once written when `ack` is set.
@@ -316,21 +297,12 @@ pub struct Term {
     mirror_wake: Condvar,
     /// Writes go through one thread, in order; it ends when the Term drops.
     writes: Arc<WriteQueue>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    /// The pty slave path, to find processes still holding it.
+    /// The pty-holder that owns the process.
+    holder: Arc<HolderClient>,
+    /// The pty slave path, to see whether the program reads its input.
     tty: Option<PathBuf>,
     /// The client that owns the size (last `claim`); `None` is a client that sent no id.
     size_owner: Mutex<Option<String>>,
-    /// Write end of the reader's stop pipe, dropped on removal to stop the reader thread.
-    stop_reader: Mutex<Option<FileDescriptor>>,
-    pid: Option<u32>,
-    /// Set as soon as `wait()` reaps the leader: its pid may be reused from then on.
-    reaped: AtomicBool,
-    /// Something still holds the pty slave (the reader has not seen EOF).
-    pty_open: AtomicBool,
-    /// What was left of the leader's session when it was reaped (macOS
-    /// only, see [`procs::session`]).
-    left_behind: Mutex<Vec<procs::Proc>>,
     activity: Mutex<Activity>,
     /// `Some` until an integrated shell draws its first prompt (see [`Held`]).
     held: Mutex<Option<Held>>,
@@ -338,9 +310,10 @@ pub struct Term {
     attention: tokio::sync::Mutex<()>,
     /// Orders `terminals` upserts so a stale one never lands after a newer one.
     upsert: tokio::sync::Mutex<()>,
-    exited: watch::Receiver<bool>,
+    /// Set once the exit was handled ([`Manager::on_exit`]).
+    exited: watch::Sender<bool>,
     removed: CancellationToken,
-    /// When the process was spawned, for the run duration logged at exit.
+    /// When the process was spawned (or recovered), for the run duration logged at exit.
     started: Instant,
     /// `Some` while the title follows the program's (see [`Spec::auto_title`]).
     /// Lock order: `auto_title`, then `info`.
@@ -365,26 +338,27 @@ impl Term {
         lock(&self.info).clone()
     }
 
-    fn signal(&self, sig: Signal) {
-        // The child is a session leader (portable-pty calls setsid), so its
-        // pid is the process group: this reaches `sh -c` and what it started.
-        // Once the leader is reaped, its pid stays reserved only while the
-        // session still holds the pty; after that it may name an unrelated group.
-        if self.reaped.load(Ordering::SeqCst) && !self.pty_open.load(Ordering::SeqCst) {
-            return;
-        }
-        if let Some(pid) = self.pid
-            && let Err(e) = killpg(Pid::from_raw(pid as i32), sig)
-        {
-            tracing::debug!("killpg {pid} {sig}: {e}");
-        }
-    }
-
     /// A chunk from the pty: queue it for subscribers and the mirror. The
     /// reader thread does no parsing, so a busy program is never slowed by it.
-    fn feed(self: &Arc<Self>, data: &[u8], rt: &tokio::runtime::Handle) {
+    /// `offset` is where `data` starts in the holder's output.
+    fn feed(self: &Arc<Self>, offset: u64, data: &[u8], rt: &tokio::runtime::Handle) {
         let now = Instant::now();
-        let trailing = lock(&self.output).push(data, now);
+        let trailing = {
+            let mut out = lock(&self.output);
+            let data = match offset.checked_sub(out.offset) {
+                // Already seen (a recovered terminal's replay overlaps).
+                None => &data[((out.offset - offset) as usize).min(data.len())..],
+                Some(0) => data,
+                Some(_) => {
+                    out.skip_to(offset);
+                    data
+                }
+            };
+            if data.is_empty() {
+                return;
+            }
+            out.push(data, now)
+        };
         self.mirror_wake.notify_one();
         lock(&self.activity).on_output(now);
         if let Some(at) = trailing {
@@ -555,19 +529,6 @@ impl Term {
         }
         hit
     }
-
-    /// Processes tied to this terminal (see [`procs`]).
-    fn ties(&self) -> Vec<procs::Proc> {
-        let reaped = self.reaped.load(Ordering::SeqCst);
-        let pinned = !reaped || self.pty_open.load(Ordering::SeqCst);
-        let mut ties = procs::find(
-            self.pid.filter(|_| pinned).map(|p| p as i32),
-            !reaped,
-            self.tty.as_deref(),
-        );
-        ties.extend(lock(&self.left_behind).iter().copied());
-        ties
-    }
 }
 
 pub struct Manager {
@@ -575,9 +536,16 @@ pub struct Manager {
     pub cfg: TerminalsConfig,
     rt: tokio::runtime::Handle,
     terms: Mutex<HashMap<String, Arc<Term>>>,
-    /// Last change seq when this daemon started. Terminals die with the daemon
-    /// (D7), so a `terminals` resume from before it gets a fresh snapshot.
+    /// Last change seq when this daemon started: a `terminals` resume from
+    /// before it gets a fresh snapshot (the recovered terminals are re-announced).
     boot_seq: u64,
+    /// Which holder new terminals go to, and how to start it.
+    holder: HolderSettings,
+    /// Every holder connected to: this version's, and older ones still
+    /// holding terminals from before an upgrade.
+    holders: Mutex<Vec<Arc<HolderClient>>>,
+    /// Serializes starting this version's holder.
+    starting: tokio::sync::Mutex<()>,
     /// Serializes script starts so one (workspace, script) never runs twice.
     pub script_lock: tokio::sync::Mutex<()>,
     /// Where the shell integration scripts live; `None` if they could not be written.
@@ -616,14 +584,32 @@ pub fn prepend_path(dir: &Path, path: Option<&OsStr>) -> OsString {
         .unwrap_or_else(|_| path.map(OsStr::to_os_string).unwrap_or_default())
 }
 
+/// A connected pty-holder, for `paseo daemon status`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HolderStatus {
+    pub version: String,
+    pub pid: u32,
+    pub socket: String,
+    /// Terminals of this daemon it holds.
+    pub terminals: usize,
+}
+
 impl Manager {
-    pub fn new(ctx: Ctx, cfg: TerminalsConfig, shell_dir: Option<PathBuf>) -> Self {
+    pub fn new(
+        ctx: Ctx,
+        cfg: TerminalsConfig,
+        shell_dir: Option<PathBuf>,
+        holder: HolderSettings,
+    ) -> Self {
         Self {
             boot_seq: ctx.changes.current_seq(),
             ctx,
             cfg,
             rt: tokio::runtime::Handle::current(),
             terms: Mutex::new(HashMap::new()),
+            holder,
+            holders: Mutex::new(Vec::new()),
+            starting: tokio::sync::Mutex::new(()),
             script_lock: tokio::sync::Mutex::new(()),
             shell_dir,
             cli_dir: cli_dir(),
@@ -632,6 +618,291 @@ impl Manager {
 
     pub fn ctx(&self) -> &Ctx {
         &self.ctx
+    }
+
+    /// This version's holder, started if none answers.
+    async fn current_holder(&self) -> ApiResult<Arc<HolderClient>> {
+        let _one = self.starting.lock().await;
+        if let Some(c) = lock(&self.holders)
+            .iter()
+            .find(|c| c.version == self.holder.version && !c.is_closed())
+        {
+            return Ok(c.clone());
+        }
+        let c = holder_client::ensure(&self.ctx.config.home, &self.holder)
+            .await
+            .map_err(|e| internal(format!("{e:#}")))?;
+        let mut hs = lock(&self.holders);
+        hs.retain(|h| !h.is_closed());
+        hs.push(c.clone());
+        Ok(c)
+    }
+
+    /// The holders this daemon is connected to.
+    pub fn holders(&self) -> Vec<HolderStatus> {
+        let terms: Vec<Arc<Term>> = lock(&self.terms).values().cloned().collect();
+        lock(&self.holders)
+            .iter()
+            .filter(|h| !h.is_closed())
+            .map(|h| HolderStatus {
+                version: h.version.clone(),
+                pid: h.pid,
+                socket: h.socket.display().to_string(),
+                terminals: terms.iter().filter(|t| Arc::ptr_eq(&t.holder, h)).count(),
+            })
+            .collect()
+    }
+
+    /// Daemon shutdown: drop the holder connections. The terminals keep
+    /// running in their holders for the next daemon.
+    pub fn detach(&self) {
+        for h in lock(&self.holders).drain(..) {
+            h.close();
+        }
+    }
+
+    /// Daemon start: put back the terminals the holders kept from the last
+    /// run, as the `terminals` table describes them. A holder terminal with
+    /// no row is killed; a row whose terminal is gone is deleted.
+    pub async fn recover(self: &Arc<Self>) -> anyhow::Result<usize> {
+        let rows = store::load(&self.ctx).await?;
+        let found = holder_client::discover(&self.ctx.config.home, &self.holder.version).await;
+        let mut held: HashMap<String, (Arc<HolderClient>, TermEntry)> = HashMap::new();
+        for c in &found {
+            match c.list().await {
+                Ok(list) => {
+                    for e in list {
+                        held.insert(e.id.clone(), (c.clone(), e));
+                    }
+                }
+                Err(e) => tracing::warn!(socket = %c.socket.display(), "pty-holder list: {e}"),
+            }
+        }
+        lock(&self.holders).extend(found.iter().cloned());
+        let mut restores = vec![];
+        for row in rows {
+            match held.remove(&row.info.id) {
+                Some((c, e)) => restores.push(self.restore(row, c, e)),
+                None => {
+                    tracing::info!(id = %row.info.id, holder = %row.holder, "terminal gone with its pty-holder; forgetting it");
+                    store::delete(&self.ctx, row.info.id).await?;
+                }
+            }
+        }
+        let n = futures::future::join_all(restores)
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+        for (id, (c, _)) in held {
+            tracing::info!(id = %id, "pty-holder terminal with no record; killing it");
+            if let Err(e) = c.forget(&id).await {
+                tracing::warn!("pty-holder forget {id}: {e}");
+            }
+        }
+        // An older holder left with nothing of ours exits once we let go.
+        let terms: Vec<Arc<Term>> = lock(&self.terms).values().cloned().collect();
+        lock(&self.holders).retain(|h| {
+            let keep =
+                h.version == self.holder.version || terms.iter().any(|t| Arc::ptr_eq(&t.holder, h));
+            if !keep {
+                h.close();
+            }
+            keep
+        });
+        Ok(n)
+    }
+
+    /// Rebuild one terminal from its row and its holder's ring. True if it is back.
+    async fn restore(
+        self: &Arc<Self>,
+        row: store::Row,
+        holder: Arc<HolderClient>,
+        entry: TermEntry,
+    ) -> bool {
+        let id = row.info.id.clone();
+        match self.restore_inner(row, holder.clone(), entry).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(id = %id, "recover terminal: {e:#}");
+                let _ = holder.forget(&id).await;
+                let _ = store::delete(&self.ctx, id).await;
+                false
+            }
+        }
+    }
+
+    async fn restore_inner(
+        self: &Arc<Self>,
+        row: store::Row,
+        holder: Arc<HolderClient>,
+        entry: TermEntry,
+    ) -> anyhow::Result<()> {
+        let (start, mut rx) = holder.read(&entry.id, 0).await?;
+        // The ring up to where it ended when asked: the replay.
+        let mut replay = Vec::new();
+        let mut pos = start.start;
+        let mut pending = None;
+        while pos < start.end {
+            match rx.recv().await {
+                Some(StreamEv::Data(off, data)) => {
+                    if off != pos {
+                        replay.clear();
+                    }
+                    replay.extend_from_slice(&data);
+                    pos = off + data.len() as u64;
+                }
+                Some(ev) => {
+                    pending = Some(ev);
+                    break;
+                }
+                None => anyhow::bail!("pty-holder closed during replay"),
+            }
+        }
+        let mut info = row.info;
+        info.cols = entry.size.cols;
+        info.rows = entry.size.rows;
+        if !entry.running {
+            info.running = false;
+            info.exit_code = entry.exit_code.or(info.exit_code);
+            info.activity = None;
+        }
+        // Parse the replay into a fresh mirror. Its effects already happened
+        // in the last run: queries were answered, titles shown.
+        let (cols, rows, scrollback) = (info.cols, info.rows, self.cfg.scrollback);
+        let (screen, replay) = tokio::task::spawn_blocking(move || {
+            let mut screen = Screen::new(cols, rows, scrollback);
+            let _ = screen.process(&replay);
+            (screen, replay)
+        })
+        .await?;
+        let mut output = Output::new(self.cfg.output_buffer);
+        output.restore(pos, &replay);
+        let (exit_tx, _) = watch::channel(!info.running);
+        let writes = Arc::new(WriteQueue::default());
+        let tty = entry.tty.as_ref().map(PathBuf::from);
+        // The token is not kept: hooks of a terminal from the last run are refused.
+        let activity_token = paseo_core::ids::secret(32);
+        let term = Arc::new(Term {
+            id: info.id.clone(),
+            workspace_id: info.workspace_id.clone(),
+            activity_token,
+            info: Mutex::new(info.clone()),
+            screen: Mutex::new(screen),
+            output: Mutex::new(output),
+            mirror_wake: Condvar::new(),
+            writes: writes.clone(),
+            holder: holder.clone(),
+            tty,
+            size_owner: Mutex::new(None),
+            activity: Mutex::new(Activity::default()),
+            held: Mutex::new(None),
+            attention: tokio::sync::Mutex::new(()),
+            upsert: tokio::sync::Mutex::new(()),
+            exited: exit_tx,
+            removed: CancellationToken::new(),
+            started: Instant::now(),
+            auto_title: Mutex::new(row.auto_title.map(|base| AutoTitle {
+                base,
+                pending: None,
+            })),
+        });
+        lock(&self.terms).insert(term.id.clone(), term.clone());
+        tracing::info!(
+            id = %term.id,
+            workspace = %term.workspace_id,
+            holder = %holder.version,
+            running = info.running,
+            replay = pos - start.start,
+            "terminal recovered"
+        );
+        self.run(&term, writes, rx, pending);
+        if !info.running && holder.version != self.holder.version {
+            // Its output is here now; let the old holder go.
+            let _ = holder.forget(&term.id).await;
+        }
+        if let Err(e) = upsert(&self.ctx, &term).await {
+            tracing::warn!("terminal recover delta: {e}");
+        }
+        Ok(())
+    }
+
+    /// Start a terminal's threads: the writer, the mirror, and the task
+    /// taking the holder's output stream.
+    fn run(
+        self: &Arc<Self>,
+        term: &Arc<Term>,
+        writes: Arc<WriteQueue>,
+        rx: mpsc::UnboundedReceiver<StreamEv>,
+        first: Option<StreamEv>,
+    ) {
+        let writer = HolderWriter {
+            client: term.holder.clone(),
+            id: term.id.clone(),
+            rt: self.rt.clone(),
+        };
+        let writer_tty = term.tty.clone();
+        std::thread::spawn(move || writes.run(Box::new(writer), writer_tty));
+        let this = self.clone();
+        let mirror_term = term.clone();
+        std::thread::spawn(move || this.mirror_loop(mirror_term));
+        self.rt.spawn(
+            self.clone()
+                .pump(Arc::downgrade(term), term.removed.clone(), rx, first),
+        );
+    }
+
+    /// Take the holder's events for one terminal until it is removed, the
+    /// stream ends, or the daemon stops. Holds the terminal weakly, so a
+    /// removed one is freed at once.
+    async fn pump(
+        self: Arc<Self>,
+        term: Weak<Term>,
+        removed: CancellationToken,
+        mut rx: mpsc::UnboundedReceiver<StreamEv>,
+        mut first: Option<StreamEv>,
+    ) {
+        let cancel = self.ctx.cancel.clone();
+        loop {
+            let ev = match first.take() {
+                Some(ev) => Some(ev),
+                None => tokio::select! {
+                    _ = removed.cancelled() => return,
+                    _ = cancel.cancelled() => return,
+                    ev = rx.recv() => ev,
+                },
+            };
+            let Some(t) = term.upgrade() else { return };
+            match ev {
+                Some(StreamEv::Data(offset, data)) => t.feed(offset, &data, &self.rt),
+                Some(StreamEv::Exit(code, signal)) => {
+                    // Deliver the tail before the exit is announced.
+                    lock(&t.output).flush(Instant::now());
+                    if !*t.exited.borrow() {
+                        self.on_exit(&t, code, signal).await;
+                        t.exited.send_replace(true);
+                    }
+                    if t.holder.version != self.holder.version {
+                        // An older holder exits once its last terminal is gone.
+                        let _ = t.holder.forget(&t.id).await;
+                    }
+                }
+                Some(StreamEv::Eof) | None => {
+                    {
+                        let mut out = lock(&t.output);
+                        out.flush(Instant::now());
+                        out.closed = true;
+                    }
+                    t.mirror_wake.notify_all();
+                    if !*t.exited.borrow() && !cancel.is_cancelled() && !removed.is_cancelled() {
+                        tracing::warn!(id = %t.id, "pty-holder lost the terminal");
+                        self.on_exit(&t, -1, None).await;
+                        t.exited.send_replace(true);
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     /// The `from` to resume the `terminals` topic with: none (snapshot) when
@@ -671,62 +942,44 @@ impl Manager {
                 spec.cwd.display()
             )));
         }
+        let holder = self.current_holder().await?;
         let id = new_id("trm");
-        let size = PtySize {
-            rows: spec.rows,
-            cols: spec.cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        };
-        let pair = native_pty_system().openpty(size).map_err(internal)?;
-        let mut cmd = CommandBuilder::new(&spec.program);
-        cmd.args(&spec.args);
-        cmd.cwd(&spec.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
+        let mut env = BTreeMap::new();
+        env.insert("TERM".to_string(), "xterm-256color".to_string());
+        env.insert("COLORTERM".into(), "truecolor".into());
         // As the TS daemon: CLIs that check it turn on the kitty keyboard
         // protocol, which the app's xterm and the mirror (`CSI ? u`) speak.
-        cmd.env("TERM_PROGRAM", "kitty");
-        cmd.env("PASEO_TERMINAL_ID", &id);
-        cmd.env("PASEO_WORKSPACE_ID", &spec.workspace_id);
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
+        env.insert("TERM_PROGRAM".into(), "kitty".into());
+        env.insert("PASEO_TERMINAL_ID".into(), id.clone());
+        env.insert("PASEO_WORKSPACE_ID".into(), spec.workspace_id.clone());
+        env.extend(spec.env.clone());
         // Agent hooks report here (see `agent_hooks`). Set after the
-        // caller's env, and removed when this daemon has no URL to give, so
-        // a terminal never reports to a daemon that does not own it (one
-        // opened from another daemon's terminal inherits that one's values).
+        // caller's env. The holder starts without these variables (see
+        // `holder_client::ensure`), so a terminal never reports to a daemon
+        // that does not own it (one opened from another daemon's terminal
+        // would inherit that one's values).
         let activity_token = paseo_core::ids::secret(32);
-        cmd.env(agent_hooks::ENV_TERMINAL_ID, &id);
-        cmd.env(agent_hooks::ENV_TOKEN, &activity_token);
-        match self.ctx.loopback_url(agent_hooks::ACTIVITY_PATH) {
-            Some(url) => cmd.env(agent_hooks::ENV_URL, url),
-            None => cmd.env_remove(agent_hooks::ENV_URL),
+        env.insert(agent_hooks::ENV_TERMINAL_ID.into(), id.clone());
+        env.insert(agent_hooks::ENV_TOKEN.into(), activity_token.clone());
+        if let Some(url) = self.ctx.loopback_url(agent_hooks::ACTIVITY_PATH) {
+            env.insert(agent_hooks::ENV_URL.into(), url);
         }
-        match &self.cli_dir {
-            Some(dir) => cmd.env(agent_hooks::ENV_HOOK_CLI, dir.join(CLI_NAME)),
-            None => cmd.env_remove(agent_hooks::ENV_HOOK_CLI),
+        if let Some(dir) = &self.cli_dir {
+            env.insert(
+                agent_hooks::ENV_HOOK_CLI.into(),
+                dir.join(CLI_NAME).to_string_lossy().into_owned(),
+            );
         }
         // After the caller's env, so `paseo` resolves to this daemon even
         // with a PATH of its own.
         if let Some(dir) = &self.cli_dir {
-            let path = prepend_path(dir, cmd.get_env("PATH"));
-            cmd.env("PATH", path);
+            let current = env
+                .get("PATH")
+                .map(OsString::from)
+                .or_else(|| std::env::var_os("PATH"));
+            let path = prepend_path(dir, current.as_deref());
+            env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
-        let master_fd = pair
-            .master
-            .as_raw_fd()
-            .ok_or_else(|| internal("pty master has no descriptor"))?;
-        let reader = reader::dup(master_fd).map_err(|e| ApiError::from_io(&e))?;
-        let stop = Pipe::new().map_err(internal)?;
-        let writer = pair.master.take_writer().map_err(internal)?;
-        let tty = pair.master.tty_name();
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| ApiError::bad_request(format!("spawn {}: {e}", spec.program)))?;
-        // Our copy of the slave must go, or reads never see EOF after the child exits.
-        drop(pair.slave);
         let info = Terminal {
             id: id.clone(),
             workspace_id: spec.workspace_id.clone(),
@@ -740,7 +993,39 @@ impl Manager {
             activity: None,
             last_exit_code: None,
         };
-        let (exit_tx, exit_rx) = watch::channel(false);
+        let auto_base = spec.auto_title.then(|| info.title.clone());
+        // The row first: a holder terminal without one is killed at the next start.
+        store::save(
+            &self.ctx,
+            info.clone(),
+            holder.version.clone(),
+            auto_base.clone(),
+        )
+        .await
+        .map_err(internal)?;
+        let size = Size {
+            cols: spec.cols,
+            rows: spec.rows,
+        };
+        let created = holder
+            .create(&id, &spec.program, &spec.args, &spec.cwd, env, size)
+            .await;
+        let stream = match &created {
+            Ok(_) => holder.read(&id, 0).await,
+            Err(_) => Err(holder_client::HolderError::Closed),
+        };
+        let (tty, rx) = match (created, stream) {
+            (Ok(c), Ok((_, rx))) => (c.tty.map(PathBuf::from), rx),
+            (created, stream) => {
+                let _ = store::delete(&self.ctx, id.clone()).await;
+                let _ = holder.forget(&id).await;
+                return Err(match created.err().or(stream.err()) {
+                    Some(holder_client::HolderError::Op(e)) => ApiError::bad_request(e),
+                    e => internal(e.map(|e| e.to_string()).unwrap_or_default()),
+                });
+            }
+        };
+        let (exit_tx, _) = watch::channel(false);
         let writes = Arc::new(WriteQueue::default());
         let term = Arc::new(Term {
             id: id.clone(),
@@ -751,23 +1036,18 @@ impl Manager {
             output: Mutex::new(Output::new(self.cfg.output_buffer)),
             mirror_wake: Condvar::new(),
             writes: writes.clone(),
-            master: Mutex::new(pair.master),
+            holder,
             tty,
             size_owner: Mutex::new(None),
-            stop_reader: Mutex::new(Some(stop.write)),
-            pid: child.process_id(),
-            reaped: AtomicBool::new(false),
-            pty_open: AtomicBool::new(true),
-            left_behind: Mutex::new(vec![]),
             activity: Mutex::new(Activity::default()),
             held: Mutex::new(spec.integrated.then(Held::default)),
             attention: tokio::sync::Mutex::new(()),
             upsert: tokio::sync::Mutex::new(()),
-            exited: exit_rx,
+            exited: exit_tx,
             removed: CancellationToken::new(),
             started: Instant::now(),
-            auto_title: Mutex::new(spec.auto_title.then(|| AutoTitle {
-                base: info.title.clone(),
+            auto_title: Mutex::new(auto_base.map(|base| AutoTitle {
+                base,
                 pending: None,
             })),
         });
@@ -793,45 +1073,7 @@ impl Manager {
                 }
             });
         }
-        // Nothing fallible from here on: the child runs, so it must be read and reaped.
-        let writer_tty = term.tty.clone();
-        std::thread::spawn(move || writes.run(writer, writer_tty));
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        // The reader holds only a weak reference: a removed terminal is freed
-        // even before its reader notices the stop pipe.
-        let weak = Arc::downgrade(&term);
-        let rt = self.rt.clone();
-        let mirror_done = done_tx.clone();
-        std::thread::spawn(move || read_loop(weak, reader, stop.read, rt, done_tx));
-        let this = self.clone();
-        let mirror_term = term.clone();
-        std::thread::spawn(move || this.mirror_loop(mirror_term, mirror_done));
-        let this = self.clone();
-        let wait_term = term.clone();
-        std::thread::spawn(move || {
-            let status = wait_child(&mut *child);
-            #[cfg(target_os = "macos")]
-            if let Some(pid) = wait_term.pid {
-                *lock(&wait_term.left_behind) = procs::session(pid as i32);
-            }
-            wait_term.reaped.store(true, Ordering::SeqCst);
-            // Let the reader and the mirror drain what the child wrote before
-            // it exited. A background job still holding the pty would keep it
-            // open, so bound the wait.
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
-            let (code, signal) = match status {
-                Ok(status) => status,
-                Err(e) => {
-                    tracing::warn!("wait for terminal {}: {e}", wait_term.id);
-                    (-1, None)
-                }
-            };
-            let rt = this.rt.clone();
-            rt.spawn(async move {
-                this.on_exit(&wait_term, code, signal).await;
-                let _ = exit_tx.send(true);
-            });
-        });
+        self.run(&term, writes, rx, None);
         // The terminal exists even if announcing it fails; the exit upsert follows anyway.
         if let Err(e) = upsert(&self.ctx, &term).await {
             tracing::warn!("terminal create delta: {e}");
@@ -846,7 +1088,12 @@ impl Manager {
             i.exit_code = Some(code);
             i.activity = None;
         }
-        let last_output = lock(&term.screen).last_lines(EXIT_LINES, EXIT_CHARS);
+        let (last_output, effects) = {
+            let mut screen = lock(&term.screen);
+            let effects = term.parse_queued(&mut screen, usize::MAX);
+            (screen.last_lines(EXIT_LINES, EXIT_CHARS), effects)
+        };
+        self.apply(term, effects);
         let duration_ms = term.started.elapsed().as_millis() as u64;
         let (script, title) = {
             let i = lock(&term.info);
@@ -1080,19 +1327,19 @@ impl Manager {
                 return Ok(i);
             }
         }
+        // Parse what was written at the old size first, and resize the
+        // mirror and the recorded size together so snapshots match their
+        // replay. Output the program writes between the holder's resize and
+        // the mirror's is parsed at the old size.
+        let before = term.parse_queued(&mut lock(&term.screen), usize::MAX);
+        self.apply(&term, before);
+        term.holder
+            .resize(&term.id, Size { cols, rows })
+            .await
+            .map_err(|e| internal(e.to_string()))?;
         let effects = {
-            // Parse what was written at the old size first, and resize the
-            // mirror and the recorded size together so snapshots match their replay.
             let mut screen = lock(&term.screen);
             let effects = term.parse_queued(&mut screen, usize::MAX);
-            lock(&term.master)
-                .resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
-                .map_err(internal)?;
             screen.resize(cols, rows);
             let mut i = lock(&term.info);
             i.cols = cols;
@@ -1106,34 +1353,17 @@ impl Manager {
     /// SIGHUP the process group (what closing a terminal window does), then
     /// SIGKILL if it is still around after a grace period. Then SIGKILL what
     /// it started that left the group (shell jobs, `setsid` daemons, holders
-    /// of the pty): those miss the group's SIGHUP or ignore it.
+    /// of the pty): those miss the group's SIGHUP or ignore it. The holder
+    /// does it; this returns once the exit was handled.
     pub async fn kill(&self, term: &Arc<Term>) -> ApiResult<Terminal> {
-        // Before the signals: once the leader dies its children are
-        // reparented and no longer findable as descendants.
         tracing::info!(id = %term.id, workspace = %term.workspace_id, "terminal kill");
-        let t = term.clone();
-        let before = tokio::task::spawn_blocking(move || t.ties())
-            .await
-            .map_err(internal)?;
-        let mut exited = term.exited.clone();
-        if !*exited.borrow() {
-            term.signal(Signal::SIGHUP);
-            let wait = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e));
-            if wait.await.is_err() {
-                term.signal(Signal::SIGKILL);
-                let _ = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e)).await;
-            }
+        let mut exited = term.exited.subscribe();
+        if let Err(e) = term.holder.kill(&term.id).await
+            && !*exited.borrow()
+        {
+            tracing::warn!(id = %term.id, "pty-holder kill: {e}");
         }
-        if term.pty_open.load(Ordering::SeqCst) {
-            term.signal(Signal::SIGKILL);
-        }
-        let t = term.clone();
-        tokio::task::spawn_blocking(move || {
-            procs::kill(&before);
-            procs::kill(&t.ties());
-        })
-        .await
-        .map_err(internal)?;
+        let _ = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e)).await;
         Ok(term.info())
     }
 
@@ -1178,12 +1408,17 @@ impl Manager {
             term.removed.cancel();
             lock(&term.output).closed = true;
             term.mirror_wake.notify_all();
-            lock(&term.stop_reader).take();
+            store::delete(&self.ctx, term.id.clone())
+                .await
+                .map_err(internal)?;
             self.ctx
                 .changes
                 .remove(TOPIC, &term.id)
                 .await
                 .map_err(internal)?;
+        }
+        if let Err(e) = term.holder.forget(&term.id).await {
+            tracing::debug!(id = %term.id, "pty-holder forget: {e}");
         }
         attention::clear(&self.ctx, None, Some(term.id.clone()), None).await?;
         Ok(())
@@ -1240,7 +1475,12 @@ impl Manager {
             let effects = screen.process(&bytes);
             let queue = out.subscribe(Instant::now());
             let info = lock(&term.info);
-            let snap = json!({ "cols": info.cols, "rows": info.rows, "replay": screen.replay() });
+            let snap = serde_json::to_value(OutputSnapshot {
+                cols: info.cols,
+                rows: info.rows,
+                replay: screen.replay(),
+            })
+            .unwrap_or_default();
             (snap, out.offset, queue, effects)
         };
         self.apply(term, effects);
@@ -1280,8 +1520,8 @@ impl Manager {
     }
 
     /// The mirror's thread: parse queued output in batches until the
-    /// terminal closes. `_done` tells the exit waiter it drained.
-    fn mirror_loop(&self, term: Arc<Term>, _done: std::sync::mpsc::Sender<()>) {
+    /// terminal closes.
+    fn mirror_loop(&self, term: Arc<Term>) {
         loop {
             {
                 let mut out = lock(&term.output);
@@ -1344,36 +1584,6 @@ impl Manager {
             })
             .cloned()
     }
-
-    /// Daemon shutdown: hang up every terminal still alive.
-    pub fn hangup_all(&self) {
-        for t in lock(&self.terms).values() {
-            t.signal(Signal::SIGHUP);
-        }
-    }
-}
-
-fn read_loop(
-    term: Weak<Term>,
-    src: filedescriptor::FileDescriptor,
-    stop: FileDescriptor,
-    rt: tokio::runtime::Handle,
-    _done: std::sync::mpsc::Sender<()>,
-) {
-    reader::pump(src, stop, |chunk| {
-        if let Some(t) = term.upgrade() {
-            t.feed(chunk, &rt);
-        }
-    });
-    if let Some(t) = term.upgrade() {
-        t.pty_open.store(false, Ordering::SeqCst);
-        // Deliver the tail before the exit is announced.
-        let mut out = lock(&t.output);
-        out.flush(Instant::now());
-        out.closed = true;
-        drop(out);
-        t.mirror_wake.notify_all();
-    }
 }
 
 /// Title the workspaces crate gives the terminal that runs `worktree.setup`.
@@ -1390,14 +1600,29 @@ fn run_kind<'a>(script: Option<&'a str>, title: &'a str) -> Option<(&'static str
     }
 }
 
+/// The `terminal.output` snapshot. Output that follows arrives as bytes on
+/// the subscription's binary channel (no JSON deltas).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OutputSnapshot {
+    pub cols: u16,
+    pub rows: u16,
+    /// Escape sequences that redraw the screen and its scrollback.
+    pub replay: String,
+}
+
 /// Emit the terminal's current state on [`TOPIC`] unless it was removed.
 /// Serialized per terminal and read under that lock, so the last upsert
 /// always carries the latest state and none lands after the Remove.
+/// The row in the `terminals` table follows, so a restarted daemon has it.
 async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
     let _order = term.upsert.lock().await;
     let info = term.info();
     if term.removed.is_cancelled() {
         return Ok(info);
+    }
+    let base = lock(&term.auto_title).as_ref().map(|a| a.base.clone());
+    if let Err(e) = store::save(ctx, info.clone(), term.holder.version.clone(), base).await {
+        tracing::warn!(id = %term.id, "save terminal: {e:#}");
     }
     ctx.changes.upsert(TOPIC, &info).await.map_err(internal)?;
     Ok(info)

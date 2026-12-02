@@ -430,6 +430,9 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
             }
         },
     );
+    reg.topic_events::<Vec<SetupSummary>, paseo_core::protocol::CollectionChange<SetupSummary>>(
+        SETUPS,
+    );
     reg.topic::<WsParams, _, _>(
         TOPIC,
         MethodOpts::client(
@@ -461,4 +464,5 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
             }
         },
     );
+    reg.topic_events::<Option<WorkspaceSetup>, Option<WorkspaceSetup>>(TOPIC);
 }

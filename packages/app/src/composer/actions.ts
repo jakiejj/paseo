@@ -36,6 +36,7 @@ import {
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 import { i18n } from "@/i18n/i18next";
+import { uploadHostFile } from "@/attachments/upload";
 
 export interface AttachmentPersister {
   persistFromBlob: (input: {
@@ -163,7 +164,7 @@ export async function uploadFileAttachments(input: {
   }
 
   for (const file of prepared) {
-    const response = await input.client.uploadFile(file);
+    const response = await uploadHostFile(input.client, file);
     if (response.error || !response.file) {
       throw new Error(response.error ?? "Upload failed.");
     }

@@ -15,12 +15,20 @@ paseo-protocol.workspace = true
 paseo-workspaces.workspace = true
 paseo-terminals.workspace = true
 paseo-agents.workspace = true
-paseo-cluster.workspace = true
-paseo-extras.workspace = true
-paseo-mcp.workspace = true
-paseo-skills.workspace = true
 paseo-plugins.workspace = true
+# Optional feature crates: each sits behind the Cargo feature of the same
+# name (see [features] and README "Smaller builds").
+paseo-cluster = { workspace = true, optional = true }
+paseo-extras = { workspace = true, optional = true }
+paseo-mcp = { workspace = true, optional = true }
+paseo-skills = { workspace = true, optional = true }
+paseo-threads = { workspace = true, optional = true }
+paseo-forge = { workspace = true, optional = true }
 anyhow.workspace = true
+# `daemon.diagnostics`: gzip for the bundle, base64 to return it inline, toml for the redacted config.
+base64.workspace = true
+flate2 = "1"
+toml.workspace = true
 clap.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -36,6 +44,11 @@ rusqlite.workspace = true
 qrcode = { version = "0.14", default-features = false }
 # Global allocator: returns freed memory to the OS (glibc malloc keeps it in arenas).
 mimalloc = { version = "0.1", default-features = false }
+# Self-update (`daemon.update.*`): fetch the feed and binary, check sha256 and the ed25519 signature.
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ring.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers: raw mode and window size for `terminal attach`, SIGTERM for `daemon stop`.
@@ -43,6 +56,7 @@ rustix = { version = "1", features = ["termios", "process", "stdio"] }
 
 [dev-dependencies]
 async-trait.workspace = true
+axum.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true
 
@@ -51,6 +65,24 @@ reqwest.workspace = true
 name = "e2e"
 path = "tests/e2e.rs"
 harness = false
+
+[features]
+default = ["portable", "et"]
+# Every feature except `et`: builds with a Rust toolchain alone (no protoc,
+# libsodium, OpenSSL or the private et-tunnel repo). CI and paseo-codegen use
+# it, so add new feature crates here, not to `default`.
+portable = ["cluster", "extras", "forge", "mcp", "skills", "threads"]
+# One feature per optional crate (D2). Compiled out, its methods, topics and
+# capabilities are absent; calls get the registry's unknown-method error.
+# Workspaces, terminals and agents are the core and always built.
+cluster = ["dep:paseo-cluster"]
+extras = ["dep:paseo-extras"]
+forge = ["dep:paseo-forge"]
+mcp = ["dep:paseo-mcp"]
+skills = ["dep:paseo-skills"]
+threads = ["dep:paseo-threads"]
+# `et://` addresses for `--url` and cluster links (V5). See paseo-cluster's `et`.
+et = ["cluster", "paseo-cluster/et"]
 
 [lints]
 workspace = true

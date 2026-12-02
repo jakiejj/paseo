@@ -12,12 +12,29 @@ import type { ToastApi } from "@/components/toast-host";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import type { InlinePathTarget } from "./parse";
 import type { AssistantFileLinkContext, GetDirectorySuggestions } from "./resolver";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 
 export interface AssistantFileLinkDaemonClient {
   readFile?: import("@getpaseo/client/internal/daemon-client").DaemonClient["readFile"];
-  getDirectorySuggestions: GetDirectorySuggestions;
+  getDirectorySuggestions: import("@getpaseo/client/internal/daemon-client").DaemonClient["getDirectorySuggestions"];
   /** Without it, a link to a folder is taken for a file. */
-  listDirectory?: (root: string, path: string) => Promise<unknown>;
+  listDirectory?: import("@getpaseo/client/internal/daemon-client").DaemonClient["listDirectory"];
+}
+
+/** The client itself, so host-files reaches its connection, when it can read files. */
+export function canReadFiles(
+  client: AssistantFileLinkDaemonClient,
+): client is AssistantFileLinkDaemonClient &
+  Pick<import("@getpaseo/client/internal/daemon-client").DaemonClient, "readFile"> {
+  return typeof client.readFile === "function";
+}
+
+/** The client itself, so host-files reaches its connection, when it can list folders. */
+export function canListDirectories(
+  client: AssistantFileLinkDaemonClient,
+): client is AssistantFileLinkDaemonClient &
+  Pick<import("@getpaseo/client/internal/daemon-client").DaemonClient, "listDirectory"> {
+  return typeof client.listDirectory === "function";
 }
 
 export interface AssistantFileLinkResolverConfig {
@@ -94,7 +111,7 @@ export function AssistantFileLinkResolverProvider({
       return { entries: [], error: null };
     }
 
-    const result = await activeClient.getDirectorySuggestions(input);
+    const result = await getHostDirectorySuggestions(activeClient, input);
     return { entries: result.entries, error: result.error };
   }, []);
 

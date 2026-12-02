@@ -110,15 +110,24 @@ pub struct ServerMsg {
     pub ok: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub err: Option<ApiError>,
-    /// Subscribe answer: full state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Subscribe answer: full state. Absent on a resumed answer; `null` is a state.
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub snapshot: Option<Value>,
     /// Live event for subscription `sub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A `null` delta is a delta (a value topic set to nothing), kept as `Some(Null)`.
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub delta: Option<Value>,
     /// Binary channel assigned to a subscription that streams bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +145,13 @@ pub struct ServerMsg {
     /// The event's payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+/// A field that is present, `null` included, is `Some`; only an absent one is `None` (`default`).
+/// Plain `Option<Value>` reads `null` as `None`, so a host relaying a member's subscription
+/// would drop a `null` snapshot or delta on the way.
+fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 impl ServerMsg {
@@ -204,6 +220,37 @@ pub enum CollectionDelta {
     Remove { id: String },
 }
 
+/// [`CollectionDelta`] with a typed item: the schema of a collection topic's
+/// delta (`Registry::topic_events`). Serializes the same.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+#[schemars(rename = "{T}Change")]
+pub enum CollectionChange<T> {
+    /// Insert or replace the item with this `id`.
+    Upsert { item: T },
+    /// Drop the item with this `id`.
+    Remove { id: String },
+}
+
+/// The delta of a binary topic (`terminal.output`): it has no JSON deltas.
+/// Its data arrives as bytes on the subscription's binary channel (the
+/// `bytes` handler of `client.subscribe`).
+#[derive(Debug, Clone, Copy)]
+pub struct BinaryFrames;
+
+impl schemars::JsonSchema for BinaryFrames {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BinaryFrames".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        // An empty `enum` admits no value: `never` in TypeScript.
+        schemars::json_schema!({
+            "description": "No JSON deltas: the data arrives as bytes on the subscription's binary channel.",
+            "enum": [],
+        })
+    }
+}
+
 impl CollectionDelta {
     /// `{op:"upsert", item}` as a JSON value, ready to emit.
     pub fn upsert(item: &impl Serialize) -> serde_json::Result<Value> {
@@ -231,6 +278,42 @@ mod tests {
             serde_json::from_value(rm)?,
             CollectionDelta::Remove { id } if id == "a"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn collection_change_matches_collection_delta() -> serde_json::Result<()> {
+        let item = serde_json::json!({"id": "a", "n": 1});
+        assert_eq!(
+            serde_json::to_value(CollectionChange::Upsert { item: item.clone() })?,
+            CollectionDelta::upsert(&item)?
+        );
+        assert_eq!(
+            serde_json::to_value(CollectionChange::<Value>::Remove { id: "a".into() })?,
+            CollectionDelta::remove("a")
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(CollectionChange<Hello2>))?;
+        assert_eq!(schema["title"], "Hello2Change");
+        Ok(())
+    }
+
+    #[derive(schemars::JsonSchema)]
+    #[allow(dead_code)]
+    struct Hello2 {
+        id: String,
+    }
+
+    #[test]
+    fn null_snapshot_and_delta_survive_a_relay() -> serde_json::Result<()> {
+        let snap: ServerMsg = serde_json::from_str(r#"{"id":1,"snapshot":null,"seq":0}"#)?;
+        assert_eq!(snap.snapshot, Some(Value::Null));
+        let delta: ServerMsg = serde_json::from_str(r#"{"sub":1,"seq":2,"delta":null}"#)?;
+        assert_eq!(delta.delta, Some(Value::Null));
+        assert_eq!(serde_json::to_value(&delta)?["delta"], Value::Null);
+        assert!(serde_json::to_string(&delta)?.contains(r#""delta":null"#));
+        let resumed: ServerMsg = serde_json::from_str(r#"{"id":1,"seq":4}"#)?;
+        assert_eq!(resumed.snapshot, None);
+        assert_eq!(resumed.delta, None);
         Ok(())
     }
 

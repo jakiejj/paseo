@@ -17,7 +17,7 @@ const runtime = vi.hoisted(() => ({
 vi.mock("@/constants/platform", () => ({ isWeb: true }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => ({
-    getClient: () => runtime,
+    listAgentTimelinePrompts: runtime.listAgentTimelinePrompts,
     fetchAgentTimeline: runtime.fetchAgentTimeline,
   }),
 }));
@@ -59,7 +59,7 @@ describe("useChatOutline", () => {
 
     rerender({ agentId: "agent-1", timelineEpoch: "epoch-1" });
     await waitFor(() => expect(runtime.listAgentTimelinePrompts).toHaveBeenCalledTimes(1));
-    expect(runtime.listAgentTimelinePrompts).toHaveBeenCalledWith("agent-1");
+    expect(runtime.listAgentTimelinePrompts).toHaveBeenCalledWith("server-1", "agent-1");
   });
 
   it("drops a late prompt index after the authoritative timeline epoch changes", async () => {

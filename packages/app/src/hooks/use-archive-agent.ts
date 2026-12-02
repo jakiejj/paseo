@@ -10,6 +10,7 @@ import {
 import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
+import { useRustAgentArchiveUndo } from "@/rust-v2/agent-archive-undo";
 
 export const ARCHIVE_AGENT_PENDING_QUERY_KEY = ["archive-agent-pending"] as const;
 const EMPTY_PENDING_ARCHIVE_AGENT_IDS = new Set<string>();
@@ -465,10 +466,14 @@ export async function archiveAgent(
 export function useArchiveAgent() {
   const queryClient = useQueryClient();
   const pendingQuery = useArchiveAgentPendingQuery();
+  const offerRustUndo = useRustAgentArchiveUndo();
 
   const archive = useCallback(
-    (input: ArchiveAgentInput): Promise<void> => archiveAgent(queryClient, input),
-    [queryClient],
+    async (input: ArchiveAgentInput): Promise<void> => {
+      await archiveAgent(queryClient, input);
+      offerRustUndo(input);
+    },
+    [offerRustUndo, queryClient],
   );
 
   const isArchivingAgent = useCallback(

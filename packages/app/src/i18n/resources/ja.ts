@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2247,6 +2248,10 @@ export const ja: TranslationResources = {
         title: "リモート SSH",
         description: "デスクトップの SSH クライアント経由で接続します。",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "このデバイスの SSH キーを使って et:// で接続します。",
+      },
       scanQr: {
         title: "QRコードをスキャン",
         description: "暗号化されたリレー接続。",
@@ -2341,6 +2346,57 @@ export const ja: TranslationResources = {
         targetRequired: "SSH ホストは必須です",
         invalidTarget: "有効な ssh:// ホストを入力してください",
         failedToConnect: "SSH で接続できません。{{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "etserver が動作するホスト上の Paseo デーモンに接続します。",
+      fields: {
+        address: "ET アドレス",
+      },
+      key: {
+        title: "このデバイスの SSH キー",
+        loading: "キーを読み込み中...",
+        missing: "SSH キーはまだありません。生成するか、OpenSSH 秘密鍵をインポートしてください。",
+        authorizedKeysHint: "この行をホストの ~/.ssh/authorized_keys に追加してください。",
+        fields: {
+          privateKey: "OpenSSH 秘密鍵",
+          passphrase: "パスフレーズ",
+          optional: "任意",
+        },
+        actions: {
+          copy: "公開鍵をコピー",
+          copied: "コピーしました",
+          generate: "キーを生成",
+          import: "キーをインポート",
+          save: "キーを保存",
+        },
+        errors: {
+          notOpenSsh: "OpenSSH 形式のキー (BEGIN OPENSSH PRIVATE KEY) を貼り付けてください",
+          multipleKeys: "キーは 1 つだけ貼り付けてください",
+          passphraseRequired: "このキーは暗号化されています。パスフレーズを入力してください",
+          malformed: "このキーを読み取れませんでした",
+          storage: "キーストアを読み取れませんでした。{{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "このホストへの初めての接続です。信頼する前にホストキーが一致することを確認してください。",
+        mismatch:
+          "信頼した後にホストキーが変わりました。接続が傍受されている可能性があります。変わった理由がわかる場合にのみ新しいキーを信頼してください。",
+        trust: "信頼して接続",
+      },
+      actions: {
+        cancel: "キャンセル",
+        connect: "接続",
+        connecting: "接続中...",
+      },
+      errors: {
+        addressRequired: "ET アドレスは必須です",
+        invalidAddress: "et://user@host の形式でアドレスを入力してください",
+        userRequired: "SSH ユーザーを追加してください: et://user@host",
+        keyRequired: "先に SSH キーを生成またはインポートしてください",
+        failedToConnect: "ET で接続できません。{{detail}}",
       },
     },
     link: {
@@ -3910,7 +3966,46 @@ export const ja: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.ja,
   rustHost: {
+    clusters: {
+      trigger: "クラスター",
+      allClusters: "すべてのクラスター",
+      addCluster: "クラスターを追加",
+      needsAttention: "対応が必要",
+      editCluster: "{{name}} を編集",
+      offline: "オフライン",
+      form: {
+        addTitle: "クラスターを追加",
+        editTitle: "クラスターを編集",
+        helper:
+          "クラスター内のホストのアドレスを貼り付けてください。Paseo は順に試し、最初に応答したものを使います。",
+        name: "名前",
+        namePlaceholder: "自宅",
+        addresses: "接続先アドレス",
+        addressesHint: "1 行に 1 つ: host:port、または ws:// か wss:// の URL",
+        token: "クライアントトークン",
+        tokenKeepHint: "空欄のままにすると保存済みのトークンを使います",
+        showToken: "トークンを表示",
+        hideToken: "トークンを隠す",
+        cancel: "キャンセル",
+        save: "保存",
+        saving: "接続中...",
+        remove: "クラスターを削除",
+        removeConfirmTitle: "{{name}} を削除しますか？",
+        removeConfirmMessage:
+          "Paseo はアドレスとトークンを忘れ、そのエージェントを表示しなくなります。ホストは動作し続けます。",
+        removeConfirm: "削除",
+        errors: {
+          nameRequired: "名前を入力してください",
+          addressesRequired: "アドレスを 1 つ以上入力してください",
+          addressesInvalid: "{{addresses}} を読み取れません",
+          tokenRequired: "クライアントトークンを入力してください",
+          unreachable: "接続できませんでした: {{detail}}",
+          save: "クラスターを保存できません",
+        },
+      },
+    },
     daemon: {
       title: "デーモン",
       loadFailed: "デーモンの状態を読み込めませんでした",

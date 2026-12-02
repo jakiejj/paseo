@@ -24,23 +24,29 @@ struct FakeWorkspaces(PathBuf);
 #[async_trait]
 impl WorkspaceService for FakeWorkspaces {
     async fn get(&self, id: &str) -> ApiResult<Workspace> {
-        // `wks_3` is in another project.
+        // `wks_3` is in another project. `wks_4` lives in `<home>/repo4` and
+        // reads as archived while `<home>/repo4.archived` exists.
         let project_id = match id {
-            WS | "wks_2" => "prj_1",
+            WS | "wks_2" | "wks_4" => "prj_1",
             "wks_3" => "prj_2",
             _ => return Err(ApiError::not_found(format!("no workspace {id}"))),
+        };
+        let (path, archived) = match (id, self.0.parent()) {
+            ("wks_4", Some(home)) => (home.join("repo4"), home.join("repo4.archived").exists()),
+            _ => (self.0.clone(), false),
         };
         Ok(Workspace {
             id: id.into(),
             project_id: project_id.into(),
             kind: WorkspaceKind::Main,
-            path: self.0.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
             title: "repo".into(),
             branch: None,
-            archived: false,
+            archived,
             created_by_daemon: false,
             base: None,
             created_at: 0,
+            auto_archive_on_merge: false,
         })
     }
     async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
@@ -670,6 +676,239 @@ async fn prompts_queue_behind_a_running_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn queue_texts(q: &Value) -> Vec<String> {
+    q.as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| p["text"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// An adapter that advertises the ACP steering extension gets `steer`:
+/// `agent.steer` and `agent.queue.promote` inject into the running turn
+/// instead of cancelling it; with no turn running, steering sends a prompt.
+#[tokio::test]
+async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(dir.path(), ", FAKE_ACP_STEERING = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let a = e.create(Some("hang first")).await?;
+    let home = e.dir.path().to_path_buf();
+    until("prompt sent", || {
+        read_log(&home)
+            .iter()
+            .any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+
+    let r = e
+        .call("agent.steer", json!({"id": a.id, "text": "nudge"}))
+        .await?;
+    assert_eq!(r, json!({"steered": true}));
+    let q = e
+        .call("agent.prompt", json!({"id": a.id, "text": "second"}))
+        .await?;
+    let finish = e
+        .call("agent.prompt", json!({"id": a.id, "text": "please finish"}))
+        .await?;
+    let r = e
+        .call(
+            "agent.queue.promote",
+            json!({"id": a.id, "prompt": finish["prompt"]}),
+        )
+        .await?;
+    assert_eq!(r["steered"], true);
+    assert_eq!(r["cancelled"], false);
+    assert_eq!(queue_texts(&r["queue"]), ["second"]);
+    assert_eq!(r["queue"][0]["id"], q["prompt"]);
+
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Idle);
+    assert!(done.capabilities.contains(&"steer".to_string()));
+    let items = e.items(&a.id).await?;
+    let users: Vec<_> = of_kind(&items, TimelineKind::UserMessage)
+        .iter()
+        .map(|i| (i.data["text"].clone(), i.data["steered"] == true))
+        .collect();
+    assert_eq!(
+        users,
+        [
+            (json!("hang first"), false),
+            (json!("nudge"), true),
+            (json!("please finish"), true),
+            (json!("second"), false),
+        ]
+    );
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert!(
+        ends.iter().all(|i| i.data["reason"] == "end_turn"),
+        "{ends:?}"
+    );
+    let log = e.log();
+    assert!(!log.iter().any(|m| m["method"] == "session/cancel"));
+    let steers: Vec<_> = log
+        .iter()
+        .filter(|m| m["method"] == "_session/steering")
+        .collect();
+    assert_eq!(steers.len(), 2);
+    assert_eq!(
+        steers[0]["params"]["_meta"]["steering"]["idleBehavior"],
+        "promptRequired"
+    );
+    assert_eq!(steers[0]["params"]["prompt"][0]["text"], "nudge");
+
+    // Nothing runs: the text goes out as a prompt.
+    let r = e
+        .call("agent.steer", json!({"id": a.id, "text": "later"}))
+        .await?;
+    assert_eq!(r["steered"], false);
+    assert_eq!(r["prompt"]["queued"], false);
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let last = of_kind(&items, TimelineKind::UserMessage)
+        .last()
+        .map(|i| i.data["text"].clone());
+    assert_eq!(last, Some(json!("later")));
+    Ok(())
+}
+
+/// Queued prompts are addressable: listed in order, removed, and promoted
+/// (which cancels the running turn and keeps the rest of the queue).
+#[tokio::test]
+async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hang first")).await?;
+    let home = e.dir.path().to_path_buf();
+    until("prompt sent", || {
+        read_log(&home)
+            .iter()
+            .any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let mut sub = e
+        .ctx
+        .subscribe_local(phone(), "agent.queue", json!({"id": a.id}), None)
+        .await?;
+    assert_eq!(sub.snapshot, Some(json!([])));
+
+    let mut ids = vec![];
+    for (n, t) in ["second", "third", "fourth"].iter().enumerate() {
+        let r = e
+            .call("agent.prompt", json!({"id": a.id, "text": t}))
+            .await?;
+        assert_eq!(r["queued"], true);
+        assert_eq!(r["position"], n + 1);
+        ids.push(r["prompt"].as_str().unwrap_or_default().to_string());
+    }
+    assert!(ids.iter().all(|i| i.starts_with("prm_")), "{ids:?}");
+    let q = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(queue_texts(&q), ["second", "third", "fourth"]);
+    assert_eq!(q[0]["id"], ids[0].as_str());
+    assert_eq!(q[0]["sender"], "phone");
+    assert_eq!(q[2]["position"], 3);
+
+    // Agent tokens may read the queue but not reorder or drop it.
+    let agent_caller = Caller::Agent {
+        name: "x".into(),
+        agent_id: "agt_x".into(),
+        workspace_id: WS.into(),
+        host: e.ctx.host_id.clone(),
+    };
+    for method in ["agent.queue.promote", "agent.queue.remove"] {
+        let denied = e
+            .ctx
+            .call_local(
+                agent_caller.clone(),
+                method,
+                json!({"id": a.id, "prompt": ids[2]}),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
+    }
+
+    let r = e
+        .call("agent.queue.remove", json!({"id": a.id, "prompt": ids[1]}))
+        .await?;
+    assert_eq!(queue_texts(&r["queue"]), ["second", "fourth"]);
+    let missing = e
+        .call("agent.queue.remove", json!({"id": a.id, "prompt": ids[1]}))
+        .await;
+    assert_eq!(missing.err().map(|e| e.code), Some("not_found".into()));
+
+    let r = e
+        .call("agent.queue.promote", json!({"id": a.id, "prompt": ids[2]}))
+        .await?;
+    assert_eq!(r["cancelled"], true);
+    assert_eq!(queue_texts(&r["queue"]), ["fourth", "second"]);
+
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    let users: Vec<_> = of_kind(&items, TimelineKind::UserMessage)
+        .iter()
+        .map(|i| i.data["text"].clone())
+        .collect();
+    assert_eq!(
+        users,
+        [json!("hang first"), json!("fourth"), json!("second")]
+    );
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(ends.len(), 3);
+    assert_eq!(ends[0].data["reason"], "cancelled");
+    assert_eq!(ends[0].data["cancelled_by"], "phone");
+    assert_eq!(ends[0].data["promoted"], ids[2].as_str());
+    // Only the first turn was cancelled.
+    assert_ne!(ends[1].data["reason"], "cancelled");
+    assert_ne!(ends[2].data["reason"], "cancelled");
+    let cancels = e
+        .log()
+        .iter()
+        .filter(|m| m["method"] == "session/cancel")
+        .count();
+    assert_eq!(cancels, 1);
+    assert_eq!(e.call("agent.queue", json!({"id": a.id})).await?, json!([]));
+
+    // The topic saw each change and ends empty.
+    let mut last = Value::Null;
+    while let Ok(Some(SubEvent::Delta { delta, .. })) =
+        tokio::time::timeout(Duration::from_millis(200), sub.events.next()).await
+    {
+        last = delta;
+    }
+    assert_eq!(last, json!([]));
+    Ok(())
+}
+
+/// Other crates queue prompts with a source label (thread mentions) through
+/// the internal `agent.queue_prompt`; clients may not call it.
+#[tokio::test]
+async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("slow please")).await?;
+    let params = json!({"id": a.id, "text": "from a thread", "sender": "thread:thr_1"});
+    let denied = e.call("agent.queue_prompt", params.clone()).await;
+    assert_eq!(denied.err().map(|e| e.code), Some("forbidden".to_string()));
+    let r = e
+        .ctx
+        .call_local(Caller::Internal, "agent.queue_prompt", params, None, None)
+        .await?;
+    let q = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(q[0]["id"], r["prompt"]);
+    assert_eq!(q[0]["sender"], "thread:thr_1");
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let last = of_kind(&items, TimelineKind::UserMessage)
+        .last()
+        .map(|i| i.data.clone())
+        .unwrap_or_default();
+    assert_eq!(last["text"], "from a thread");
+    assert_eq!(last["sender"], "thread:thr_1");
+    Ok(())
+}
+
 #[tokio::test]
 async fn cancel_ends_the_turn() -> anyhow::Result<()> {
     cancel_ends_the_turn_for("hang").await
@@ -708,11 +947,17 @@ async fn cancel_ends_the_turn_for(prompt: &str) -> anyhow::Result<()> {
     );
     assert!(e.log().iter().any(|m| m["method"] == "session/cancel"));
     // A cancelled turn is not "finished" work: no badge, no agent.finished.
+    // It still ends a turn, so the `turn_finished` hook fires with `cancelled`.
     assert!(attention(&e.ctx).await?.is_empty());
+    let mut turn_reasons = vec![];
     while let Ok(ev) = events.try_recv() {
         assert_ne!(ev.kind, "agent.finished", "{ev:?}");
         assert_ne!(ev.kind, "agent.error", "{ev:?}");
+        if ev.kind == "agent.turn_finished" && ev.data["agent_id"] == a.id.as_str() {
+            turn_reasons.push(ev.data["reason"].clone());
+        }
     }
+    assert_eq!(turn_reasons, vec![json!("cancelled")]);
     Ok(())
 }
 
@@ -1436,8 +1681,10 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     let a = e.create(Some("hi")).await?;
     e.wait(&a.id).await?;
 
-    for m in ["agent.steer", "agent.rewind", "agent.task.stop"] {
-        let r = e.call(m, json!({"id": a.id})).await;
+    // The fake advertises no steering without `FAKE_ACP_STEERING`, and no
+    // background tasks.
+    for m in ["agent.steer", "agent.tasks", "agent.task.stop"] {
+        let r = e.call(m, json!({"id": a.id, "text": "x"})).await;
         assert_eq!(r.err().map(|e| e.code), Some("unsupported".into()), "{m}");
     }
     // This adapter reports no config options.
@@ -1562,6 +1809,47 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     e.call("agent.prompt", json!({"id": a.id, "text": "more"}))
         .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    Ok(())
+}
+
+/// `agent.unarchive` refuses while the agent's workspace is archived or its
+/// directory is gone, and works again once both are back.
+#[tokio::test]
+async fn unarchive_needs_a_live_workspace_directory() -> anyhow::Result<()> {
+    let e = env().await?;
+    let home = e.dir.path().to_path_buf();
+    let repo4 = home.join("repo4");
+    let marker = home.join("repo4.archived");
+    std::fs::create_dir_all(&repo4)?;
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": "wks_4", "provider": "fake"}),
+        )
+        .await?,
+    )?;
+    e.wait(&a.id).await?;
+    e.call("agent.archive", json!({"id": a.id})).await?;
+
+    std::fs::write(&marker, "")?;
+    let r = e.call("agent.unarchive", json!({"id": a.id})).await;
+    let err = r.expect_err("unarchive into an archived workspace");
+    assert_eq!(err.code, "conflict");
+    assert!(err.message.contains("archived"), "{}", err.message);
+
+    std::fs::remove_file(&marker)?;
+    std::fs::remove_dir_all(&repo4)?;
+    let r = e.call("agent.unarchive", json!({"id": a.id})).await;
+    let err = r.expect_err("unarchive into a removed directory");
+    assert_eq!(err.code, "conflict");
+    assert!(err.message.contains("no longer exists"), "{}", err.message);
+    let still: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert!(still.archived);
+
+    std::fs::create_dir_all(&repo4)?;
+    let back: Agent =
+        serde_json::from_value(e.call("agent.unarchive", json!({"id": a.id})).await?)?;
+    assert!(!back.archived);
     Ok(())
 }
 
@@ -3819,6 +4107,56 @@ async fn question_form_withdrawn_by_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Assistant text the adapter streams after the prompt reply (background
+/// work finishing between turns) becomes its own finished item, and the next
+/// reply does not continue it.
+#[tokio::test]
+async fn text_between_turns_is_its_own_finished_item() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("stray text")).await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let mut stray = None;
+    for _ in 0..200 {
+        let items = e.items(&a.id).await?;
+        if let Some(i) = of_kind(&items, TimelineKind::AssistantMessage)
+            .into_iter()
+            .find(|i| i.data["text"] == "bg done" && i.done)
+        {
+            stray = Some(i.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let stray = stray.ok_or_else(|| anyhow::anyhow!("out-of-turn text never finished"))?;
+    let agent: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(agent.status, AgentStatus::Idle);
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "next"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    let texts: Vec<_> = of_kind(&items, TimelineKind::AssistantMessage)
+        .iter()
+        .map(|i| {
+            (
+                i.data["text"].as_str().unwrap_or_default().to_string(),
+                i.done,
+            )
+        })
+        .collect();
+    assert!(texts.iter().all(|(_, done)| *done), "{texts:?}");
+    // Only the out-of-turn item carries the background text.
+    let bg: Vec<_> = texts.iter().filter(|(t, _)| t.contains("bg")).collect();
+    assert_eq!(bg, [&("bg done".to_string(), true)], "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "Echo: next"), "{texts:?}");
+    let same = items
+        .iter()
+        .find(|i| i.id == stray.id)
+        .expect("stray item kept");
+    assert_eq!(same.data["text"], "bg done");
+    Ok(())
+}
+
 #[tokio::test]
 async fn question_form_after_the_turn_does_not_block() -> anyhow::Result<()> {
     let e = env().await?;
@@ -4013,5 +4351,82 @@ async fn answers_are_only_for_questions() -> anyhow::Result<()> {
         )
         .await;
     assert_eq!(res.err().map(|e| e.code), Some("bad_request".into()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_applies_a_provider_profile_under_explicit_params() -> anyhow::Result<()> {
+    let env = env().await?;
+    let p = env
+        .call(
+            "provider.profiles.set",
+            json!({"provider": "fake", "name": " deep ", "model": "big", "mode": "plan",
+                   "options": {"thought_level": "high", "effort": "max"}}),
+        )
+        .await?;
+    assert_eq!(p["name"], "deep");
+    assert!(
+        env.call(
+            "provider.profiles.set",
+            json!({"provider": "nope", "name": "x"})
+        )
+        .await
+        .is_err()
+    );
+    let list = env
+        .call("provider.profiles.list", json!({"provider": "fake"}))
+        .await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+
+    let from_profile: Agent = serde_json::from_value(
+        env.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "profile": "deep"}),
+        )
+        .await?,
+    )?;
+    assert_eq!(from_profile.model.as_deref(), Some("big"));
+    assert_eq!(from_profile.mode.as_deref(), Some("plan"));
+
+    let explicit: Agent = serde_json::from_value(
+        env.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "profile": "deep",
+                   "model": "small", "options": {"thought_level": "low"}}),
+        )
+        .await?,
+    )?;
+    assert_eq!(explicit.model.as_deref(), Some("small"));
+    assert_eq!(explicit.mode.as_deref(), Some("plan"));
+    let options: String = env.ctx.db.with(|c| {
+        Ok(c.query_row(
+            "SELECT options FROM agents WHERE id=?1",
+            [&explicit.id],
+            |r| r.get(0),
+        )?)
+    })?;
+    let options: Value = serde_json::from_str(&options)?;
+    assert_eq!(options, json!({"thought_level": "low", "effort": "max"}));
+
+    let missing = env
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "profile": "nope"}),
+        )
+        .await;
+    assert!(missing.is_err());
+    env.call(
+        "provider.profiles.delete",
+        json!({"provider": "fake", "name": "deep"}),
+    )
+    .await?;
+    assert!(
+        env.call(
+            "provider.profiles.delete",
+            json!({"provider": "fake", "name": "deep"})
+        )
+        .await
+        .is_err()
+    );
     Ok(())
 }

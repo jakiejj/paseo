@@ -6,12 +6,18 @@
 
 mod acp;
 mod api;
+mod codex;
 mod elicitation;
+mod external_sessions;
 mod lineage;
 mod npx;
 mod procs;
+mod profiles;
+mod provider_llm;
 mod providers;
 mod runtime;
+mod search;
+mod seed;
 mod sessions;
 mod store;
 mod timeline;
@@ -21,9 +27,9 @@ use std::time::Duration;
 
 use paseo_core::{Ctx, Registry};
 
-use crate::runtime::Agents;
-
 pub use crate::providers::{AgentsConfig, ProviderConfig};
+pub use crate::store::MIGRATIONS;
+pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
 
 /// How often idle adapters are checked for shutdown, at most (a shorter
 /// `agents.idle_stop_secs` sweeps at half of it).
@@ -31,11 +37,17 @@ const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
 
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     store::init_schema(ctx)?;
-    ctx.db.with(|c| procs::init_schema(c))?;
     let agents = Arc::new(Agents::new(ctx.clone(), providers::Providers::load(ctx)?));
     ctx.services.put(agents.clone());
+    let provider_llm: Arc<dyn paseo_core::services::ProviderLlm> =
+        Arc::new(provider_llm::AgentProviderLlm {
+            ctx: ctx.clone(),
+            providers: agents.providers.clone(),
+        });
+    ctx.services.put(provider_llm);
     ctx.scopes
         .add(Arc::new(lineage::AgentScope { ctx: ctx.clone() }));
+    seed::register(reg, agents.clone());
     api::register(reg, agents);
     Ok(())
 }
@@ -62,6 +74,8 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         tracing::info!("stopped {reaped} adapter(s) left by a previous daemon");
     }
     agents.recover().await?;
+    // Turns of adopted sessions continued in the provider's own CLI.
+    external_sessions::spawn(ctx.clone(), agents.clone());
     // Learn the catalogs of providers never run here, so the first
     // `provider.list` already has models (an npx cold start outlasts its wait).
     let probing = agents.clone();

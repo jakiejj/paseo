@@ -44,15 +44,6 @@ export interface ServerMsg {
 
 export type CollectionDelta<T> = { op: "upsert"; item: T } | { op: "remove"; id: string };
 
-/** `agent.timeline` only: `text` extends the item's `data.text` at `offset` (UTF-16 units). */
-export interface TimelineAppend {
-  op: "append";
-  id: string;
-  offset: number;
-  text: string;
-  rev?: number;
-}
-
 export interface Project {
   id: string;
   path: string;
@@ -181,7 +172,9 @@ export type AttentionKind =
   | "agent_error"
   | "terminal_waiting"
   /** Target is the project path: its `.paseo/config.toml` gated sections were skipped until `project.trust`. */
-  | "project_untrusted";
+  | "project_untrusted"
+  /** Target is the host-local thread id: a post mentioned the user, or landed in a thread the user created while unwatched. */
+  | "thread_post";
 
 export interface Attention {
   id: string;

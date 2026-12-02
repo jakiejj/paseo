@@ -104,19 +104,26 @@ impl ChangeTx<'_> {
     }
 }
 
+/// Tables `changes` and `meta`: part of core's baseline step
+/// ([`crate::ctx::MIGRATIONS`]).
+pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS changes (
+            seq INTEGER PRIMARY KEY,
+            topic TEXT NOT NULL,
+            key TEXT NOT NULL,
+            delta TEXT NOT NULL,
+            at INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS changes_topic_key ON changes(topic, key, seq);
+         CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
 impl ChangeLog {
     pub fn open(db: &Db) -> anyhow::Result<Self> {
+        db.migrate(&[&crate::ctx::MIGRATIONS])?;
         let (seq, pruned) = db.with(|c| {
-            c.execute_batch(
-                "CREATE TABLE IF NOT EXISTS changes (
-                    seq INTEGER PRIMARY KEY,
-                    topic TEXT NOT NULL,
-                    key TEXT NOT NULL,
-                    delta TEXT NOT NULL,
-                    at INTEGER NOT NULL);
-                 CREATE INDEX IF NOT EXISTS changes_topic_key ON changes(topic, key, seq);
-                 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
-            )?;
             let seq: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| {
                 r.get(0)
             })?;

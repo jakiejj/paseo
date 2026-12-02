@@ -5,6 +5,7 @@ import {
   PINNED_SECTION_BAND,
   type CommandCenterFileResult,
   type CommandCenterResultSection,
+  type CommandCenterTimelineResult,
   type CommandCenterWorkspaceResult,
 } from "./results";
 import type { CommandCenterTab } from "./tabs";
@@ -20,6 +21,7 @@ export interface CommandCenterSectionTitles {
   recentWorkspaces: string;
   workspaces: string;
   files: string;
+  messages: string;
 }
 
 export interface CommandCenterSectionsInput {
@@ -44,6 +46,8 @@ export interface CommandCenterSectionsInput {
   currentWorkspaceId: string | null;
   contributions: readonly CommandCenterContribution[];
   files: readonly CommandCenterFileResult[];
+  /** Timeline hits from every connected host, already merged best first. */
+  messages?: readonly CommandCenterTimelineResult[];
   titles: CommandCenterSectionTitles;
 }
 
@@ -95,6 +99,17 @@ function filesSection(input: CommandCenterSectionsInput): CommandCenterResultSec
   };
 }
 
+function messagesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+  // Matched and ordered by the hosts (bm25 rank), so pinned like files.
+  return {
+    id: "messages",
+    band: PINNED_SECTION_BAND,
+    rank: 3,
+    title: input.titles.messages,
+    results: input.query.trim() ? (input.messages ?? []) : [],
+  };
+}
+
 /**
  * The sections a tab shows. All mixes every kind and leads with recent workspaces until
  * something is typed; every other tab lists everything of its one kind.
@@ -106,10 +121,12 @@ export function buildCommandCenterSections(
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (!input.query.trim()) return [recentWorkspacesSection(input), ...actions];
-      return [...actions, workspacesSection(input), filesSection(input)];
+      return [...actions, workspacesSection(input), messagesSection(input), filesSection(input)];
     }
     case "workspaces":
       return [workspacesSection(input)];
+    case "messages":
+      return [messagesSection(input)];
     case "files":
       return [filesSection(input)];
     case "actions":

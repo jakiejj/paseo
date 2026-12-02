@@ -406,4 +406,5 @@ pub(crate) fn register(reg: &mut Registry) {
             })
         },
     );
+    reg.topic_events::<files::FileContent, files::FileContent>(FILE_TOPIC);
 }

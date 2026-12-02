@@ -55,7 +55,12 @@ impl Direct {
         if let Ok(p) = std::env::join_paths(path) {
             env.insert("PATH".into(), p.to_string_lossy().into_owned());
         }
-        Launch { command, args, env }
+        Launch {
+            command,
+            args,
+            env,
+            adapter: base.adapter,
+        }
     }
 }
 
@@ -84,12 +89,19 @@ pub struct NpxBins {
     resolving: Mutex<HashMap<String, watch::Receiver<bool>>>,
 }
 
+/// Table `npx_bins`: part of the crate's baseline step
+/// ([`crate::store::MIGRATIONS`]).
+pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS npx_bins (spec TEXT PRIMARY KEY, json TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
 impl NpxBins {
     pub fn load(db: &Db) -> anyhow::Result<Self> {
+        db.migrate(&[&crate::store::MIGRATIONS])?;
         let known = db.with(|c| {
-            c.execute_batch(
-                "CREATE TABLE IF NOT EXISTS npx_bins (spec TEXT PRIMARY KEY, json TEXT NOT NULL);",
-            )?;
             let mut s = c.prepare("SELECT spec, json FROM npx_bins")?;
             let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = HashMap::new();
@@ -270,6 +282,7 @@ mod tests {
             command: npx.to_string_lossy().into_owned(),
             args: vec!["-y".into(), spec.into()],
             env: BTreeMap::new(),
+            adapter: Default::default(),
         }
     }
 
@@ -357,6 +370,7 @@ mod tests {
             command: "claude-agent-acp".into(),
             args: vec![],
             env: BTreeMap::new(),
+            adapter: Default::default(),
         };
         assert_eq!(again.launch(&plain), plain);
         Ok(())

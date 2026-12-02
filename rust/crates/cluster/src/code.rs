@@ -30,6 +30,10 @@ impl JoinCode {
 /// Normalize a member address to the WebSocket URL a link dials:
 /// `host:port`, `ws://host:port` and `ws://host:port/ws` all become the last.
 pub fn ws_url(address: &str) -> String {
+    // `et://` addresses are dialed as they are (see [`crate::et`]).
+    if crate::et::is_et(address) {
+        return crate::et::normalize(address);
+    }
     let a = address.trim().trim_end_matches('/');
     let base = if a.starts_with("ws://") || a.starts_with("wss://") {
         a.to_string()
@@ -87,5 +91,6 @@ mod tests {
         assert_eq!(ws_url("wss://h/ws"), "wss://h/ws");
         assert_eq!(accept_url("h:1"), "http://h:1/cluster/accept");
         assert_eq!(accept_url("wss://h/ws"), "https://h/cluster/accept");
+        assert_eq!(ws_url("et://u@h:2022/"), "et://u@h");
     }
 }

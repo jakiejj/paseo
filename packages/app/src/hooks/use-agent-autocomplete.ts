@@ -32,6 +32,7 @@ import {
   findActiveFileMention,
   type FileMentionRange,
 } from "@/utils/file-mention-autocomplete";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 
 interface UseAgentAutocompleteInput {
   userInput: string;
@@ -601,7 +602,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      const response = await client.getDirectorySuggestions({
+      const response = await getHostDirectorySuggestions(client, {
         cwd: autocompleteCwd,
         query: debouncedFileFilterQuery,
         limit: 50,

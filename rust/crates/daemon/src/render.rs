@@ -203,6 +203,15 @@ pub fn render(view: View, v: &Value) -> String {
                 count("terminals"),
                 count("workspaces"),
             );
+            for h in v["pty_holders"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "\npty-holder {} (pid {}, {} terminals) {}",
+                    s(&h["version"]),
+                    s(&h["pid"]),
+                    s(&h["terminals"]),
+                    s(&h["socket"]),
+                ));
+            }
             let providers = rows(&v["providers"], |p| {
                 let found = if p["on_path"] == Value::Bool(true) {
                     "yes"

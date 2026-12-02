@@ -16,7 +16,7 @@
 // and a probe keeps dialing the entry host to move back once it answers.
 
 import { DaemonAuthenticationError, DaemonConnectionError, DaemonRpcError } from "./errors";
-import { ChannelInflaters, DEFLATE, OFFERED_CODECS } from "./inflate";
+import { ChannelInflaters, decoderFactoryFor, offeredCodecs } from "./inflate";
 import type { DaemonTransport, DaemonTransportFactory } from "./transport-types";
 import {
   CONTROL_CHANNEL,
@@ -93,12 +93,20 @@ export interface CallOptions {
 }
 
 export interface SubHandlers {
-  /** `channel` is set for binary topics. `resumed` means deltas continue from before. */
-  snapshot(value: unknown, info: { channel?: number; resumed: boolean }): void;
+  /**
+   * `channel` is set for binary topics. `resumed` means deltas continue from before. `seq` is the
+   * reply's position; on `terminal.output` it is the byte offset the following bytes start at.
+   */
+  snapshot(value: unknown, info: { channel?: number; resumed: boolean; seq?: number }): void;
   delta?(value: unknown): void;
   binary?(payload: Uint8Array): void;
   /** The topic ended (`closed`), the subscribe was refused, or the client closed. The sub is gone. */
   closed?(error: DaemonRpcError): void;
+  /**
+   * The socket dropped while connected. The sub stays registered: it is resent (resuming from its
+   * last seq) after the next welcome, so a snapshot follows unless `stalled` comes first.
+   */
+  interrupted?(error: DaemonConnectionError): void;
   /**
    * The connection stopped reconnecting (auth failure, version mismatch, reconnect off), so
    * no snapshot is coming. The sub stays registered and resumes if the connection comes back.
@@ -109,10 +117,13 @@ export interface SubHandlers {
 export interface SubOptions {
   host?: string;
   /**
-   * Resume with `from` after a reconnect. Off for binary topics, whose bytes have no seq,
-   * and for `agent.timeline`, which resumes with `since_rev` in its params instead.
+   * Resume with `from` after a reconnect. Off for `agent.timeline`, which resumes with
+   * `since_rev` in its params instead. A binary topic's seq is a byte offset (`terminal.output`):
+   * each payload advances it by its length.
    */
   resume?: boolean;
+  /** Resume from this seq on the first subscribe, as after a reconnect. */
+  from?: number;
 }
 
 /** Subscribe params, or a function read each time the subscription is (re)sent. */
@@ -351,7 +362,7 @@ export class Connection {
     return JSON.stringify({
       hello: {
         protocol: PROTOCOL_VERSION,
-        codecs: OFFERED_CODECS,
+        codecs: offeredCodecs(),
         client: this.opts.clientName ?? "app",
       },
     });
@@ -428,11 +439,13 @@ export class Connection {
             welcomed = true;
             clearTimeout(timeout);
             const codec = msg.welcome.codec;
-            if (codec !== undefined && codec !== DEFLATE) {
+            const decoder = codec === undefined ? null : decoderFactoryFor(codec);
+            if (codec !== undefined && !decoder) {
               this.failSocket(transport, `Daemon chose codec ${codec}, which was not offered`);
               return;
             }
-            this.inflaters = codec === DEFLATE ? new ChannelInflaters() : null;
+            this.inflaters?.dispose();
+            this.inflaters = decoder ? new ChannelInflaters(decoder) : null;
             this.handleWelcome(msg.welcome);
           } else if (msg.err) {
             clearTimeout(timeout);
@@ -675,6 +688,7 @@ export class Connection {
   }
 
   private handleClose(reason: string): void {
+    const wasConnected = this.state.status === "connected";
     this.stopLiveness();
     this.stopReturnProbe();
     for (const d of this.detach) d();
@@ -686,17 +700,24 @@ export class Connection {
     this.calls.clear();
     this.subsByWireId.clear();
     this.subsByChannel.clear();
+    this.inflaters?.dispose();
     this.inflaters = null;
     for (const sub of this.subs) {
       sub.wireId = null;
       sub.channel = null;
     }
     this.setState({ status: "disconnected", reason });
+    if (wasConnected) this.interruptSubs(new DaemonConnectionError(reason));
     // Like the old client, connect() fails on a failed attempt while reconnects go on.
     // Waiting calls fail only when no retry will come.
     this.failWaiters(this.authFailure ?? new DaemonConnectionError(reason), !this.shouldReconnect);
     if (this.shouldReconnect) this.scheduleReconnect();
     else this.stallSubs();
+  }
+
+  /** The socket dropped: held subs keep their last value until the resubscribe answers. */
+  private interruptSubs(error: DaemonConnectionError): void {
+    for (const sub of Array.from(this.subs)) if (!sub.closed) sub.handlers.interrupted?.(error);
   }
 
   /** No reconnect is coming: tell held subs their snapshot will not arrive. */
@@ -749,6 +770,7 @@ export class Connection {
     this.subs.clear();
     this.subsByWireId.clear();
     this.subsByChannel.clear();
+    this.inflaters?.dispose();
     this.inflaters = null;
     this.failWaiters(new Error("Daemon client closed"), true);
     this.setState({ status: "disposed" });
@@ -856,7 +878,7 @@ export class Connection {
       opts,
       handlers,
       wireId: null,
-      lastSeq: null,
+      lastSeq: opts.from ?? null,
       channel: null,
       closed: false,
     };
@@ -928,6 +950,7 @@ export class Connection {
       }
     }
     if (!control) {
+      if (sub && sub.lastSeq !== null) sub.lastSeq += payload.length;
       sub?.handlers.binary?.(payload);
       return;
     }
@@ -970,7 +993,7 @@ export class Connection {
         // The daemon starts a fresh stream on a channel it hands to a new subscription.
         this.inflaters?.reset(msg.channel);
       }
-      sub.handlers.snapshot(msg.snapshot, { channel: msg.channel, resumed });
+      sub.handlers.snapshot(msg.snapshot, { channel: msg.channel, resumed, seq: msg.seq });
       return;
     }
     if (msg.sub !== undefined) {

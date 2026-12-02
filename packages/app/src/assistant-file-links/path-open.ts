@@ -1,3 +1,5 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { listHostDirectory } from "@/host-files/operations";
 import { normalizeInlinePathTarget, type InlinePathTarget } from "./parse";
 import {
   normalizeWorkspaceFileLocation,
@@ -6,6 +8,7 @@ import {
 } from "@/workspace/file-open";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { isAbsolutePath } from "@/utils/path";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 import { resolveMissingNestedRelativeFile, type GetDirectorySuggestions } from "./resolver";
 
 interface PathOpenInput {
@@ -13,7 +16,7 @@ interface PathOpenInput {
   directory: string;
   lineStart?: number;
   workspaceRoot: string;
-  client: { listDirectory(root: string, path: string): Promise<unknown> } | null;
+  client: Pick<DaemonClient, "listDirectory"> | null;
 }
 
 type PathOpenTarget =
@@ -43,7 +46,7 @@ export async function resolveInlinePathOpen(input: PathOpenInput): Promise<PathO
     : { cwd: input.workspaceRoot, path: input.file };
   if (!probe) return { kind: "file" };
   try {
-    await input.client.listDirectory(probe.cwd, probe.path);
+    await listHostDirectory(input.client, { cwd: probe.cwd, path: probe.path });
   } catch {
     return { kind: "file" };
   }
@@ -62,13 +65,11 @@ export type InlinePathDestination =
 export async function resolveInlinePathDestination(input: {
   target: InlinePathTarget;
   workspaceRoot: string;
-  client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
-    getDirectorySuggestions: GetDirectorySuggestions;
-  } | null;
+  client: Pick<DaemonClient, "listDirectory"> | null;
+  getDirectorySuggestions: GetDirectorySuggestions | null;
   resolveRelativeFiles?: boolean;
 }): Promise<InlinePathDestination | null> {
-  const { target, workspaceRoot, client } = input;
+  const { target, workspaceRoot, client, getDirectorySuggestions } = input;
   const normalized = normalizeInlinePathTarget(target.path, workspaceRoot);
   if (!normalized) return null;
   const destination = await resolveInlinePathOpen({
@@ -82,12 +83,8 @@ export async function resolveInlinePathDestination(input: {
   }
   if (!normalized.file) return null;
   const resolvedTarget =
-    input.resolveRelativeFiles && client
-      ? await resolveMissingNestedRelativeFile({
-          target,
-          workspaceRoot,
-          getDirectorySuggestions: client.getDirectorySuggestions.bind(client),
-        })
+    input.resolveRelativeFiles && client && getDirectorySuggestions
+      ? await resolveMissingNestedRelativeFile({ target, workspaceRoot, getDirectorySuggestions })
       : target;
   const resolved = normalizeInlinePathTarget(resolvedTarget.path, workspaceRoot);
   if (!resolved?.file) return null;
@@ -99,12 +96,18 @@ export async function resolveInlinePathDestination(input: {
   return location ? { kind: "file", location } : null;
 }
 
+function suggestionsFrom(
+  client: Pick<DaemonClient, "getDirectorySuggestions">,
+): GetDirectorySuggestions {
+  return async (query) => {
+    const result = await getHostDirectorySuggestions(client, query);
+    return { entries: result.entries ?? [], error: result.error };
+  };
+}
+
 export function createInlinePathOpener(input: {
   workspaceRoot: string;
-  client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
-    getDirectorySuggestions: GetDirectorySuggestions;
-  } | null;
+  client: Pick<DaemonClient, "listDirectory" | "getDirectorySuggestions"> | null;
   resolveRelativeFiles?: boolean;
   openFile: (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => void;
   openDirectory: (path: string) => void;
@@ -118,6 +121,7 @@ export function createInlinePathOpener(input: {
         target,
         workspaceRoot: input.workspaceRoot,
         client: input.client,
+        getDirectorySuggestions: input.client ? suggestionsFrom(input.client) : null,
         resolveRelativeFiles: input.resolveRelativeFiles,
       });
       if (!destination || ownGeneration !== generation) return;

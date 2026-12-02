@@ -22,6 +22,16 @@ describe("buildWorkingDirectorySuggestions", () => {
     expect(results).toEqual(["/Users/me/projects/paseo-desktop", "/Users/me/projects/paseo-plan"]);
   });
 
+  it("puts the folder the query names exactly before fuzzy recommendations", () => {
+    const results = buildWorkingDirectorySuggestions({
+      recommendedPaths: ["/tmp/v2-qa-cli-repo"],
+      serverPaths: ["/tmp/v2-qa-repo", "/tmp/v2-qa-cli-repo"],
+      query: "/tmp/v2-qa-repo",
+    });
+
+    expect(results).toEqual(["/tmp/v2-qa-repo", "/tmp/v2-qa-cli-repo"]);
+  });
+
   it("does not reinterpret daemon-ranked suggestions", () => {
     const results = buildWorkingDirectorySuggestions({
       recommendedPaths: [],

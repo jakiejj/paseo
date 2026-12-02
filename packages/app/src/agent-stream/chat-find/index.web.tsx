@@ -75,9 +75,7 @@ export function ChatFind({
     () =>
       new ChatFindModel({
         search(query, cursor) {
-          const client = getHostRuntimeStore().getClient(serverId);
-          if (!client) return Promise.reject(new Error("Host disconnected"));
-          return client.searchAgentTimeline({ agentId, query, cursor });
+          return getHostRuntimeStore().searchAgentTimeline(serverId, { agentId, query, cursor });
         },
         load(targetEpoch, seq) {
           return getHostRuntimeStore().fetchAgentTimeline(

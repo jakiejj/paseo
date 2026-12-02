@@ -44,8 +44,7 @@ async fn report(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let loopback =
-        peer.is_some_and(|Extension(ConnectInfo(p))| p.addr.ip().to_canonical().is_loopback());
+    let loopback = peer.is_some_and(|Extension(ConnectInfo(p))| p.is_loopback());
     if !loopback || headers.contains_key(header::ORIGIN) {
         return error(StatusCode::FORBIDDEN, "Forbidden");
     }

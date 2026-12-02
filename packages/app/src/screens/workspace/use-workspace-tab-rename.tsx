@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { renameHostTerminal } from "@/terminal/commands";
 
 interface RenamingTabState {
   kind: "terminal" | "agent";
@@ -63,7 +64,7 @@ export function useWorkspaceTabRename(
       }
       const trimmed = nextTitle.trim();
       if (renamingTab.kind === "terminal") {
-        const result = await client.renameTerminal({
+        const result = await renameHostTerminal(client, {
           terminalId: renamingTab.id,
           title: trimmed,
         });

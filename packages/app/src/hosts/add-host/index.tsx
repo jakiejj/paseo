@@ -4,6 +4,7 @@ import { useStore } from "zustand";
 import { AddHostMethodModal } from "./internal/add-host-method-modal";
 import { AddHostModal } from "./internal/add-host-modal";
 import { AddRemoteHostModal } from "./internal/add-remote-host-modal";
+import { AddEtHostModal } from "./internal/add-et-host-modal";
 import { PairLinkModal } from "./internal/pair-link-modal";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { PairScanContent } from "./internal/scan";
@@ -37,6 +38,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   const direct = useCallback(() => session.choose("direct"), [session]);
   const ssh = useCallback(() => session.choose("ssh"), [session]);
   const et = useCallback(() => session.choose("et"), [session]);
+  const etTunnel = useCallback(() => session.choose("etTunnel"), [session]);
   const link = useCallback(() => session.choose("link"), [session]);
   const scan = useCallback(() => session.choose("scan"), [session]);
   const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
@@ -52,6 +54,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onDirectConnection={direct}
         onRemoteSsh={ssh}
         onRemoteEt={et}
+        onEtTunnel={etTunnel}
         onPasteLink={link}
         onScanQr={scan}
       />
@@ -70,6 +73,12 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           onSaved={session.complete}
         />
       ) : null}
+      <AddEtHostModal
+        visible={method === "etTunnel"}
+        onClose={session.close}
+        onCancel={back}
+        onSaved={session.complete}
+      />
       <PairLinkModal
         visible={method === "link"}
         onClose={session.close}

@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2200,6 +2201,10 @@ export const zhCN: TranslationResources = {
         title: "远程 SSH",
         description: "通过桌面 SSH 客户端连接。",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "使用此设备上的 SSH 密钥通过 et:// 连接。",
+      },
       scanQr: {
         title: "扫描二维码",
         description: "加密 relay 连接。",
@@ -2292,6 +2297,56 @@ export const zhCN: TranslationResources = {
         targetRequired: "SSH 主机为必填项",
         invalidTarget: "请输入有效的 ssh:// 主机",
         failedToConnect: "无法通过 SSH 连接。{{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "连接到运行 etserver 的主机上的 Paseo 守护进程。",
+      fields: {
+        address: "ET 地址",
+      },
+      key: {
+        title: "此设备上的 SSH 密钥",
+        loading: "正在加载密钥...",
+        missing: "还没有 SSH 密钥。请生成一个，或导入 OpenSSH 私钥。",
+        authorizedKeysHint: "将这一行添加到主机上的 ~/.ssh/authorized_keys。",
+        fields: {
+          privateKey: "OpenSSH 私钥",
+          passphrase: "密码短语",
+          optional: "可选",
+        },
+        actions: {
+          copy: "复制公钥",
+          copied: "已复制",
+          generate: "生成密钥",
+          import: "导入密钥",
+          save: "保存密钥",
+        },
+        errors: {
+          notOpenSsh: "请粘贴 OpenSSH 格式的密钥（BEGIN OPENSSH PRIVATE KEY）",
+          multipleKeys: "请只粘贴一个密钥",
+          passphraseRequired: "此密钥已加密。请输入密码短语",
+          malformed: "无法读取此密钥",
+          storage: "无法读取密钥存储。{{detail}}",
+        },
+      },
+      hostKey: {
+        unknown: "首次连接到此主机。信任之前，请确认主机密钥一致。",
+        mismatch:
+          "主机密钥在你信任之后发生了变化。可能有人在拦截连接。只有在你知道变化原因时才信任新密钥。",
+        trust: "信任并连接",
+      },
+      actions: {
+        cancel: "取消",
+        connect: "连接",
+        connecting: "正在连接...",
+      },
+      errors: {
+        addressRequired: "ET 地址为必填项",
+        invalidAddress: "请输入类似 et://user@host 的地址",
+        userRequired: "请添加 SSH 用户：et://user@host",
+        keyRequired: "请先生成或导入 SSH 密钥",
+        failedToConnect: "无法通过 ET 连接。{{detail}}",
       },
     },
     link: {
@@ -3817,7 +3872,44 @@ export const zhCN: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2["zh-CN"],
   rustHost: {
+    clusters: {
+      trigger: "集群",
+      allClusters: "所有集群",
+      addCluster: "添加集群",
+      needsAttention: "需要处理",
+      editCluster: "编辑 {{name}}",
+      offline: "离线",
+      form: {
+        addTitle: "添加集群",
+        editTitle: "编辑集群",
+        helper: "粘贴集群中主机的地址。Paseo 会按顺序尝试，使用第一个响应的地址。",
+        name: "名称",
+        namePlaceholder: "家",
+        addresses: "入口地址",
+        addressesHint: "每行一个：host:port，或 ws:// 或 wss:// URL",
+        token: "客户端令牌",
+        tokenKeepHint: "留空则保留已保存的令牌",
+        showToken: "显示令牌",
+        hideToken: "隐藏令牌",
+        cancel: "取消",
+        save: "保存",
+        saving: "正在连接...",
+        remove: "移除集群",
+        removeConfirmTitle: "移除 {{name}}？",
+        removeConfirmMessage: "Paseo 会忘记它的地址和令牌，不再显示它的智能体。主机会继续运行。",
+        removeConfirm: "移除",
+        errors: {
+          nameRequired: "请输入名称",
+          addressesRequired: "请至少输入一个地址",
+          addressesInvalid: "无法读取 {{addresses}}",
+          tokenRequired: "请输入客户端令牌",
+          unreachable: "无法连接：{{detail}}",
+          save: "无法保存集群",
+        },
+      },
+    },
     daemon: {
       title: "守护进程",
       loadFailed: "无法加载守护进程状态",

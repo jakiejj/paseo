@@ -113,7 +113,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
         toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
         return null;
       }
-      const risk = await readWorktreeArchiveRisk(client, workspaceDirectory).catch(
+      const risk = await readWorktreeArchiveRisk(client, serverId, workspaceDirectory).catch(
         (error: unknown) => {
           toast.error(
             error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),

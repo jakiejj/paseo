@@ -331,6 +331,12 @@ pub struct Topic {
     pub name: String,
     pub opts: MethodOpts,
     pub params_schema: Value,
+    /// Schema of the subscribe answer's `snapshot`, set with
+    /// [`Registry::topic_events`]; `Null` when not declared.
+    pub snapshot_schema: Value,
+    /// Schema of one live `delta`, set with [`Registry::topic_events`];
+    /// `Null` when not declared.
+    pub delta_schema: Value,
     pub handler: TopicFn,
 }
 
@@ -358,8 +364,20 @@ pub struct MethodInfo {
     pub result: Value,
 }
 
+/// Schema of what the daemon accepts (params): the deserialize contract,
+/// where `#[serde(default)]` and `Option` fields are optional.
 fn schema_of<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
+}
+
+/// Schema of what the daemon sends (results, topic snapshots and deltas):
+/// the serialize contract, where a field is optional only if serde may skip
+/// it (`skip_serializing_if`), and an `Option` without it is `T | null`.
+fn output_schema_of<T: JsonSchema>() -> Value {
+    let generator = schemars::generate::SchemaSettings::default()
+        .for_serialize()
+        .into_generator();
+    serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap_or(Value::Null)
 }
 
 /// API.md: results are objects. A schema with a scalar `type` (integer,
@@ -414,7 +432,7 @@ impl Registry {
                 Err(e) => futures::future::ready(Err(ApiError::bad_request(e.to_string()))).boxed(),
             }
         });
-        let result_schema = schema_of::<R>();
+        let result_schema = output_schema_of::<R>();
         if !result_is_object(&result_schema) {
             tracing::warn!("method {name} returns a non-object result; results must be objects");
         }
@@ -448,9 +466,24 @@ impl Registry {
                 name: name.into(),
                 opts,
                 params_schema: schema_of::<P>(),
+                snapshot_schema: Value::Null,
+                delta_schema: Value::Null,
                 handler,
             },
         );
+    }
+
+    /// Declare the snapshot and delta types of a registered topic, for the
+    /// generated TypeScript client (`paseo-codegen ts`). Call it right after
+    /// [`Registry::topic`]. Topics without it get `unknown` there.
+    pub fn topic_events<S: JsonSchema, D: JsonSchema>(&mut self, name: &str) {
+        match self.topics.get_mut(name) {
+            Some(t) => {
+                t.snapshot_schema = output_schema_of::<S>();
+                t.delta_schema = output_schema_of::<D>();
+            }
+            None => tracing::warn!("topic_events for unregistered topic {name}"),
+        }
     }
 
     /// Extra HTTP routes (MCP endpoint, web UI login).

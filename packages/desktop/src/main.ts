@@ -27,6 +27,7 @@ import {
   nativeImage,
   net,
   protocol,
+  safeStorage,
   screen,
   session,
   shell,
@@ -34,6 +35,7 @@ import {
 } from "electron";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
+import { parseRustPassthroughCliArgsFromArgv } from "./daemon/cli/rust-passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
@@ -53,6 +55,7 @@ import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
+import { createSecretStore, registerSecretStoreHandlers } from "./features/secret-store.js";
 import {
   registerNotificationHandlers,
   ensureNotificationCenterRegistration,
@@ -1069,7 +1072,9 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function runCliPassthroughIfRequested(): Promise<boolean> {
-  const cliArgs = parsePassthroughCliArgsFromArgv(process.argv);
+  const cliArgs = isRustDesktopDaemon
+    ? parseRustPassthroughCliArgsFromArgv(process.argv)
+    : parsePassthroughCliArgsFromArgv(process.argv);
   if (!cliArgs) {
     return false;
   }
@@ -1153,6 +1158,17 @@ async function bootstrap(): Promise<void> {
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerDialogHandlers();
   registerNotificationHandlers();
+  registerSecretStoreHandlers({
+    store: createSecretStore({
+      filePath: path.join(app.getPath("userData"), "secrets.json"),
+      cipher: {
+        isAvailable: () => safeStorage.isEncryptionAvailable(),
+        encrypt: (plain) => safeStorage.encryptString(plain),
+        decrypt: (cipher) => safeStorage.decryptString(cipher),
+      },
+    }),
+    handle: (channel, listener) => ipcMain.handle(channel, listener),
+  });
   const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
   ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => openExternalUrl(value));
   registerEditorTargetHandlers();

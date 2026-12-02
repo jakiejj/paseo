@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2263,6 +2264,10 @@ export const ptBR: TranslationResources = {
         title: "SSH remoto",
         description: "Conecte-se pelo cliente SSH do desktop.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "Conecte-se por et:// com uma chave SSH deste dispositivo.",
+      },
       scanQr: {
         title: "Escanear QR code",
         description: "Conexão relay criptografada.",
@@ -2358,6 +2363,57 @@ export const ptBR: TranslationResources = {
         targetRequired: "O host SSH é obrigatório",
         invalidTarget: "Insira um host ssh:// válido",
         failedToConnect: "Não foi possível conectar por SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "Conecte-se ao daemon Paseo em um host que roda etserver.",
+      fields: {
+        address: "Endereço ET",
+      },
+      key: {
+        title: "Chave SSH neste dispositivo",
+        loading: "Carregando chave...",
+        missing: "Ainda não há chave SSH. Gere uma ou importe uma chave privada OpenSSH.",
+        authorizedKeysHint: "Adicione esta linha a ~/.ssh/authorized_keys no host.",
+        fields: {
+          privateKey: "Chave privada OpenSSH",
+          passphrase: "Frase secreta",
+          optional: "Opcional",
+        },
+        actions: {
+          copy: "Copiar chave pública",
+          copied: "Copiada",
+          generate: "Gerar chave",
+          import: "Importar chave",
+          save: "Salvar chave",
+        },
+        errors: {
+          notOpenSsh: "Cole uma chave no formato OpenSSH (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "Cole uma única chave",
+          passphraseRequired: "Esta chave está criptografada. Digite a frase secreta",
+          malformed: "Não foi possível ler esta chave",
+          storage: "Não foi possível ler o armazenamento de chaves. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "Primeira conexão com este host. Confira se a chave do host confere antes de confiar nela.",
+        mismatch:
+          "A chave do host mudou desde que você confiou nela. Alguém pode estar interceptando a conexão. Só confie na nova chave se souber por que ela mudou.",
+        trust: "Confiar e conectar",
+      },
+      actions: {
+        cancel: "Cancelar",
+        connect: "Conectar",
+        connecting: "Conectando...",
+      },
+      errors: {
+        addressRequired: "O endereço ET é obrigatório",
+        invalidAddress: "Insira um endereço como et://user@host",
+        userRequired: "Adicione o usuário SSH: et://user@host",
+        keyRequired: "Gere ou importe uma chave SSH primeiro",
+        failedToConnect: "Não foi possível conectar por ET. {{detail}}",
       },
     },
     link: {
@@ -3929,7 +3985,46 @@ export const ptBR: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2["pt-BR"],
   rustHost: {
+    clusters: {
+      trigger: "Clusters",
+      allClusters: "Todos os clusters",
+      addCluster: "Adicionar cluster",
+      needsAttention: "Requer atenção",
+      editCluster: "Editar {{name}}",
+      offline: "Offline",
+      form: {
+        addTitle: "Adicionar cluster",
+        editTitle: "Editar cluster",
+        helper:
+          "Cole endereços de hosts do cluster. O Paseo tenta na ordem e usa o primeiro que responder.",
+        name: "Nome",
+        namePlaceholder: "Casa",
+        addresses: "Endereços de entrada",
+        addressesHint: "Um por linha: host:porta, ou uma URL ws:// ou wss://",
+        token: "Token do cliente",
+        tokenKeepHint: "Deixe vazio para manter o token salvo",
+        showToken: "Mostrar token",
+        hideToken: "Ocultar token",
+        cancel: "Cancelar",
+        save: "Salvar",
+        saving: "Conectando...",
+        remove: "Remover cluster",
+        removeConfirmTitle: "Remover {{name}}?",
+        removeConfirmMessage:
+          "O Paseo esquece os endereços e o token e para de mostrar os agentes. Os hosts continuam rodando.",
+        removeConfirm: "Remover",
+        errors: {
+          nameRequired: "Digite um nome",
+          addressesRequired: "Digite pelo menos um endereço",
+          addressesInvalid: "Não foi possível ler {{addresses}}",
+          tokenRequired: "Digite o token do cliente",
+          unreachable: "Não foi possível conectar: {{detail}}",
+          save: "Não foi possível salvar o cluster",
+        },
+      },
+    },
     daemon: {
       title: "Daemon",
       loadFailed: "Não foi possível carregar o status do daemon",

@@ -29,6 +29,7 @@ import { focusedControlOwnsEnter } from "./focused-control";
 import {
   ADD_PROJECT_KEYS,
   addProjectFailure,
+  addProjectProgressLabel,
   applyAvailableAddProjectHosts,
   currentAddProjectHost,
   selectableAddProjectHosts,
@@ -106,6 +107,30 @@ interface AddProjectFlowProps {
   onClose: () => void;
 }
 
+/** The footer's left side: a failure, else clone progress, else the key hints on pointer layouts. */
+function FooterStatus(props: {
+  problem: string | null;
+  progress: string | null;
+  isCompact: boolean;
+  canMove: boolean;
+}) {
+  if (props.problem) {
+    return (
+      <Text style={styles.failure} numberOfLines={2} testID="add-project-flow-error">
+        {props.problem}
+      </Text>
+    );
+  }
+  if (props.progress) {
+    return (
+      <Text style={styles.progress} numberOfLines={1} testID="add-project-flow-progress">
+        {props.progress}
+      </Text>
+    );
+  }
+  return props.isCompact ? null : <KeyHints canMove={props.canMove} />;
+}
+
 /**
  * Add project: one sheet with a tab per way to add one. The flow state lives in `./model`; this
  * component wires it to the host, the searches, and the keys.
@@ -128,6 +153,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const host = currentAddProjectHost(state);
   const submitting = isAddProjectSubmitting(state);
   const failure = addProjectFailure(state);
+  const progress = addProjectProgressLabel(state);
   const recommendedPaths = useRecommendedProjectPaths(state.hostId);
   const rememberedLocation = useAddProjectFlowStore((store) =>
     state.hostId ? store.lastLocationByHost[state.hostId] : undefined,
@@ -242,14 +268,14 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   // On a pointer layout the failure sits left of the button; compact stacks it above a
   // full-width button.
   const problem = failure ?? (offline && host ? `${host.label} is offline` : null);
-  const failureLine = problem ? (
-    <Text style={styles.failure} numberOfLines={2} testID="add-project-flow-error">
-      {problem}
-    </Text>
-  ) : null;
   const footer = host ? (
     <>
-      {failureLine ?? (isCompact ? null : <KeyHints canMove={view.rows.length > 0} />)}
+      <FooterStatus
+        problem={problem}
+        progress={progress}
+        isCompact={isCompact}
+        canMove={view.rows.length > 0}
+      />
       <Button
         variant="default"
         onPress={view.primary.submit ?? undefined}
@@ -464,6 +490,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+  },
+  progress: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
   hints: {

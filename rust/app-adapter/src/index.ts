@@ -14,7 +14,6 @@ export {
   getDaemonAuthFailureReason,
   supportsUsageReports,
   type DaemonClientConfig,
-  type DiffReady,
 } from "./daemon-client";
 export { notSupported } from "./errors";
 
@@ -24,6 +23,7 @@ export { notSupported } from "./errors";
  */
 export const RUST_DAEMON_ADAPTER = true;
 export { createHostChannelTransport } from "./hosts";
+export { registerZstdDecoder, type StreamDecoder, type StreamDecoderFactory } from "./inflate";
 export type { OwnedSubscription, SubscriptionObserver, SubscriptionSnapshot } from "./owned";
 export { defaultWebSocketFactory, nativeWebSocketFactory } from "./websocket-transport";
 

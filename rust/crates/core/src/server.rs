@@ -9,6 +9,10 @@
 //! (else close code 4001); after `welcome`, if a codec was negotiated, every
 //! message in both directions is a binary frame and control JSON rides channel 0.
 //!
+//! The local Unix socket (`$PASEO_RS_HOME/paseo.sock`, mode 0600, see
+//! [`serve_unix`]) serves the same router. A `/ws` connection over it needs
+//! no token: the file mode admits only this user, who is a client.
+//!
 //! Liveness: the server pings every 20s and drops a connection that sent
 //! nothing (not even a pong) for 45s. Revoking the connection's token closes it
 //! with close code 4003 (`token revoked`).
@@ -35,8 +39,7 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use paseo_protocol::codec::{ChannelCodecs, Codec, ENCODER_IDLE};
 use paseo_protocol::{
-    ApiError, BUILD_VERSION, CONTROL_CHANNEL, ClientMsg, Frame, PROTOCOL_VERSION, ServerMsg,
-    Welcome, code,
+    ApiError, CONTROL_CHANNEL, ClientMsg, Frame, PROTOCOL_VERSION, ServerMsg, Welcome, code,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,6 +85,11 @@ const COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 3600;
 /// After its token is revoked, a connection takes no new messages and closes
 /// once its calls in flight answer, or after this long.
 const REVOKE_GRACE: Duration = Duration::from_secs(2);
+
+/// File name of the local socket in the home dir.
+pub const SOCKET_FILE: &str = "paseo.sock";
+/// Caller name of a connection over the local socket.
+pub const LOCAL_CALLER: &str = "local";
 
 /// Bind every `[server] listen` address, then serve on all of them until
 /// `ctx.cancel` fires. A bind failure on any address fails before serving.
@@ -140,6 +148,95 @@ pub async fn serve_on(ctx: Ctx, listener: tokio::net::TcpListener) -> anyhow::Re
     Ok(())
 }
 
+/// Serve on the local Unix socket at `path` until `ctx.cancel` fires. The
+/// socket is created 0600 (in the 0700 home) and removed on shutdown. A stale
+/// file from a crashed daemon is replaced; a socket that still answers is an
+/// error (another daemon owns this home).
+#[cfg(unix)]
+pub async fn serve_unix(ctx: Ctx, path: &std::path::Path) -> anyhow::Result<()> {
+    let listener = bind_unix(path).await?;
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)?.uid()
+    };
+    tracing::info!("listening on {}", path.display());
+    let app = router(ctx.clone());
+    let cancel = ctx.cancel.clone();
+    let res = axum::serve(
+        UnixTrackedListener { listener, owner },
+        app.into_make_service_with_connect_info::<Peer>(),
+    )
+    .with_graceful_shutdown(async move { cancel.cancelled().await })
+    .await;
+    let _ = std::fs::remove_file(path);
+    res?;
+    Ok(())
+}
+
+/// Bind `path` with mode 0600.
+#[cfg(unix)]
+pub async fn bind_unix(path: &std::path::Path) -> anyhow::Result<tokio::net::UnixListener> {
+    if path.exists() {
+        if tokio::net::UnixStream::connect(path).await.is_ok() {
+            anyhow::bail!("{} is in use by another daemon", path.display());
+        }
+        std::fs::remove_file(path).with_context(|| format!("remove stale {}", path.display()))?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("listen on {}", path.display()))?;
+    crate::fsutil::restrict(path, 0o600)?;
+    Ok(listener)
+}
+
+/// Accepts the local socket's connections from its owner (this user) or
+/// root only. The file mode already says so; the peer check backs it up.
+#[cfg(unix)]
+struct UnixTrackedListener {
+    listener: tokio::net::UnixListener,
+    owner: u32,
+}
+
+#[cfg(unix)]
+impl axum::serve::Listener for UnixTrackedListener {
+    type Io = Tracked<tokio::net::UnixStream>;
+    type Addr = tokio::net::unix::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.listener.accept().await {
+                Ok((s, addr)) => {
+                    let peer = s.peer_cred().ok().map(|c| c.uid());
+                    if peer.is_some_and(|p| p == self.owner || p == 0) {
+                        return (Tracked::new(s), addr);
+                    }
+                    tracing::warn!(peer_uid = ?peer, "local socket: refused another user");
+                }
+                Err(e) => {
+                    tracing::warn!("local socket accept: {e}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+#[cfg(unix)]
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, UnixTrackedListener>>
+    for Peer
+{
+    fn connect_info(s: axum::serve::IncomingStream<'_, UnixTrackedListener>) -> Self {
+        Self {
+            addr: "local socket".into(),
+            local: true,
+            progress: s.io().progress().clone(),
+        }
+    }
+}
+
 /// Accepts [`Tracked`] sockets, so a connection can tell bytes are moving.
 struct TrackedListener(tokio::net::TcpListener);
 
@@ -166,8 +263,21 @@ impl axum::serve::Listener for TrackedListener {
 /// elsewhere).
 #[derive(Clone)]
 pub struct Peer {
-    pub addr: SocketAddr,
+    pub addr: String,
+    /// Over the local Unix socket: no token needed.
+    pub local: bool,
     progress: Progress,
+}
+
+impl Peer {
+    /// On this machine: the local Unix socket or a loopback TCP address.
+    pub fn is_loopback(&self) -> bool {
+        self.local
+            || self
+                .addr
+                .parse::<SocketAddr>()
+                .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+    }
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TrackedListener>>
@@ -175,7 +285,8 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Trac
 {
     fn connect_info(s: axum::serve::IncomingStream<'_, TrackedListener>) -> Self {
         Self {
-            addr: *s.remote_addr(),
+            addr: s.remote_addr().to_string(),
+            local: false,
             progress: s.io().progress().clone(),
         }
     }
@@ -627,14 +738,22 @@ async fn ws_handler(
 ) -> Response {
     // Without our listener (a router served elsewhere), only whole messages
     // count as progress.
-    let (peer, progress) = peer.map_or_else(
-        || ("unknown".into(), Progress::default()),
-        |Extension(ConnectInfo(p))| (p.addr.to_string(), p.progress),
+    let (peer, local, progress) = peer.map_or_else(
+        || ("unknown".into(), false, Progress::default()),
+        |Extension(ConnectInfo(p))| (p.addr, p.local, p.progress),
     );
+    if local {
+        let caller = Caller::Client {
+            name: LOCAL_CALLER.into(),
+        };
+        return ws
+            .max_message_size(64 << 20)
+            .on_upgrade(move |s| connection(ctx, caller, None, peer, progress, s));
+    }
     match authenticate_id(&ctx, &headers, q.token.as_deref()).await {
         Ok((token_id, caller)) => ws
             .max_message_size(64 << 20)
-            .on_upgrade(move |s| connection(ctx, caller, token_id, peer, progress, s)),
+            .on_upgrade(move |s| connection(ctx, caller, Some(token_id), peer, progress, s)),
         // A wrong or revoked token gets the socket and a 4003 close, the code a
         // revoked connection gets: browsers cannot read a refused handshake's
         // status, so the app could not tell a bad password from a dead host.
@@ -859,7 +978,7 @@ type Stream = futures::stream::SplitStream<WebSocket>;
 async fn connection(
     ctx: Ctx,
     caller: Caller,
-    token_id: String,
+    token_id: Option<String>,
     peer: String,
     progress: Progress,
     socket: WebSocket,
@@ -871,7 +990,7 @@ async fn connection(
         kind = caller.kind(),
         "connection opened"
     );
-    let reason = run_connection(ctx, caller.clone(), &token_id, &progress, socket).await;
+    let reason = run_connection(ctx, caller.clone(), token_id.as_deref(), &progress, socket).await;
     tracing::info!(
         peer = %peer,
         caller = caller.name(),
@@ -885,15 +1004,22 @@ async fn connection(
 async fn run_connection(
     ctx: Ctx,
     caller: Caller,
-    token_id: &str,
+    token_id: Option<&str>,
     progress: &Progress,
     socket: WebSocket,
 ) -> String {
     // Watch first, then re-check: a revoke between verify and here still cuts.
-    let revoked = ctx.auth.watch(token_id);
-    if !ctx.auth.is_active(token_id).await.unwrap_or(false) {
-        return "token revoked before upgrade".into();
-    }
+    // A local-socket connection has no token to revoke.
+    let revoked = match token_id {
+        Some(id) => {
+            let w = ctx.auth.watch(id);
+            if !ctx.auth.is_active(id).await.unwrap_or(false) {
+                return "token revoked before upgrade".into();
+            }
+            w
+        }
+        None => tokio_util::sync::CancellationToken::new(),
+    };
     let (mut sink, mut stream) = socket.split();
     let codec = match handshake(&ctx, &caller, &mut sink, &mut stream).await {
         Ok(c) => c,
@@ -1049,7 +1175,7 @@ async fn handshake(
     let codec = Codec::negotiate(&hello.codecs);
     let welcome = Welcome {
         protocol: PROTOCOL_VERSION,
-        version: BUILD_VERSION.into(),
+        version: ctx.version.clone(),
         codec: codec.map(|c| c.name().to_string()),
         host: ctx.host_id.clone(),
         cluster: ctx.router().and_then(|r| r.cluster_id()),
@@ -1493,7 +1619,7 @@ pub(crate) fn register_core(reg: &mut Registry) {
             Ok(HostInfoResult {
                 id: ctx.host_id.clone(),
                 name: ctx.host_name.clone(),
-                version: BUILD_VERSION.into(),
+                version: ctx.version.clone(),
                 protocol: PROTOCOL_VERSION,
                 capabilities: ctx.capabilities().await,
                 own_capabilities: ctx.registry().capabilities.clone(),

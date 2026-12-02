@@ -39,10 +39,17 @@ impl DictationConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LlmConfig {
+    /// Groq's chat completions URL; calls here use the Groq key.
     pub url: String,
-    /// Must support `response_format: json_schema` on Groq (see console.groq.com/docs/structured-outputs).
-    pub model: String,
-    pub api_key_env: String,
+    /// Any other OpenAI-compatible API (`…/v1`; Ollama, OpenAI, OpenRouter).
+    /// Replaces `url`, and the Groq key is never sent to it: its key comes
+    /// from `api_key` / `api_key_env` only, and a local server needs none.
+    pub base_url: Option<String>,
+    /// Must support `response_format: json_schema` (see console.groq.com/docs/structured-outputs).
+    /// Required with `base_url`.
+    pub model: Option<String>,
+    /// Default `GROQ_API_KEY` without `base_url`, none with it.
+    pub api_key_env: Option<String>,
     pub api_key: Option<Secret>,
 }
 
@@ -50,8 +57,9 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             url: "https://api.groq.com/openai/v1/chat/completions".into(),
-            model: "openai/gpt-oss-20b".into(),
-            api_key_env: GROQ_KEY_ENV.into(),
+            base_url: None,
+            model: None,
+            api_key_env: None,
             api_key: None,
         }
     }
@@ -59,7 +67,34 @@ impl Default for LlmConfig {
 
 impl LlmConfig {
     pub fn key(&self) -> Option<Secret> {
-        resolve_key(&self.api_key, &self.api_key_env)
+        let env = match (&self.api_key_env, &self.base_url) {
+            (Some(e), _) => e.as_str(),
+            (None, None) => GROQ_KEY_ENV,
+            (None, Some(_)) => return self.api_key.as_ref().and_then(|k| Secret::new(&k.0)),
+        };
+        resolve_key(&self.api_key, env)
+    }
+
+    /// The chat completions URL, and whether it is Groq's (and so takes the Groq key).
+    pub fn endpoint(&self) -> anyhow::Result<(String, bool)> {
+        match &self.base_url {
+            None => Ok((self.url.clone(), true)),
+            Some(b) => {
+                if self.model.is_none() {
+                    anyhow::bail!("[llm] base_url needs a model");
+                }
+                Ok((
+                    format!("{}/chat/completions", b.trim_end_matches('/')),
+                    false,
+                ))
+            }
+        }
+    }
+
+    pub fn model(&self) -> String {
+        self.model
+            .clone()
+            .unwrap_or_else(|| "openai/gpt-oss-20b".into())
     }
 }
 
@@ -124,6 +159,37 @@ fn resolve_key(inline: &Option<Secret>, env: &str) -> Option<Secret> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Groq key variable never reaches another endpoint.
+    #[test]
+    fn base_url_takes_no_groq_key() -> anyhow::Result<()> {
+        let groq = LlmConfig::default();
+        assert_eq!(groq.endpoint()?.1, true);
+        let own = LlmConfig {
+            base_url: Some("http://127.0.0.1:11434/v1/".into()),
+            model: Some("m".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            own.endpoint()?,
+            (
+                "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+                false
+            )
+        );
+        assert!(own.key().is_none());
+        let keyed = LlmConfig {
+            api_key: Secret::new("sk_1"),
+            ..own.clone()
+        };
+        assert_eq!(
+            keyed.key().map(|k| k.expose().to_string()).as_deref(),
+            Some("sk_1")
+        );
+        let no_model = LlmConfig { model: None, ..own };
+        assert!(no_model.endpoint().is_err());
+        Ok(())
+    }
 
     #[test]
     fn secret_debug_is_redacted() {

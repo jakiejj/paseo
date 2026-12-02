@@ -46,6 +46,7 @@ const gatedCiJobs = new Map([
   ["cli-tests-1", { name: "cli-tests (shard 1/3)", contract: "cli" }],
   ["cli-tests-2", { name: "cli-tests (shard 2/3)", contract: "cli" }],
   ["cli-tests-3", { name: "cli-tests (shard 3/3)", contract: "cli" }],
+  ["rust", { name: "rust", contract: "rust" }],
 ]);
 
 function jobBlocks(source) {
@@ -314,6 +315,7 @@ test("PR routing declares stable behavior ownership", () => {
     ],
     relay: ["packages/relay/**"],
     cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
+    rust: ["rust/**"],
   });
 });
 
@@ -556,7 +558,7 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 22);
+  assert.equal(jobs.size, 23);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));

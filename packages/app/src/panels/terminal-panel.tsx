@@ -13,6 +13,7 @@ import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { terminalTabLabel } from "@/panels/tab-labels";
 import { queryClient } from "@/data/query-client";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
+import { listTerminalDirectory } from "@/terminal/directory";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -47,8 +48,10 @@ function useTerminalPanelDescriptor(
         if (!client || !workspaceDirectory) {
           throw new Error("Workspace directory not found");
         }
-        return client.listTerminals(workspaceDirectory, undefined, {
-          workspaceId: context.workspaceId || undefined,
+        return listTerminalDirectory(client, {
+          serverId: context.serverId,
+          cwd: workspaceDirectory,
+          ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
         });
       },
       staleTime: 5_000,

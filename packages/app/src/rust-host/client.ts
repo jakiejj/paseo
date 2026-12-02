@@ -81,9 +81,6 @@ const ProjectTrustSchema = z.object({
 });
 export type ProjectTrust = z.infer<typeof ProjectTrustSchema>;
 
-const UntrustedProjectsSchema = z.array(z.object({ path: z.string(), workspaceId: z.string() }));
-export type UntrustedProject = z.infer<typeof UntrustedProjectsSchema>[number];
-
 export interface RustHostClient {
   getNotifyConfig(): Promise<NotifyConfig>;
   setNotifyConfig(input: NotifyConfigInput): Promise<NotifyConfig>;
@@ -98,7 +95,6 @@ export interface RustHostClient {
   setGroqKey(key: string): Promise<GroqKeyStatus>;
   getProjectTrustStatus(path: string): Promise<ProjectTrust>;
   trustProject(path: string, hash: string): Promise<ProjectTrust>;
-  observeUntrustedProjects(listener: (projects: UntrustedProject[]) => void): () => void;
 }
 
 interface RustHostMethods {
@@ -111,7 +107,6 @@ interface RustHostMethods {
   setGroqKey(key: string): Promise<unknown>;
   getProjectTrustStatus(path: string): Promise<unknown>;
   trustProject(path: string, options: { hash: string }): Promise<unknown>;
-  observeUntrustedProjects(listener: (projects: unknown) => void): () => void;
 }
 
 const RUST_HOST_METHODS = [
@@ -124,7 +119,6 @@ const RUST_HOST_METHODS = [
   "setGroqKey",
   "getProjectTrustStatus",
   "trustProject",
-  "observeUntrustedProjects",
 ] as const satisfies readonly (keyof RustHostMethods)[];
 
 function hasRustHostMethods(client: object): client is RustHostMethods {
@@ -149,15 +143,5 @@ export function getRustHostClient(client: object | null): RustHostClient | null 
       ProjectTrustSchema.parse(await client.getProjectTrustStatus(path)),
     trustProject: async (path, hash) =>
       ProjectTrustSchema.parse(await client.trustProject(path, { hash })),
-    observeUntrustedProjects: (listener) =>
-      client.observeUntrustedProjects((projects) => {
-        const parsed = UntrustedProjectsSchema.safeParse(projects);
-        if (parsed.success) {
-          listener(parsed.data);
-          return;
-        }
-        console.warn("[RustHost] untrusted projects did not parse", parsed.error);
-        listener([]);
-      }),
   };
 }

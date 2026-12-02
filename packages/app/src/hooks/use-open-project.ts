@@ -5,6 +5,7 @@ import { useSessionStore } from "@/stores/session-store";
 import {
   cloneGithubProjectDirectly,
   openProjectDirectly,
+  type CloneProjectProgress,
   type OpenProjectResult,
   type ProjectGithubCloneProtocol,
 } from "@/hooks/open-project";
@@ -62,6 +63,7 @@ export function useCloneGithubProject(
   repo: string,
   targetDirectory: string,
   cloneProtocol?: ProjectGithubCloneProtocol,
+  onProgress?: (progress: CloneProjectProgress) => void,
 ) => Promise<OpenProjectResult> {
   const normalizedServerId = serverId?.trim() ?? "";
   const client = useHostRuntimeClient(normalizedServerId);
@@ -78,12 +80,18 @@ export function useCloneGithubProject(
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
 
   return useCallback(
-    async (repo: string, targetDirectory: string, cloneProtocol?: ProjectGithubCloneProtocol) => {
+    async (
+      repo: string,
+      targetDirectory: string,
+      cloneProtocol?: ProjectGithubCloneProtocol,
+      onProgress?: (progress: CloneProjectProgress) => void,
+    ) => {
       return cloneGithubProjectDirectly({
         serverId: normalizedServerId,
         repo,
         targetDirectory,
         ...(cloneProtocol ? { cloneProtocol } : {}),
+        ...(onProgress ? { onProgress } : {}),
         isConnected,
         client,
         upsertProject,

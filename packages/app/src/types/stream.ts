@@ -163,6 +163,10 @@ export interface UserMessageItem {
   timestamp: Date;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  /** Rust daemon: sent into a running turn (`agent.steer`), not as a new prompt. */
+  steered?: boolean;
+  /** Rust daemon: the timeline item's `rev`, the point `agent.fork`/`agent.rewind` take. */
+  rev?: number;
 }
 
 export interface UserMessageInput {
@@ -843,6 +847,8 @@ export interface AssistantMessageItem {
   timestamp: Date;
   /** Set when this message carries its turn's footer. */
   turnMetrics?: AgentMetric[];
+  /** Rust daemon: the timeline item's `rev`, the point `agent.fork`/`agent.rewind` take. */
+  rev?: number;
   /** Display-only fields, assigned after source-item plugin transforms. */
 }
 
@@ -955,6 +961,16 @@ export interface NotificationItem {
   timestamp: Date;
   level: NotificationLevel;
   message: string;
+  /** Rust daemon: the agent started from another agent's conversation (`seeded_from`). */
+  seededFrom?: SeededFrom;
+}
+
+export interface SeededFrom {
+  /** The source agent's ref, `<host>/<agent id>`, or a bare id on this host. */
+  agent: string;
+  /** The source's rev the conversation was cut at. */
+  rev?: number;
+  mode: "full" | "summary";
 }
 
 export interface CompactionItem {

@@ -58,7 +58,7 @@ describe("reading a worktree's archive risk from its host", () => {
       error: null,
     });
 
-    expect(await readWorktreeArchiveRisk(host, WORKTREE)).toEqual({
+    expect(await readWorktreeArchiveRisk(host, "host-1", WORKTREE)).toEqual({
       isDirty: true,
       aheadOfOrigin: 2,
     });
@@ -66,7 +66,7 @@ describe("reading a worktree's archive risk from its host", () => {
   });
 
   it("finds nothing to lose in a directory that is no longer a git checkout", async () => {
-    expect(await readWorktreeArchiveRisk(hostAnswering(NOT_GIT), WORKTREE)).toEqual({
+    expect(await readWorktreeArchiveRisk(hostAnswering(NOT_GIT), "host-1", WORKTREE)).toEqual({
       isDirty: false,
       aheadOfOrigin: null,
     });
@@ -78,7 +78,9 @@ describe("reading a worktree's archive risk from its host", () => {
       error: { code: "UNKNOWN", message: "git status failed" },
     });
 
-    await expect(readWorktreeArchiveRisk(host, WORKTREE)).rejects.toThrow("git status failed");
+    await expect(readWorktreeArchiveRisk(host, "host-1", WORKTREE)).rejects.toThrow(
+      "git status failed",
+    );
   });
 });
 

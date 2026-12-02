@@ -4,6 +4,7 @@ import type {
   ProjectAddResponse,
   WorkspaceProjectDescriptorPayload,
 } from "@getpaseo/protocol/messages";
+import { cloneProject, type CloneProjectProgress } from "@/hooks/clone-project";
 import { normalizeProjectDescriptor, type ProjectDescriptor } from "@/stores/session-store";
 
 type OpenProjectPayload = ProjectAddResponse["payload"];
@@ -22,7 +23,7 @@ export interface OpenProjectFailure {
 
 export type OpenProjectResult = OpenProjectSuccess | OpenProjectFailure;
 export type OpenProjectFailureReason = "directory_not_found" | "open_failed";
-export type { ProjectGithubCloneProtocol };
+export type { CloneProjectProgress, ProjectGithubCloneProtocol };
 
 export function getOpenProjectFailureReason(
   result: OpenProjectResult,
@@ -75,6 +76,7 @@ export interface CloneGithubProjectDirectlyInput extends ProjectRegistrationCall
   targetDirectory: string;
   cloneProtocol?: ProjectGithubCloneProtocol;
   client: Pick<DaemonClient, "cloneGithubProject"> | null;
+  onProgress?: (progress: CloneProjectProgress) => void;
 }
 
 export async function openProjectDirectly(
@@ -130,10 +132,13 @@ export async function cloneGithubProjectDirectly(
     return { ok: false, errorCode: null, error: null };
   }
 
-  const payload = await input.client.cloneGithubProject({
+  const payload = await cloneProject({
+    serverId: normalizedServerId,
+    client: input.client,
     repo: trimmedRepo,
     targetDirectory: trimmedTargetDirectory,
     ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
+    ...(input.onProgress ? { onProgress: input.onProgress } : {}),
   });
   if (payload.error || !payload.project) {
     return { ok: false, errorCode: null, error: payload.error };

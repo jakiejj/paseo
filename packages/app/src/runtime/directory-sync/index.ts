@@ -16,6 +16,12 @@ import {
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { AgentDirectoryReplica } from "./agent-replica";
+import { createAgentFeed } from "./agent-feed";
+import type { AgentFeed } from "./agent-feed-contract";
+import { createWorkspaceFeed } from "./workspace-feed";
+import { createScriptStatusSource } from "./script-status-source";
+import type { ScriptStatusSource, ScriptStatusWatch } from "./script-status-source-contract";
+import type { WorkspaceFeed } from "./workspace-feed-contract";
 import {
   WorkspaceDirectoryReplica,
   type WorkspaceDirectoryDelta,
@@ -188,7 +194,11 @@ export class DirectorySync {
     WorkspaceDirectoryDelta
   >();
   private readonly agents: AgentDirectoryReplica;
+  /** Rust builds: the agent directory from the subscription store, in place of `fetch_agents`. */
+  private readonly agentFeed: AgentFeed | null;
   private readonly workspaces: WorkspaceDirectoryReplica;
+  /** Rust builds: the workspace directory from the subscription store, in place of `fetch_workspaces`. */
+  private readonly workspaceFeed: WorkspaceFeed | null;
   private connection: DirectoryConnection = {
     client: null,
     status: "offline",
@@ -197,7 +207,10 @@ export class DirectorySync {
   private agentSubscription: OwnedSubscription<FetchAgentsPayload> | null = null;
   private workspaceSubscription: OwnedSubscription<FetchWorkspacesPayload> | null = null;
   private eventSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
-  private scriptStatusSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
+  private scriptStatusSubscription: {
+    source: ScriptStatusSource;
+    watch: ScriptStatusWatch;
+  } | null = null;
   private readonly abortSessionWaits = new Set<() => void>();
   private cacheLoad: Promise<void> | null = null;
   private cacheAccepted = false;
@@ -229,7 +242,19 @@ export class DirectorySync {
     const persist = (mutations: readonly DirectoryReplicaMutation[]) =>
       this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
     this.agents = new AgentDirectoryReplica(serverId, persist);
+    this.agentFeed = createAgentFeed(serverId, (agents) => {
+      this.revision += 1;
+      // Live agents supersede a cache read still in flight.
+      this.cacheAccepted = true;
+      return this.agents.commitAgents(agents);
+    });
     this.workspaces = new WorkspaceDirectoryReplica(serverId);
+    this.workspaceFeed = createWorkspaceFeed(serverId, (directory) => {
+      this.revision += 1;
+      this.workspaceRevision += 1;
+      this.cacheAccepted = true;
+      persist(this.workspaces.commitDirectory(directory));
+    });
   }
 
   connectionChanged(connection: DirectoryConnection): boolean {
@@ -250,6 +275,8 @@ export class DirectorySync {
     this.stopObservingReplies = null;
     workspaceLabels.disconnect(this.serverId);
     this.connection = connection;
+    this.agentFeed?.connect(connection.client);
+    this.workspaceFeed?.connect(connection.client);
     this.abortPendingSessionWaits();
     if (!connection.client || connection.status !== "online") return true;
     this.stopObservingReplies = this.applyWorkspaceUpdatesBeforeReplies(connection.client);
@@ -302,7 +329,7 @@ export class DirectorySync {
     // A new subscription fetches every demanded workspace once its snapshot lands.
     if (!this.scriptStatusSubscription) this.observeScriptStatusEvents();
     else
-      void this.scriptStatusSubscription.ready
+      void this.scriptStatusSubscription.watch.ready
         .then(() => this.fetchScriptStatus(workspaceId))
         .catch(() => undefined);
   }
@@ -318,6 +345,8 @@ export class DirectorySync {
     this.releaseScriptStatusEvents();
     this.fullDemandSources.clear();
     this.routeDemandIds.clear();
+    this.agentFeed?.dispose();
+    this.workspaceFeed?.dispose();
     workspaceLabels.disconnect(this.serverId);
   }
 
@@ -334,11 +363,16 @@ export class DirectorySync {
     this.workspaceSubscription = null;
     this.eventSubscription = null;
     this.satisfiedDemandSource = null;
+    // The feed's subscriptions resume across reconnects; drop them only with the demand.
+    if (!this.hasDemand()) {
+      this.agentFeed?.release();
+      this.workspaceFeed?.release();
+    }
     if (!this.wantsScriptStatus()) this.releaseScriptStatusEvents();
   }
 
   private releaseScriptStatusEvents(): void {
-    void this.scriptStatusSubscription?.release().catch(() => undefined);
+    this.scriptStatusSubscription?.watch.release();
     this.scriptStatusSubscription = null;
   }
 
@@ -449,26 +483,32 @@ export class DirectorySync {
   private observeScriptStatusEvents(): void {
     if (this.scriptStatusSubscription) return;
     const { client, source } = this.requireOnline();
-    this.scriptStatusSubscription = client.observeEvents(["script_status_update"]);
-    this.scriptStatusSubscription.subscribe({
-      snapshot: () => {
+    const scripts = createScriptStatusSource(this.serverId, client);
+    const watch = scripts.watch({
+      // Covers what changed before the watch went live.
+      ready: () => {
         for (const workspaceId of new Set(this.scriptStatusDemand.values()))
-          void this.fetchScriptStatus(workspaceId).catch(() => undefined);
+          void this.fetchScriptStatus(workspaceId, scripts).catch(() => undefined);
       },
-      update: (message) => {
-        if (!this.isCurrent(client, source) || message.type !== "script_status_update") return;
-        this.receiveWorkspaceDelta(source, { kind: "script_status", update: message.payload });
+      update: (update) => {
+        if (!this.isCurrent(client, source)) return;
+        this.receiveWorkspaceDelta(source, { kind: "script_status", update });
       },
     });
+    this.scriptStatusSubscription = { source: scripts, watch };
   }
 
-  private async fetchScriptStatus(workspaceId: string): Promise<void> {
+  private async fetchScriptStatus(
+    workspaceId: string,
+    scripts = this.scriptStatusSubscription?.source,
+  ): Promise<void> {
+    if (!scripts) return;
     const { client, source } = this.requireOnline();
-    const result = await client.listWorkspaceScripts(workspaceId);
-    if (!this.isCurrent(client, source) || result.error || !result.scripts) return;
+    const listed = await scripts.fetch(workspaceId);
+    if (!this.isCurrent(client, source) || !listed) return;
     this.receiveWorkspaceDelta(source, {
       kind: "script_status",
-      update: { workspaceId, scripts: result.scripts },
+      update: { workspaceId, scripts: listed },
     });
   }
 
@@ -642,7 +682,7 @@ export class DirectorySync {
     loadDirectoryCache: boolean,
   ): Promise<RefreshAgentDirectoryResult> {
     if (loadDirectoryCache) {
-      this.primeAgentTransactionForCacheLoad();
+      if (!this.agentFeed) this.primeAgentTransactionForCacheLoad();
       await this.loadCachedDirectory();
     }
     const onlineConnection = this.getOnlineConnection();
@@ -653,6 +693,7 @@ export class DirectorySync {
         subscriptionId: null,
       };
     }
+    if (this.agentFeed) return this.refreshFeedAgents(this.agentFeed);
     const { client, source } = onlineConnection;
     const transaction = this.agentTransactions.begin(source, () => ({
       entries: [],
@@ -686,6 +727,18 @@ export class DirectorySync {
     }
   }
 
+  private async refreshFeedAgents(feed: AgentFeed): Promise<RefreshAgentDirectoryResult> {
+    this.callbacks.markAgentLoading();
+    try {
+      const agents = await feed.refresh();
+      this.callbacks.markAgentReady();
+      return { agents, subscriptionId: null };
+    } catch (error) {
+      this.callbacks.markAgentError(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
   async refreshWorkspaces(input?: { subscribe?: boolean }): Promise<void> {
     return this.refreshWorkspacesInternal(input, true);
   }
@@ -695,11 +748,12 @@ export class DirectorySync {
     loadDirectoryCache: boolean,
   ): Promise<void> {
     if (loadDirectoryCache) {
-      this.primeWorkspaceTransactionForCacheLoad();
+      if (!this.workspaceFeed) this.primeWorkspaceTransactionForCacheLoad();
       await this.loadCachedDirectory();
     }
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
+    if (this.workspaceFeed) return this.workspaceFeed.refresh();
     const { client, source } = onlineConnection;
     const transaction = this.workspaceTransactions.begin(source, () =>
       this.createWorkspaceRefreshSnapshot(),

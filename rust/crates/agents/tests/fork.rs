@@ -1,0 +1,418 @@
+//! Fork, seed, handoff and rewind (V2-SPEC V1, V3) against the scripted ACP
+//! agent (`tests/fixtures/fake_acp.rs`), through the registry on a real `Ctx`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use paseo_core::config::Config;
+use paseo_core::db::Db;
+use paseo_core::services::WorkspaceService;
+use paseo_core::{ApiError, ApiResult, Caller, Ctx};
+use paseo_protocol::types::{Agent, TimelineItem, TimelineKind, Workspace};
+use serde_json::{Value, json};
+
+const WS: &str = "wks_1";
+
+struct FakeWorkspaces(PathBuf);
+
+#[async_trait]
+impl WorkspaceService for FakeWorkspaces {
+    async fn get(&self, id: &str) -> ApiResult<Workspace> {
+        if id != WS {
+            return Err(ApiError::not_found(format!("no workspace {id}")));
+        }
+        serde_json::from_value(json!({
+            "id": id, "project_id": "prj_1", "kind": "main",
+            "path": self.0.to_string_lossy(), "title": "repo",
+            "archived": false, "created_by_daemon": false, "created_at": 0,
+        }))
+        .map_err(|e| ApiError::internal(e.to_string()))
+    }
+    async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
+        Err(ApiError::unsupported("not in tests"))
+    }
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    ctx: Ctx,
+}
+
+async fn env_with(agents_extra: &str) -> anyhow::Result<Env> {
+    env_full(agents_extra, "").await
+}
+
+/// `provider_env` is appended inside the fake provider's `env` table (`, KEY = "v"`).
+async fn env_full(agents_extra: &str, provider_env: &str) -> anyhow::Result<Env> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::create_dir_all(home.join("repo"))?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n{agents_extra}\n\n[agents.providers.fake]\ncommand = {bin:?}\nname = \"Fake\"\nenv = {{ FAKE_ACP_LOG = {:?}{provider_env} }}\n",
+            home.join("acp.log").to_string_lossy()
+        ),
+    )?;
+    let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
+    let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
+    ctx.services.put(ws);
+    let mut reg = ctx.new_registry();
+    paseo_agents::init(&ctx, &mut reg).await?;
+    ctx.install_registry(reg);
+    paseo_agents::start(&ctx).await?;
+    Ok(Env { dir, ctx })
+}
+
+impl Env {
+    async fn call(&self, method: &str, params: Value) -> ApiResult<Value> {
+        let phone = Caller::Client {
+            name: "phone".into(),
+        };
+        self.ctx.call_local(phone, method, params, None, None).await
+    }
+
+    async fn agent(&self, method: &str, params: Value) -> anyhow::Result<Agent> {
+        Ok(serde_json::from_value(self.call(method, params).await?)?)
+    }
+
+    async fn create(&self, prompt: &str) -> anyhow::Result<Agent> {
+        self.agent(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": prompt}),
+        )
+        .await
+    }
+
+    async fn prompt(&self, id: &str, text: &str) -> anyhow::Result<Agent> {
+        self.call("agent.prompt", json!({"id": id, "text": text}))
+            .await?;
+        self.wait(id).await
+    }
+
+    async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
+        self.agent("agent.wait", json!({"id": id, "timeout_ms": 10_000}))
+            .await
+    }
+
+    async fn items(&self, id: &str) -> anyhow::Result<Vec<TimelineItem>> {
+        Ok(serde_json::from_value(
+            self.call("agent.timeline.get", json!({"id": id, "limit": 1000}))
+                .await?,
+        )?)
+    }
+
+    /// The `prompt` arrays of every `session/prompt` the adapters received.
+    fn prompts(&self) -> Vec<Vec<Value>> {
+        read_log(self.dir.path())
+            .into_iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .map(|m| {
+                m["params"]["prompt"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// The prompt whose user text is `text`.
+    fn prompt_with(&self, text: &str) -> anyhow::Result<Vec<Value>> {
+        self.prompts()
+            .into_iter()
+            .find(|blocks| blocks.last().is_some_and(|b| b["text"] == text))
+            .ok_or_else(|| anyhow::anyhow!("no session/prompt with {text:?}"))
+    }
+}
+
+fn read_log(home: &Path) -> Vec<Value> {
+    std::fs::read_to_string(home.join("acp.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn rev_of_turn_end(items: &[TimelineItem], nth: usize) -> u64 {
+    items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::TurnEnd)
+        .nth(nth)
+        .and_then(|i| i.rev)
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()> {
+    let e = env_with("").await?;
+    let host = e.ctx.host_id.clone();
+    let a = e.create("first ask").await?;
+    e.wait(&a.id).await?;
+    e.prompt(&a.id, "second ask").await?;
+    let items = e.items(&a.id).await?;
+    let r1 = rev_of_turn_end(&items, 0);
+    assert!(r1 > 0, "{items:#?}");
+
+    // Markdown rendering of the source's timeline.
+    let md = e
+        .call(
+            "agent.timeline.get",
+            json!({"id": a.id, "format": "markdown", "limit": 1000}),
+        )
+        .await?;
+    let md = md["markdown"].as_str().unwrap_or_default();
+    assert!(md.contains("### User\n\nfirst ask"), "{md}");
+    assert!(md.contains("- Tool: Read README.md (completed)"), "{md}");
+    assert!(md.contains("### Assistant\n\nEcho: second ask"), "{md}");
+    assert!(!md.contains("thinking"), "thoughts are left out: {md}");
+
+    // Fork at the end of the first turn.
+    let b = e
+        .agent(
+            "agent.fork",
+            json!({"id": a.id, "at_rev": r1, "prompt": "carry on"}),
+        )
+        .await?;
+    assert_eq!(b.workspace_id, WS);
+    assert_eq!(b.provider, "fake");
+    assert_eq!(b.title, format!("{} (fork)", a.title));
+    let b = e.wait(&b.id).await?;
+    assert!(b.capabilities.iter().any(|c| c == "rewind"), "{b:?}");
+    let b_items = e.items(&b.id).await?;
+    assert_eq!(b_items[0].kind, TimelineKind::SeededFrom);
+    assert_eq!(
+        b_items[0].data,
+        json!({"agent": format!("{host}/{}", a.id), "rev": r1, "mode": "full"})
+    );
+    assert_eq!(b_items[1].kind, TimelineKind::UserMessage);
+    assert_eq!(b_items[1].data["text"], "carry on");
+
+    // The first prompt: the transcript as an embedded resource, then the text.
+    let blocks = e.prompt_with("carry on")?;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks[0]["type"], "resource");
+    let res = &blocks[0]["resource"];
+    assert_eq!(res["mimeType"], "text/markdown");
+    assert_eq!(
+        res["uri"],
+        format!("paseo://agent/{host}/{}/transcript?rev={r1}", a.id)
+    );
+    let transcript = res["text"].as_str().unwrap_or_default();
+    assert!(transcript.contains("first ask"), "{transcript}");
+    assert!(transcript.contains("Echo: first ask"), "{transcript}");
+    assert!(!transcript.contains("second ask"), "{transcript}");
+    // Sent once: the next prompt is plain.
+    e.prompt(&b.id, "and again").await?;
+    assert_eq!(e.prompt_with("and again")?.len(), 1);
+    // The source is untouched.
+    let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
+    assert!(!a_now.archived);
+
+    // Rewind the source to the first turn: archived, and a fork takes over.
+    let c = e
+        .agent("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(c.workspace_id, WS);
+    assert_eq!(c.title, a.title);
+    let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
+    assert!(a_now.archived);
+    let a_items = e.items(&a.id).await?;
+    let last = a_items.last().map(|i| i.data.clone()).unwrap_or_default();
+    assert_eq!(last["rewound_to"], format!("{host}/{}", c.id));
+    let c_items = e.items(&c.id).await?;
+    assert_eq!(c_items.len(), 1);
+    assert_eq!(c_items[0].kind, TimelineKind::SeededFrom);
+    assert_eq!(c_items[0].data["rev"], r1);
+    // No prompt yet: the transcript waits for the first one.
+    e.prompt(&c.id, "after rewind").await?;
+    let blocks = e.prompt_with("after rewind")?;
+    assert_eq!(blocks[0]["type"], "resource");
+    let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(transcript.contains("first ask"));
+    assert!(!transcript.contains("second ask"));
+
+    // A rev before every item is refused, and leaves no agent behind.
+    let before = e.call("agent.list", json!({})).await?;
+    let r = e.call("agent.rewind", json!({"id": c.id, "rev": 0})).await;
+    assert_eq!(r.err().map(|e| e.code), Some("bad_request".into()));
+    assert_eq!(e.call("agent.list", json!({})).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_keeps_the_source_session_options() -> anyhow::Result<()> {
+    let e = env_full("", ", FAKE_ACP_CONFIG_MODELS = \"1\"").await?;
+    let a = e
+        .agent(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "hi",
+                   "options": {"thought_level": "high"}}),
+        )
+        .await?;
+    e.wait(&a.id).await?;
+    let effort = |list: Value| {
+        list["options"]
+            .as_array()
+            .and_then(|l| l.iter().find(|o| o["id"] == "effort"))
+            .map(|o| o["current"].clone())
+            .unwrap_or_default()
+    };
+    let b = e
+        .agent("agent.fork", json!({"id": a.id, "prompt": "go on"}))
+        .await?;
+    e.wait(&b.id).await?;
+    let opts = e.call("agent.options.list", json!({"id": b.id})).await?;
+    assert_eq!(effort(opts), "high");
+    Ok(())
+}
+
+#[tokio::test]
+async fn handoff_archives_the_source_with_a_notice() -> anyhow::Result<()> {
+    let e = env_with("").await?;
+    let host = e.ctx.host_id.clone();
+    let a = e.create("do the thing").await?;
+    e.wait(&a.id).await?;
+    let b = e
+        .agent(
+            "agent.handoff",
+            json!({"id": a.id, "to": {}, "prompt": "pick it up"}),
+        )
+        .await?;
+    assert_ne!(b.id, a.id);
+    assert_eq!(b.title, a.title);
+    let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
+    assert!(a_now.archived);
+    let a_items = e.items(&a.id).await?;
+    let notice = a_items
+        .iter()
+        .rfind(|i| i.kind == TimelineKind::System)
+        .map(|i| i.data.clone())
+        .unwrap_or_default();
+    assert_eq!(notice["handoff_to"], format!("{host}/{}", b.id));
+    assert!(notice["text"].as_str().is_some_and(|t| t.contains(&b.id)));
+    e.wait(&b.id).await?;
+    let blocks = e.prompt_with("pick it up")?;
+    let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(transcript.contains("do the thing"));
+    // Handing off to another host needs a workspace there.
+    let c = e.create("x").await?;
+    e.wait(&c.id).await?;
+    let r = e
+        .call(
+            "agent.handoff",
+            json!({"id": c.id, "to": {"host": "hst_0000000000000000"}}),
+        )
+        .await;
+    assert_eq!(r.err().map(|e| e.code), Some("bad_request".into()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn seed_over_the_limit_keeps_the_newest_items() -> anyhow::Result<()> {
+    // The smallest limit the daemon takes.
+    let e = env_with("seed_max_chars = 4000").await?;
+    let a = e.create("long").await?;
+    e.wait(&a.id).await?;
+    e.prompt(&a.id, "newest ask").await?;
+    let b = e
+        .agent(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "go",
+                   "seed": {"agent": a.id}}),
+        )
+        .await?;
+    e.wait(&b.id).await?;
+    let blocks = e.prompt_with("go")?;
+    let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(transcript.len() <= 4000, "{}", transcript.len());
+    assert!(transcript.contains("Echo: newest ask"));
+    // The 300 KB answer and the prompt before it are gone, and counted (no LLM here).
+    assert!(!transcript.contains("xxxxxxxxxx"));
+    assert!(
+        transcript.contains("earlier timeline item(s) were left out"),
+        "{transcript}"
+    );
+
+    // An unknown source makes no agent.
+    let before = e.call("agent.list", json!({})).await?;
+    let r = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "seed": {"agent": "agt_nope"}}),
+        )
+        .await;
+    assert!(r.is_err());
+    assert_eq!(e.call("agent.list", json!({})).await?, before);
+    Ok(())
+}
+
+/// Without `[llm]` or a Groq key, a summary seed runs on the source agent's
+/// provider in a hidden, tool-less session that never becomes an agent (V3 W7).
+#[tokio::test]
+async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
+    let e = env_with("").await?;
+    let a = e.create("hello").await?;
+    e.wait(&a.id).await?;
+    let b = e
+        .agent(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "go",
+                   "seed": {"agent": a.id, "mode": "summary"}}),
+        )
+        .await?;
+    e.wait(&b.id).await?;
+    let blocks = e.prompt_with("go")?;
+    let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(
+        transcript.contains("## Summary\n\nFake summary"),
+        "{transcript}"
+    );
+
+    // Only the two agents exist; the summarizer left no row behind.
+    let list = e.call("agent.list", json!({})).await?;
+    let ids: Vec<&str> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2, "{list}");
+    assert!(ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()));
+
+    // The summarizer's session: an empty temp dir, no MCP servers, no
+    // client capabilities, and the transcript as quoted input.
+    let log = read_log(e.dir.path());
+    let new = log
+        .iter()
+        .find(|m| {
+            m["method"] == "session/new"
+                && m["params"]["cwd"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("paseo-llm-"))
+        })
+        .ok_or_else(|| anyhow::anyhow!("no summarizer session"))?;
+    assert_eq!(new["params"]["mcpServers"], json!([]));
+    let cwd = new["params"]["cwd"].as_str().unwrap_or_default();
+    assert!(!Path::new(cwd).exists(), "temp dir removed");
+    let init = log
+        .iter()
+        .filter(|m| m["method"] == "initialize")
+        .find(|m| {
+            m["params"]["clientCapabilities"]
+                .get("elicitation")
+                .is_none()
+        })
+        .ok_or_else(|| anyhow::anyhow!("no summarizer initialize"))?;
+    assert_eq!(init["params"]["clientCapabilities"]["terminal"], false);
+    let asked = e
+        .prompts()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["text"].as_str().map(str::to_string))
+        .find(|t| t.contains("Reply with only a JSON object"))
+        .ok_or_else(|| anyhow::anyhow!("no summarizer prompt"))?;
+    assert!(asked.contains("Echo: hello"), "{asked}");
+    Ok(())
+}

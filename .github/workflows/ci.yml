@@ -43,6 +43,7 @@ jobs:
       browser: ${{ steps.filter.outputs.browser }}
       relay: ${{ steps.filter.outputs.relay }}
       cli: ${{ steps.filter.outputs.cli }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -689,3 +690,56 @@ jobs:
       PASEO_CLI_TEST_SHARD: "3"
       PASEO_CLI_TEST_SHARD_TOTAL: "3"
     steps: *cli_test_steps
+
+  # The Rust daemon (rust/). CI cannot fetch the private et-tunnel repo, and
+  # Cargo resolves every git dependency in the workspace even when no enabled
+  # feature uses it, so the job deletes the dependency first and builds the
+  # `portable` feature set (everything but `et`). That rewrites Cargo.lock, so
+  # no --locked.
+  rust:
+    name: rust
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.rust != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_FEATURES: --workspace --no-default-features --features paseo-daemon/portable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - name: Drop the private et-tunnel dependency
+        run: |
+          sed -i '/^et-tunnel = /d' Cargo.toml crates/cluster/Cargo.toml
+          sed -i 's/"dep:et-tunnel", //' crates/cluster/Cargo.toml
+          if grep -nE '^et-tunnel|dep:et-tunnel' Cargo.toml crates/*/Cargo.toml; then
+            echo "et-tunnel is still referenced; update this step" >&2
+            exit 1
+          fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy $RUST_FEATURES --all-targets -- -D warnings
+
+      - name: Check generated TypeScript
+        run: cargo run -q -p paseo-codegen -- ts --check
+
+      - name: Test
+        run: cargo test $RUST_FEATURES

@@ -125,9 +125,46 @@ export class AgentDirectoryReplica {
     deltas: readonly AgentDirectoryDelta[],
     persist = true,
   ): Map<string, Agent> {
-    const previous = this.storeProjection.snapshot();
     const reconciled = reconcileAgentDirectory({ snapshot: entries, deltas });
-    const nextIds = new Set(reconciled.map((entry) => entry.agent.id));
+    const { previous, agents } = this.replaceMembers(
+      new Set(reconciled.map((entry) => entry.agent.id)),
+      () => this.storeProjection.replaceFetched(reconciled),
+    );
+    if (persist) {
+      this.persist([
+        ...Array.from(previous.keys())
+          .filter((agentId) => !agents.has(agentId))
+          .map((id): DirectoryReplicaMutation => ({ kind: "agent", type: "delete", id })),
+        ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
+      ]);
+    }
+    return agents;
+  }
+
+  /**
+   * Replaces the directory with `next`, whole agents a feed built (agent-feed.ts). Persists only
+   * the agents that changed: the projection keeps an unchanged agent's object.
+   */
+  commitAgents(next: Map<string, Agent>): Map<string, Agent> {
+    const { previous, agents } = this.replaceMembers(new Set(next.keys()), () =>
+      this.storeProjection.replaceAgents(next),
+    );
+    const mutations: DirectoryReplicaMutation[] = [];
+    for (const agentId of previous.keys()) {
+      if (!agents.has(agentId)) mutations.push({ kind: "agent", type: "delete", id: agentId });
+    }
+    for (const [agentId, agent] of agents) {
+      if (previous.get(agentId) !== agent) mutations.push(this.agentUpsert(agent));
+    }
+    if (mutations.length > 0) this.persist(mutations);
+    return agents;
+  }
+
+  private replaceMembers(
+    nextIds: ReadonlySet<string>,
+    replace: () => Map<string, Agent>,
+  ): { previous: Map<string, Agent>; agents: Map<string, Agent> } {
+    const previous = this.storeProjection.snapshot();
     for (const agentId of this.pendingCacheReads) {
       if (!nextIds.has(agentId)) this.advance(agentId);
     }
@@ -143,16 +180,8 @@ export class AgentDirectoryReplica {
     this.members.clear();
     this.pendingCacheReads.clear();
     for (const agentId of nextIds) this.members.add(agentId);
-    const agents = this.storeProjection.replaceFetched(reconciled);
-    if (persist) {
-      this.persist([
-        ...Array.from(previous.keys())
-          .filter((agentId) => !agents.has(agentId))
-          .map((id): DirectoryReplicaMutation => ({ kind: "agent", type: "delete", id })),
-        ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
-      ]);
-    }
-    return agents;
+    const agents = replace();
+    return { previous, agents };
   }
 
   commitChanges(

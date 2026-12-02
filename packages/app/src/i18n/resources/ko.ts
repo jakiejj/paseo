@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2240,6 +2241,10 @@ export const ko: TranslationResources = {
         title: "원격 SSH",
         description: "데스크톱 SSH 클라이언트를 통해 연결합니다.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "이 기기의 SSH 키로 et://를 통해 연결합니다.",
+      },
       scanQr: {
         title: "QR 코드 스캔",
         description: "암호화된 릴레이 연결.",
@@ -2332,6 +2337,56 @@ export const ko: TranslationResources = {
         targetRequired: "SSH 호스트가 필요합니다",
         invalidTarget: "유효한 ssh:// 호스트를 입력하세요",
         failedToConnect: "SSH로 연결할 수 없습니다. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "etserver를 실행 중인 호스트의 Paseo 데몬에 연결합니다.",
+      fields: {
+        address: "ET 주소",
+      },
+      key: {
+        title: "이 기기의 SSH 키",
+        loading: "키를 불러오는 중...",
+        missing: "아직 SSH 키가 없습니다. 키를 생성하거나 OpenSSH 개인 키를 가져오세요.",
+        authorizedKeysHint: "이 줄을 호스트의 ~/.ssh/authorized_keys에 추가하세요.",
+        fields: {
+          privateKey: "OpenSSH 개인 키",
+          passphrase: "암호",
+          optional: "선택 사항",
+        },
+        actions: {
+          copy: "공개 키 복사",
+          copied: "복사됨",
+          generate: "키 생성",
+          import: "키 가져오기",
+          save: "키 저장",
+        },
+        errors: {
+          notOpenSsh: "OpenSSH 형식의 키(BEGIN OPENSSH PRIVATE KEY)를 붙여 넣으세요",
+          multipleKeys: "키를 하나만 붙여 넣으세요",
+          passphraseRequired: "암호화된 키입니다. 암호를 입력하세요",
+          malformed: "이 키를 읽을 수 없습니다",
+          storage: "키 저장소를 읽을 수 없습니다. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown: "이 호스트에 처음 연결합니다. 신뢰하기 전에 호스트 키가 일치하는지 확인하세요.",
+        mismatch:
+          "신뢰한 이후 호스트 키가 바뀌었습니다. 누군가 연결을 가로채고 있을 수 있습니다. 바뀐 이유를 알 때만 새 키를 신뢰하세요.",
+        trust: "신뢰하고 연결",
+      },
+      actions: {
+        cancel: "취소",
+        connect: "연결",
+        connecting: "연결 중...",
+      },
+      errors: {
+        addressRequired: "ET 주소가 필요합니다",
+        invalidAddress: "et://user@host 형식의 주소를 입력하세요",
+        userRequired: "SSH 사용자를 추가하세요: et://user@host",
+        keyRequired: "먼저 SSH 키를 생성하거나 가져오세요",
+        failedToConnect: "ET로 연결할 수 없습니다. {{detail}}",
       },
     },
     link: {
@@ -3892,7 +3947,46 @@ export const ko: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.ko,
   rustHost: {
+    clusters: {
+      trigger: "클러스터",
+      allClusters: "모든 클러스터",
+      addCluster: "클러스터 추가",
+      needsAttention: "확인 필요",
+      editCluster: "{{name}} 편집",
+      offline: "오프라인",
+      form: {
+        addTitle: "클러스터 추가",
+        editTitle: "클러스터 편집",
+        helper:
+          "클러스터에 있는 호스트 주소를 붙여 넣으세요. Paseo는 순서대로 시도하고 처음 응답한 주소를 사용합니다.",
+        name: "이름",
+        namePlaceholder: "집",
+        addresses: "진입 주소",
+        addressesHint: "한 줄에 하나: host:port 또는 ws:// 나 wss:// URL",
+        token: "클라이언트 토큰",
+        tokenKeepHint: "비워 두면 저장된 토큰을 유지합니다",
+        showToken: "토큰 표시",
+        hideToken: "토큰 숨기기",
+        cancel: "취소",
+        save: "저장",
+        saving: "연결 중...",
+        remove: "클러스터 제거",
+        removeConfirmTitle: "{{name}}을(를) 제거할까요?",
+        removeConfirmMessage:
+          "Paseo가 주소와 토큰을 잊고 에이전트를 더 이상 표시하지 않습니다. 호스트는 계속 실행됩니다.",
+        removeConfirm: "제거",
+        errors: {
+          nameRequired: "이름을 입력하세요",
+          addressesRequired: "주소를 하나 이상 입력하세요",
+          addressesInvalid: "{{addresses}}을(를) 읽을 수 없습니다",
+          tokenRequired: "클라이언트 토큰을 입력하세요",
+          unreachable: "연결할 수 없습니다: {{detail}}",
+          save: "클러스터를 저장할 수 없습니다",
+        },
+      },
+    },
     daemon: {
       title: "데몬",
       loadFailed: "데몬 상태를 불러오지 못했습니다",

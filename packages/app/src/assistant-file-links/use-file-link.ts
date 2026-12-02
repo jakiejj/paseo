@@ -9,6 +9,7 @@ import { formatFileLinkTooltipPath } from "./tooltip-path";
 import { normalizeInlinePathTarget, type InlinePathTarget } from "./parse";
 import { resolveInlinePathDestination } from "./path-open";
 import {
+  canListDirectories,
   useAssistantFileLinkResolverContext,
   type AssistantFileLinkResolverContextValue,
 } from "./provider";
@@ -239,12 +240,8 @@ function inspectAssistantFileLink(input: {
         target: found,
         workspaceRoot: workspaceRoot ?? "",
         resolveRelativeFiles: true,
-        client: client?.listDirectory
-          ? {
-              listDirectory: client.listDirectory.bind(client),
-              getDirectorySuggestions: input.context.getDirectorySuggestions,
-            }
-          : null,
+        client: client && canListDirectories(client) ? client : null,
+        getDirectorySuggestions: input.context.getDirectorySuggestions,
       });
       if (!destination) return null;
       return destination.kind === "file"

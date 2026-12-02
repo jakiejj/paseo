@@ -78,9 +78,15 @@ impl Ctx {
     }
 }
 
-/// Provided by `paseo-extras` when `[llm]` (or the Groq key) is configured.
+/// Provided by `paseo-extras`: an OpenAI-compatible endpoint (`[llm]`, Groq by
+/// default), else a cluster host that has a key for it.
 #[async_trait]
 pub trait LlmService: Send + Sync {
+    /// This host answers itself: it has a key, or `[llm] base_url` names an
+    /// endpoint that needs none. Read per call (a stored key works at once).
+    fn configured(&self) -> bool {
+        true
+    }
     /// One structured-generation call. `schema` is a JSON Schema for the output.
     async fn generate_json(
         &self,
@@ -88,6 +94,65 @@ pub trait LlmService: Send + Sync {
         input: &str,
         schema: Value,
     ) -> ApiResult<Value>;
+}
+
+/// Provided by `paseo-agents`: structured generation by a short-lived,
+/// tool-less session on an agent's provider that never becomes an agent (W7).
+#[async_trait]
+pub trait ProviderLlm: Send + Sync {
+    /// `agent` (`<host>/<id>` or a local id) picks the provider.
+    async fn generate_json(
+        &self,
+        agent: &str,
+        instructions: &str,
+        input: &str,
+        schema: Value,
+    ) -> ApiResult<Value>;
+}
+
+impl Ctx {
+    /// Whether [`Ctx::generate_json`] has a backend to try.
+    pub fn can_generate(&self, agent: Option<&str>) -> bool {
+        self.services.get::<dyn LlmService>().is_some()
+            || (agent.is_some() && self.services.get::<dyn ProviderLlm>().is_some())
+    }
+
+    /// Structured generation (W7). Order: this host's `[llm]` endpoint or Groq
+    /// key; else, given `agent`, a hidden session on that agent's provider;
+    /// else a cluster host with a key. Without `agent` the provider is skipped,
+    /// for callers that run often enough that a session per call would cost
+    /// too much.
+    pub async fn generate_json(
+        &self,
+        agent: Option<&str>,
+        instructions: &str,
+        input: &str,
+        schema: Value,
+    ) -> ApiResult<Value> {
+        let llm = self.services.get::<dyn LlmService>();
+        if let Some(llm) = &llm
+            && llm.configured()
+        {
+            return llm.generate_json(instructions, input, schema).await;
+        }
+        if let (Some(agent), Some(p)) = (agent, self.services.get::<dyn ProviderLlm>()) {
+            let r = p
+                .generate_json(agent, instructions, input, schema.clone())
+                .await;
+            match (&r, &llm) {
+                (Err(e), Some(_)) => {
+                    tracing::warn!("generation on the agent's provider failed, trying a peer: {e}")
+                }
+                _ => return r,
+            }
+        }
+        match llm {
+            Some(llm) => llm.generate_json(instructions, input, schema).await,
+            None => Err(ApiError::unavailable(
+                "no LLM: set [llm] or a Groq key, or give an agent whose provider can answer",
+            )),
+        }
+    }
 }
 
 #[cfg(test)]

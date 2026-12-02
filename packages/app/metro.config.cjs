@@ -95,6 +95,28 @@ if (rustAdapterDir) {
   config.watchFolders = [...(config.watchFolders ?? []), rustAdapterDir];
 }
 
+// Rust builds resolve "<name>.rust.<ext>" before "<name>.<ext>" for local imports, the way
+// Electron resolves ".electron.*": app code that reads the Rust daemon through the subscription
+// store (src/subscriptions) lives in those files, and the TypeScript daemon's build never sees it.
+function resolveWithRustOverlay(context, moduleName, platform) {
+  if (rustAdapterDir && isLocalModuleImport(moduleName)) {
+    try {
+      return defaultResolveRequest(
+        {
+          ...context,
+          sourceExts: context.sourceExts.map((ext) => `rust.${ext}`),
+          preferNativePlatform: false,
+        },
+        moduleName,
+        null,
+      );
+    } catch {
+      // No Rust variant; resolve the module as usual.
+    }
+  }
+  return resolveWithCustomWebOverlay(context, moduleName, platform);
+}
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (rustAdapterDir && moduleName.startsWith("@getpaseo/client")) {
     const file = rustAdapterSubpaths[moduleName.slice("@getpaseo/client".length)];
@@ -114,7 +136,7 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     return resolveWithCustomWebOverlay(context, fdroidModuleOverrides[moduleName], platform);
   }
 
-  return resolveWithCustomWebOverlay(context, moduleName, platform);
+  return resolveWithRustOverlay(context, moduleName, platform);
 };
 
 if (process.env.PASEO_SERVE_SIM_PREVIEW === "1") {

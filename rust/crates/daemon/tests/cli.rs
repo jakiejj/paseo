@@ -541,29 +541,37 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
-    write_config(home, &format!("127.0.0.1:{port}"), "")?;
-    let mut daemon = paseo(home);
-    // A PATH that does not start with the binary's directory, as a login
-    // shell's would not.
-    daemon
-        .args(["daemon", "run"])
-        .env("PATH", "/usr/bin:/bin")
-        .stderr(Stdio::null());
-    let mut daemon = daemon.spawn()?;
-    let health = format!("http://127.0.0.1:{port}/health");
-    let up = tokio::time::timeout(WAIT, async {
-        loop {
-            if reqwest::get(&health)
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
-                return;
+    write_config(
+        home,
+        &format!("127.0.0.1:{port}"),
+        "[terminals]\nholder_linger_ms = 500\n",
+    )?;
+    let start = || async {
+        let mut daemon = paseo(home);
+        // A PATH that does not start with the binary's directory, as a login
+        // shell's would not.
+        daemon
+            .args(["daemon", "run"])
+            .env("PATH", "/usr/bin:/bin")
+            .stderr(Stdio::null());
+        let daemon = daemon.spawn()?;
+        let health = format!("http://127.0.0.1:{port}/health");
+        let up = tokio::time::timeout(WAIT, async {
+            loop {
+                if reqwest::get(&health)
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await;
-    assert!(up.is_ok(), "daemon never answered /health");
+        })
+        .await;
+        assert!(up.is_ok(), "daemon never answered /health");
+        anyhow::Ok(daemon)
+    };
+    let mut daemon = start().await?;
     let url = format!("ws://127.0.0.1:{port}/ws");
     let run = |args: &[&str]| {
         let mut c = paseo(home);
@@ -639,15 +647,190 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     assert_eq!(code, 0, "{err}");
     let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
     assert!(exit.success(), "graceful stop exits 0: {exit:?}");
-    // Shutdown hangs up every terminal (4.1.25).
+    // The pty-holder keeps the terminal across the restart (V6).
+    assert!(alive(&pid), "terminal child {pid} died with the daemon");
+
+    let mut daemon = start().await?;
+    let (code, out, err) = output(run(&["--json", "daemon", "status"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let info: Value = serde_json::from_str(&out).context(out.clone())?;
+    let holders = info["pty_holders"].as_array().context("pty_holders")?;
+    assert_eq!(holders.len(), 1, "{out}");
+    assert_eq!(holders[0]["terminals"], json!(1), "{out}");
+    let holder_pid = holders[0]["pid"].to_string();
+    // The restarted daemon rebuilt the screen from the holder's ring.
+    let (code, out, err) = output(run(&["terminal", "capture", id])).await?;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("END"), "{out}");
+
+    let (code, _, err) = output(run(&["terminal", "kill", id])).await?;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = output(run(&["daemon", "stop"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
+    assert!(exit.success(), "graceful stop exits 0: {exit:?}");
+    // The daemon still lists the exited terminal, but with no daemon for
+    // `holder_linger_ms` the holder exits by itself.
     let gone = tokio::time::timeout(WAIT, async {
-        while alive(&pid) {
+        while alive(&pid) || alive(&holder_pid) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
-    assert!(gone.is_ok(), "terminal child {pid} outlived the daemon");
+    if gone.is_err() {
+        let _ = std::process::Command::new("kill").arg(&holder_pid).status();
+    }
+    assert!(
+        gone.is_ok(),
+        "terminal {pid} or pty-holder {holder_pid} still runs"
+    );
+
+    // `paseo terminal rm` kills and forgets; the holder exits right away.
+    let mut daemon = start().await?;
+    let (code, out, err) = output(run(&["--json", "terminal", "ls"])).await?;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out)?, json!([]), "{out}");
+    let (code, out, err) = output(run(&[
+        "--json",
+        "terminal",
+        "create",
+        "--workspace",
+        ws,
+        "--",
+        "sh",
+        "-c",
+        "exec cat",
+    ]))
+    .await?;
+    assert_eq!(code, 0, "{err}");
+    let term: Value = serde_json::from_str(&out).context(out.clone())?;
+    let id = term["id"].as_str().context("terminal id")?;
+    let (code, out, err) = output(run(&["--json", "daemon", "status"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let info: Value = serde_json::from_str(&out).context(out.clone())?;
+    let holder_pid = info["pty_holders"][0]["pid"].to_string();
+    assert!(alive(&holder_pid), "{out}");
+    let (code, out, err) = output(run(&["terminal", "rm", id])).await?;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(id), "{out}");
+    let (code, out, err) = output(run(&["--json", "terminal", "ls"])).await?;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out)?, json!([]), "{out}");
+    let (code, _, err) = output(run(&["daemon", "stop"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
+    assert!(exit.success(), "graceful stop exits 0: {exit:?}");
+    let gone = tokio::time::timeout(WAIT, async {
+        while alive(&holder_pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if gone.is_err() {
+        let _ = std::process::Command::new("kill").arg(&holder_pid).status();
+    }
+    assert!(gone.is_ok(), "pty-holder {holder_pid} still runs");
     Ok(())
+}
+
+/// `paseo daemon stop --kill-terminals` (the desktop app's quit with "keep
+/// running" off) ends the terminals too: the shell and the pty-holder exit,
+/// and the next daemon forgets the terminal.
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_stop_kill_terminals_ends_shells_and_holder() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let port = free_port()?;
+    // A linger far past WAIT: the holder must exit because it holds nothing.
+    write_config(
+        home,
+        &format!("127.0.0.1:{port}"),
+        "[terminals]\nholder_linger_ms = 600000\n",
+    )?;
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let run = |args: &[&str]| {
+        let mut c = paseo(home);
+        c.args(["--url", &url]).args(args);
+        c
+    };
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+
+    let daemon = run_daemon(home, &[], &[], &[port]).await?;
+    let repo = common::init_repo(home)?;
+    let (code, out, err) = output(run(&[
+        "--json",
+        "project",
+        "open",
+        repo.to_str().context("repo path")?,
+    ]))
+    .await?;
+    assert_eq!(code, 0, "{err}");
+    let opened: Value = serde_json::from_str(&out).context(out.clone())?;
+    let ws = opened["workspace"]["id"].as_str().context("workspace id")?;
+    let (code, out, err) = output(run(&[
+        "--json",
+        "terminal",
+        "create",
+        "--workspace",
+        ws,
+        "--",
+        "sh",
+        "-c",
+        "echo PID=$$; exec cat",
+    ]))
+    .await?;
+    assert_eq!(code, 0, "{err}");
+    let term: Value = serde_json::from_str(&out).context(out.clone())?;
+    let id = term["id"].as_str().context("terminal id")?;
+    let pid = tokio::time::timeout(WAIT, async {
+        loop {
+            let (_, out, _) = output(run(&["terminal", "capture", id])).await?;
+            if let Some(pid) = out.lines().find_map(|l| l.trim().strip_prefix("PID=")) {
+                return anyhow::Ok(pid.trim().to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    let (code, out, err) = output(run(&["--json", "daemon", "status"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let info: Value = serde_json::from_str(&out).context(out.clone())?;
+    let holder_pid = info["pty_holders"][0]["pid"].to_string();
+    assert!(alive(&pid) && alive(&holder_pid), "{out}");
+
+    let mut daemon = daemon;
+    let (code, out, err) = output(run(&["--json", "daemon", "stop", "--kill-terminals"])).await?;
+    assert_eq!(code, 0, "{err}");
+    let stopped: Value = serde_json::from_str(&out).context(out.clone())?;
+    assert_eq!(stopped["terminals_ended"], json!(1), "{out}");
+    let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
+    assert!(exit.success(), "graceful stop exits 0: {exit:?}");
+    let gone = tokio::time::timeout(WAIT, async {
+        while alive(&pid) || alive(&holder_pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if gone.is_err() {
+        let _ = std::process::Command::new("kill").arg(&holder_pid).status();
+    }
+    assert!(
+        gone.is_ok(),
+        "terminal {pid} or pty-holder {holder_pid} still runs"
+    );
+
+    let daemon = run_daemon(home, &[], &[], &[port]).await?;
+    let (code, out, err) = output(run(&["--json", "terminal", "ls"])).await?;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out)?, json!([]), "{out}");
+    stop_daemon(home, daemon).await
 }
 
 fn free_port() -> anyhow::Result<u16> {
@@ -936,5 +1119,185 @@ async fn token_issue_list_revoke() -> anyhow::Result<()> {
             .is_some_and(|t| !t["revoked_at"].is_null()),
         "{list}"
     );
+    Ok(())
+}
+
+/// Serve a signed release feed on an ephemeral port: `/manifest.json` lists
+/// `version` for this host's target, `/bin` is `bytes`. Returns the feed URL
+/// and the base64 public key of the test key it was signed with.
+async fn signed_feed(version: &str, bytes: Vec<u8>) -> anyhow::Result<(String, String)> {
+    use base64::Engine as _;
+    use ring::signature::KeyPair as _;
+    use sha2::Digest as _;
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
+        .map_err(|_| anyhow::anyhow!("keygen"))?;
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
+        .map_err(|_| anyhow::anyhow!("key"))?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let target = paseo_daemon::update::target();
+    let sha = hex::encode(sha2::Sha256::digest(&bytes));
+    let sig = pair.sign(&paseo_daemon::update::signed_message(
+        version, &target, &sha,
+    ));
+    let manifest = json!({"releases": [{"version": version, "targets": {
+        target: {"url": "bin", "sha256": sha, "signature": b64.encode(sig)}
+    }}]})
+    .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = axum::Router::new()
+        .route(
+            "/manifest.json",
+            axum::routing::get(move || async move { manifest }),
+        )
+        .route("/bin", axum::routing::get(move || async move { bytes }));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((
+        format!("{base}/manifest.json"),
+        b64.encode(pair.public_key().as_ref()),
+    ))
+}
+
+#[cfg(unix)]
+fn write_exe(path: &Path, contents: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, contents)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// `paseo call <method> <params>` on the daemon of `home`, as JSON.
+async fn call_json(home: &Path, method: &str, params: Value) -> anyhow::Result<Value> {
+    let mut c = paseo(home);
+    c.args(["call", method, &params.to_string()]);
+    let (code, out, err) = output(c).await?;
+    if code != 0 {
+        bail!("{method}: {err}");
+    }
+    Ok(serde_json::from_str(&out)?)
+}
+
+/// `cluster.update` across two real daemons, each started from its own
+/// installed "binary" (a script that execs the test build). Each host
+/// downloads the signed release from a local feed, swaps its binary keeping
+/// `.prev`, restarts in place under the same pid, and rejoins reporting the
+/// new version; the coordinator goes last.
+#[cfg(unix)]
+#[tokio::test]
+async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result<()> {
+    const NEW: &str = "99.0.0";
+    let real = env!("CARGO_BIN_EXE_paseo");
+    let released = format!(
+        "#!/bin/sh\n{}={NEW} exec '{real}' \"$@\"\n",
+        paseo_core::config::REPORT_VERSION_ENV
+    );
+    let (feed, key) = signed_feed(NEW, released.clone().into_bytes()).await?;
+    let tmp = tempfile::tempdir()?;
+    let mut hosts = Vec::new();
+    for name in ["alpha", "beta"] {
+        let dir = tmp.path().join(name);
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home)?;
+        let bin = dir.join("paseo");
+        write_exe(&bin, &format!("#!/bin/sh\nexec '{real}' \"$@\"\n"))?;
+        let port = free_port()?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "host_name = {name:?}\n\n[server]\nlisten = \"127.0.0.1:{port}\"\n\n\
+                 [skills]\ntargets = [{:?}]\n\n\
+                 [update]\nfeed = {feed:?}\npublic_key = {key:?}\nbinary = {:?}\nrejoin_timeout_ms = 60000\n",
+                home.join("skills-target").to_string_lossy(),
+                bin.to_string_lossy(),
+            ),
+        )?;
+        let mut c = Command::new(&bin);
+        c.env("PASEO_RS_HOME", &home)
+            .env_remove("PASEO_URL")
+            .env_remove("PASEO_TOKEN")
+            .env_remove(paseo_core::config::LISTEN_ENV)
+            .env_remove(paseo_core::config::REPORT_VERSION_ENV)
+            .args(["daemon", "run"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let child = c.spawn()?;
+        tokio::time::timeout(WAIT, async {
+            while !health(port).await {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .context("daemon never answered /health")?;
+        hosts.push((home, bin, port, child));
+    }
+    let (a, b) = (&hosts[0], &hosts[1]);
+    call_json(
+        &a.0,
+        "cluster.create",
+        json!({"name": "t", "address": format!("ws://127.0.0.1:{}", a.2)}),
+    )
+    .await?;
+    let code = call_json(&a.0, "cluster.invite", Value::Null).await?["code"].clone();
+    call_json(
+        &b.0,
+        "cluster.join",
+        json!({"code": code, "self_address": format!("ws://127.0.0.1:{}", b.2)}),
+    )
+    .await?;
+    let reachable = |home: &Path, version: &str| {
+        let (home, version) = (home.to_path_buf(), version.to_string());
+        async move {
+            call_json(&home, "host.list", Value::Null)
+                .await
+                .ok()
+                .and_then(|l| l.as_array().cloned())
+                .is_some_and(|l| {
+                    l.len() == 2
+                        && l.iter().all(|h| {
+                            h["reachable"] == json!(true)
+                                && h["version"] == json!(version)
+                                && h["update_required"] == json!(false)
+                        })
+                })
+        }
+    };
+    tokio::time::timeout(WAIT, async {
+        while !reachable(&a.0, paseo_protocol::BUILD_VERSION).await {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .context("the cluster never formed")?;
+    let pids: Vec<Value> = [a, b].iter().map(|h| json!(h.3.id())).collect();
+
+    let r = call_json(&a.0, "cluster.update", json!({"version": NEW})).await?;
+    assert_eq!(r["complete"], json!(true), "{r}");
+    let statuses: Vec<&Value> = r["hosts"]
+        .as_array()
+        .map(|h| h.iter().map(|h| &h["status"]).collect())
+        .unwrap_or_default();
+    assert_eq!(statuses, [&json!("updated"), &json!("restarting")], "{r}");
+    // Beta is back on the new version when the call returns; alpha restarts
+    // after the reply.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !reachable(&a.0, NEW).await {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .context("the cluster never came back on the new version")?;
+    for (h, pid) in [a, b].iter().zip(&pids) {
+        let st = call_json(&h.0, "daemon.status", Value::Null).await?;
+        assert_eq!(&st["pid"], pid, "the daemon restarts in place");
+        assert_eq!(std::fs::read_to_string(&h.1)?, released);
+        let prev = std::fs::read_to_string(h.1.with_file_name("paseo.prev"))?;
+        assert!(prev.contains("exec '"), "{prev}");
+    }
+    for (home, _, _, child) in hosts {
+        stop_daemon(&home, child).await?;
+    }
     Ok(())
 }

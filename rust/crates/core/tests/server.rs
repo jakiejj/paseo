@@ -539,6 +539,67 @@ async fn deflate_connection_carries_compressed_control_frames() -> anyhow::Resul
     Ok(())
 }
 
+/// V5: the mobile apps advertise zstd (native decoder) and get it; the web
+/// app advertises only deflate and keeps it. zstd frames round-trip.
+#[tokio::test]
+async fn mobile_gets_zstd_and_web_keeps_deflate() -> anyhow::Result<()> {
+    use paseo_core::protocol::Frame;
+    use paseo_core::protocol::codec::{ChannelCodecs, Codec};
+    let (ctx, url) = start().await?;
+    let (_, token) = ctx.auth.issue_client("app").await?;
+    for (client, offer, want) in [
+        ("app-ios", &["zstd", "deflate"][..], "zstd"),
+        ("app-android", &["deflate", "zstd"][..], "zstd"),
+        ("app-web", &["deflate"][..], "deflate"),
+    ] {
+        let mut req = url.as_str().into_client_request()?;
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {token}").parse()?);
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await?;
+        let hello = ClientMsg {
+            hello: Some(Hello {
+                protocol: PROTOCOL_VERSION,
+                codecs: offer.iter().map(|c| c.to_string()).collect(),
+                client: Some(client.into()),
+            }),
+            ..Default::default()
+        };
+        ws.send(Message::Text(serde_json::to_string(&hello)?.into()))
+            .await?;
+        let welcome = next_msg(&mut ws)
+            .await?
+            .welcome
+            .ok_or_else(|| anyhow::anyhow!("no welcome"))?;
+        assert_eq!(welcome.codec.as_deref(), Some(want), "{client}");
+        let codec = if want == "zstd" {
+            Codec::Zstd
+        } else {
+            Codec::Deflate
+        };
+        let mut enc = ChannelCodecs::new(codec);
+        let mut dec = ChannelCodecs::new(codec);
+        let call = serde_json::to_vec(&ClientMsg::call(7, "host.info", Value::Null))?;
+        ws.send(Message::Binary(enc.encode_frame(0, &call, true, 0)?))
+            .await?;
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("closed"))??;
+            if let Message::Binary(b) = m {
+                let f = Frame::decode(&b).ok_or_else(|| anyhow::anyhow!("bad frame"))?;
+                assert!(f.is_compressed(), "{client}");
+                let msg: ServerMsg = serde_json::from_slice(&dec.decode_payload(&f)?)?;
+                if msg.id == Some(7) {
+                    assert!(msg.err.is_none(), "{client}: {:?}", msg.err);
+                    break;
+                }
+            }
+        }
+    }
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// A raw `GET`, so the path reaches the server exactly as written (`..` too).
 async fn http_get(addr: std::net::SocketAddr, path: &str) -> anyhow::Result<(u16, String)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1361,5 +1422,62 @@ async fn a_wrong_token_gets_a_4003_close() -> anyhow::Result<()> {
     let err = Client::connect(&url, &token).await.err();
     let err = err.ok_or_else(|| anyhow::anyhow!("a revoked token connected"))?;
     assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
+    Ok(())
+}
+
+/// The local socket serves the same protocol without a token, as a client,
+/// and only to this user (0600).
+#[cfg(unix)]
+#[tokio::test]
+async fn local_socket_needs_no_token() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let (ctx, url) = start().await?;
+    let path = dir.path().join(paseo_core::server::SOCKET_FILE);
+    // A stale socket file (a crashed daemon) is replaced.
+    drop(std::os::unix::net::UnixListener::bind(&path)?);
+    tokio::spawn({
+        let (ctx, path) = (ctx.clone(), path.clone());
+        async move { paseo_core::server::serve_unix(ctx, &path).await }
+    });
+    let mut tries = 0;
+    let client = loop {
+        match Client::connect_unix(&path).await {
+            Ok(c) => break c,
+            Err(_) if tries < 100 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    // A client-only method answers; the caller is a client named `local`.
+    let tokens = client.call("token.list", Value::Null, None).await?;
+    assert!(tokens.is_array(), "{tokens}");
+    let issued = client
+        .call("token.issue", json!({"name": "phone"}), None)
+        .await?;
+    assert!(issued["token"].is_string());
+
+    // TCP still needs a token.
+    assert!(Client::connect(&url, "nope").await.is_err());
+
+    // A second daemon on the same home refuses the live socket.
+    let second = paseo_core::server::serve_unix(ctx.clone(), &path).await;
+    assert!(second.is_err());
+
+    // Shutdown removes the socket.
+    client.shutdown().await;
+    ctx.cancel.cancel();
+    for _ in 0..100 {
+        if !path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!path.exists());
     Ok(())
 }

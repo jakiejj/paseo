@@ -19,6 +19,14 @@ import {
   type FileExplorerWorkspaceScope,
   type WorkspaceFileTree,
 } from "@/file-explorer/workspace-tree";
+import {
+  createHostFileEntry,
+  deleteHostFileEntry,
+  duplicateHostFileEntry,
+  readHostFile,
+  renameHostFileEntry,
+  requestHostDownloadToken,
+} from "@/host-files/operations";
 import { parentExplorerPath } from "@/utils/explorer-paths";
 
 export { buildWorkspaceExplorerStateKey, type FileExplorerWorkspaceScope };
@@ -105,7 +113,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const payload = await client.requestDownloadToken(root, path);
+      const payload = await requestHostDownloadToken(client, { cwd: root, path });
       if (payload.error) {
         throw new Error(payload.error);
       }
@@ -124,7 +132,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       }
       // No request timeout: a large file over a slow relay legitimately takes longer than the
       // 60 s default, and a dead connection still rejects on disconnect.
-      return client.readFile(root, path, undefined, maxBytes, 0);
+      return readHostFile(client, { cwd: root, path, maxBytes, timeout: 0 });
     },
     [client, normalizedWorkspaceRoot, t],
   );
@@ -134,7 +142,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       if (!client || !normalizedWorkspaceRoot) {
         return null;
       }
-      const payload = await client.createFileEntry({
+      const payload = await createHostFileEntry(client, {
         cwd: normalizedWorkspaceRoot,
         ...input,
       });
@@ -154,7 +162,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       if (!client || !normalizedWorkspaceRoot) {
         return null;
       }
-      const payload = await client.renameFileEntry({
+      const payload = await renameHostFileEntry(client, {
         cwd: normalizedWorkspaceRoot,
         ...input,
       });
@@ -174,7 +182,10 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       if (!client || !normalizedWorkspaceRoot) {
         return null;
       }
-      const payload = await client.duplicateFileEntry({ cwd: normalizedWorkspaceRoot, path });
+      const payload = await duplicateHostFileEntry(client, {
+        cwd: normalizedWorkspaceRoot,
+        path,
+      });
       if (payload.success) {
         await requestDirectoryListing(parentExplorerPath(path), {
           recordHistory: false,
@@ -191,7 +202,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       if (!client || !normalizedWorkspaceRoot) {
         return null;
       }
-      const payload = await client.deleteFileEntry({ cwd: normalizedWorkspaceRoot, path });
+      const payload = await deleteHostFileEntry(client, { cwd: normalizedWorkspaceRoot, path });
       if (payload.success) {
         await requestDirectoryListing(parentExplorerPath(path), {
           recordHistory: false,

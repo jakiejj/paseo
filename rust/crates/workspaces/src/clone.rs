@@ -69,7 +69,7 @@ struct Entry {
 /// Progress channels by `clone_id`. An entry lives while a clone runs or a
 /// subscriber holds it.
 #[derive(Default)]
-struct Clones {
+pub(crate) struct Clones {
     active: Mutex<HashMap<String, Entry>>,
 }
 
@@ -83,7 +83,7 @@ impl Clones {
     }
 
     /// Claim `id` for a clone; `conflict` if one already runs under it.
-    fn start(self: &Arc<Self>, id: &str) -> ApiResult<RunGuard> {
+    pub(crate) fn start(self: &Arc<Self>, id: &str) -> ApiResult<RunGuard> {
         let mut m = lock(&self.active);
         let e = Self::entry(&mut m, id);
         if e.running {
@@ -135,7 +135,7 @@ pub(crate) struct RunGuard {
 }
 
 impl RunGuard {
-    fn update(&self, f: impl FnOnce(&mut CloneProgress)) {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut CloneProgress)) {
         self.tx.send_if_modified(|p| {
             let before = p.clone();
             f(p);
@@ -436,8 +436,8 @@ pub(crate) async fn clone_into(
     open_project(ctx, &dir.to_string_lossy()).await
 }
 
-pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>) {
-    let clones = Arc::new(Clones::default());
+/// `clones` is shared with `workspace.move`, which reports on the same topic.
+pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: Arc<Clones>) {
     let c = clones.clone();
     reg.method(
         "project.clone",
@@ -485,6 +485,7 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>) {
             }
         },
     );
+    reg.topic_events::<CloneProgress, CloneProgress>(TOPIC);
 }
 
 #[cfg(test)]

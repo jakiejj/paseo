@@ -11,7 +11,9 @@
 //!   as `answer: <json>`
 //! - contains "number form": a form elicitation with a number field
 //! - contains "hang": waits for `session/cancel`; with "fail-on-cancel" it
-//!   then fails the prompt with an error, as some adapters do
+//!   then fails the prompt with an error, as some adapters do. With
+//!   `$FAKE_ACP_STEERING` a `_session/steering` message containing "finish"
+//!   ends it instead
 //! - contains "slow": streams for ~0.5s
 //! - contains "long": streams 300 chunks of 1000 bytes, one every 10ms (~3s)
 //! - contains "crash": exits with an error on stderr
@@ -19,6 +21,11 @@
 //!   call (agy's own `name`), then `end_turn`; 300ms later the call
 //!   completes, "Build finished." and a `usage_update` follow. With "daemon"
 //!   the call has `IsDaemon: true` and nothing follows
+//! - contains "stray text": after the prompt reply, streams `bg ` and
+//!   `done` as out-of-turn assistant text (200ms and 250ms later), as
+//!   adapters do for background work that finishes between turns
+//! - contains "Reply with only a JSON object" (checked first): a thought,
+//!   then `{"summary", "title", "branch"}` in a Markdown fence
 //! - anything else: thought, streamed echo, a tool call, a plan
 //!
 //! Every message received is appended to `$FAKE_ACP_LOG` when set; the
@@ -33,6 +40,10 @@
 //! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
 //! `--version` prints `$FAKE_ACP_VERSION` (default 1.5.18) and exits, as
 //! `agy --version` does.
+//! `$FAKE_ACP_STEERING` advertises the steering extension (`_meta.steering`)
+//! as claude-agent-acp and codex-acp do: `_session/steering` during a turn
+//! answers `injected` and streams `steered: <text>`; between turns it
+//! answers `promptRequired`.
 //!
 //! `crates/daemon/tests/e2e.rs` includes this file as a module and runs
 //! `main` when its own binary is launched as the agent, hence `pub`.
@@ -50,6 +61,8 @@ struct Fake {
     next_id: u64,
     sessions: u64,
     cancelled: bool,
+    /// A steer asked the running turn to finish.
+    finish: bool,
     /// Current model when models are a config option.
     model: String,
     /// Current `effort` (thought level) config option.
@@ -122,10 +135,28 @@ impl Fake {
     fn pause(&mut self, ms: u64) {
         match self.rx.recv_timeout(Duration::from_millis(ms)) {
             Ok(m) if m["method"] == "session/cancel" => self.cancelled = true,
+            Ok(m) if m["method"] == "_session/steering" => self.steered(&m),
             Ok(m) => self.backlog.push_back(m),
             Err(RecvTimeoutError::Timeout) => {}
             // The client went away.
             Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
+        }
+    }
+
+    /// A `_session/steering` request during a turn.
+    fn steered(&mut self, m: &Value) {
+        let p = &m["params"];
+        let sid = p["sessionId"].as_str().unwrap_or_default();
+        let text: String = p["prompt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        reply(&m["id"], json!({"outcome": "injected"}));
+        chunk(sid, "agent_message_chunk", &format!("steered: {text}"));
+        if text.contains("finish") {
+            self.finish = true;
         }
     }
 
@@ -171,6 +202,15 @@ impl Fake {
 
     fn prompt(&mut self, sid: &str, text: &str) -> &'static str {
         self.cancelled = false;
+        self.finish = false;
+        // Structured generation (V3 W7): a fenced JSON reply after a thought.
+        // First, since the input it quotes can hold any of the words below.
+        if text.contains("Reply with only a JSON object") {
+            chunk(sid, "agent_thought_chunk", "thinking about JSON");
+            chunk(sid, "agent_message_chunk", "```json\n{\"summary\": \"Fake summary\", ");
+            chunk(sid, "agent_message_chunk", "\"title\": \"Fake title\", \"branch\": \"fix/fake\"}\n```");
+            return "end_turn";
+        }
         if text.contains("crash") {
             eprintln!("boom: simulated crash");
             std::process::exit(3);
@@ -186,10 +226,14 @@ impl Fake {
             return "end_turn";
         }
         if text.contains("hang") {
-            while !self.cancelled {
+            while !self.cancelled && !self.finish {
                 self.pause(1000);
             }
-            return "cancelled";
+            return if self.cancelled {
+                "cancelled"
+            } else {
+                "end_turn"
+            };
         }
         if text.contains("permission") {
             update(
@@ -397,16 +441,17 @@ impl Fake {
                     {
                         std::thread::sleep(Duration::from_millis(ms));
                     }
-                    reply(
-                        &id,
-                        json!({"protocolVersion": 1, "agentCapabilities": {
-                            "loadSession": true,
-                            "promptCapabilities": {"image": true},
-                            "mcpCapabilities": {
-                                "http": std::env::var_os("FAKE_ACP_NO_HTTP_MCP").is_none(),
-                            },
-                        }}),
-                    )
+                    let mut r = json!({"protocolVersion": 1, "agentCapabilities": {
+                        "loadSession": true,
+                        "promptCapabilities": {"image": true, "embeddedContext": true},
+                        "mcpCapabilities": {
+                            "http": std::env::var_os("FAKE_ACP_NO_HTTP_MCP").is_none(),
+                        },
+                    }});
+                    if std::env::var_os("FAKE_ACP_STEERING").is_some() {
+                        r["_meta"] = json!({"steering": {"supported": true}});
+                    }
+                    reply(&id, r)
                 }
                 "session/new" => {
                     self.sessions += 1;
@@ -448,6 +493,12 @@ impl Fake {
                             &sid,
                             json!({"sessionUpdate": "usage_update", "used": 50, "size": 1000}),
                         );
+                    }
+                    if text.contains("stray text") {
+                        std::thread::sleep(Duration::from_millis(200));
+                        chunk(&sid, "agent_message_chunk", "bg ");
+                        std::thread::sleep(Duration::from_millis(50));
+                        chunk(&sid, "agent_message_chunk", "done");
                     }
                     if text.contains("late form") {
                         // A form after the turn ended (as codex-acp's async
@@ -504,6 +555,12 @@ impl Fake {
                     reply(&id, json!({"configOptions": opts}));
                 }
                 "session/cancel" => {}
+                "_session/steering" if std::env::var_os("FAKE_ACP_STEERING").is_some() => {
+                    reply(
+                        &id,
+                        json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+                    );
+                }
                 other if !id.is_null() => send(&json!({"jsonrpc": "2.0", "id": id,
                     "error": {"code": -32601, "message": format!("method not found: {other}")}})),
                 _ => {}
@@ -542,6 +599,7 @@ pub fn main() {
         next_id: 1000,
         sessions: 0,
         cancelled: false,
+        finish: false,
         model: "m1".into(),
         effort: "medium".into(),
         mode: "default".into(),

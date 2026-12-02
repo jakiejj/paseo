@@ -10,6 +10,7 @@ import { useShallow } from "zustand/shallow";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import {
   getHostRuntimeStore,
+  type HostRuntimeConnectionStatus,
   useHostRuntimeConnectionStatuses,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -22,6 +23,12 @@ const AGENT_HISTORY_SORT: NonNullable<FetchAgentHistoryOptions["sort"]> = [
   { key: "updated_at", direction: "desc" },
 ];
 const AGENT_HISTORY_ALL_HOSTS_FAILED_MESSAGE = "No connected hosts could load agent history";
+/**
+ * Waits before asking a failed host again. A host reached through a cluster route can report
+ * online a moment before its route answers calls; without a retry, that startup race shows as
+ * "Could not load history" until the next refetch.
+ */
+export const AGENT_HISTORY_HOST_RETRY_DELAYS_MS: readonly number[] = [500, 1500];
 
 export interface AgentHistoryResult {
   agents: AggregatedAgent[];
@@ -122,6 +129,20 @@ export async function fetchAgentHistoryPage(input: {
   };
 }
 
+/**
+ * Whether a host can be asked for history now. A host still connecting (startup, or a cluster
+ * member whose route is coming up) is neither asked nor reported: the query key changes when it
+ * comes online, which fetches it. Only a host that settled offline or in error is reported.
+ */
+export function classifyAgentHistoryHost(input: {
+  hasClient: boolean;
+  status: HostRuntimeConnectionStatus | undefined;
+}): "online" | "pending" | "unreachable" {
+  if (input.status === "online") return input.hasClient ? "online" : "pending";
+  if (input.status === "offline" || input.status === "error") return "unreachable";
+  return "pending";
+}
+
 function sortByLatestActivity(agents: AggregatedAgent[]): AggregatedAgent[] {
   return [...agents].sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime());
 }
@@ -164,10 +185,31 @@ function getNextAgentHistoryPageParam(
   return Object.keys(cursorByServerId).length > 0 ? cursorByServerId : null;
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** One host's page, asked again after each delay while it keeps failing. */
+async function fetchAgentHistoryPageWithRetry(
+  input: Parameters<typeof fetchAgentHistoryPage>[0] & { retryDelaysMs: readonly number[] },
+): Promise<AgentHistoryPage> {
+  const { retryDelaysMs, ...request } = input;
+  for (const delayMs of retryDelaysMs) {
+    try {
+      return await fetchAgentHistoryPage(request);
+    } catch {
+      await wait(delayMs);
+    }
+  }
+  return fetchAgentHistoryPage(request);
+}
+
 export async function fetchAgentHistoryBatch(input: {
   hosts: readonly AgentHistoryHost[];
   cursorByServerId: AgentHistoryCursorByServerId | null;
   search?: string;
+  /** Delays between attempts at a host that fails; empty asks each host once. */
+  retryDelaysMs?: readonly number[];
 }): Promise<AgentHistoryBatchPage> {
   const cursorByServerId = input.cursorByServerId ?? {};
   const hasCursorFilter = Object.keys(cursorByServerId).length > 0;
@@ -177,7 +219,8 @@ export async function fetchAgentHistoryBatch(input: {
 
   const settledPages = await Promise.allSettled(
     hostsToFetch.map(async (host) => {
-      const page = await fetchAgentHistoryPage({
+      const page = await fetchAgentHistoryPageWithRetry({
+        retryDelaysMs: input.retryDelaysMs ?? [],
         client: host.client,
         serverId: host.serverId,
         cursor: cursorByServerId[host.serverId] ?? null,
@@ -258,22 +301,29 @@ export function useAgentHistory(options: {
   // one whose sessions will be missing from the answer. Both come out of here,
   // because dropping the unreachable ones silently is what lets the list — and
   // worse, "No sessions match" — overstate what was actually searched.
-  const { targetHosts, unreachableHosts } = useMemo(() => {
+  const { targetHosts, unreachableHosts, hasPendingHosts } = useMemo(() => {
     const serverLabelById = new Map(daemons.map((daemon) => [daemon.serverId, daemon.label]));
     const hosts: AgentHistoryHost[] = [];
     const unreachable: AgentHistoryHostError[] = [];
+    let pending = false;
 
     for (const targetServerId of serverIds) {
       const client = runtime.getClient(targetServerId);
       const serverName = serverLabelById.get(targetServerId) ?? targetServerId;
-      if (!client || connectionStatuses.get(targetServerId) !== "online") {
+      const reach = classifyAgentHistoryHost({
+        hasClient: client !== null,
+        status: connectionStatuses.get(targetServerId),
+      });
+      if (reach === "pending") {
+        pending = true;
+      } else if (reach === "unreachable" || !client) {
         unreachable.push({ serverId: targetServerId, serverName });
-        continue;
+      } else {
+        hosts.push({ serverId: targetServerId, serverLabel: serverName, client });
       }
-      hosts.push({ serverId: targetServerId, serverLabel: serverName, client });
     }
 
-    return { targetHosts: hosts, unreachableHosts: unreachable };
+    return { targetHosts: hosts, unreachableHosts: unreachable, hasPendingHosts: pending };
   }, [daemons, runtime, connectionStatuses, serverIds]);
   const targetServerIds = useMemo(() => targetHosts.map((host) => host.serverId), [targetHosts]);
   // One gate, checked before the field is offered: a fleet where any host
@@ -328,6 +378,7 @@ export function useAgentHistory(options: {
       return fetchAgentHistoryBatch({
         hosts: targetHosts,
         cursorByServerId: pageParam,
+        retryDelaysMs: AGENT_HISTORY_HOST_RETRY_DELAYS_MS,
         ...(search ? { search } : {}),
       });
     },
@@ -368,7 +419,9 @@ export function useAgentHistory(options: {
     );
     return sortByLatestActivity(labelledAgents);
   }, [data?.pages, serverLabelById]);
-  const isInitialLoad = isLoading && agents.length === 0;
+  // A host still connecting will be asked once it is online; until then the list is loading,
+  // not empty.
+  const isInitialLoad = (isLoading || (hasPendingHosts && !data)) && agents.length === 0;
   const isRevalidating = isFetching && !isFetchingNextPage && agents.length > 0;
   const isSearchTruncated = Boolean(search && data?.pages.some((page) => page.isSearchTruncated));
   const hostErrors = useMemo(

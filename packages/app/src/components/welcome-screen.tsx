@@ -5,6 +5,7 @@ import { Pressable, Text, View, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
+  Boxes,
   QrCode,
   Link2,
   ClipboardPaste,
@@ -24,15 +25,28 @@ import { isFdroidBuild } from "@/constants/build-profile";
 import { getSupportsDesktopEt, isWeb, isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
 import { isNativeEtAvailable } from "@/hosts/native-et";
+import { openAddClusterSheet } from "@/clusters/cluster-form-sheet";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import {
+  resolveWelcomeActions,
+  type WelcomeActionKey,
+  type WelcomeActionSpec,
+} from "./welcome-actions";
 
-interface WelcomeAction {
-  key: "scan-qr" | "direct-connection" | "remote-ssh" | "remote-et" | "paste-pairing-link";
+interface WelcomeAction extends WelcomeActionSpec {
   label: string;
-  testID: string;
-  primary: boolean;
   icon: typeof QrCode;
   onPress: () => void;
 }
+
+const WELCOME_ACTION_ICONS: Record<WelcomeActionKey, typeof QrCode> = {
+  "add-cluster": Boxes,
+  "scan-qr": QrCode,
+  "direct-connection": Link2,
+  "remote-ssh": Terminal,
+  "remote-et": Terminal,
+  "paste-pairing-link": ClipboardPaste,
+};
 
 const styles = StyleSheet.create((theme) => ({
   root: {
@@ -193,73 +207,35 @@ export function WelcomeScreen() {
   const handleOpenPasteLink = useAddHost({ method: "link", onAdded: finishOnboarding });
   const handleScanQr = useAddHost({ method: "scan", onAdded: finishOnboarding });
 
-  const actions: WelcomeAction[] =
-    isWeb || isFdroidBuild
-      ? [
-          {
-            key: "direct-connection",
-            label: t("pairing.connectionMethods.direct.title"),
-            testID: "welcome-direct-connection",
-            primary: true,
-            icon: Link2,
-            onPress: handleOpenDirect,
-          },
-          {
-            key: "paste-pairing-link",
-            label: t("pairing.connectionMethods.pasteLink.title"),
-            testID: "welcome-paste-pairing-link",
-            primary: false,
-            icon: ClipboardPaste,
-            onPress: handleOpenPasteLink,
-          },
-        ]
-      : [
-          {
-            key: "scan-qr",
-            label: t("pairing.connectionMethods.scanQr.title"),
-            testID: "welcome-scan-qr",
-            primary: true,
-            icon: QrCode,
-            onPress: handleScanQr,
-          },
-          {
-            key: "direct-connection",
-            label: t("pairing.connectionMethods.direct.title"),
-            testID: "welcome-direct-connection",
-            primary: false,
-            icon: Link2,
-            onPress: handleOpenDirect,
-          },
-          {
-            key: "paste-pairing-link",
-            label: t("pairing.connectionMethods.pasteLink.title"),
-            testID: "welcome-paste-pairing-link",
-            primary: false,
-            icon: ClipboardPaste,
-            onPress: handleOpenPasteLink,
-          },
-        ];
-
-  if (isElectronRuntime()) {
-    actions.splice(1, 0, {
-      key: "remote-ssh",
-      label: t("pairing.connectionMethods.remoteSsh.title"),
-      testID: "welcome-remote-ssh",
-      primary: false,
-      icon: Terminal,
-      onPress: handleOpenRemoteSsh,
-    });
-  }
-  if (getSupportsDesktopEt() || isNativeEtAvailable()) {
-    actions.splice(2, 0, {
-      key: "remote-et",
-      label: t("pairing.connectionMethods.remoteEt.title"),
-      testID: "welcome-remote-et",
-      primary: false,
-      icon: Terminal,
-      onPress: handleOpenRemoteEt,
-    });
-  }
+  const handlers: Record<WelcomeActionKey, () => void> = {
+    "add-cluster": openAddClusterSheet,
+    "scan-qr": handleScanQr,
+    "direct-connection": handleOpenDirect,
+    "remote-ssh": handleOpenRemoteSsh,
+    "remote-et": handleOpenRemoteEt,
+    "paste-pairing-link": handleOpenPasteLink,
+  };
+  const labels: Record<WelcomeActionKey, string> = {
+    "add-cluster": t("rustHost.clusters.addCluster"),
+    "scan-qr": t("pairing.connectionMethods.scanQr.title"),
+    "direct-connection": t("pairing.connectionMethods.direct.title"),
+    "remote-ssh": t("pairing.connectionMethods.remoteSsh.title"),
+    "remote-et": t("pairing.connectionMethods.remoteEt.title"),
+    "paste-pairing-link": t("pairing.connectionMethods.pasteLink.title"),
+  };
+  const actions: WelcomeAction[] = resolveWelcomeActions({
+    canScanQr: !(isWeb || isFdroidBuild),
+    isElectron: isElectronRuntime(),
+    canUseEt: getSupportsDesktopEt() || isNativeEtAvailable(),
+    isRustBuild: isRustDaemonAdapterBuild,
+  }).map((spec) => ({
+    key: spec.key,
+    testID: spec.testID,
+    primary: spec.primary,
+    label: labels[spec.key],
+    icon: WELCOME_ACTION_ICONS[spec.key],
+    onPress: handlers[spec.key],
+  }));
 
   const scrollContentContainerStyle = useMemo(
     () => [styles.container, { paddingBottom: theme.spacing[6] + insets.bottom }],

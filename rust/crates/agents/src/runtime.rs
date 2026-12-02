@@ -37,8 +37,14 @@ use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
 use crate::store::{self, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 
+mod steer;
+mod tasks;
+pub use steer::SteerResult;
+
 pub const AGENTS_TOPIC: &str = "agents";
 pub const TIMELINE_TOPIC: &str = "agent.timeline";
+/// An agent's prompt queue: snapshot then the full queue on every change.
+pub const QUEUE_TOPIC: &str = "agent.queue";
 /// Live adapters idle this long are stopped (`agents.idle_stop_secs`); the
 /// next prompt resumes them with `session/load`.
 const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
@@ -55,6 +61,11 @@ const CANCEL_GATE: Duration = Duration::from_secs(5);
 /// A turn kept open for background tools ends this long after the last
 /// update once they are done, when the adapter sends no `usage_update`.
 const DEFER_QUIET: Duration = Duration::from_secs(2);
+
+/// Assistant text that streams in outside a turn (background work an adapter
+/// reports between turns) is finished as its own item once it has been quiet
+/// this long, so it never stays `done: false` while the agent is idle.
+const STRAY_QUIET: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Image {
@@ -138,10 +149,82 @@ pub fn envelope(src: &Source, text: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PromptResult {
+    /// The prompt's id: address it in `agent.queue.promote` / `agent.queue.remove`
+    /// while it waits.
+    #[serde(default)]
+    pub prompt: String,
     /// True when a turn was already running; the prompt is sent when it ends.
     pub queued: bool,
     /// Position in the queue (0 when sent right away).
     pub position: usize,
+}
+
+/// Longest `text` preview in [`QueuedPrompt`], in characters.
+const QUEUE_PREVIEW: usize = 200;
+
+/// A prompt waiting in an agent's queue (`agent.queue`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QueuedPrompt {
+    pub id: String,
+    /// The prompt's text, cut to its first 200 characters.
+    pub text: String,
+    /// Who queued it: the caller's token name, or the label passed to
+    /// [`Agents::queue_prompt`] (e.g. `thread:<id>`).
+    pub sender: String,
+    /// `<host>/<agent id>` when another agent sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_agent: Option<String>,
+    /// Number of attached images.
+    #[serde(default)]
+    pub images: usize,
+    pub created_at: i64,
+    /// 1-based; position 1 runs next.
+    pub position: usize,
+}
+
+/// A prompt in [`State::queue`].
+struct Queued {
+    id: String,
+    created_at: i64,
+    p: Prompt,
+}
+
+fn queue_list(queue: &VecDeque<Queued>) -> Vec<QueuedPrompt> {
+    queue
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let text = if q.p.text.chars().count() > QUEUE_PREVIEW {
+                let cut: String = q.p.text.chars().take(QUEUE_PREVIEW - 1).collect();
+                format!("{cut}…")
+            } else {
+                q.p.text.clone()
+            };
+            QueuedPrompt {
+                id: q.id.clone(),
+                text,
+                sender: q.p.sender.clone(),
+                from_agent: q.p.source.as_ref().map(|s| agent_ref(&s.host, &s.agent_id)),
+                images: q.p.images.len(),
+                created_at: q.created_at,
+                position: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// `agent.queue.promote`'s result.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PromoteResult {
+    /// True when a running turn was cancelled to make room for it.
+    pub cancelled: bool,
+    /// True when it was steered into the running turn instead (agents with
+    /// the `steer` capability); it is then no longer queued.
+    #[serde(default)]
+    pub steered: bool,
+    /// The queue after the move (the promoted prompt first), empty when it
+    /// was sent right away.
+    pub queue: Vec<QueuedPrompt>,
 }
 
 /// A permission request waiting for an answer (`agent.permissions`).
@@ -177,6 +260,8 @@ struct Live {
     session_id: String,
     load_session: bool,
     images: bool,
+    /// The adapter takes embedded resources in prompts (`embeddedContext`).
+    embedded: bool,
 }
 
 struct State {
@@ -184,7 +269,11 @@ struct State {
     auto_title: bool,
     tl: Timeline,
     live: Option<Live>,
-    queue: VecDeque<Prompt>,
+    queue: VecDeque<Queued>,
+    /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
+    turn: u64,
+    /// The queued prompt that preempted this turn (`agent.queue.promote`).
+    promoted: Option<String>,
     /// A turn loop is running (prompts queue behind it).
     busy: bool,
     /// Cancel requested before the prompt reached the adapter.
@@ -197,6 +286,10 @@ struct State {
     /// Bumped by archive, so an adapter start racing it can tell.
     epoch: u64,
     flush_scheduled: bool,
+    /// A `session/prompt` is out and unanswered: updates belong to its turn.
+    in_turn: bool,
+    /// Bumped by each update applied outside a turn (see [`STRAY_QUIET`]).
+    stray: u64,
     last_active: Instant,
     /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
@@ -231,6 +324,8 @@ pub struct AgentRt {
     me: Weak<AgentRt>,
     st: tokio::sync::Mutex<State>,
     watch: watch::Sender<Agent>,
+    /// The prompt queue as `agent.queue` lists it; the `agent.queue` topic watches it.
+    queue_tx: watch::Sender<Vec<QueuedPrompt>>,
     /// Waiting permission requests: where the answer goes, and the token the
     /// agent cancels when it withdraws the request.
     perms: Mutex<HashMap<String, (oneshot::Sender<Value>, CancellationToken)>>,
@@ -302,12 +397,15 @@ impl AgentRt {
             providers,
             me: me.clone(),
             watch: watch::Sender::new(agent.clone()),
+            queue_tx: watch::Sender::new(vec![]),
             st: tokio::sync::Mutex::new(State {
                 agent,
                 auto_title,
                 tl,
                 live: None,
                 queue: VecDeque::new(),
+                turn: 0,
+                promoted: None,
                 busy: false,
                 cancelled: false,
                 cancelled_by: None,
@@ -315,6 +413,8 @@ impl AgentRt {
                 token: None,
                 epoch: 0,
                 flush_scheduled: false,
+                in_turn: false,
+                stray: 0,
                 last_active: Instant::now(),
                 perm_items: HashMap::new(),
                 rev: last_rev,
@@ -358,6 +458,33 @@ impl AgentRt {
 
     pub fn agent(&self) -> Agent {
         self.watch.borrow().clone()
+    }
+
+    /// The adapter process runs: writes to the session's transcript are its
+    /// own, not a session continued outside Paseo (`external_sessions`).
+    pub fn adapter_running(&self) -> bool {
+        self.proc_slot().is_some()
+    }
+
+    /// Append the turns of a session continued outside Paseo, as complete
+    /// items. Writes nothing and returns false while Paseo drives the
+    /// session (a turn or start in flight, or the adapter running).
+    pub async fn append_external(&self, items: Vec<(TimelineKind, Value)>) -> bool {
+        let mut st = self.st.lock().await;
+        if st.deleted || st.busy || st.live.is_some() || self.adapter_running() {
+            return false;
+        }
+        if items.is_empty() {
+            return true;
+        }
+        let mut effects = vec![];
+        for (kind, data) in items {
+            effects.extend(st.tl.push(kind, data, true));
+        }
+        self.apply(&mut st, effects).await;
+        // Bumps `updated_at`, so lists sort the agent as recently active.
+        self.update(&mut st, |_| {}).await;
+        true
     }
 
     // ----- state helpers (called with `st` held) -----
@@ -455,6 +582,22 @@ impl AgentRt {
         self.watch.send_replace(st.agent.clone());
     }
 
+    /// Finish out-of-turn text once it goes quiet for [`STRAY_QUIET`].
+    fn finish_stray(&self, st: &mut State) {
+        let Some(me) = self.me.upgrade() else { return };
+        st.stray += 1;
+        let stray = st.stray;
+        tokio::spawn(async move {
+            tokio::time::sleep(STRAY_QUIET).await;
+            let mut st = me.st.lock().await;
+            if st.stray != stray || st.in_turn {
+                return;
+            }
+            let effects = st.tl.finish_open();
+            me.apply(&mut st, effects).await;
+        });
+    }
+
     fn schedule_flush(&self, st: &mut State) {
         if !st.tl.has_dirty() || st.flush_scheduled {
             return;
@@ -477,9 +620,16 @@ impl AgentRt {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
+        let id = new_id("prm");
         if st.busy {
-            st.queue.push_back(p);
+            st.queue.push_back(Queued {
+                id: id.clone(),
+                created_at: now_ms(),
+                p,
+            });
+            self.publish_queue(&st);
             return Ok(PromptResult {
+                prompt: id,
                 queued: true,
                 position: st.queue.len(),
             });
@@ -490,14 +640,121 @@ impl AgentRt {
         let me = self.clone();
         tokio::spawn(async move { me.turn_loop(p).await });
         Ok(PromptResult {
+            prompt: id,
             queued: false,
             position: 0,
         })
     }
 
+    /// Hand the current queue to `agent.queue` subscribers and `ctx.events`
+    /// (`agent.queue {agent_id, prompts}`). Call after every queue change.
+    fn publish_queue(&self, st: &State) {
+        let list = queue_list(&st.queue);
+        let changed = self.queue_tx.send_if_modified(|cur| {
+            if *cur == list {
+                return false;
+            }
+            *cur = list.clone();
+            true
+        });
+        if changed {
+            self.ctx.events.emit(
+                "agent.queue",
+                json!({"agent_id": st.agent.id, "prompts": list}),
+            );
+        }
+    }
+
+    /// Drop every queued prompt; returns how many there were.
+    fn clear_queue(&self, st: &mut State) -> usize {
+        let n = st.queue.len();
+        st.queue.clear();
+        self.publish_queue(st);
+        n
+    }
+
+    fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
+        let q = st.queue.pop_front()?;
+        self.publish_queue(st);
+        Some(q.p)
+    }
+
+    /// The queued prompts, next first (`agent.queue`).
+    pub fn queue(&self) -> Vec<QueuedPrompt> {
+        self.queue_tx.borrow().clone()
+    }
+
+    /// Watch the queue (the `agent.queue` topic).
+    pub fn queue_watch(&self) -> watch::Receiver<Vec<QueuedPrompt>> {
+        self.queue_tx.subscribe()
+    }
+
+    /// Move a queued prompt to the front and cancel the running turn, keeping
+    /// the rest of the queue: the promoted prompt runs as soon as the turn
+    /// ends. `by` is recorded as the turn's `cancelled_by`. [`AgentRt::promote`]
+    /// steers instead when it can.
+    async fn promote_by_cancel(&self, prompt: &str, by: &str) -> ApiResult<PromoteResult> {
+        let mut st = self.st.lock().await;
+        let i = st
+            .queue
+            .iter()
+            .position(|q| q.id == prompt)
+            .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
+        let Some(q) = st.queue.remove(i) else {
+            return Err(ApiError::not_found(format!("no queued prompt {prompt}")));
+        };
+        if !st.busy {
+            // Nothing runs (a queue outlives its turn loop only in a race):
+            // send it now.
+            self.publish_queue(&st);
+            let Some(me) = self.me.upgrade() else {
+                return Err(ApiError::not_found("agent is gone"));
+            };
+            st.busy = true;
+            self.begin_turn(&mut st, &q.p).await;
+            let queue = queue_list(&st.queue);
+            drop(st);
+            tokio::spawn(async move { me.turn_loop(q.p).await });
+            return Ok(PromoteResult {
+                cancelled: false,
+                steered: false,
+                queue,
+            });
+        }
+        st.queue.push_front(q);
+        self.publish_queue(&st);
+        let a = &st.agent;
+        tracing::info!(agent = %a.id, provider = %a.provider, by, "queued prompt promoted");
+        st.promoted = Some(prompt.to_string());
+        let pending = self.mark_cancelled(&mut st, by).await;
+        let queue = queue_list(&st.queue);
+        drop(st);
+        self.send_cancel(pending).await?;
+        Ok(PromoteResult {
+            cancelled: true,
+            steered: false,
+            queue,
+        })
+    }
+
+    /// Drop one queued prompt (`agent.queue.remove`); returns the new queue.
+    pub async fn remove_queued(&self, prompt: &str) -> ApiResult<Vec<QueuedPrompt>> {
+        let mut st = self.st.lock().await;
+        let i = st
+            .queue
+            .iter()
+            .position(|q| q.id == prompt)
+            .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
+        st.queue.remove(i);
+        self.publish_queue(&st);
+        Ok(queue_list(&st.queue))
+    }
+
     async fn begin_turn(&self, st: &mut State, p: &Prompt) {
         st.cancelled = false;
         st.cancelled_by = None;
+        st.promoted = None;
+        st.turn += 1;
         st.last_active = Instant::now();
         let mut data = json!({"text": p.text, "sender": p.sender});
         if let Some(src) = &p.source {
@@ -542,23 +799,29 @@ impl AgentRt {
         Ok(())
     }
 
-    /// Ask the LLM service for a better title, and let the workspace crate name the workspace.
+    /// Ask the LLM service for a better title, and let the workspace crate
+    /// name the workspace. The agent's title uses only a configured LLM (or a
+    /// peer's); the workspace name may also run on this agent's provider.
     fn autoname(&self, st: &State, prompt: &str) {
-        let Some(llm) = self.ctx.services.get::<dyn LlmService>() else {
-            return;
-        };
+        let llm = self.ctx.services.get::<dyn LlmService>();
         let Some(me) = self.me.upgrade() else { return };
-        let (prompt, provisional, ws) = (
+        let (prompt, provisional, ws, agent) = (
             prompt.to_string(),
             st.agent.title.clone(),
             st.agent.workspace_id.clone(),
+            st.agent.id.clone(),
         );
         tokio::spawn(async move {
             let schema = json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]});
             let instructions =
                 "Name this coding task in at most six words. No quotes, no trailing period.";
-            match llm.generate_json(instructions, &prompt, schema).await {
-                Ok(v) => {
+            let titled = match &llm {
+                Some(llm) => Some(llm.generate_json(instructions, &prompt, schema).await),
+                None => None,
+            };
+            match titled {
+                None => {}
+                Some(Ok(v)) => {
                     if let Some(t) = v
                         .get("title")
                         .and_then(Value::as_str)
@@ -572,11 +835,14 @@ impl AgentRt {
                         }
                     }
                 }
-                Err(e) => tracing::debug!("agent autoname failed: {e}"),
+                Some(Err(e)) => tracing::debug!("agent autoname failed: {e}"),
             }
             if let Err(e) = me
                 .ctx
-                .call_internal::<Value>("workspace.autoname", json!({"id": ws, "text": prompt}))
+                .call_internal::<Value>(
+                    "workspace.autoname",
+                    json!({"id": ws, "text": prompt, "agent": agent}),
+                )
                 .await
             {
                 tracing::debug!("workspace.autoname: {e}");
@@ -593,11 +859,12 @@ impl AgentRt {
                 return;
             }
             let mut st = self.st.lock().await;
+            st.in_turn = false;
             let effects = st.tl.end_turn();
             self.apply(&mut st, effects).await;
             if st.agent.archived {
                 st.busy = false;
-                st.queue.clear();
+                self.clear_queue(&mut st);
                 return;
             }
             let reason = match outcome {
@@ -613,8 +880,7 @@ impl AgentRt {
                         json!({"message": message, "code": e.code}),
                     )
                     .await;
-                    let dropped = st.queue.len();
-                    st.queue.clear();
+                    let dropped = self.clear_queue(&mut st);
                     if dropped > 0 {
                         self.push(
                             &mut st,
@@ -635,9 +901,10 @@ impl AgentRt {
                     let _ =
                         attention::raise(&self.ctx, AttentionKind::AgentError, &id, &ws, &title)
                             .await;
-                    self.ctx
-                        .events
-                        .emit("agent.error", json!({"agent_id": id, "message": message}));
+                    self.ctx.events.emit(
+                        "agent.error",
+                        json!({"agent_id": id, "workspace_id": ws, "message": message}),
+                    );
                     return;
                 }
             };
@@ -647,8 +914,18 @@ impl AgentRt {
             {
                 end["cancelled_by"] = json!(by);
             }
+            if reason == "cancelled"
+                && let Some(prompt) = &st.promoted
+            {
+                end["promoted"] = json!(prompt);
+            }
             self.push(&mut st, TimelineKind::TurnEnd, end).await;
-            if let Some(next) = st.queue.pop_front() {
+            // Lifecycle hooks (`turn_finished`) listen for this.
+            self.ctx.events.emit(
+                "agent.turn_finished",
+                json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason}),
+            );
+            if let Some(next) = self.pop_queue(&mut st) {
                 self.begin_turn(&mut st, &next).await;
                 p = next;
                 continue;
@@ -690,6 +967,15 @@ impl AgentRt {
             }
         }
         let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
+        // A seeded agent's transcript goes ahead of its first prompt (seed.rs).
+        let seed_of = self.agent().id;
+        let seeded = match crate::seed::pending_block(&self.ctx, &seed_of, live.embedded).await {
+            Some(b) => {
+                blocks.insert(0, b);
+                true
+            }
+            None => false,
+        };
         // Check `cancelled` and write the prompt under the gate: a cancel that
         // misses the check sends `session/cancel` after the prompt, not before.
         let gate = self.send_gate.lock().await;
@@ -698,6 +984,11 @@ impl AgentRt {
             if st.cancelled {
                 return Ok("cancelled".into());
             }
+            // Text that arrived since the user message (out-of-turn output
+            // while the adapter started) is not part of this reply.
+            st.in_turn = true;
+            let effects = st.tl.finish_open();
+            self.apply(&mut st, effects).await;
             if !p.images.is_empty() {
                 if live.images {
                     blocks.extend(
@@ -724,6 +1015,9 @@ impl AgentRt {
             .await
             .map_err(internal)?;
         drop(gate);
+        if seeded {
+            crate::seed::sent(&self.ctx, &seed_of).await;
+        }
         let res = reply.await.map_err(internal)?;
         let reason = res
             .get("stopReason")
@@ -889,6 +1183,7 @@ impl AgentRt {
         let load_session = caps["loadSession"].as_bool() == Some(true);
         let http = caps["mcpCapabilities"]["http"].as_bool() == Some(true);
         let images = caps["promptCapabilities"]["image"].as_bool() == Some(true);
+        let embedded = caps["promptCapabilities"]["embeddedContext"].as_bool() == Some(true);
         let mcp = mcp_servers(&self.ctx, pc, token, http);
         let names = mcp
             .iter()
@@ -1065,7 +1360,8 @@ impl AgentRt {
             self.system(&msg).await;
             return Err(ApiError::forbidden(msg));
         }
-        let mut capabilities = vec![];
+        // Rewind forks the conversation (seed.rs), which works for every provider.
+        let mut capabilities = vec!["rewind".to_string()];
         if opts
             .as_array()
             .is_some_and(|a| a.iter().any(|o| o["type"] == "select"))
@@ -1077,6 +1373,12 @@ impl AgentRt {
         }
         if !models.is_empty() {
             capabilities.push("set_model".to_string());
+        }
+        if crate::acp::steering_supported(&init) {
+            capabilities.push("steer".to_string());
+        }
+        if crate::acp::tasks_supported(&init) {
+            capabilities.push("background_tasks".to_string());
         }
         let mut st = self.st.lock().await;
         // Stored by option id from now on; the last applied of two keys for
@@ -1109,6 +1411,7 @@ impl AgentRt {
             session_id,
             load_session,
             images,
+            embedded,
         })
     }
 
@@ -1129,35 +1432,53 @@ impl AgentRt {
         self.push(&mut st, TimelineKind::System, text(msg)).await;
     }
 
+    /// Append a done item: `seeded_from`, handoff and rewind notices (seed.rs).
+    pub async fn append(&self, kind: TimelineKind, data: Value) -> TimelineItem {
+        let mut st = self.st.lock().await;
+        self.push(&mut st, kind, data).await
+    }
+
     // ----- controls -----
 
     /// `by` is the caller's name, recorded on the turn's `turn_end` and on
     /// the permission requests it answers.
     pub async fn cancel(&self, by: &str) -> ApiResult<()> {
-        let live = {
-            let mut st = self.st.lock().await;
-            if !st.busy {
-                return Ok(());
-            }
-            let a = &st.agent;
-            tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
-            st.queue.clear();
-            st.cancelled = true;
-            st.cancelled_by = Some(by.to_string());
-            self.cancel_permissions(&mut st, "cancelled", Some(by))
-                .await;
-            self.wake.notify_waiters();
-            st.live.clone()
-        };
-        if let Some(live) = live {
-            // Wait for a prompt being written so the cancel lands after it.
-            let _gate = tokio::time::timeout(CANCEL_GATE, self.send_gate.lock()).await;
-            live.conn
-                .notify("session/cancel", json!({"sessionId": live.session_id}))
-                .await
-                .map_err(internal)?;
+        let mut st = self.st.lock().await;
+        if !st.busy {
+            return Ok(());
         }
-        Ok(())
+        self.clear_queue(&mut st);
+        let pending = self.mark_cancelled(&mut st, by).await;
+        drop(st);
+        self.send_cancel(pending).await
+    }
+
+    /// Flag the running turn cancelled by `by` and answer its permission
+    /// requests; returns what [`AgentRt::send_cancel`] needs. The queue is
+    /// left alone.
+    async fn mark_cancelled(&self, st: &mut State, by: &str) -> (Option<Live>, u64) {
+        let a = &st.agent;
+        tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
+        st.cancelled = true;
+        st.cancelled_by = Some(by.to_string());
+        self.cancel_permissions(st, "cancelled", Some(by)).await;
+        self.wake.notify_waiters();
+        (st.live.clone(), st.turn)
+    }
+
+    /// Send `session/cancel` for turn `turn`, unless it already ended and
+    /// the next one (say a promoted prompt) began.
+    async fn send_cancel(&self, (live, turn): (Option<Live>, u64)) -> ApiResult<()> {
+        let Some(live) = live else { return Ok(()) };
+        // Wait for a prompt being written so the cancel lands after it.
+        let _gate = tokio::time::timeout(CANCEL_GATE, self.send_gate.lock()).await;
+        if self.st.lock().await.turn != turn {
+            return Ok(());
+        }
+        live.conn
+            .notify("session/cancel", json!({"sessionId": live.session_id}))
+            .await
+            .map_err(internal)
     }
 
     /// Answer every waiting permission with `answer`, as `by` when a caller did.
@@ -1310,7 +1631,7 @@ impl AgentRt {
             })
             .unwrap_or_default();
         let (tx, rx) = oneshot::channel();
-        let (agent_id, title) = {
+        let (agent_id, workspace_id, title) = {
             let mut st = self.st.lock().await;
             // `cancelled` is stale once the turn is over.
             if (st.busy && st.cancelled) || st.agent.archived {
@@ -1374,11 +1695,12 @@ impl AgentRt {
                 &title,
             )
             .await;
-            (st.agent.id.clone(), title)
+            (st.agent.id.clone(), st.agent.workspace_id.clone(), title)
         };
+        // Lifecycle hooks (`permission_requested`) need the workspace.
         self.ctx.events.emit(
             "agent.permission",
-            json!({"agent_id": agent_id, "title": title, "request_id": request_id}),
+            json!({"agent_id": agent_id, "workspace_id": workspace_id, "title": title, "request_id": request_id}),
         );
         Some((request_id, rx))
     }
@@ -1654,7 +1976,7 @@ impl AgentRt {
     async fn archive(&self) -> ApiResult<Agent> {
         let mut st = self.st.lock().await;
         st.epoch += 1;
-        st.queue.clear();
+        self.clear_queue(&mut st);
         st.cancelled = true;
         self.cancel_permissions(&mut st, "cancelled", None).await;
         if let Some(live) = st.live.take() {
@@ -1859,12 +2181,11 @@ impl AgentRt {
         }
         if st.agent.archived || st.deleted {
             st.busy = false;
-            st.queue.clear();
+            self.clear_queue(&mut st);
             return;
         }
-        let next = st
-            .queue
-            .pop_front()
+        let next = self
+            .pop_queue(&mut st)
             .or_else(|| reprompt.filter(|_| res.is_ok() && !st.cancelled));
         match next {
             Some(p) => {
@@ -1980,6 +2301,9 @@ impl Handler for AgentRt {
         let effects = st.tl.apply(update, Instant::now());
         self.apply(&mut st, effects).await;
         self.schedule_flush(&mut st);
+        if !st.in_turn && st.tl.open_item().is_some() {
+            self.finish_stray(&mut st);
+        }
     }
 
     async fn request(
@@ -2106,6 +2430,29 @@ impl Agents {
         paseo_core::lock(&self.map).values().cloned().collect()
     }
 
+    /// Queue a prompt for agent `agent_id` on this host, as `sender` (an
+    /// author/source label shown in `agent.queue` and on the timeline's
+    /// `user_message`, e.g. `thread:thr_1`). Never interrupts: it is sent
+    /// right away when the agent is idle, else after the queue ahead of it.
+    /// Returns the prompt id (for `agent.queue.promote` / `agent.queue.remove`).
+    pub async fn queue_prompt(
+        &self,
+        agent_id: &str,
+        text: String,
+        sender: &str,
+    ) -> ApiResult<String> {
+        let rt = self.get(agent_id).await?;
+        let res = rt
+            .prompt(Prompt {
+                text,
+                images: vec![],
+                sender: sender.to_string(),
+                source: None,
+            })
+            .await?;
+        Ok(res.prompt)
+    }
+
     pub async fn get(&self, id: &str) -> ApiResult<Arc<AgentRt>> {
         if let Some(rt) = self.cached(id) {
             return Ok(rt);
@@ -2162,7 +2509,7 @@ impl Agents {
             model: n.model,
             mode: n.mode,
             parent: n.parent,
-            capabilities: vec![],
+            capabilities: vec!["rewind".into()],
             session_id: n.session_id,
             archived: false,
             created_at: now,
@@ -2195,6 +2542,11 @@ impl Agents {
             store::save_options(&self.ctx, &agent.id, &options).await?;
         }
         tracing::info!(agent = %agent.id, provider = %agent.provider, "agent created");
+        // Lifecycle hooks (`agent_started`) listen for this.
+        self.ctx.events.emit(
+            "agent.started",
+            json!({"agent_id": agent.id, "workspace_id": agent.workspace_id, "provider": agent.provider}),
+        );
         Ok(rt)
     }
 
@@ -2226,7 +2578,7 @@ impl Agents {
                 .await;
                 let agent = st.agent.clone();
                 // Prompts sent while the history replayed queued behind it.
-                match st.queue.pop_front() {
+                match rt.pop_queue(&mut st) {
                     Some(next) => {
                         rt.begin_turn(&mut st, &next).await;
                         drop(st);
@@ -2239,7 +2591,7 @@ impl Agents {
             }
             Err(e) => {
                 st.busy = false;
-                st.queue.clear();
+                rt.clear_queue(&mut st);
                 let id = st.agent.id.clone();
                 drop(st);
                 let _load = self.load_lock.lock().await;
@@ -2313,7 +2665,7 @@ impl Agents {
             // The fence: an in-flight write (autoname, a late notification)
             // can no longer bring the rows back.
             st.deleted = true;
-            st.queue.clear();
+            rt.clear_queue(&mut st);
             if let Some(live) = st.live.take() {
                 rt.kill_conn(&live.conn).await;
             }
@@ -3218,6 +3570,23 @@ mod tests {
         assert!(s.open.is_empty());
     }
 
+    /// `api::TimelineDelta` (the topic's declared delta type) reads and
+    /// writes the shapes `Sent::shape` builds unchanged.
+    #[test]
+    fn timeline_deltas_match_their_declared_type() {
+        let mut s = Sent::default();
+        let deltas = [
+            s.shape(version("hé", false, 1), false),
+            s.shape(version("hé😀", false, 2), false),
+            s.shape(version("hé😀", true, 3), false),
+        ];
+        for d in deltas.into_iter().map(|d| d.expect("delta")) {
+            let typed: crate::api::TimelineDelta =
+                serde_json::from_value(d.clone()).expect("typed");
+            assert_eq!(serde_json::to_value(typed).expect("json"), d);
+        }
+    }
+
     #[test]
     fn first_line_truncates() {
         assert_eq!(first_line("\n  fix the bug  \nmore", 60), "fix the bug");
@@ -3256,6 +3625,7 @@ mod tests {
             command: "sleep".into(),
             args: vec!["30".into()],
             env: Default::default(),
+            adapter: Default::default(),
         };
         let handler: Arc<dyn Handler> = rt.clone();
         let conn = Conn::spawn(&launch, dir.path(), handler)?;

@@ -13,8 +13,12 @@ import { allAgentHistoryQueryKey } from "./agent-history-query-key";
   }
 ).__DEV__ = false;
 
-const { fetchAgentHistoryBatch, fetchAgentHistoryPage, collectAgentHistoryHostErrors } =
-  await import("./use-agent-history");
+const {
+  fetchAgentHistoryBatch,
+  fetchAgentHistoryPage,
+  collectAgentHistoryHostErrors,
+  classifyAgentHistoryHost,
+} = await import("./use-agent-history");
 
 type FetchAgentHistory = DaemonClient["fetchAgentHistory"];
 type FetchAgentHistoryResult = Awaited<ReturnType<FetchAgentHistory>>;
@@ -478,6 +482,64 @@ describe("fetchAgentHistoryPage", () => {
         unreachableHosts: [],
       }),
     ).toEqual([{ serverId: "server-b", serverName: "Linux box" }]);
+  });
+
+  it("asks a host again when its first request fails during startup", async () => {
+    // A cluster member reached through a route can report online before the route answers.
+    let attempts = 0;
+    const routedClient: AgentHistoryClient = {
+      fetchAgentHistory: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("host hst_b is not reachable");
+        return historyPayload({
+          entries: [
+            historyEntry({ id: "routed", cwd: "/repo/b", updatedAt: "2026-04-01T10:00:00.000Z" }),
+          ],
+        });
+      },
+    };
+
+    const page = await fetchAgentHistoryBatch({
+      hosts: [{ serverId: "server-b", serverLabel: "qa2-b", client: routedClient }],
+      cursorByServerId: null,
+      retryDelaysMs: [1, 1],
+    });
+
+    expect(attempts).toBe(2);
+    expect(page.hostErrors).toEqual([]);
+    expect(page.agents.map((agent) => agent.id)).toEqual(["routed"]);
+  });
+
+  it("names a host only after every retry failed", async () => {
+    const failing = createFailingClient();
+    const working = createClient([
+      historyPayload({
+        entries: [historyEntry({ id: "a", cwd: "/repo/a", updatedAt: "2026-04-01T10:00:00.000Z" })],
+      }),
+    ]);
+
+    const page = await fetchAgentHistoryBatch({
+      hosts: [
+        { serverId: "server-a", serverLabel: "qa2-a", client: working },
+        { serverId: "server-b", serverLabel: "qa2-b", client: failing },
+      ],
+      cursorByServerId: null,
+      retryDelaysMs: [1, 1],
+    });
+
+    expect(failing.calls).toHaveLength(3);
+    expect(working.calls).toHaveLength(1);
+    expect(page.hostErrors).toEqual([{ serverId: "server-b", serverName: "qa2-b" }]);
+  });
+
+  it("waits for a connecting host instead of reporting it", () => {
+    expect(classifyAgentHistoryHost({ hasClient: false, status: undefined })).toBe("pending");
+    expect(classifyAgentHistoryHost({ hasClient: true, status: "connecting" })).toBe("pending");
+    expect(classifyAgentHistoryHost({ hasClient: false, status: "idle" })).toBe("pending");
+    expect(classifyAgentHistoryHost({ hasClient: false, status: "online" })).toBe("pending");
+    expect(classifyAgentHistoryHost({ hasClient: true, status: "online" })).toBe("online");
+    expect(classifyAgentHistoryHost({ hasClient: true, status: "offline" })).toBe("unreachable");
+    expect(classifyAgentHistoryHost({ hasClient: true, status: "error" })).toBe("unreachable");
   });
 
   it("reports a host that is not connected alongside one whose request failed", () => {

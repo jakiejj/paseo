@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2281,6 +2282,10 @@ export const es: TranslationResources = {
         title: "SSH remoto",
         description: "Conéctate mediante el cliente SSH de escritorio.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "Conéctate por et:// con una clave SSH de este dispositivo.",
+      },
       scanQr: {
         title: "Escanea el códigoQR",
         description: "Conexión de retransmisión cifrada.",
@@ -2375,6 +2380,57 @@ export const es: TranslationResources = {
         targetRequired: "El host SSH es obligatorio",
         invalidTarget: "Introduce un host ssh:// válido",
         failedToConnect: "No se pudo conectar por SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "Conéctate al daemon de Paseo en un host que ejecute etserver.",
+      fields: {
+        address: "Dirección ET",
+      },
+      key: {
+        title: "Clave SSH en este dispositivo",
+        loading: "Cargando clave...",
+        missing: "Todavía no hay clave SSH. Genera una o importa una clave privada OpenSSH.",
+        authorizedKeysHint: "Añade esta línea a ~/.ssh/authorized_keys en el host.",
+        fields: {
+          privateKey: "Clave privada OpenSSH",
+          passphrase: "Frase de contraseña",
+          optional: "Opcional",
+        },
+        actions: {
+          copy: "Copiar clave pública",
+          copied: "Copiada",
+          generate: "Generar clave",
+          import: "Importar clave",
+          save: "Guardar clave",
+        },
+        errors: {
+          notOpenSsh: "Pega una clave en formato OpenSSH (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "Pega una sola clave",
+          passphraseRequired: "Esta clave está cifrada. Introduce su frase de contraseña",
+          malformed: "No se pudo leer esta clave",
+          storage: "No se pudo leer el almacén de claves. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "Primera conexión a este host. Comprueba que la clave del host coincide antes de confiar en ella.",
+        mismatch:
+          "La clave del host cambió desde que confiaste en ella. Alguien podría estar interceptando la conexión. Confía en la clave nueva solo si sabes por qué cambió.",
+        trust: "Confiar y conectar",
+      },
+      actions: {
+        cancel: "Cancelar",
+        connect: "Conectar",
+        connecting: "Conectando...",
+      },
+      errors: {
+        addressRequired: "La dirección ET es obligatoria",
+        invalidAddress: "Introduce una dirección como et://user@host",
+        userRequired: "Añade el usuario SSH: et://user@host",
+        keyRequired: "Primero genera o importa una clave SSH",
+        failedToConnect: "No se pudo conectar por ET. {{detail}}",
       },
     },
     link: {
@@ -3947,7 +4003,46 @@ export const es: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.es,
   rustHost: {
+    clusters: {
+      trigger: "Clústeres",
+      allClusters: "Todos los clústeres",
+      addCluster: "Añadir clúster",
+      needsAttention: "Requiere atención",
+      editCluster: "Editar {{name}}",
+      offline: "Sin conexión",
+      form: {
+        addTitle: "Añadir clúster",
+        editTitle: "Editar clúster",
+        helper:
+          "Pega direcciones de hosts del clúster. Paseo las prueba en orden y usa la primera que responda.",
+        name: "Nombre",
+        namePlaceholder: "Casa",
+        addresses: "Direcciones de entrada",
+        addressesHint: "Una por línea: host:puerto, o una URL ws:// o wss://",
+        token: "Token de cliente",
+        tokenKeepHint: "Déjalo vacío para conservar el token guardado",
+        showToken: "Mostrar token",
+        hideToken: "Ocultar token",
+        cancel: "Cancelar",
+        save: "Guardar",
+        saving: "Conectando...",
+        remove: "Quitar clúster",
+        removeConfirmTitle: "¿Quitar {{name}}?",
+        removeConfirmMessage:
+          "Paseo olvida sus direcciones y su token y deja de mostrar sus agentes. Los hosts siguen funcionando.",
+        removeConfirm: "Quitar",
+        errors: {
+          nameRequired: "Escribe un nombre",
+          addressesRequired: "Escribe al menos una dirección",
+          addressesInvalid: "No se puede leer {{addresses}}",
+          tokenRequired: "Escribe el token de cliente",
+          unreachable: "No se pudo conectar: {{detail}}",
+          save: "No se pudo guardar el clúster",
+        },
+      },
+    },
     daemon: {
       title: "Daemon",
       loadFailed: "No se pudo cargar el estado del daemon",

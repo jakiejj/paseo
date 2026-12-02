@@ -17,6 +17,7 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { useSessionStore } from "@/stores/session-store";
+import { killHostTerminal } from "@/terminal/commands";
 import {
   canDismissPaneInLayout,
   collectAllTabs,
@@ -199,7 +200,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (!client) {
       throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
     }
-    const payload = await client.killTerminal(terminalId);
+    const payload = await killHostTerminal(client, terminalId);
     if (!payload.success) {
       throw new Error("Unable to close terminal");
     }

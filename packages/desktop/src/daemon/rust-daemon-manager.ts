@@ -7,6 +7,7 @@ import path from "node:path";
 import { app } from "electron";
 import log from "electron-log/main";
 import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
+import { runRustPassthroughCli } from "./cli/rust-passthrough.js";
 import { tailFile } from "../diagnostics/tail-file.js";
 import type { DesktopCommandHandler } from "../settings/desktop-settings-commands.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
@@ -132,16 +133,7 @@ function runCli(home: string, args: string[], options: CliOptions = {}): Promise
  * every argument the app does not ignore ended in a "passthrough CLI entrypoint is missing" crash.
  */
 export function runRustCliPassthrough(args: string[]): Promise<number> {
-  const binary = resolveRustDaemonBinary();
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  stripAppImageRuntimeEnv(env);
-  delete env.PASEO_DESKTOP_DAEMON;
-  delete env.ELECTRON_RUN_AS_NODE;
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { env, stdio: "inherit" });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
-  });
+  return runRustPassthroughCli(resolveRustDaemonBinary(), args);
 }
 
 export class RustCliError extends Error {
@@ -557,6 +549,17 @@ function isReplacement(reason: DesktopDaemonStopReason): boolean {
   return reason === "app_update" || reason === "version_mismatch";
 }
 
+/**
+ * `paseo daemon stop` arguments. Quitting (only asked for with "Keep daemon running after quit"
+ * off) also ends the terminals the pty-holder keeps; every other stop leaves them running for the
+ * next daemon.
+ */
+export function rustDaemonStopArgs(reason: DesktopDaemonStopReason): string[] {
+  const args = ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)];
+  if (reason === "quit") args.push("--kill-terminals");
+  return args;
+}
+
 export async function stopRustDaemon(
   reason: DesktopDaemonStopReason = "manual_ipc",
   confirmed?: { pid: number; startedAt: string },
@@ -585,7 +588,7 @@ export async function stopRustDaemon(
   if (process.platform === "win32") {
     await killProcessTreeOnWindows(pid);
   } else {
-    await runCliJson(home, ["daemon", "stop", "--timeout", String(STOP_TIMEOUT_SECS)], {
+    await runCliJson(home, rustDaemonStopArgs(reason), {
       timeoutMs: (STOP_TIMEOUT_SECS + 5) * 1000,
     });
   }

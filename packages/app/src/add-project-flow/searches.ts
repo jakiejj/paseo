@@ -4,6 +4,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { GithubRepositoryChoice } from "./model";
 import { resolveSearch, type SearchResult } from "./search-result";
+import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions";
 
 export type { SearchResult } from "./search-result";
 
@@ -26,7 +27,7 @@ export function useDirectorySearch(input: {
     queryKey: ["add-project-flow-directories", hostId, debouncedQuery],
     queryFn: async () => {
       if (!client) throw new Error("Host is unavailable");
-      const payload = await client.getDirectorySuggestions({
+      const payload = await getHostDirectorySuggestions(client, {
         query: debouncedQuery,
         includeDirectories: true,
         includeFiles: false,

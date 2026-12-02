@@ -24,21 +24,12 @@ import {
   type MessageSubmissionRejectionOutcome,
 } from "@/composer/submission/model";
 import type { PendingPermission } from "@/types/shared";
-import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { Agent } from "@/view-models/agent";
+
+// The agent view model lives in view-models/agent.ts; this re-export keeps existing imports working.
+export type { Agent, AgentRuntimeInfo } from "@/view-models/agent";
 import type {
-  AgentPermissionRequest,
-  AgentOptionControl,
-  JsonValue,
-  ProviderOptions,
-  AgentProvider,
-  AgentMode,
-  AgentCapabilityFlags,
-  AgentUsage,
-  AgentMetric,
-  AgentPersistenceHandle,
-} from "@getpaseo/protocol/agent-types";
-import type {
-  AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -62,60 +53,9 @@ import {
   resolveTimelineTurnPresentation,
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
-  type TurnLiveness,
   type TurnPresentation,
   type UnsettledTurn,
 } from "@/timeline/turn-liveness";
-
-export interface AgentRuntimeInfo {
-  provider: AgentProvider;
-  sessionId: string | null;
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  extra?: Record<string, unknown>;
-}
-
-export interface Agent {
-  serverId: string;
-  id: string;
-  provider: AgentProvider;
-  status: AgentLifecycleStatus;
-  backgroundWork?: AgentBackgroundWorkSummary;
-  turn: TurnLiveness;
-  createdAt: Date;
-  updatedAt: Date;
-  lastUserMessageAt: Date | null;
-  lastActivityAt: Date;
-  capabilities: AgentCapabilityFlags;
-  currentModeId: string | null;
-  availableModes: AgentMode[];
-  pendingPermissions: AgentPermissionRequest[];
-  persistence: AgentPersistenceHandle | null;
-  runtimeInfo?: AgentRuntimeInfo;
-  usageScopeKey?: string;
-  lastUsage?: AgentUsage;
-  /** What the provider reports about the session, as label and value rows. */
-  sessionMetrics?: AgentMetric[];
-  lastError?: string | null;
-  title: string | null;
-  cwd: string;
-  workspaceId?: string;
-  model: string | null;
-  options?: ProviderOptions;
-  controls?: AgentOptionControl[];
-  thinkingOptionId?: string | null;
-  requiresAttention?: boolean;
-  attentionReason?: "finished" | "error" | "permission" | null;
-  attentionTimestamp?: Date | null;
-  archivedAt?: Date | null;
-  /** Background agents stay out of tabs, the subagent track and agent lists. Open them by id. */
-  background?: boolean;
-  parentAgentId: string | null;
-  labels: Record<string, string>;
-  metadata?: Record<string, JsonValue>;
-  projectPlacement?: ProjectPlacementPayload | null;
-}
 
 export type AgentOverlay = (agent: Agent) => Agent;
 
@@ -150,6 +90,8 @@ export interface WorkspaceDescriptor {
   forge?: WorkspaceDescriptorPayload["forge"];
   forgeWeb?: WorkspaceDescriptorPayload["forgeWeb"];
   project?: ProjectPlacementPayload;
+  /** Rust hosts: archive the workspace when its pull request merges (`workspace.update`). */
+  autoArchiveOnMerge?: boolean;
 }
 
 export function normalizeWorkspaceDescriptor(
@@ -209,6 +151,8 @@ export interface ProjectDescriptor {
   projectIconRevision?: string;
   projectRootPath: string;
   projectKind: WorkspaceDescriptorPayload["projectKind"];
+  /** Rust hosts: the normalized `host/owner/repo` of the project's remote. */
+  remote?: string | null;
 }
 
 export function normalizeProjectDescriptor(

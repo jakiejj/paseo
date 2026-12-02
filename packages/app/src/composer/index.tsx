@@ -1,3 +1,4 @@
+import { RustDaemonQueueTrack } from "@/rust-v2/queue-track";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -2783,6 +2784,7 @@ function ComposerContentImpl({
               />
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
+            {isFullscreen ? null : <RustDaemonQueueTrack serverId={serverId} agentId={agentId} />}
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>

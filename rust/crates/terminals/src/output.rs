@@ -236,6 +236,28 @@ impl Output {
             .retain(|w| w.upgrade().is_some_and(|q| q.push(&b, limit)));
     }
 
+    /// A terminal recovered from its pty-holder after a daemon restart: the
+    /// output so far ends at `end`, and `tail` is its newest bytes (already
+    /// parsed into the mirror). Subscribers can resume from inside `tail`.
+    pub fn restore(&mut self, end: u64, tail: &[u8]) {
+        self.offset = end;
+        let tail = &tail[tail.len().saturating_sub(HISTORY_BYTES)..];
+        if !tail.is_empty() {
+            self.history_bytes = tail.len();
+            self.history = VecDeque::from([Bytes::copy_from_slice(tail)]);
+        }
+    }
+
+    /// The holder skipped output this daemon never got (it fell behind the
+    /// holder's ring): continue at `offset`. The history no longer lines up
+    /// with offsets before it, so it is dropped, and the mirror resets its parser.
+    pub fn skip_to(&mut self, offset: u64) {
+        self.offset = offset;
+        self.history.clear();
+        self.history_bytes = 0;
+        self.skipped = true;
+    }
+
     /// A new subscriber. Pending bytes are delivered first, so the caller's
     /// snapshot (taken under the same lock, with the mirror caught up) and
     /// the queue line up exactly.

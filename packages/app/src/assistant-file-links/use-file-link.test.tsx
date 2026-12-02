@@ -7,8 +7,11 @@ import React, { useCallback, useMemo, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import type { InlinePathTarget } from "./parse";
-import { AssistantFileLinkResolverProvider } from "./provider";
-import type { DirectorySuggestionResult } from "./resolver";
+import { AssistantFileLinkResolverProvider, type AssistantFileLinkDaemonClient } from "./provider";
+import type {
+  DirectorySuggestions,
+  DirectorySuggestionsQuery,
+} from "@/host-files/directory-suggestions";
 import { useAssistantFileLinkActions, useFileLink } from "./use-file-link";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 
@@ -22,10 +25,8 @@ const SOURCE = {
   markup: "linkify",
 };
 
-function resolvedSuggestions(
-  entries: DirectorySuggestionResult["entries"],
-): DirectorySuggestionResult {
-  return { entries, error: null };
+function resolvedSuggestions(entries: DirectorySuggestions["entries"]): DirectorySuggestions {
+  return { directories: [], entries, error: null, requestId: "" };
 }
 
 function createDeferred<T>() {
@@ -44,8 +45,8 @@ function createDeferred<T>() {
  * timer, which would otherwise fire after the test, when jsdom is gone.
  */
 async function resolveLookupAndDeliver(
-  lookup: ReturnType<typeof createDeferred<DirectorySuggestionResult>>,
-  result: DirectorySuggestionResult,
+  lookup: ReturnType<typeof createDeferred<DirectorySuggestions>>,
+  result: DirectorySuggestions,
 ): Promise<void> {
   await act(async () => {
     lookup.resolve(result);
@@ -60,15 +61,8 @@ interface OpenedFile {
 }
 
 interface TestClient {
-  getDirectorySuggestions: (input: {
-    query: string;
-    cwd: string;
-    includeFiles: true;
-    includeDirectories: false;
-    matchMode: "suffix";
-    limit: number;
-  }) => Promise<DirectorySuggestionResult>;
-  listDirectory?: (root: string, path: string) => Promise<unknown>;
+  getDirectorySuggestions: (input: DirectorySuggestionsQuery) => Promise<DirectorySuggestions>;
+  listDirectory?: AssistantFileLinkDaemonClient["listDirectory"];
 }
 
 function createQueryClient(): QueryClient {
@@ -235,7 +229,7 @@ describe("useFileLink", () => {
   });
 
   it("dedupes two links pointing at the same source", async () => {
-    const deferred = createDeferred<DirectorySuggestionResult>();
+    const deferred = createDeferred<DirectorySuggestions>();
     const getDirectorySuggestions = vi.fn(() => deferred.promise);
     const openedFiles: OpenedFile[] = [];
     const { result } = renderHook(
@@ -294,7 +288,7 @@ describe("useFileLink", () => {
   });
 
   it("does not open a stale result after the workspace changes", async () => {
-    const deferred = createDeferred<DirectorySuggestionResult>();
+    const deferred = createDeferred<DirectorySuggestions>();
     const getDirectorySuggestions = vi.fn(() => deferred.promise);
     const openedFiles: OpenedFile[] = [];
     const queryClient = createQueryClient();
@@ -360,7 +354,9 @@ describe("inspecting a link before acting on it", () => {
         resolvedSuggestions(query === "notes.md" ? [{ path: "docs/notes.md", kind: "file" }] : []),
       listDirectory: async (_root, path) => {
         if (path !== "src/utils") throw new Error("not a directory");
-        return {};
+        return { path, entries: [] } as unknown as Awaited<
+          ReturnType<NonNullable<AssistantFileLinkDaemonClient["listDirectory"]>>
+        >;
       },
     };
     return renderHook(() => useAssistantFileLinkActions(), {

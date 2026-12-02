@@ -2,6 +2,7 @@ import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "rea
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
+  canReadFiles,
   useAssistantFileLinkActions,
   useAssistantFileLinkEnvironment,
   type AssistantFileLinkSource,
@@ -158,8 +159,8 @@ function resolveHostImageContext(
     !imageContext.serverId || imageContext.serverId === environment.serverId;
   const client =
     imageContext.client ??
-    (environmentMatchesHost && environment.client?.readFile
-      ? { readFile: environment.client.readFile.bind(environment.client) }
+    (environmentMatchesHost && environment.client && canReadFiles(environment.client)
+      ? environment.client
       : undefined);
   return {
     workspaceRoot: environmentMatchesHost ? environment.workspaceRoot : undefined,

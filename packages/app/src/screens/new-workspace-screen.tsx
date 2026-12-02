@@ -130,6 +130,7 @@ import {
 import { useNewWorkspaceForm } from "./new-workspace/form";
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { useImportSession } from "@/hooks/use-import-session";
+import { createHostTerminal, sendHostTerminalInput } from "@/terminal/commands";
 import {
   buildTerminalsQueryKey,
   type ListTerminalsPayload,
@@ -1494,17 +1495,14 @@ export function NewWorkspaceScreen({
         ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
         createTerminal: async (input) => {
           const connectedClient = withConnectedClient();
-          const createdTerminal = await connectedClient.createTerminal(
-            input.workspaceDirectory,
-            input.name,
-            undefined,
-            {
-              command: input.command,
-              args: input.args,
-              workspaceId: input.workspaceId,
-              defaultColors: getActiveTerminalDefaultColors(),
-            },
-          );
+          const createdTerminal = await createHostTerminal(connectedClient, {
+            cwd: input.workspaceDirectory,
+            workspaceId: input.workspaceId,
+            name: input.name,
+            command: input.command,
+            args: input.args,
+            defaultColors: getActiveTerminalDefaultColors(),
+          });
           const terminal = createdTerminal.terminal;
           if (!terminal) {
             throw new Error(createdTerminal.error ?? t("newWorkspace.errors.createWorktreeFailed"));
@@ -1521,7 +1519,7 @@ export function NewWorkspaceScreen({
           return { terminalId: terminal.id };
         },
         sendTerminalInput: (terminalId, data) => {
-          withConnectedClient().sendTerminalInput(terminalId, { type: "input", data });
+          sendHostTerminalInput(withConnectedClient(), terminalId, { type: "input", data });
         },
         serverId: selectedServerId,
         // The terminal is spawned and fed its command before this runs, so skipping the

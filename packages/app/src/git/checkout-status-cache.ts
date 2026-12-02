@@ -9,24 +9,23 @@ import {
 } from "@/git/query-keys";
 import { type CheckoutPrStatusPayload, normalizeCheckoutPrStatusPayload } from "@/git/pr-status";
 import { invalidateDraftAgentCommandsForCheckout } from "@/agent-commands/cache";
+import { type CheckoutStatusClient, readCheckoutStatus } from "@/git/checkout-status-read";
 
 export type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 export type { CheckoutPrStatusPayload } from "@/git/pr-status";
 
-export interface CheckoutStatusClient {
-  getCheckoutStatus: (cwd: string) => Promise<CheckoutStatusPayload>;
-}
+export type { CheckoutStatusClient } from "@/git/checkout-status-read";
 
 export async function fetchCheckoutStatus({
   client,
+  serverId,
   cwd,
 }: {
   client: CheckoutStatusClient;
   serverId: string;
   cwd: string;
 }): Promise<CheckoutStatusPayload> {
-  const payload = normalizeCheckoutBaseRef(await client.getCheckoutStatus(cwd));
-  return payload;
+  return normalizeCheckoutBaseRef(await readCheckoutStatus(client, serverId, cwd));
 }
 
 export async function ensureCheckoutStatus({

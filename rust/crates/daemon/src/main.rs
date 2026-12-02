@@ -119,6 +119,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DebugCmd,
     },
+    /// The process that owns terminals across daemon restarts (started by the daemon).
+    #[command(hide = true)]
+    PtyHolder {
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        /// Stay up this long with only exited terminals and no daemon.
+        #[arg(long)]
+        linger_ms: Option<u64>,
+    },
     /// Report an agent CLI's state to the terminal it runs in:
     /// `paseo hooks <claude|codex|opencode> <event>`. Run by the hooks the
     /// daemon installs (`[terminals] agent_hooks`); always exits 0.
@@ -211,11 +220,25 @@ enum DaemonCmd {
     },
     /// Show daemon diagnostics (`daemon.status`).
     Status,
+    /// Save a bug-report bundle (`daemon.diagnostics`): log tail, config
+    /// without secrets, version and features, as a `.tar.gz`.
+    Diagnostics {
+        /// File to write on this machine (default: `./<file_name>`).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Last lines of the daemon log to include.
+        #[arg(long)]
+        log_lines: Option<usize>,
+    },
     /// Stop the daemon running for this home dir (SIGTERM via its pid file; Unix only).
+    /// Terminals stay with their pty-holder unless `--kill-terminals`.
     Stop {
         /// Seconds to wait for it to exit.
         #[arg(long, default_value_t = 30)]
         timeout: u64,
+        /// Also end every terminal the pty-holders keep, so no shell outlives the stop.
+        #[arg(long)]
+        kill_terminals: bool,
     },
     /// Write a systemd user unit (Linux) or launchd agent (macOS) that runs this binary.
     Install {
@@ -372,6 +395,9 @@ enum TerminalCmd {
     },
     /// Kill a terminal's process; it stays listed as exited.
     Kill { id: String },
+    /// Kill a terminal and everything it started, and forget it.
+    #[command(alias = "remove")]
+    Rm { id: String },
     /// Print a terminal's screen as text.
     Capture {
         id: String,
@@ -577,27 +603,48 @@ async fn real_main() -> anyhow::Result<i32> {
                 }
             }
             // Lock before logging, so a second daemon never touches the log.
-            let _lock =
+            let lock =
                 paseo_daemon::pidfile::acquire(&config.home, &config.server.listen.to_string())?;
             paseo_daemon::logfile::init(&config.home)?;
             tracing::info!(pid = std::process::id(), home = %config.home.display(), "starting");
-            paseo_daemon::run(config).await?;
+            let restart = paseo_daemon::run(config).await?;
             tracing::info!("stopped");
+            if let Some(binary) = restart {
+                // The new binary takes the lock again under the same pid.
+                drop(lock);
+                return Ok(paseo_daemon::update::restart_into(&binary));
+            }
             return Ok(0);
         }
         Cmd::Daemon {
             cmd: DaemonCmd::Install { print },
         } => Some(install(&config, *print)?),
         Cmd::Daemon {
-            cmd: DaemonCmd::Stop { timeout },
+            cmd:
+                DaemonCmd::Stop {
+                    timeout,
+                    kill_terminals,
+                },
         } => {
             let stopped =
                 paseo_daemon::pidfile::stop(&config.home, Duration::from_secs(*timeout)).await?;
-            let text = match stopped {
+            let mut text = match stopped {
                 Some(pid) => format!("stopped the daemon (pid {pid})"),
                 None => format!("no daemon is running for {}", config.home.display()),
             };
-            Some(Output::Text(text, json!({ "stopped": stopped })))
+            let mut out = json!({ "stopped": stopped });
+            // After the daemon is gone, so it does not record the exits; its
+            // next start forgets the rows whose terminals are gone.
+            if *kill_terminals {
+                let ended = paseo_terminals::end_all_held(
+                    &config.home,
+                    paseo_core::protocol::BUILD_VERSION,
+                )
+                .await;
+                text.push_str(&format!("; ended {ended} terminal(s)"));
+                out["terminals_ended"] = json!(ended);
+            }
+            Some(Output::Text(text, out))
         }
         Cmd::Token {
             cmd: TokenCmd::Issue { name, web: false },
@@ -606,6 +653,20 @@ async fn real_main() -> anyhow::Result<i32> {
             Some(Output::Text(token.clone(), json!({ "token": token })))
         }
         Cmd::Pair { name, address } => Some(pair(&cli, &config, name, address.as_deref()).await?),
+        Cmd::PtyHolder { socket, linger_ms } => {
+            // stderr is `pty-holder.log` (the daemon opens it for us).
+            let _ = tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                )
+                .try_init();
+            let linger = linger_ms.map_or(paseo_terminals::holder::LINGER, Duration::from_millis);
+            paseo_terminals::holder::run(socket, linger).await?;
+            return Ok(0);
+        }
         Cmd::Debug {
             cmd: DebugCmd::Dump { tables },
         } => {
@@ -675,6 +736,28 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         Cmd::Daemon {
             cmd: DaemonCmd::Status,
         } => api.show(View::Status, "daemon.status", Value::Null).await?,
+        Cmd::Daemon {
+            cmd: DaemonCmd::Diagnostics { out, log_lines },
+        } => {
+            let r = api
+                .call("daemon.diagnostics", json!({ "log_lines": log_lines }))
+                .await?;
+            let data = r["data"].as_str().unwrap_or_default();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)?;
+            let path = out.unwrap_or_else(|| {
+                PathBuf::from(
+                    r["file_name"]
+                        .as_str()
+                        .unwrap_or("paseo-diagnostics.tar.gz"),
+                )
+            });
+            paseo_core::fsutil::write_private(&path, &bytes)?;
+            let shown = path.display().to_string();
+            Output::Text(
+                format!("wrote {shown} ({} bytes)", bytes.len()),
+                json!({ "path": shown, "bytes": bytes.len(), "files": r["files"] }),
+            )
+        }
         Cmd::Token {
             cmd: TokenCmd::Issue { name, .. },
         } => {
@@ -878,6 +961,10 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 api.show(View::Terminal, "terminal.kill", json!({ "id": id }))
                     .await?
             }
+            TerminalCmd::Rm { id } => {
+                let r = api.call("terminal.remove", json!({ "id": id })).await?;
+                Output::Text(format!("removed {id}"), r)
+            }
             TerminalCmd::Capture { id, scrollback } => {
                 let p = json!({ "id": id, "scrollback": scrollback });
                 api.show(View::Text, "terminal.capture", p).await?
@@ -968,6 +1055,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         Cmd::Daemon { .. }
         | Cmd::Pair { .. }
         | Cmd::Debug { .. }
+        | Cmd::PtyHolder { .. }
         | Cmd::Hooks { .. }
         | Cmd::Ls { .. }
         | Cmd::Run(_) => Output::Done,
@@ -1068,6 +1156,12 @@ async fn attach(api: &Api, id: &str, as_json: bool) -> anyhow::Result<i32> {
 /// Issue a client token through the running daemon (so the cluster hears
 /// about it), or straight into the database when none answers.
 async fn issue_token(cli: &Cli, config: &Config, name: &str) -> anyhow::Result<String> {
+    // `--url et://…`: run `paseo token issue` on that host over SSH.
+    if let Some(url) = cli.url.as_deref().filter(|u| paseo_daemon::et::is_et(u))
+        && cli.host.is_none()
+    {
+        return paseo_daemon::et::issue_token(config, url, name).await;
+    }
     match connect(cli, config).await {
         Ok(client) => {
             let r = client
@@ -1204,6 +1298,18 @@ fn web_base(cli: &Cli, config: &Config) -> String {
 }
 
 async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
+    // `et://`: over an ET tunnel, token issued over SSH unless given.
+    if let Some(url) = cli.url.as_deref().filter(|u| paseo_daemon::et::is_et(u)) {
+        return paseo_daemon::et::connect(config, url, cli.token.as_deref()).await;
+    }
+    // This home's daemon over its local socket: no token. An explicit
+    // `--url` or `--token` means TCP.
+    if cli.url.is_none()
+        && cli.token.is_none()
+        && let Some(c) = paseo_daemon::local_connect(config).await
+    {
+        return Ok(c);
+    }
     let url = ws_url(cli, config);
     match &cli.token {
         Some(t) => Client::connect(&url, t).await,

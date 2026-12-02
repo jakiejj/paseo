@@ -17,7 +17,10 @@ it("distinguishes dotted and extensionless folders from files using the filesyst
   await writeFile(path.join(workspaceRoot, "Makefile"), "all:\n");
   await writeFile(path.join(workspaceRoot, "README.md"), "# Readme\n");
   const client = {
-    listDirectory: (root: string, file: string) => readdir(path.resolve(root, file)),
+    listDirectory: async (root: string, file: string) => {
+      await readdir(path.resolve(root, file));
+      return { path: file, entries: [] };
+    },
   };
   for (const file of ["docs/guides", "docs/reports.v1"]) {
     await expect(
@@ -107,7 +110,12 @@ it("ignores an older probe after a newer file link opens", async () => {
     workspaceRoot: "/repo",
     client: {
       listDirectory: () => pendingProbe,
-      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+      getDirectorySuggestions: async () => ({
+        directories: [],
+        entries: [],
+        error: null,
+        requestId: "",
+      }),
     },
     openFile: (location) => {
       opened.push(location.path);
@@ -128,8 +136,8 @@ it("ignores an older probe after a newer file link opens", async () => {
 
 it("ignores a pending probe when its view is left", async () => {
   const { createInlinePathOpener } = await import("./path-open");
-  let resolveProbe!: (value: unknown) => void;
-  const pendingProbe = new Promise((resolve) => {
+  let resolveProbe!: (value: { path: string; entries: [] }) => void;
+  const pendingProbe = new Promise<{ path: string; entries: [] }>((resolve) => {
     resolveProbe = resolve;
   });
   const opened: string[] = [];
@@ -137,7 +145,12 @@ it("ignores a pending probe when its view is left", async () => {
     workspaceRoot: "/repo",
     client: {
       listDirectory: () => pendingProbe,
-      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+      getDirectorySuggestions: async () => ({
+        directories: [],
+        entries: [],
+        error: null,
+        requestId: "",
+      }),
     },
     openFile: (location) => {
       opened.push(location.path);
@@ -151,7 +164,7 @@ it("ignores a pending probe when its view is left", async () => {
   });
   const pending = opener.open({ raw: "./docs", path: "/repo/docs" }, "preferred");
   opener.cancel();
-  resolveProbe({});
+  resolveProbe({ path: "docs", entries: [] });
   await pending;
   expect(opened).toEqual([]);
 });
@@ -181,8 +194,10 @@ it("sends folders outside the workspace away from the workspace Files panel", as
 it("keeps a later selection when an earlier nested-file lookup finishes last", async () => {
   const { createInlinePathOpener } = await import("./path-open");
   const lookup = Promise.withResolvers<{
+    directories: string[];
     entries: Array<{ path: string; kind: "file" }>;
     error: null;
+    requestId: string;
   }>();
   const queries: string[] = [];
   const opened: string[] = [];
@@ -215,7 +230,12 @@ it("keeps a later selection when an earlier nested-file lookup finishes last", a
   await Promise.resolve();
   expect(queries).toEqual(["schema/x.md"]);
   await opener.open({ raw: "./guide.md:2", path: "/repo/guide.md", lineStart: 2 }, "side");
-  lookup.resolve({ entries: [{ path: "repo-a/schema/x.md", kind: "file" }], error: null });
+  lookup.resolve({
+    directories: [],
+    entries: [{ path: "repo-a/schema/x.md", kind: "file" }],
+    error: null,
+    requestId: "",
+  });
   await earlier;
   expect(opened).toEqual(["guide.md"]);
 });

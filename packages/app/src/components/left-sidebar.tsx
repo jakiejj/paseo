@@ -65,6 +65,8 @@ import { SidebarSelectionHost } from "@/sidebar-selection";
 import { SidebarNavRows, useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
+import { SidebarClusterMenu } from "@/clusters/sidebar-cluster-menu";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import {
   resolveSidebarFooterLayout,
@@ -243,7 +245,8 @@ export const LeftSidebar = memo(function LeftSidebar({
   const labels = useMemo(
     (): SidebarLabels => ({
       addProject: t("sidebar.actions.addProject"),
-      hosts: t("sidebar.actions.hosts"),
+      // Rust builds show the cluster switcher in the hosts slot.
+      hosts: isRustDaemonAdapterBuild ? t("rustHost.clusters.trigger") : t("sidebar.actions.hosts"),
       settings: t("sidebar.actions.settings"),
       searchHosts: t("sidebar.host.searchPlaceholder"),
       usage: t(builtinSidebarNavLabelKey("usage")),
@@ -496,7 +499,10 @@ function SidebarFooter({
             />
           ) : null}
           {isInline("usage") ? <SidebarUsageIcon label={labels.usage} /> : null}
-          {isInline("hosts") ? (
+          {isInline("hosts") && isRustDaemonAdapterBuild ? (
+            <SidebarClusterMenu label={labels.hosts} />
+          ) : null}
+          {isInline("hosts") && !isRustDaemonAdapterBuild ? (
             <SidebarHostPicker
               label={labels.hosts}
               onAddHost={handleAddHost}

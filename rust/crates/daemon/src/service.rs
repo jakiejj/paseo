@@ -90,6 +90,8 @@ pub fn systemd_unit(spec: &UnitSpec) -> String {
          [Service]\n\
          ExecStart={exe} daemon run\n\
          Restart=on-failure\n\
+         # Stopping the daemon leaves the pty-holder running, so terminals survive a restart.\n\
+         KillMode=process\n\
          # Agents run in this environment; put keys such as GROQ_API_KEY in the env file.\n\
          {env}\n\
          EnvironmentFile=-%h/.config/paseo-rs/env\n\
@@ -135,6 +137,7 @@ pub fn launchd_plist(spec: &UnitSpec) -> String {
 {env}  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>AbandonProcessGroup</key><true/>
   <key>StandardOutPath</key>{log}
   <key>StandardErrorPath</key>{log}
 </dict>

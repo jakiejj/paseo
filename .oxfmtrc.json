@@ -16,6 +16,7 @@
     "**/*.gen.ts",
     "**/*.gen.tsx",
     "**/*.icon/**",
+    "rust/client-ts/src/generated/**",
     "packages/react-native-enriched-markdown/**"
   ]
 }

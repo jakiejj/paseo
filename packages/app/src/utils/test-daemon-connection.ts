@@ -30,6 +30,11 @@ import {
   desktopTargetForRemoteHost,
 } from "@/desktop/daemon/desktop-daemon-transport";
 import type { DesktopDaemonTransportTarget } from "@/desktop/daemon/desktop-daemon";
+import {
+  ET_CONNECT_TIMEOUT_MS,
+  createEtClientTransportFactory,
+  etConnectionUrl,
+} from "@/rust-host/et/et-runtime";
 
 export interface DaemonProbeClient {
   readonly lastError: string | null;
@@ -241,6 +246,15 @@ export async function buildClientConfig(
     };
   }
 
+  if (connection.type === "et") {
+    return {
+      ...base,
+      url: etConnectionUrl(connection.address),
+      transportFactory: createEtClientTransportFactory(connection.address),
+      connectTimeoutMs: ET_CONNECT_TIMEOUT_MS,
+    };
+  }
+
   if (!serverId) {
     throw new Error("serverId is required to probe a relay connection");
   }
@@ -359,6 +373,8 @@ function resolveTimeout(connection: HostConnection, options?: ProbeOptions): num
   if (options?.timeoutMs) return options.timeoutMs;
   if (connection.type === "relay") return 10_000;
   if (isRemoteHostConnection(connection)) return 15_000;
+  // SSH bootstrap, ET session and, on first use, `paseo token issue` over SSH.
+  if (connection.type === "et") return ET_CONNECT_TIMEOUT_MS;
   return 6_000;
 }
 

@@ -29,6 +29,8 @@ import { orderHostsLocalFirst } from "@/types/host-connection";
 import { useOpenSidebarUsage } from "@/usage";
 import { SidebarFooterMenuTrigger } from "./sidebar-footer-menu-trigger";
 import { SidebarHelpMenuItems } from "./sidebar-help-menu";
+import { SidebarClusterMenuItems } from "@/clusters/sidebar-cluster-menu";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedFolderPlus = withUnistyles(FolderPlus);
@@ -91,7 +93,11 @@ export function SidebarFooterOverflowMenu({
       result.push({
         id: HOSTS_PAGE_ID,
         title: labels.hosts,
-        content: <HostsPage onAddHost={onAddHost} onOpenHostSettings={onOpenHostSettings} />,
+        content: isRustDaemonAdapterBuild ? (
+          <SidebarClusterMenuItems />
+        ) : (
+          <HostsPage onAddHost={onAddHost} onOpenHostSettings={onOpenHostSettings} />
+        ),
       });
     }
     if (actions.includes("help")) {

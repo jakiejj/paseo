@@ -114,6 +114,8 @@ import {
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
+import { useRustAgentBranching } from "@/rust-v2/agent-branching";
+import { SeededFromNotice } from "@/rust-v2/seeded-from";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -406,6 +408,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
+    const rustBranching = useRustAgentBranching({
+      serverId: resolvedServerId,
+      agentId,
+      readOnly,
+    });
     const supportsAgentForkContextCursor = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentForkContextCursor === true,
@@ -500,6 +507,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const handleForkAssistantTurn: AssistantTurnForkHandler = useStableEvent(
       async ({ target, boundary }) => {
+        if (rustBranching.openFork) {
+          rustBranching.openFork(target, boundary?.boundaryMessageId);
+          return;
+        }
         await forkAgent({
           agentId,
           agent: context,
@@ -515,6 +526,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // fork carries everything up to now, including the response still streaming
     // in front of the user.
     const handleForkInFlightTurn: InFlightTurnForkHandler = useStableEvent(async (target) => {
+      if (rustBranching.openFork) {
+        rustBranching.openFork(target);
+        return;
+      }
       await forkAgent({
         agentId,
         agent: context,
@@ -958,6 +973,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return <TurnSummaryLine item={item} onExpandedChange={setTurnExpanded} />;
 
           case "notification":
+            if (item.seededFrom) {
+              return (
+                <SeededFromNotice
+                  serverId={resolvedServerId}
+                  agentId={agentId}
+                  item={item}
+                  seededFrom={item.seededFrom}
+                />
+              );
+            }
             return <Notification level={item.level} message={item.message} />;
 
           case "todo_list":
@@ -1216,6 +1241,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         visibleMessageIds={mountedMessageIds}
       >
         <ToolCallSheetProvider>
+          {rustBranching.sheet}
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>

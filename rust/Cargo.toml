@@ -15,12 +15,15 @@ paseo-core = { path = "crates/core" }
 paseo-workspaces = { path = "crates/workspaces" }
 paseo-terminals = { path = "crates/terminals" }
 paseo-agents = { path = "crates/agents" }
-paseo-cluster = { path = "crates/cluster" }
+# `default-features = false`: members opt into `et` (ET transport, C deps).
+paseo-cluster = { path = "crates/cluster", default-features = false }
 paseo-extras = { path = "crates/extras" }
 paseo-mcp = { path = "crates/mcp" }
 paseo-skills = { path = "crates/skills" }
 paseo-plugin = { path = "crates/plugin" }
 paseo-plugins = { path = "crates/plugins" }
+paseo-threads = { path = "crates/threads" }
+paseo-forge = { path = "crates/forge" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -43,6 +46,8 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# ed25519 release signatures (self-update); already in the tree through rustls.
+ring = "0.17"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.27"
@@ -54,6 +59,12 @@ zstd = "0.13"
 tempfile = "3"
 tower-http = { version = "0.6", features = ["fs"] }
 http = "1"
+# Eternal Terminal tunnel SDK (V5), from the private repo, pinned by rev. Cargo
+# fetches it with the git CLI (`net.git-fetch-with-cli = true` in your cargo
+# config) so your git credentials apply. CI has no access: see the `rust` job in
+# .github/workflows/ci.yml for how it builds without this dependency.
+et-tunnel = { git = "https://github.com/jakiejj/et-tunnel-sdk", rev = "165202181df64ee48c00fea35ae557564a10388d" }
+ssh2 = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

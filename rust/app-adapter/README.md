@@ -1,8 +1,12 @@
 # app-adapter
 
-A drop-in `@getpaseo/client` that speaks the Rust daemon protocol (`rust/API.md`). It lets the existing
-Paseo app run against a Rust daemon without changing app source. `INVENTORY.md` lists the client
-calls the app makes and what each one maps to.
+A drop-in `@getpaseo/client` that speaks the Rust daemon protocol (`rust/API.md`). It owns the
+connection and maps the old client's calls, so the app's code written against the TypeScript daemon
+keeps working. It holds no subscriptions: the app reads every topic through its own subscription
+store (`packages/app/src/subscriptions`), which reaches the connection through `rustTopicSource()`
+and parses with the types generated in `@paseo-rs/client` (`rust/client-ts`). App files ending in
+`.rust.ts` are the Rust builds' side of a seam. `INVENTORY.md` lists the client calls the app makes
+and what each one maps to.
 
 The package is named `@getpaseo/client` and exports the same subpaths the app imports:
 
@@ -18,17 +22,16 @@ It imports `@getpaseo/protocol/*` types only, resolved from `packages/protocol/s
 
 ## Layout
 
-| File                   | Owns                                                                                                                                                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/connection.ts`    | One socket: hello/welcome offering deflate, calls with ids, subscriptions that resume with `from` and restart on `resync`, binary channel frames, uploads, the liveness probe, reconnect and cluster failover |
-| `src/inflate.ts`       | Per-channel raw deflate decoders (`fflate`), reset when a channel changes hands                                                                                                                               |
-| `src/mirror.ts`        | A refcounted local copy of one collection topic, shared by every old `observe*` call that reads it                                                                                                            |
-| `src/timeline.ts`      | Projects the Rust timeline (items growing in place) onto the old seq'd `agent_stream` rows                                                                                                                    |
-| `src/map.ts`           | Shape translation: Rust rows to old payloads                                                                                                                                                                  |
-| `src/daemon-client.ts` | The `DaemonClient` surface                                                                                                                                                                                    |
-| `src/absent.ts`        | Empty answers for left-out features the app reads without a feature gate (schedules, slash commands, forge (`no_remote`), plugins, usage)                                                                     |
-| `src/unsupported.ts`   | Not-supported stubs for the rest of the old client's members                                                                                                                                                  |
-| `src/old-client.ts`    | Types re-exported from the old client's generated declarations (`old-client-types/out`)                                                                                                                       |
+| File                   | Owns                                                                                                                                                                                                                                           |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/connection.ts`    | One socket: hello/welcome offering deflate (and zstd with a native decoder), calls with ids, subscriptions that resume with `from` and restart on `resync`, binary channel frames, uploads, the liveness probe, reconnect and cluster failover |
+| `src/inflate.ts`       | Per-channel decoders, reset when a channel changes hands: raw deflate (`fflate`), and zstd once the app registers its native decoder                                                                                                           |
+| `src/map.ts`           | Shape translation: Rust rows to old payloads                                                                                                                                                                                                   |
+| `src/daemon-client.ts` | The `DaemonClient` surface, plus `rustTopicSource()` (raw `call` and `subscribe` on the connection) and `rustFileUpload()` for the app                                                                                                         |
+| `src/absent.ts`        | Empty answers for left-out features the app reads without a feature gate (schedules, slash commands, forge (`no_remote`), plugins, usage)                                                                                                      |
+| `src/unsupported.ts`   | Not-supported stubs for the rest of the old client's members                                                                                                                                                                                   |
+| `src/old-client.ts`    | Types re-exported from the old client's generated declarations (`old-client-types/out`)                                                                                                                                                        |
+| `src/wire.ts`          | The envelope and frame shapes the connection speaks                                                                                                                                                                                            |
 
 ## Point the app at the adapter
 
@@ -105,8 +108,8 @@ cover:
 - collection subscriptions with deltas
 - `from` resume after a dropped socket
 - resync
-- timeline suffix projection and permissions
-- terminal replay plus binary output and input
+- pending permissions, with the tool detail from the permission item
+- `terminal.output` snapshots, binary output with byte-offset seqs, `from` resume, and input
 - deflate: compressed control and terminal frames, and a reconnect after an undecodable frame
 - dictation uploads ending with `END`
 - routed cluster hosts
@@ -114,12 +117,11 @@ cover:
 - not-supported errors
 - request timeouts, reconnect after a server close, the liveness probe
 - failover to another cluster member and back to the entry host
-- providers, files, scripts and `script_status_update`, terminal activity and capture, branches
+- providers, files, `script.start`, terminal capture, branches
 - git actions and merges, file writes with `if_mtime`, staged and workspace uploads, download
   tokens, `fs.entry.*`, clone, session listing and import
 - agent refresh, rename, delete, bulk close and history; `daemon.status` and diagnostics
 - a 4003 (token revoked) close as an auth failure
-- timeline paging with `agent.timeline.page`, resume with `since_rev`, and `append` deltas
 - terminal size intents and the client id, and `resync` on `terminal.output`
 - `notify.*`, `project.trust*`, and that released observers close every daemon subscription
 
@@ -166,46 +168,56 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 
 ## Known differences from the old daemon
 
-- **Timeline seqs and epochs are made up per client.** The Rust timeline is a collection, so the
-  adapter numbers rows itself. A new client gets a new epoch, and the app refetches the tail. The
-  first open loads the newest 200 items with `agent.timeline.page`, then subscribes with
-  `since_rev`; scrolling up pages older items in below the first seq. An `append` delta that does
-  not fit the text held for its item resubscribes with `since_rev`.
-- **Timeline times are start times.** Items carry only `created_at`. Live text chunks are stamped
-  with it plus the local time since the item appeared, and `turn_end` stretches the turn's last
-  row to its own time, so the app's "Worked for" covers the whole turn.
-- **Tool calls take the daemon's `detail`.** It is the app's `ToolCallDetail` with snake_case
-  keys; the adapter camelCases the top-level keys and each `questions[]` entry's keys. `name` is
-  `tool_name` when set, and a failed call's `error` is `{ message }`. Items without `detail` (older
-  daemons) map by ACP `kind`: `edit`, `read`, `execute`, `search` and `fetch` become typed
-  details, other kinds `unknown`. A permission uses its own `detail`, else the tool call it names;
-  a `plan` detail makes it a plan request (`kind: "plan"`, `input.plan`) so the app shows the plan
-  card. Question permissions stay `kind: "tool"` and show their text through the `plain_text`
-  detail.
-- **Pending permissions come from `agent.permissions`**, refetched when an agent becomes or stops
-  being blocked and when a permission item changes.
+- **The app reads agent timelines from its subscription store** (`packages/app/src/subscriptions/timeline.ts`, `packages/app/src/timeline/store-timeline-owner.rust.ts`). `observeTimeline` and `fetchAgentTimeline` are not supported, and no `agent_stream` is sent.
+- **Permission cards take the daemon's tool `detail`** (the app's `packages/app/src/view-models/permission.ts`). A new pending permission's item, and the tool call it names, come from the agent's latest `agent.timeline.page`; one raised further back shows only its title and options. A permission uses its own `detail`, else the tool call's; items without `detail` (older daemons) map by ACP `kind`: `edit`, `read`, `execute`, `search` and `fetch` become typed details, other kinds `unknown`. A `plan` detail makes it a plan request (`kind: "plan"`, `input.plan`) so the app shows the plan card. Question permissions stay `kind: "tool"` and show their text through the `plain_text` detail.
+- **Pending permissions come from `agent.permissions`**, which the app
+  (`packages/app/src/runtime/directory-sync/rust-agent-extras.ts`) refetches when an agent becomes
+  or stops being blocked. The adapter sends no `agent_permission_request`/`resolved` events, and
+  its agent snapshots (`fetchAgent`, `fetchAgentHistory`) carry no permissions, options or modes.
+  `respondToPermission` reads the row with `agent.permissions {id}`; question answers are keyed by
+  the row's question `field`.
 - **Lists return one page.** Every `fetch*` returns the whole list with `hasMore: false`.
-  `fetchAgentHistory` is the `agents` topic, archived included, filtered by `search` locally.
+  `fetchAgentHistory` is `agent.list` (archived included) with `workspace.list` and `project.list`,
+  filtered by `search` locally.
 - **Agent labels are dropped.** `updateAgent` only renames (`agent.rename`). `refreshAgent`
   unarchives an archived agent and does nothing to a live one.
 - **A worktree with no upstream compares against the workspace's `base`** (the ref it branched
   from, recorded by `workspace.create`). Workspaces without one fall back to `main`.
-- **`agent_attention_required` has `shouldNotify: false`.** The Rust daemon sends its own push notifications.
+- **The app reads agents and attention from its subscription store** (`packages/app/src/runtime/directory-sync/agent-feed.rust.ts`), through `rustTopicSource()`. `observeAgents`, `fetchAgents` and `clearAgentAttention` are not supported, and no `agent_update` or `agent_attention_required` is sent; the Rust daemon sends its own push notifications. The app's `rust-agent-extras.ts` reads what the topics lack with calls: pending permissions, the prompt time, provider modes and session options. The adapter holds no topic subscriptions for agents; `rustTopicSource().onCalled` tells the app about each successful call, so it refetches options after `agent.set_option`.
 - **`observeEvents` ignores its filter.** It delivers every adapter event, and the app's handlers filter by `type`.
 - **Most `server_info.features` flags are off**, so the app hides the features they gate.
   `refreshServerInfo` in `src/daemon-client.ts` lists the ones that are on, each with the RPC behind it.
 - **The provider snapshot is always expanded** (no `snapshotHash`), so the app keeps no body cache.
   `provider.list` is fetched once per client; `refreshProvidersSnapshot` fetches it again.
-- **`getDirectorySuggestions` with a `cwd` returns files only** (`file.search`); without one it
-  returns directories (`fs.suggest`).
+- **Path suggestions are the app's** (`packages/app/src/host-files/directory-suggestions.rust.ts`).
+  With a `cwd` they are files only (`file.search`); without one, directories (`fs.suggest`).
+  `getDirectorySuggestions` is not supported.
 - **Creation progress is two snapshots.** `createWorkspace` sends `workspace_ready` then `completed`
   (or `failed`) through `onEvent`; the app navigates on the first one that carries the workspace.
   `createAgent` sends one `completed`.
-- **Terminal restore is always the visible snapshot.** `terminal-restore-modes` is on, and
-  `observeTerminal` ignores `restore`; the app's size claim arrives as `terminal.resize`.
-- **Scripts have no ports, health or proxy URLs.** A script is `running` while it has a terminal.
-  `script_status_update` is derived from the `terminals` topic, only while an `observeEvents` feed is open.
-- **Terminal activity comes from shell integration.** `Terminal.activity` `running` is `working`,
+- **The app reads terminals from its subscription store and `terminal.output` itself.** The list is
+  the `terminals`, `workspaces` and `attention` topics (`packages/app/src/terminal/directory.rust.ts`);
+  the pane's stream subscribes to `terminal.output` through `rustTopicSource()`
+  (`packages/app/src/terminal/runtime/terminal-stream-controller.rust.ts`). `observeTerminals`,
+  `listTerminals`, `observeTerminal` and `subscribeTerminal` are not supported.
+- **The app sends terminal commands itself** (`packages/app/src/terminal/commands.rust.ts`):
+  `terminal.create`, `terminal.input`, `terminal.resize` (with `intent` and one client id per app
+  run), `terminal.remove` and `terminal.rename`. `createTerminal`, `sendTerminalInput`,
+  `killTerminal`, `renameTerminal` and `captureTerminal` are not supported.
+- **`terminal.output` resumes by byte offset.** Its seq counts output bytes: the connection adds each
+  binary payload's inflated length, so a reconnect resubscribes with `from` and gets only the missing
+  bytes while the daemon still keeps them. The pane keeps the offset with its emulator and passes it
+  as `from` when it attaches again; otherwise a fresh snapshot replays the screen. Restore is always
+  that snapshot (`terminal-restore-modes` is on); the size claim arrives as `terminal.resize`.
+- **The app reads scripts and hosts itself.** Script status is `script.list` joined with the store's
+  `terminals` topic (`packages/app/src/runtime/directory-sync/script-status-source.rust.ts`); a script
+  is `running` while it has a terminal and has no ports, health or proxy URLs. The host directory is
+  the `hosts` topic (`packages/app/src/runtime/host-discovery.rust.ts`), and untrusted projects are
+  `project_untrusted` items of the store's `attention` topic
+  (`packages/app/src/rust-host/use-untrusted-projects.ts`). `listWorkspaceScripts`,
+  `startWorkspaceScriptWithStatus`, `stopWorkspaceScript` and `observeHosts` are not supported, and no
+  `script_status_update` is sent. `startWorkspaceScript` is `script.start`.
+- **Terminal activity comes from shell integration** (mapped in `packages/app/src/view-models/terminal.ts`). `Terminal.activity` `running` is `working`,
   `needs_input` is `attention`/`needs_input`; at a prompt, `terminal_waiting` attention shows as
   `attention`/`finished`. Without integration (no `activity`) only that attention shows. The old
   model has no exit code, so `last_exit_code` is not shown.
@@ -213,13 +225,11 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 - **Merge into base runs in the base's workspace.** `git.merge` merges into the workspace it is
   given, so `checkoutMerge` needs a workspace of the same project with the base checked out. Squash
   merges are refused.
-- **Download tokens are the daemon's** (`file.download_token`, single use, 5 minutes). The app
-  fetches `/api/files/download?token=…` from a direct host; hosts without one read the file over
-  the socket (`file.read`, then 4 MiB `file.download` chunks).
-- **Attachments are staged by the daemon.** `uploadFile` calls `file.upload` without a workspace;
-  the attachment's `path` is the absolute path `file.upload.finish` returns.
-- **Write conflicts are the daemon's.** `writeFile` sends `if_mtime`; a `conflict` answer becomes
-  the old `conflict` result with the file's current version, or `missing`.
+- **Workspace files are the app's** (`packages/app/src/host-files`, `fs.file` in the subscription
+  store). The adapter keeps only the upload channel, as `rustFileUpload()` for writes past 5 MiB.
+- **Attachments are staged by the daemon.** The app (`packages/app/src/attachments/upload.rust.ts`)
+  sends `file.upload` without a workspace through `rustFileUpload()`; the attachment's `path` is the
+  absolute path `file.upload.finish` returns. `uploadFile` is not supported.
 - **Session import lists Claude Code and Codex sessions** (`agent.sessions.list`). Without a
   `cwd` the adapter lists every workspace directory; `query` and `since` filter locally.
 - **Diagnostics are `daemon.status`.** `getDaemonStatus` and `collectDiagnostics` read it;
@@ -232,10 +242,11 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   availability follows the key.
 - **Killing a terminal removes it** (`terminal.remove`). `terminal.kill` keeps the exited
   terminal listed, and the old kill dropped it.
-- **The project config is `.paseo/config.toml`.** `readProjectConfig` and `writeProjectConfig`
-  map its worktree setup/teardown and scripts to the app's `paseo.json` shape over `file.read` and
-  `file.write` (`if_mtime` = the revision); other TOML sections are kept. Script `type` and `port`
-  are dropped.
+- **The project config is `.paseo/config.toml`, read and written by the app**
+  (`packages/app/src/project-config/operations.rust.ts`, TOML mapping in `toml.ts`). It maps worktree
+  setup/teardown and scripts to the app's `paseo.json` shape over `file.read` and `file.write`
+  (`if_mtime` = the revision); other TOML sections are kept. Script `type` and `port` are dropped.
+  `readProjectConfig` and `writeProjectConfig` are not supported.
 - **Host settings are fixed.** `getDaemonConfig` builds the old config from `provider.list`: every
   listed provider is enabled, MCP tools always reach agents, and relay, browser tools, plugins,
   usage, terminal agent hooks and auto-archive are off. `resume_on_startup` and `idle_stop_secs`
@@ -244,10 +255,23 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   offer CLIs that are not installed.
   `patchDaemonConfig` accepts only `mcp` (a no-op) and answers the same config; anything else is
   unsupported.
-- **Worktree setup** is the daemon's per-command run. `workspace.setups` fills each workspace's
-  `setupStatus` (`succeeded` → `completed`); `observeWorkspaceSetup` maps the `workspace.setup`
-  topic to the panel's snapshot and `workspace_setup_progress` updates, leaving out commands that
-  have not started. `runWorkspaceSetup` answers a refusal (`conflict`, `forbidden`) as
+- **The app reads workspaces, projects and checkout status from its subscription store.** The
+  workspace directory is the `workspaces`, `projects`, `agents`, `attention`, `terminals` and
+  `workspace.setups` topics (`packages/app/src/runtime/directory-sync/workspace-feed.rust.ts`,
+  mapped by `packages/app/src/view-models/workspace.ts`); a mounted checkout status is the
+  workspace's `git.status` topic (`packages/app/src/git/use-status-query.rust.ts`, mapped by
+  `packages/app/src/view-models/git-status.ts`). `observeWorkspaces` and `fetchWorkspaces` are
+  not supported, and no `workspace_update` is sent. One-shot status reads
+  (`packages/app/src/git/checkout-status-read.rust.ts`) and the diff
+  (`packages/app/src/git/checkout-diff-observation.rust.ts`, `git.diff` again on each `git.status`
+  delta) are the app's too; `getCheckoutStatus` and `observeDiff` are not supported. Cloning
+  follows the `clone` topic from the app (`packages/app/src/hooks/clone-project.rust.ts`), so
+  `cloneGithubProject` is not supported.
+- **Worktree setup** is the daemon's per-command run. The app's workspace feed fills each
+  workspace's `setupStatus` from `workspace.setups` (`succeeded` → `completed`); the setup panel
+  holds the `workspace.setup` topic itself (`packages/app/src/panels/use-workspace-setup-snapshot.rust.ts`,
+  mapped by `packages/app/src/view-models/workspace-setup.ts`), leaving out commands that have not
+  started. `observeWorkspaceSetup` and `fetchWorkspaceSetupStatus` are not supported. `runWorkspaceSetup` answers a refusal (`conflict`, `forbidden`) as
   `{started: false, error}`. The daemon never reports `blocked`.
 - **Stashes are newest-only.** `stashSave` is `git.stash.save` with the old
   `paseo-auto-stash: <branch>` message. The daemon has no stash list, so `stashList` answers empty
@@ -269,8 +293,8 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   `needs_input`, and `terminal_waiting` is `attention`. `project_untrusted` does not light the row.
 - **Mark as read clears finished, error and terminal-waiting attention.** Pending permissions and
   `project_untrusted` stay.
-- **Agent options are the session's ACP select options** (`agent.options.list`, fetched once an
-  agent has `set_option`). Mode, model and thinking (`thought_level`) options are left to their
+- **Agent options are the session's ACP select options** (`agent.options.list`, fetched by the app
+  once an agent has `set_option`, and again after each set). Mode, model and thinking (`thought_level`) options are left to their
   own pickers; the rest become select `controls`, with `current` as `options`. The agent's
   `thinkingOptionId` is the `thought_level` option's `current`. `setAgentOptions` and
   `setAgentThinkingOption` call `agent.set_option`; ACP has no reset, so `null` is unsupported.

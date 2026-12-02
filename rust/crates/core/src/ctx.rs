@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::Auth;
 use crate::changes::ChangeLog;
 use crate::config::Config;
-use crate::db::Db;
+use crate::db::{Db, Migrations};
 use crate::events::Events;
 use crate::ids::new_id;
 use crate::registry::{Caller, ConnHandle, Registry, Req, SubReq, Subscription, permitted};
@@ -42,12 +42,32 @@ pub trait Router: Send + Sync {
     ) -> ApiResult<Subscription>;
     /// Cluster id, when this host belongs to one.
     fn cluster_id(&self) -> Option<String>;
+    /// The host id for `target`, a host id or a unique member name
+    /// (`target` unchanged when it names no single member).
+    fn resolve_host(&self, target: &str) -> String {
+        target.to_string()
+    }
 }
+
+/// Core's tables (W2): `changes`, `meta`, `tokens`, `attention`,
+/// `project_trust`. Append steps; never edit a released one.
+pub static MIGRATIONS: Migrations = Migrations {
+    owner: "core",
+    steps: &[
+        // 1: the v3.0 baseline.
+        |c| {
+            crate::changes::create_schema(c)?;
+            crate::auth::create_schema(c)?;
+            crate::attention::create_schema(c)?;
+            crate::project_config::create_schema(c)
+        },
+    ],
+};
 
 /// This host's id (`hst_<16 hex>`), created on first use and kept in `meta`.
 pub fn host_id(db: &Db) -> anyhow::Result<String> {
+    db.migrate(&[&MIGRATIONS])?;
     db.with(|c| {
-        c.execute_batch("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);")?;
         let existing: Option<String> = c
             .query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| r.get(0))
             .ok();
@@ -73,6 +93,8 @@ pub struct CtxInner {
     pub scopes: Scopes,
     pub host_id: String,
     pub host_name: String,
+    /// The version this host reports ([`Config::reported_version`]).
+    pub version: String,
     pub cancel: CancellationToken,
     registry: OnceLock<Arc<Registry>>,
     router: OnceLock<Arc<dyn Router>>,
@@ -106,6 +128,7 @@ impl Ctx {
         let events = Events::default();
         let auth = Auth::open(&db, &host_id, events.clone())?;
         let host_name = config.host_name();
+        let version = config.reported_version();
         let ctx = Ctx(Arc::new(CtxInner {
             config,
             db,
@@ -116,6 +139,7 @@ impl Ctx {
             scopes: Scopes::default(),
             host_id,
             host_name,
+            version,
             cancel: CancellationToken::new(),
             registry: OnceLock::new(),
             router: OnceLock::new(),
@@ -123,8 +147,6 @@ impl Ctx {
             web_codes: Mutex::new(HashMap::new()),
             listening: Mutex::new(Vec::new()),
         }));
-        crate::attention::init_schema(&ctx)?;
-        crate::project_config::init_schema(&ctx)?;
         Ok(ctx)
     }
 
@@ -152,6 +174,21 @@ impl Ctx {
 
     pub fn router(&self) -> Option<Arc<dyn Router>> {
         self.router.get().cloned()
+    }
+
+    /// The host id for `target`, a host id or name, the way cluster routing
+    /// resolves it; outside a cluster this host's own name resolves to its
+    /// id. Use before comparing a host parameter with [`Ctx::is_local_host`].
+    pub fn resolve_host(&self, target: &str) -> String {
+        if let Some(r) = self.router()
+            && r.cluster_id().is_some()
+        {
+            return r.resolve_host(target);
+        }
+        if target == self.host_name {
+            return self.host_id.clone();
+        }
+        target.to_string()
     }
 
     /// Call a method on `host` (`None` = this host), forwarding through the cluster when needed.

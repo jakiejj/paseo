@@ -24,6 +24,7 @@ import {
   HostAppearanceSchema,
 } from "@/hosts/appearance";
 import { z } from "zod";
+import { formatEtAddress, parseEtAddress } from "@/rust-host/et/et-address";
 
 export { DirectTcpHostConnectionSchema };
 export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
@@ -67,6 +68,13 @@ export function isRemoteHostConnection(
   return connection.type === "remoteSsh" || connection.type === "remoteEt";
 }
 
+/** A Rust daemon reached through an ET tunnel (V5); `address` is the canonical `et://` form. */
+export interface EtHostConnection {
+  id: string;
+  type: "et";
+  address: string;
+}
+
 export interface RelayHostConnection {
   id: string;
   type: "relay";
@@ -93,6 +101,7 @@ export type HostConnection =
   | DirectSocketHostConnection
   | DirectPipeHostConnection
   | RemoteHostConnection
+  | EtHostConnection
   | RelayHostConnection;
 
 export type HostLifecycle = Record<string, never>;
@@ -179,15 +188,20 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
   if (isRemoteHostConnection(left) && isRemoteHostConnection(right)) {
     return remoteHostTargetEquals(left, right);
   }
+  if (left.type === "et" && right.type === "et") return left.address === right.address;
   if (left.type === "relay" && right.type === "relay") {
-    return (
-      left.relayEndpoint === right.relayEndpoint &&
-      left.useTls === right.useTls &&
-      left.daemonPublicKeyB64 === right.daemonPublicKeyB64
-    );
+    return relayConnectionEquals(left, right);
   }
 
   return false;
+}
+
+function relayConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
+  return (
+    left.relayEndpoint === right.relayEndpoint &&
+    left.useTls === right.useTls &&
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+  );
 }
 
 function remoteHostTargetEquals(left: RemoteHostConnection, right: RemoteHostConnection): boolean {
@@ -620,6 +634,15 @@ export function createRemoteEtHostConnection(
   };
 }
 
+/** Throws when `address` is not a valid `et://user@host` address. */
+export function createEtHostConnection(address: string): EtHostConnection {
+  const parsed = parseEtAddress(address);
+  if (!parsed.ok) throw new Error(parsed.error);
+  if (parsed.address.user === null) throw new Error("Add the SSH user: et://user@host");
+  const canonical = formatEtAddress(parsed.address);
+  return { id: `et:${canonical}`, type: "et", address: canonical };
+}
+
 const StoredHostConnectionSchema = z.discriminatedUnion("type", [
   z.strictObject({ id: z.string(), type: z.literal("routed"), originServerId: z.string().min(1) }),
   z.strictObject({
@@ -659,6 +682,11 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     id: z.string().optional(),
+    type: z.literal("et"),
+    address: z.string(),
+  }),
+  z.strictObject({
+    id: z.string().optional(),
     type: z.literal("relay"),
     relayEndpoint: z.string(),
     useTls: z.boolean().optional(),
@@ -679,6 +707,24 @@ const StoredHostProfileSchema = z.strictObject({
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
+
+function normalizeStoredRemoteConnection(
+  connection: Extract<StoredHostConnection, { type: "remoteSsh" | "remoteEt" | "et" }>,
+): HostConnection | null {
+  try {
+    if (connection.type === "remoteSsh") {
+      return createRemoteSshHostConnection({
+        host: connection.host,
+        ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
+        ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
+      });
+    }
+    if (connection.type === "remoteEt") return createRemoteEtHostConnection(connection);
+    return createEtHostConnection(connection.address);
+  } catch {
+    return null;
+  }
+}
 
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
   if (connection.type === "routed") return connection;
@@ -704,23 +750,12 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
     const path = connection.path.trim();
     return path ? { id: `pipe:${path}`, type: "directPipe", path } : null;
   }
-  if (connection.type === "remoteSsh") {
-    try {
-      return createRemoteSshHostConnection({
-        host: connection.host,
-        ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
-        ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
-      });
-    } catch {
-      return null;
-    }
-  }
-  if (connection.type === "remoteEt") {
-    try {
-      return createRemoteEtHostConnection(connection);
-    } catch {
-      return null;
-    }
+  if (
+    connection.type === "remoteSsh" ||
+    connection.type === "remoteEt" ||
+    connection.type === "et"
+  ) {
+    return normalizeStoredRemoteConnection(connection);
   }
   if (connection.type === "relay") {
     try {

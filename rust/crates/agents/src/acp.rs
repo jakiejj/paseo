@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -98,6 +98,19 @@ pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// How the daemon talks to the command.
+    pub adapter: Adapter,
+}
+
+/// The protocol a provider's command speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Adapter {
+    /// An ACP adapter on stdio.
+    #[default]
+    Acp,
+    /// `codex app-server`, driven by the native adapter in [`crate::codex`],
+    /// which presents it to the runtime as an ACP agent.
+    Codex,
 }
 
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
@@ -114,8 +127,20 @@ pub fn request_withdrawn() -> CancellationToken {
     WITHDRAWN.try_with(Clone::clone).unwrap_or_default()
 }
 
+type Writer = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// One JSON-RPC connection: to an adapter process over its stdio, or one end
+/// of an in-process pair ([`Conn::in_process`]).
+///
+/// A native adapter (D4) is the agent end of an in-process pair: it
+/// implements [`Handler`] for the ACP requests the runtime sends
+/// (`initialize`, `session/new`, `session/load`, `session/prompt`,
+/// `session/cancel`, `session/set_config_option`, [`STEER_METHOD`],
+/// [`TASKS_METHOD`], [`TASK_STOP_METHOD`]) and sends `session/update` and
+/// `session/request_permission` back through the `Conn` it is handed, so the
+/// runtime drives it exactly like an adapter process.
 pub struct Conn {
-    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
     /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
     incoming: Mutex<HashMap<String, CancellationToken>>,
@@ -124,11 +149,26 @@ pub struct Conn {
     pid: Option<u32>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     closed: Mutex<bool>,
+    /// The process behind an in-process adapter: killed with this one.
+    linked: Option<Arc<Conn>>,
 }
 
 impl Conn {
     /// Spawn the adapter in `cwd` and start reading its stdout.
     pub fn spawn(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+    ) -> anyhow::Result<Arc<Conn>> {
+        match launch.adapter {
+            Adapter::Acp => Self::spawn_process(launch, cwd, handler),
+            Adapter::Codex => crate::codex::spawn(launch, cwd, handler),
+        }
+    }
+
+    /// Spawn `launch` in `cwd` and speak newline-delimited JSON-RPC on its
+    /// stdio, whatever the protocol on top.
+    pub fn spawn_process(
         launch: &Launch,
         cwd: &Path,
         handler: Arc<dyn Handler>,
@@ -155,7 +195,7 @@ impl Conn {
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", launch.command))?;
-        let stdin = child.stdin.take();
+        let stdin = child.stdin.take().map(|s| Box::new(s) as Writer);
         let stdout = child
             .stdout
             .take()
@@ -170,6 +210,7 @@ impl Conn {
             child: Mutex::new(Some(child)),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
+            linked: None,
         });
         if let Some(err) = stderr {
             let tail = conn.stderr.clone();
@@ -185,9 +226,53 @@ impl Conn {
                 }
             });
         }
-        let reader_conn = conn.clone();
+        conn.clone().read(stdout, handler);
+        Ok(conn)
+    }
+
+    /// An in-process connection: `(client end, agent end)`. `client` handles
+    /// what the agent end sends, `agent` what the client end sends. `linked`
+    /// is the process the agent end drives: killing the client end kills it,
+    /// and the client end reports its pid and stderr.
+    pub fn in_process(
+        client: Arc<dyn Handler>,
+        agent: Arc<dyn Handler>,
+        linked: Option<Arc<Conn>>,
+    ) -> (Arc<Conn>, Arc<Conn>) {
+        const BUF: usize = 1 << 20;
+        let (a, b) = tokio::io::duplex(BUF);
+        let end = |io: tokio::io::DuplexStream,
+                   handler: Arc<dyn Handler>,
+                   linked: Option<Arc<Conn>>| {
+            let (r, w) = tokio::io::split(io);
+            let conn = Arc::new(Conn {
+                stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
+                pending: Mutex::new(HashMap::new()),
+                incoming: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+                pid: linked.as_ref().and_then(|l| l.pid),
+                child: Mutex::new(None),
+                stderr: linked
+                    .as_ref()
+                    .map_or_else(Default::default, |l| l.stderr.clone()),
+                closed: Mutex::new(false),
+                linked,
+            });
+            conn.clone().read(r, handler);
+            conn
+        };
+        (end(a, client, linked), end(b, agent, None))
+    }
+
+    /// Read messages until the other end closes.
+    fn read<R: AsyncRead + Send + Unpin + 'static>(
+        self: Arc<Self>,
+        reader: R,
+        handler: Arc<dyn Handler>,
+    ) {
+        let reader_conn = self;
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = BufReader::new(reader).lines();
             loop {
                 match lines.next_line().await {
                     Ok(Some(line)) => reader_conn.dispatch(&line, &handler).await,
@@ -209,7 +294,6 @@ impl Conn {
             handler.closed(&reader_conn).await;
             reader_conn.reap();
         });
-        Ok(conn)
     }
 
     async fn dispatch(self: &Arc<Self>, line: &str, handler: &Arc<dyn Handler>) {
@@ -362,6 +446,9 @@ impl Conn {
     /// Stop the adapter and everything it started. Signals first: a write
     /// blocked on a full stdin pipe holds the stdin lock until the process dies.
     pub async fn kill(&self) {
+        if let Some(l) = &self.linked {
+            Box::pin(l.kill()).await;
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             // Signal the whole group; the adapter often runs under npx.
@@ -380,7 +467,11 @@ impl Conn {
             });
         }
         self.mark_closed();
-        self.stdin.lock().await.take();
+        // Shut the write side down: an in-process peer reads EOF only then.
+        let writer = self.stdin.lock().await.take();
+        if let Some(mut w) = writer {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), w.shutdown()).await;
+        }
     }
 
     /// Reap the process after stdout closed.
@@ -410,6 +501,67 @@ fn tail(stderr: &Mutex<VecDeque<String>>) -> String {
         .join("\n")
 }
 
+/// The ACP steering extension both Claude and Codex adapters implement
+/// (claude-agent-acp, codex-acp): a message injected into the running turn
+/// instead of queued as a separate `session/prompt`. Not in ACP v1 itself;
+/// ACP v2 (draft) makes every `session/prompt` an insertion instead.
+pub const STEER_METHOD: &str = "_session/steering";
+
+/// Whether an `initialize` result advertises [`STEER_METHOD`]
+/// (`_meta.steering.supported`, a sibling of `agentCapabilities`).
+pub fn steering_supported(init: &Value) -> bool {
+    init["_meta"]["steering"]["supported"].as_bool() == Some(true)
+}
+
+/// [`STEER_METHOD`] params. `idleBehavior: promptRequired` makes an adapter
+/// with no running turn answer [`SteerOutcome::NoRunningTurn`] instead of
+/// starting a turn of its own, which the runtime would not track.
+pub fn steer_params(session_id: &str, prompt: Vec<Value>) -> Value {
+    json!({
+        "sessionId": session_id,
+        "prompt": prompt,
+        "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+    })
+}
+
+/// What a [`STEER_METHOD`] request did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// Injected into the running turn.
+    Injected,
+    /// The adapter ignored `promptRequired` and started a turn itself.
+    StartedNewTurn,
+    /// No turn was running; send it as a prompt instead.
+    NoRunningTurn,
+}
+
+pub fn steer_outcome(result: &Value) -> Result<SteerOutcome, RpcError> {
+    match result["outcome"].as_str() {
+        Some("injected") => Ok(SteerOutcome::Injected),
+        Some("startedNewTurn") => Ok(SteerOutcome::StartedNewTurn),
+        Some("promptRequired") => Ok(SteerOutcome::NoRunningTurn),
+        _ => Err(RpcError::internal(format!(
+            "unexpected {STEER_METHOD} result: {result}"
+        ))),
+    }
+}
+
+/// Paseo's background-task extension, which native adapters implement
+/// (the ACP adapters' `_session/async_task/*` reach only JetBrains AIR
+/// clients). `{sessionId}` → `{tasks: [{id, kind, command?, cwd?, pid?}]}`:
+/// what the session left running outside its current turn.
+pub const TASKS_METHOD: &str = "_paseo/tasks";
+/// `{sessionId, taskId}` → `{}`; error `-32002` when no such task runs.
+pub const TASK_STOP_METHOD: &str = "_paseo/task/stop";
+/// The error code of [`TASK_STOP_METHOD`] for an unknown task.
+pub const TASK_NOT_FOUND: i64 = -32002;
+
+/// Whether an `initialize` result advertises [`TASKS_METHOD`] and
+/// [`TASK_STOP_METHOD`] (`_meta.paseo.backgroundTasks`).
+pub fn tasks_supported(init: &Value) -> bool {
+    init["_meta"]["paseo"]["backgroundTasks"].as_bool() == Some(true)
+}
+
 /// Find a command on PATH (or check an explicit path).
 pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
     let p = Path::new(cmd);
@@ -420,4 +572,52 @@ pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&path)
         .map(|d| d.join(cmd))
         .find(|c| c.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `initialize` result claude-agent-acp 0.113 sends (trimmed).
+    const CLAUDE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,
+        "promptCapabilities":{"image":true,"embeddedContext":true}},
+        "agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.113.0"},
+        "authMethods":[],"_meta":{"steering":{"supported":true}}}"#;
+
+    #[test]
+    fn steering_is_read_from_initialize_meta() {
+        let init: Value = serde_json::from_str(CLAUDE_INIT).unwrap_or_default();
+        assert!(steering_supported(&init));
+        assert!(!steering_supported(&json!({"agentCapabilities": {}})));
+        assert!(!steering_supported(
+            &json!({"_meta": {"steering": {"supported": false}}})
+        ));
+    }
+
+    #[test]
+    fn steer_request_asks_for_prompt_required_when_idle() {
+        let p = steer_params("s1", vec![json!({"type": "text", "text": "hi"})]);
+        assert_eq!(
+            p,
+            json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hi"}],
+                   "_meta": {"steering": {"idleBehavior": "promptRequired"}}})
+        );
+    }
+
+    #[test]
+    fn steer_outcomes_map() {
+        assert_eq!(
+            steer_outcome(&json!({"outcome": "injected"})),
+            Ok(SteerOutcome::Injected)
+        );
+        assert_eq!(
+            steer_outcome(&json!({"outcome": "startedNewTurn"})),
+            Ok(SteerOutcome::StartedNewTurn)
+        );
+        assert_eq!(
+            steer_outcome(&json!({"outcome": "promptRequired", "reason": "noRunningTurn"})),
+            Ok(SteerOutcome::NoRunningTurn)
+        );
+        assert!(steer_outcome(&json!({})).is_err());
+    }
 }

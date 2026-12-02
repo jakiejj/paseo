@@ -56,6 +56,11 @@ import {
   type ProjectHostEntry,
   type ProjectSummary,
 } from "@/utils/projects";
+import {
+  readHostProjectConfig,
+  writeHostProjectConfig,
+  type ProjectConfigRead,
+} from "@/project-config/operations";
 
 const SCRIPT_SERVICE_TYPE = "service";
 
@@ -91,7 +96,7 @@ const METADATA_PROMPT_FIELDS: Record<MetadataPromptKey, MetadataPromptField> = {
 
 const WORKTREE_DOCS_URL = "https://paseo.sh/docs/worktrees";
 
-type ReadProjectConfigData = Awaited<ReturnType<DaemonClient["readProjectConfig"]>>;
+type ReadProjectConfigData = ProjectConfigRead;
 
 export interface ProjectSettingsScreenProps {
   serverId: string;
@@ -212,7 +217,7 @@ function ProjectSettingsBody({
 
   const readQuery = useQuery({
     queryKey,
-    queryFn: () => client.readProjectConfig(selectedHost.repoRoot),
+    queryFn: () => readHostProjectConfig(client, selectedHost.repoRoot),
     retry: false,
   });
   const refetchProjectConfig = readQuery.refetch;
@@ -494,7 +499,7 @@ function ProjectConfigForm({
       config: PaseoConfigRaw;
       expectedRevision: PaseoConfigRevision | null;
     }) => {
-      return client.writeProjectConfig({
+      return writeHostProjectConfig(client, {
         repoRoot,
         config: input.config,
         expectedRevision: input.expectedRevision,

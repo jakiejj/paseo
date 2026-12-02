@@ -3,12 +3,16 @@
 mod activity;
 mod activity_route;
 pub mod agent_hooks;
+pub mod holder;
+mod holder_client;
+pub mod holder_proto;
 mod manager;
 mod output;
 mod procs;
 mod reader;
 mod screen;
 mod shell;
+mod store;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,8 +27,10 @@ use paseo_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use manager::Manager;
+pub use holder_client::{HolderSettings, Launch, end_all as end_all_held};
 use manager::{Cursor, ResizeIntent, Spec, TerminalsConfig};
+pub use manager::{HolderStatus, Manager};
+pub use store::MIGRATIONS;
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
@@ -344,8 +350,15 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let shell_dir = shell::install(ctx.config.home.join("shell-integration"))
         .inspect_err(|e| tracing::warn!("shell integration not installed: {e}"))
         .ok();
+    store::init_schema(ctx)?;
+    let mut holder = ctx
+        .services
+        .get::<HolderSettings>()
+        .map(|h| (*h).clone())
+        .unwrap_or_default();
+    holder.linger = Duration::from_millis(cfg.holder_linger_ms);
     let hooks_on = cfg.agent_hooks;
-    let m = Arc::new(Manager::new(ctx.clone(), cfg, shell_dir));
+    let m = Arc::new(Manager::new(ctx.clone(), cfg, shell_dir, holder));
     ctx.services.put(m.clone());
     reg.http(activity_route::router(m.clone()));
     if hooks_on {
@@ -513,6 +526,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             }
         },
     );
+    reg.topic_events::<Vec<Terminal>, paseo_core::protocol::CollectionChange<Terminal>>(
+        manager::TOPIC,
+    );
     let mm = m.clone();
     reg.topic::<IdParams, _, _>(
         "terminal.output",
@@ -528,6 +544,11 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 m.subscribe_output(t, req.from).await
             }
         },
+    );
+    // Binary: the snapshot is JSON, the output is raw bytes on the
+    // subscription's channel, described by `BinaryFrames`.
+    reg.topic_events::<manager::OutputSnapshot, paseo_core::protocol::BinaryFrames>(
+        "terminal.output",
     );
 
     let mm = m.clone();
@@ -596,16 +617,26 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(m) = ctx.services.get::<Manager>() else {
         return Ok(());
     };
-    // Terminals from a previous run died with it (D7); their waiting items can never clear.
+    // Activity tracking starts over for recovered terminals, so their
+    // waiting items from the last run would never clear.
     attention::clear(ctx, None, None, Some(AttentionKind::TerminalWaiting)).await?;
+    // Terminals the pty-holders kept across the restart (V6).
+    match m.recover().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("recovered {n} terminals from pty-holders"),
+        Err(e) => tracing::warn!("recover terminals: {e:#}"),
+    }
     let cancel = ctx.cancel.clone();
     let period = Duration::from_millis((m.cfg.idle_ms / 4).clamp(50, 1000));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(period);
         loop {
-            // The daemon hangs terminals up at shutdown (`Manager::hangup_all`).
+            // At shutdown the terminals stay with their holders (`Manager::detach`).
             tokio::select! {
-                _ = cancel.cancelled() => break,
+                _ = cancel.cancelled() => {
+                    m.detach();
+                    break;
+                }
                 _ = tick.tick() => m.tick().await,
             }
         }

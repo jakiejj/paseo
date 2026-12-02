@@ -14,6 +14,7 @@ import {
   AttachmentThumbnail,
 } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { RustRewindButton } from "@/rust-v2/rewind-button";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -597,6 +598,9 @@ export const UserMessage = memo(function UserMessage({
                 rewoundText={message}
                 onRewind={handleRewind}
               />
+            ) : null}
+            {isRewindableMessage(messageId, message) ? (
+              <RustRewindButton serverId={serverId} agentId={agentId} messageId={messageId} />
             ) : null}
             <TurnCopyButton
               getContent={getMessageContent}
@@ -1225,7 +1229,10 @@ export const SpeakMessage = memo(function SpeakMessage({
 
 interface NotificationProps {
   level: "info" | "warning" | "error";
-  message: string;
+  /** Text, or text with inline links (nested `Text`). */
+  message: ReactNode;
+  /** Content under the message, inside the notice. */
+  footer?: ReactNode;
   disableOuterSpacing?: boolean;
 }
 
@@ -1273,6 +1280,7 @@ const notificationStylesheet = StyleSheet.create((theme) => ({
 export const Notification = memo(function Notification({
   level,
   message,
+  footer,
   disableOuterSpacing,
 }: NotificationProps) {
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -1319,6 +1327,7 @@ export const Notification = memo(function Notification({
             </Text>
           </View>
         </View>
+        {footer}
       </View>
     </View>
   );

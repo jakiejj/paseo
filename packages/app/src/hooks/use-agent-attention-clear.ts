@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAgentAttentionController } from "@/utils/agent-attention";
+import { clearAgentAttention } from "@/hooks/clear-agent-attention";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -38,7 +39,7 @@ export function useAgentAttentionClear({
 }: UseAgentAttentionClearParams): AgentAttentionClearController {
   const [isAppVisible, setIsAppVisible] = useState<boolean>(() => getIsAppActivelyVisible());
   const clearAttention = useStableEvent(async (id: string) => {
-    if (client) await client.clearAgentAttention(id);
+    if (client) await clearAgentAttention(client, id);
   });
   const reportError = useStableEvent((error: unknown) => {
     // The timeline's reconnect status already explains a lost connection.

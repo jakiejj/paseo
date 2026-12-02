@@ -11,7 +11,7 @@ use paseo_plugin::{ProviderLaunch, ProviderPlugin, ProviderPlugins};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::acp::{Launch, which};
+use crate::acp::{Adapter, Launch, which};
 use crate::npx::NpxBins;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -33,12 +33,24 @@ pub struct AgentsConfig {
     /// modes when none are cached yet (default true).
     #[serde(default)]
     pub probe: Option<bool>,
+    /// Largest seed transcript in characters (default 200000); over it the
+    /// newest items stay verbatim and older ones are summarized or dropped.
+    #[serde(default)]
+    pub seed_max_chars: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
-    pub command: String,
+    /// Required for a provider that is not built in. For a built-in one it
+    /// replaces the command; without it `env` and `name` apply on top.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// `acp` (default) or, for `codex` only, `native`: drive `codex
+    /// app-server` directly (command default `codex`, args `app-server`),
+    /// which adds background-task listing and `agent.task.stop`.
+    #[serde(default)]
+    pub adapter: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -140,6 +152,70 @@ fn claude_fallback() -> Catalog {
     }
 }
 
+/// A provider from `[agents.providers.<id>]`, over the built-in one of
+/// that id if any.
+fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow::Result<Provider> {
+    let adapter = match p.adapter.as_deref() {
+        None | Some("acp") => Adapter::Acp,
+        Some("native") if id == "codex" => Adapter::Codex,
+        Some("native") => {
+            anyhow::bail!(
+                "[agents.providers.{id}] adapter = \"native\" is only available for codex"
+            )
+        }
+        Some(other) => {
+            anyhow::bail!("[agents.providers.{id}] unknown adapter {other:?} (acp or native)")
+        }
+    };
+    let (name, fallback, candidates, plugin) = match builtin {
+        Some(b) => (b.name, b.fallback, b.candidates, b.plugin),
+        None => (id.to_string(), Catalog::default(), vec![], None),
+    };
+    let candidates = match (p.command, adapter) {
+        (Some(command), _) => vec![Launch {
+            command,
+            args: p.args,
+            env: p.env,
+            adapter,
+        }],
+        (None, Adapter::Codex) => vec![Launch {
+            command: "codex".into(),
+            args: if p.args.is_empty() {
+                vec!["app-server".into()]
+            } else {
+                p.args
+            },
+            env: p.env,
+            adapter,
+        }],
+        (None, Adapter::Acp) if !candidates.is_empty() => candidates
+            .into_iter()
+            .map(|mut l| {
+                l.env.extend(p.env.clone());
+                l
+            })
+            .collect(),
+        (None, Adapter::Acp) => {
+            anyhow::bail!("[agents.providers.{id}] needs a command")
+        }
+    };
+    Ok(Provider {
+        name: p.name.unwrap_or(name),
+        candidates,
+        fallback,
+        plugin,
+    })
+}
+
+/// Table `provider_cache`: part of the crate's baseline step
+/// ([`crate::store::MIGRATIONS`]).
+pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS provider_cache (provider TEXT PRIMARY KEY, json TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
 pub struct Providers {
     list: BTreeMap<String, Provider>,
     cache: Mutex<HashMap<String, Catalog>>,
@@ -158,6 +234,7 @@ fn launch(command: &str, args: &[&str]) -> Launch {
         command: command.into(),
         args: args.iter().map(|s| s.to_string()).collect(),
         env: BTreeMap::new(),
+        adapter: Default::default(),
     }
 }
 
@@ -199,6 +276,7 @@ impl Providers {
                             command: l.command,
                             args: l.args,
                             env: l.env,
+                            adapter: Adapter::Acp,
                         })
                         .collect(),
                     fallback: Catalog::default(),
@@ -207,29 +285,12 @@ impl Providers {
             );
         }
         for (id, p) in cfg.providers {
-            let builtin = list.get(&id);
-            let name = p
-                .name
-                .clone()
-                .or_else(|| builtin.map(|b| b.name.clone()))
-                .unwrap_or_else(|| id.clone());
-            let plugin = builtin.and_then(|b| b.plugin.clone());
-            list.insert(
-                id,
-                Provider {
-                    name,
-                    candidates: vec![Launch {
-                        command: p.command,
-                        args: p.args,
-                        env: p.env,
-                    }],
-                    fallback: Catalog::default(),
-                    plugin,
-                },
-            );
+            let builtin = list.remove(&id);
+            let provider = configured(&id, p, builtin)?;
+            list.insert(id, provider);
         }
+        ctx.db.migrate(&[&crate::store::MIGRATIONS])?;
         let cache = ctx.db.with(|c| {
-            c.execute_batch("CREATE TABLE IF NOT EXISTS provider_cache (provider TEXT PRIMARY KEY, json TEXT NOT NULL);")?;
             let mut s = c.prepare("SELECT provider, json FROM provider_cache")?;
             let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = HashMap::new();
@@ -540,6 +601,51 @@ mod tests {
             }
             (got, _) => anyhow::bail!("expected {expect}, got {got:?}"),
         }
+        Ok(())
+    }
+
+    fn provider(v: serde_json::Value) -> ProviderConfig {
+        serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn adapter_picks_how_codex_runs() -> anyhow::Result<()> {
+        use serde_json::json;
+        let builtin = || {
+            Some(Provider {
+                name: "Codex".into(),
+                candidates: vec![launch("codex-acp", &[]), launch("npx", &["-y", CODEX_ACP])],
+                fallback: Catalog::default(),
+                plugin: None,
+            })
+        };
+        // Native without a command runs `codex app-server`.
+        let p = configured("codex", provider(json!({"adapter": "native"})), builtin())?;
+        assert_eq!(p.candidates.len(), 1);
+        assert_eq!(p.candidates[0].command, "codex");
+        assert_eq!(p.candidates[0].args, ["app-server"]);
+        assert_eq!(p.candidates[0].adapter, Adapter::Codex);
+        assert_eq!(p.name, "Codex");
+        // ACP stays the default and keeps the built-in launch.
+        let p = configured("codex", provider(json!({"env": {"A": "1"}})), builtin())?;
+        assert_eq!(p.candidates.len(), 2);
+        assert!(p.candidates.iter().all(|l| l.adapter == Adapter::Acp));
+        assert!(
+            p.candidates
+                .iter()
+                .all(|l| l.env.get("A").map(String::as_str) == Some("1"))
+        );
+        let p = configured(
+            "codex",
+            provider(json!({"adapter": "native", "command": "/opt/codex"})),
+            builtin(),
+        )?;
+        assert_eq!(p.candidates[0].command, "/opt/codex");
+        assert_eq!(p.candidates[0].adapter, Adapter::Codex);
+        // Only Codex has a native adapter; unknown values are errors.
+        assert!(configured("claude", provider(json!({"adapter": "native"})), None).is_err());
+        assert!(configured("codex", provider(json!({"adapter": "grpc"})), builtin()).is_err());
+        assert!(configured("mine", provider(json!({"name": "x"})), None).is_err());
         Ok(())
     }
 }

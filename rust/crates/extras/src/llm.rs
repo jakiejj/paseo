@@ -1,9 +1,12 @@
-//! Structured generation (spec 2.17): one OpenAI-compatible chat completion with JSON output.
+//! Structured generation (spec 2.17, V3 W7): one OpenAI-compatible chat
+//! completion with JSON output, to Groq or to `[llm] base_url`.
 //!
-//! The `LlmService` uses this host's key when it has one (read per call, so a
-//! key stored with `groq.key.set` works at once) and otherwise sends the call
-//! to a cluster host that has a key. `llm.generate` only ever uses the local
-//! key, so a forwarded call cannot bounce between hosts.
+//! The `LlmService` answers itself while it is configured: `base_url` is set,
+//! or this host has a Groq key (read per call, so a key stored with
+//! `groq.key.set` works at once). Otherwise it sends the call to a cluster
+//! host that has a key. `llm.generate` only ever answers locally, so a
+//! forwarded call cannot bounce between hosts. `Ctx::generate_json` puts the
+//! agent's own provider (paseo-agents) between the two.
 
 use std::sync::Arc;
 
@@ -21,43 +24,61 @@ use crate::peers::PeerCache;
 /// Capability a host advertises when it has its own LLM key.
 const CAPABILITY: &str = "llm";
 
-struct GroqLlm {
+/// Where the endpoint's key comes from.
+enum Key {
+    /// Groq's endpoint: the Groq key (config or stored).
+    Groq(Arc<GroqKeys>),
+    /// `[llm] base_url`: its own config key, or none (a local server).
+    Own(Option<Secret>),
+}
+
+struct HttpLlm {
     ctx: Ctx,
     http: reqwest::Client,
     url: String,
     model: String,
-    keys: Arc<GroqKeys>,
+    key: Key,
     /// A peer with a key, for calls while this host has none.
     peer: PeerCache,
 }
 
 #[async_trait]
-impl LlmService for GroqLlm {
+impl LlmService for HttpLlm {
+    fn configured(&self) -> bool {
+        match &self.key {
+            Key::Groq(k) => k.llm().is_some(),
+            Key::Own(_) => true,
+        }
+    }
+
     async fn generate_json(
         &self,
         instructions: &str,
         input: &str,
         schema: Value,
     ) -> ApiResult<Value> {
-        match self.keys.llm() {
-            Some(key) => self.local(&key, instructions, input, schema).await,
-            None => self.forward(instructions, input, schema).await,
+        if self.configured() {
+            self.local(instructions, input, schema).await
+        } else {
+            self.forward(instructions, input, schema).await
         }
     }
 }
 
-impl GroqLlm {
-    async fn local(
-        &self,
-        key: &Secret,
-        instructions: &str,
-        input: &str,
-        schema: Value,
-    ) -> ApiResult<Value> {
-        let resp = self
-            .http
-            .post(&self.url)
-            .bearer_auth(key.expose())
+impl HttpLlm {
+    fn key(&self) -> Option<Secret> {
+        match &self.key {
+            Key::Groq(k) => k.llm(),
+            Key::Own(k) => k.clone(),
+        }
+    }
+
+    async fn local(&self, instructions: &str, input: &str, schema: Value) -> ApiResult<Value> {
+        let mut req = self.http.post(&self.url);
+        if let Some(key) = self.key() {
+            req = req.bearer_auth(key.expose());
+        }
+        let resp = req
             .json(&json!({
                 "model": self.model,
                 "temperature": 0.2,
@@ -142,7 +163,13 @@ pub fn register(
     cfg: LlmConfig,
     keys: Arc<GroqKeys>,
 ) -> anyhow::Result<()> {
-    if keys.llm_in_config() {
+    let (url, groq) = cfg.endpoint()?;
+    let key = if groq {
+        Key::Groq(keys.clone())
+    } else {
+        Key::Own(cfg.key())
+    };
+    if !groq || keys.llm_in_config() {
         reg.capability(CAPABILITY);
     } else {
         let k = keys.clone();
@@ -157,12 +184,13 @@ pub fn register(
             }
         });
     }
-    let svc = Arc::new(GroqLlm {
+    let model = cfg.model();
+    let svc = Arc::new(HttpLlm {
         ctx: ctx.clone(),
         http,
-        url: cfg.url,
-        model: cfg.model,
-        keys,
+        url,
+        model,
+        key,
         peer: PeerCache::new(CAPABILITY),
     });
     let dyn_svc: Arc<dyn LlmService> = svc.clone();
@@ -175,10 +203,12 @@ pub fn register(
         move |_req, p: GenerateParams| {
             let svc = svc.clone();
             async move {
-                let key = svc.keys.llm().ok_or_else(|| {
-                    ApiError::unavailable("no LLM configured on this host (set a Groq key)")
-                })?;
-                svc.local(&key, &p.instructions, &p.input, p.schema).await
+                if !svc.configured() {
+                    return Err(ApiError::unavailable(
+                        "no LLM configured on this host (set a Groq key or [llm] base_url)",
+                    ));
+                }
+                svc.local(&p.instructions, &p.input, p.schema).await
             }
         },
     );

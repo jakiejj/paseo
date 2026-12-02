@@ -8,7 +8,7 @@ use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, 
 use paseo_protocol::types::{Agent, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
@@ -16,8 +16,10 @@ use crate::runtime::{
     AGENTS_TOPIC, AgentRt, Agents, ConfigOption, Image, NewAgent, PendingPermission, Prompt,
     Source, TIMELINE_TOPIC, merge_live,
 };
+use crate::runtime::{QUEUE_TOPIC, QueuedPrompt, SteerResult};
 use crate::sessions::{self, ProviderSession};
 use crate::store::{self, Page};
+use crate::{profiles, search};
 
 /// How long `provider.list` waits for the catalog probes it starts.
 const PROBE_WAIT: Duration = Duration::from_secs(15);
@@ -69,6 +71,13 @@ struct CreateParams {
     /// agent the first call made instead of making another.
     #[serde(default)]
     op: Option<String>,
+    /// Start from another agent's transcript (V1 seeding, see seed.rs).
+    #[serde(default)]
+    seed: Option<crate::seed::SeedParams>,
+    /// A `provider.profiles.set` profile of `provider`: its model, mode and
+    /// options apply where this call gives none (options key by key).
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -89,6 +98,42 @@ struct PromptParams {
     /// first call's result instead of sending again.
     #[serde(default)]
     op: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SteerParams {
+    id: String,
+    text: String,
+    #[serde(default)]
+    images: Vec<Image>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct QueuedParams {
+    /// The agent.
+    id: String,
+    /// The queued prompt's id (from `agent.prompt` or `agent.queue`).
+    prompt: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct QueueResult {
+    queue: Vec<QueuedPrompt>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct QueuePromptParams {
+    /// Agent on this host.
+    id: String,
+    text: String,
+    /// Label shown in `agent.queue` and on the user item (e.g. `thread:<id>`).
+    sender: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct QueuePromptResult {
+    /// The queued prompt's id.
+    prompt: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -149,6 +194,9 @@ struct TimelineParams {
     after: Option<u64>,
     #[serde(default)]
     limit: Option<u64>,
+    /// `markdown`: `{markdown}`, the items rendered as a transcript.
+    #[serde(default)]
+    format: crate::seed::TimelineFormat,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -225,7 +273,12 @@ fn op_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     all.entry(key.to_string()).or_default().clone()
 }
 
-async fn scoped(ctx: &Ctx, agents: &Agents, caller: &Caller, id: &str) -> ApiResult<Arc<AgentRt>> {
+pub(crate) async fn scoped(
+    ctx: &Ctx,
+    agents: &Agents,
+    caller: &Caller,
+    id: &str,
+) -> ApiResult<Arc<AgentRt>> {
     let rt = agents.get(id).await?;
     if !ctx.allows_workspace(caller, &rt.agent().workspace_id).await {
         return Err(ApiError::forbidden(format!(
@@ -326,10 +379,33 @@ async fn check_child_workspace(ctx: &Ctx, caller: &Caller, workspace_id: &str) -
     )))
 }
 
+/// An archived agent comes back only into a live workspace whose directory
+/// still exists (`workspace.unarchive` first; a removed worktree cannot
+/// host it). Without a workspace service (crate tests) nothing is checked.
+async fn check_unarchivable_workspace(ctx: &Ctx, workspace_id: &str) -> ApiResult<()> {
+    let w = match ctx.workspace(workspace_id).await {
+        Ok(w) => w,
+        Err(e) if e.code == paseo_protocol::code::UNAVAILABLE => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if w.archived {
+        return Err(ApiError::conflict(format!(
+            "workspace {workspace_id} is archived; unarchive it first (workspace.unarchive)"
+        )));
+    }
+    if !std::path::Path::new(&w.path).is_dir() {
+        return Err(ApiError::conflict(format!(
+            "the workspace directory {} no longer exists",
+            w.path
+        )));
+    }
+    Ok(())
+}
+
 /// Agents may prompt, cancel, rename, archive, unarchive or delete only
 /// their own descendants: a sibling or a parent may run in a more
 /// permissive mode than the caller.
-async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
+pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     let Some(me) = caller.agent_ref() else {
         return Ok(());
     };
@@ -341,7 +417,167 @@ async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult
     )))
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct SearchParams {
+    /// Words that must all appear; the last also matches as a prefix.
+    query: String,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    /// Only archived (`true`) or live (`false`) agents; both without it.
+    #[serde(default)]
+    archived: Option<bool>,
+    /// Default 20, at most 200.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProfilesListParams {
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProfileSetParams {
+    provider: String,
+    name: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    options: store::Options,
+}
+
+/// `{deleted: id}`: what `agent.delete` / `provider.profiles.delete` removed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Deleted {
+    /// The agent id or profile name.
+    pub deleted: String,
+}
+
+/// `agent.tasks` params.
+#[derive(Deserialize, JsonSchema)]
+struct TaskListParams {
+    /// The agent.
+    id: String,
+}
+
+/// `agent.task.stop` params.
+#[derive(Deserialize, JsonSchema)]
+struct TaskStopParams {
+    /// The agent.
+    id: String,
+    /// The background task to stop; all of them when absent.
+    #[serde(default)]
+    task_id: Option<String>,
+}
+
+/// One `agent.timeline` delta (API.md "Streaming text goes out as appends").
+/// Built as JSON by `runtime::merge_live`; this type is its schema.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TimelineDelta {
+    /// Insert or replace the item with this `id`.
+    Upsert { item: TimelineItem },
+    /// Set `item.data.text = item.data.text.slice(0, offset) + text`, and
+    /// take `rev` when present.
+    Append {
+        id: String,
+        /// UTF-16 code units of text the client already holds.
+        offset: u64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
+    },
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProfileKeyParams {
+    provider: String,
+    name: String,
+}
+
+/// V12 methods: timeline search and provider profiles.
+fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
+    reg.method(
+        "agent.search",
+        MethodOpts::agent(
+            "Full-text search over this host's timelines (messages and tool titles), best first",
+        ),
+        move |req, p: SearchParams| async move {
+            if let Some(ws) = &p.workspace_id {
+                req.ctx.check_workspace(&req.caller, ws).await?;
+            }
+            let limit = p
+                .limit
+                .unwrap_or(search::DEFAULT_LIMIT)
+                .clamp(1, search::MAX_LIMIT);
+            let mut hits =
+                search::search(&req.ctx, &p.query, p.workspace_id, p.archived, limit).await?;
+            req.ctx
+                .retain_in_scope(&req.caller, &mut hits, |h| &h.workspace_id)
+                .await;
+            ApiResult::<Vec<search::SearchHit>>::Ok(hits)
+        },
+    );
+
+    reg.method(
+        "provider.profiles.list",
+        MethodOpts::agent(
+            "Provider profiles (named model, mode and options), by provider and name",
+        ),
+        move |req, p: ProfilesListParams| async move { profiles::list(&req.ctx, p.provider).await },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "provider.profiles.set",
+        MethodOpts::client(
+            "Create or replace a provider profile, chosen at agent.create {profile}",
+        ),
+        move |req, p: ProfileSetParams| {
+            let a = a.clone();
+            async move {
+                if !a.providers.exists(&p.provider) {
+                    return Err(ApiError::bad_request(format!(
+                        "unknown provider {}",
+                        p.provider
+                    )));
+                }
+                profiles::set(
+                    &req.ctx,
+                    profiles::Profile {
+                        provider: p.provider,
+                        name: p.name,
+                        model: p.model,
+                        mode: p.mode,
+                        options: p.options,
+                        updated_at: 0,
+                    },
+                )
+                .await
+            }
+        },
+    );
+
+    reg.method(
+        "provider.profiles.delete",
+        MethodOpts::client("Delete a provider profile"),
+        move |req, p: ProfileKeyParams| async move {
+            if !profiles::delete(&req.ctx, &p.provider, &p.name).await? {
+                return Err(ApiError::not_found(format!(
+                    "no {} profile {:?}",
+                    p.provider, p.name
+                )));
+            }
+            Ok::<_, ApiError>(Deleted { deleted: p.name })
+        },
+    );
+}
+
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
+    register_v12(reg, &agents);
     let a = agents.clone();
     reg.method(
         "provider.list",
@@ -366,6 +602,25 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 check_child_workspace(&req.ctx, &req.caller, &p.workspace_id).await?;
+                let mut p = p;
+                if let Some(name) = p
+                    .profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    let prof = profiles::get(&req.ctx, &p.provider, name)
+                        .await?
+                        .ok_or_else(|| {
+                            ApiError::not_found(format!("no {} profile {name:?}", p.provider))
+                        })?;
+                    let chosen = prof.apply(profiles::Chosen {
+                        model: p.model.take(),
+                        mode: p.mode.take(),
+                        options: std::mem::take(&mut p.options),
+                    });
+                    (p.model, p.mode, p.options) = (chosen.model, chosen.mode, chosen.options);
+                }
                 if req.caller.is_agent() && p.options.contains_key("mode") {
                     return Err(ApiError::forbidden(
                         "agents may not set their children's mode through options",
@@ -399,6 +654,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     }
                     return Ok(a.get(&existing.id).await?.agent());
                 }
+                // Read the source first: a bad seed must not leave an agent behind.
+                let seed = match p.seed {
+                    Some(s) => Some(crate::seed::build(&req.ctx, &req.caller, s).await?),
+                    None => None,
+                };
                 let rt = a
                     .create(NewAgent {
                         workspace_id: p.workspace_id.clone(),
@@ -412,6 +672,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         create_op: op.map(String::from),
                     })
                     .await?;
+                if let Some(seed) = seed {
+                    crate::seed::attach(&req.ctx, &rt, seed).await?;
+                }
                 drop(held);
                 if let Some(text) = p.prompt.filter(|t| !t.trim().is_empty()) {
                     rt.prompt(Prompt {
@@ -507,6 +770,63 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
                 rt.cancel(req.caller.name()).await?;
                 ApiResult::<Agent>::Ok(rt.agent())
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.queue",
+        MethodOpts::agent("An agent's queued prompts, next first"),
+        move |req, p: IdParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                ApiResult::<Vec<QueuedPrompt>>::Ok(rt.queue())
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.queue.promote",
+        MethodOpts::client(
+            "Run a queued prompt next: steers it into the running turn when the agent has the `steer` capability, else cancels the turn, keeping the rest of the queue",
+        ),
+        move |req, p: QueuedParams| {
+            let a = a.clone();
+            async move {
+                let rt = a.get(&p.id).await?;
+                rt.promote(&p.prompt, req.caller.name()).await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.queue.remove",
+        MethodOpts::client("Drop a queued prompt"),
+        move |_req, p: QueuedParams| {
+            let a = a.clone();
+            async move {
+                let rt = a.get(&p.id).await?;
+                let queue = rt.remove_queued(&p.prompt).await?;
+                ApiResult::<QueueResult>::Ok(QueueResult { queue })
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.queue_prompt",
+        MethodOpts::internal(
+            "Queue a prompt for an agent on this host as `sender`; never interrupts (other crates, e.g. thread mentions)",
+        ),
+        move |_req, p: QueuePromptParams| {
+            let a = a.clone();
+            async move {
+                let prompt = a.queue_prompt(&p.id, p.text, &p.sender).await?;
+                ApiResult::<QueuePromptResult>::Ok(QueuePromptResult { prompt })
             }
         },
     );
@@ -614,6 +934,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                let agent = rt.agent();
+                if agent.archived {
+                    check_unarchivable_workspace(&req.ctx, &agent.workspace_id).await?;
+                }
                 rt.unarchive().await
             }
         },
@@ -643,7 +967,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
                 a.delete(&rt).await?;
-                Ok::<_, ApiError>(json!({ "deleted": p.id }))
+                Ok::<_, ApiError>(Deleted { deleted: p.id })
             }
         },
     );
@@ -684,7 +1008,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     Some(after) => Page::After(Some(after), Some(limit)),
                     None => Page::Before(None, limit),
                 };
-                rt.items(page).await
+                let items = rt.items(page).await?;
+                ApiResult::Ok(match p.format {
+                    crate::seed::TimelineFormat::Json => crate::seed::TimelineGet::Items(items),
+                    crate::seed::TimelineFormat::Markdown => crate::seed::TimelineGet::Markdown {
+                        markdown: crate::seed::render(&items),
+                    },
+                })
             }
         },
     );
@@ -851,21 +1181,67 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
 
-    for (name, what) in [
-        ("agent.steer", "Steering a running turn"),
-        ("agent.rewind", "Rewinding a conversation"),
-        ("agent.task.stop", "Stopping a background task"),
-    ] {
-        reg.method(
-            name,
-            MethodOpts::client("Not supported over ACP in v1"),
-            move |_req, _p: Value| async move {
-                ApiResult::<Value>::Err(ApiError::unsupported(format!(
-                    "{what} is not supported in v1"
-                )))
-            },
-        );
-    }
+    let a = agents.clone();
+    reg.method(
+        "agent.steer",
+        MethodOpts::agent(
+            "Send text into the running turn (agents with the `steer` capability); with no turn running it is sent as the next prompt",
+        )
+        .mcp(),
+        move |req, p: SteerParams| {
+            let a = a.clone();
+            async move {
+                if p.text.trim().is_empty() && p.images.is_empty() {
+                    return Err(ApiError::bad_request("empty prompt"));
+                }
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                let r: SteerResult = rt
+                    .steer(Prompt {
+                        text: p.text,
+                        images: p.images,
+                        sender: req.caller.name().to_string(),
+                        source: source(&req.ctx, &a, &req.caller).await,
+                    })
+                    .await?;
+                Ok(r)
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.tasks",
+        MethodOpts::client(
+            "Background tasks the agent left running (agents with the `background_tasks` capability)",
+        ),
+        move |req, p: TaskListParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                rt.tasks().await
+            }
+        },
+    );
+
+    // ACP adapters stop background tasks (`_session/async_task/stop`) only
+    // for task ids they publish to JetBrains AIR clients, so only agents on
+    // the native Codex adapter have `background_tasks`; see rust/API.md.
+    let a = agents.clone();
+    reg.method(
+        "agent.task.stop",
+        MethodOpts::client(
+            "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)",
+        ),
+        move |req, p: TaskStopParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                rt.stop_task(p.task_id.as_deref()).await?;
+                Ok(paseo_core::Done::ok())
+            }
+        },
+    );
 
     reg.topic::<Empty, _, _>(
         AGENTS_TOPIC,
@@ -881,6 +1257,40 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 .await
         },
     );
+    reg.topic_events::<Vec<Agent>, paseo_protocol::CollectionChange<Agent>>(AGENTS_TOPIC);
+
+    let a = agents.clone();
+    reg.topic::<IdParams, _, _>(
+        QUEUE_TOPIC,
+        MethodOpts::client(
+            "An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue",
+        ),
+        move |req| {
+            let a = a.clone();
+            async move {
+                let p: IdParams = serde_json::from_value(req.params)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let mut rx = rt.queue_watch();
+                let snapshot = serde_json::to_value(&*rx.borrow_and_update()).map_err(internal)?;
+                let events = futures::stream::unfold((rx, 0u64), |(mut rx, seq)| async move {
+                    rx.changed().await.ok()?;
+                    let delta = serde_json::to_value(&*rx.borrow_and_update()).ok()?;
+                    let seq = seq + 1;
+                    Some((paseo_core::SubEvent::Delta { seq, delta }, (rx, seq)))
+                })
+                .boxed();
+                Ok(paseo_core::Subscription {
+                    snapshot: Some(snapshot),
+                    seq: 0,
+                    binary: false,
+                    watch: None,
+                    events,
+                })
+            }
+        },
+    );
+    reg.topic_events::<Vec<QueuedPrompt>, Vec<QueuedPrompt>>(QUEUE_TOPIC);
 
     let a = agents;
     reg.topic::<TimelineSubParams, _, _>(
@@ -915,4 +1325,5 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+    reg.topic_events::<Vec<TimelineItem>, TimelineDelta>(TIMELINE_TOPIC);
 }

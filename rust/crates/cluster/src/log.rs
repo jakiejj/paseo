@@ -82,10 +82,19 @@ pub struct LwwLog {
     flood: mpsc::UnboundedSender<Flood>,
 }
 
+/// Table `cluster_entries`: part of the crate's baseline step
+/// ([`crate::runtime::MIGRATIONS`]).
+pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cluster_entries (key TEXT PRIMARY KEY, entry TEXT NOT NULL);",
+    )?;
+    Ok(())
+}
+
 impl LwwLog {
     pub fn open(db: &Db, host_id: &str) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<Flood>)> {
+        db.migrate(&[&crate::runtime::MIGRATIONS])?;
         let state = db.with(|c| {
-            c.execute_batch("CREATE TABLE IF NOT EXISTS cluster_entries (key TEXT PRIMARY KEY, entry TEXT NOT NULL);")?;
             let mut s = c.prepare("SELECT entry FROM cluster_entries")?;
             let rows = s.query_map([], |r| r.get::<_, String>(0))?;
             let mut state = ClusterState::default();

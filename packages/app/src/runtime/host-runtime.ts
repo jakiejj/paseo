@@ -3,9 +3,9 @@ import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
-import type { OwnedSubscription } from "@getpaseo/client";
-import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { EtTransportTarget } from "@getpaseo/protocol/et-transport";
+import { observeHostDirectory } from "./host-discovery";
+import type { DiscoveredHost } from "./host-discovery-contract";
 import { useSyncExternalStore, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
@@ -17,10 +17,14 @@ import {
   type DaemonHelloRejection,
   type ConnectionState,
   type FetchAgentsOptions,
+  type AgentTimelinePromptIndexPayload,
+  type AgentTimelineSearchOptions,
+  type AgentTimelineSearchPayload,
 } from "@getpaseo/client/internal/daemon-client";
 import {
   connectionFromListen,
   createRemoteEtHostConnection,
+  createEtHostConnection,
   createRemoteSshHostConnection,
   forgetUnreadableHost,
   isRemoteHostConnection,
@@ -110,6 +114,8 @@ import {
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
+import { createStoreTimelineOwner } from "@/timeline/store-timeline-owner";
+import type { StoreTimelineOwner } from "@/timeline/store-timeline-owner-contract";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
@@ -120,6 +126,11 @@ import {
   NATIVE_ET_WEBSOCKET_URL,
   storeNativeEtPassword,
 } from "@/hosts/native-et";
+import {
+  ET_CONNECT_TIMEOUT_MS,
+  createEtClientTransportFactory,
+  etConnectionUrl,
+} from "@/rust-host/et/et-runtime";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
@@ -152,6 +163,7 @@ export type ActiveConnection =
   | { type: "directSocket"; endpoint: string; display: "socket" }
   | { type: "directPipe"; endpoint: string; display: "pipe" }
   | { type: "remoteSsh" | "remoteEt"; endpoint: string; display: string }
+  | { type: "et"; endpoint: string; display: string }
   | { type: "relay"; endpoint: string; display: "relay" };
 
 export type HostRuntimeAgentDirectoryStatus =
@@ -313,6 +325,9 @@ function toActiveConnection(connection: HostConnection): ActiveConnection {
       endpoint: connection.endpoint,
       display: connection.endpoint,
     };
+  }
+  if (connection.type === "et") {
+    return { type: "et", endpoint: connection.address, display: connection.address };
   }
   return {
     type: "relay",
@@ -622,6 +637,30 @@ function supportsRoutesFrom(
   return features.hostRouteAvailable ?? connection.type !== "routed";
 }
 
+/** The URL and encryption for a host reached over the network, directly or through the relay. */
+function networkClientConfig(
+  connection: Extract<HostConnection, { type: "directTcp" | "relay" }>,
+  serverId: string,
+): Pick<DaemonClientConfig, "url" | "e2ee"> {
+  if (connection.type === "directTcp") {
+    return {
+      url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
+    };
+  }
+  return {
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId,
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
+
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
 ): HostRuntimeControllerDeps {
@@ -690,30 +729,18 @@ function createDefaultDeps(
           url: buildDesktopDaemonTransportUrl(desktopTargetForRemoteHost(connection)),
         });
       }
-      if (connection.type === "directTcp") {
+      if (connection.type === "et") {
         return new DaemonClient({
           ...base,
-          ...webSocketConfig,
-          url: buildDaemonWebSocketUrl(connection.endpoint, {
-            useTls: connection.useTls ?? false,
-          }),
+          url: etConnectionUrl(connection.address),
+          transportFactory: createEtClientTransportFactory(connection.address),
+          connectTimeoutMs: ET_CONNECT_TIMEOUT_MS,
         });
       }
       return new DaemonClient({
         ...base,
         ...webSocketConfig,
-        url: buildRelayWebSocketUrl({
-          endpoint: connection.relayEndpoint,
-          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-          serverId: host.serverId,
-        }),
-        e2ee: {
-          enabled: true,
-          daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          ...(connection.minimumSecurityMode
-            ? { minimumMode: connection.minimumSecurityMode }
-            : {}),
-        },
+        ...networkClientConfig(connection, host.serverId),
       });
     },
     connectToDaemon: async ({ host, connection, timeoutMs }) => {
@@ -986,8 +1013,17 @@ export class HostRuntimeController {
         !this.refusedConnectionIds.has(connection.id),
     );
     if (routes.length === 0 || !this.started || isHostRuntimeConnected(this.snapshot)) return;
-    if (routes.some((route) => route.id === this.snapshot.activeConnectionId))
+    const activeRoute = routes.find((route) => route.id === this.snapshot.activeConnectionId);
+    if (activeRoute && this.activeClient?.getConnectionState().status === "disposed") {
+      // A routed client rides its origin's socket. When the origin switched to another
+      // connection, that socket is gone for good, and only a client built again on the
+      // origin's current socket reaches this host.
+      this.connectionLastProbedAt.delete(activeRoute.id);
+      await this.switchToConnection({ connectionId: activeRoute.id });
+      if (!this.started || this.snapshot.connectionStatus === "online") return;
+    } else if (activeRoute) {
       this.ensureConnected();
+    }
     await this.probeCycleInFlight;
     if (!this.started || this.snapshot.connectionStatus === "online") return;
     for (const route of routes) this.connectionLastProbedAt.delete(route.id);
@@ -2106,10 +2142,7 @@ interface AgentDirectoryRefreshInput {
 
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
-  private hostObservations = new Map<
-    string,
-    { client: DaemonClient; observation: OwnedSubscription<HostDirectory>; unsubscribe: () => void }
-  >();
+  private hostObservations = new Map<string, { client: DaemonClient; stop: () => void }>();
   private fleetDirectoryDemand = new Map<string, () => void>();
   private serverListeners = new Map<string, Set<() => void>>();
   private globalListeners = new Set<() => void>();
@@ -2128,6 +2161,8 @@ export class HostRuntimeStore {
   private directorySyncByServer = new Map<string, DirectorySync>();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
+  /** Rust builds: each host's viewed timelines come from the subscription store. */
+  private storeTimelineOwnerByServer = new Map<string, StoreTimelineOwner>();
   private configuredOverrideBootstrapInFlight: Promise<void> | null = null;
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
@@ -2225,7 +2260,8 @@ export class HostRuntimeStore {
     }
 
     if (override) {
-      this.bootstrapConfiguredOverride(override);
+      // Boot settles after the first attempt; later retries keep running in the background.
+      await this.bootstrapConfiguredOverride(override);
     } else {
       await this.bootstrapDefaultLocalhost();
     }
@@ -2299,29 +2335,41 @@ export class HostRuntimeStore {
     }
   }
 
-  private bootstrapConfiguredOverride(endpoint: string): void {
+  /** Resolves once the first probe of the configured daemon has answered. */
+  private bootstrapConfiguredOverride(endpoint: string): Promise<void> {
     const connection = connectionFromListen(endpoint);
     if (!connection) {
-      return;
+      return Promise.resolve();
     }
     if (registryHasConnection(this.hosts, connection)) {
-      return;
+      return Promise.resolve();
     }
     if (this.configuredOverrideBootstrapInFlight) {
-      return;
+      return Promise.resolve();
     }
 
-    const bootstrap = this.runConfiguredOverrideBootstrap(endpoint, connection).finally(() => {
+    let firstAttemptDone!: () => void;
+    const firstAttempt = new Promise<void>((resolve) => {
+      firstAttemptDone = resolve;
+    });
+    const bootstrap = this.runConfiguredOverrideBootstrap(
+      endpoint,
+      connection,
+      firstAttemptDone,
+    ).finally(() => {
+      firstAttemptDone();
       if (this.configuredOverrideBootstrapInFlight === bootstrap) {
         this.configuredOverrideBootstrapInFlight = null;
       }
     });
     this.configuredOverrideBootstrapInFlight = bootstrap;
+    return firstAttempt;
   }
 
   private async runConfiguredOverrideBootstrap(
     endpoint: string,
     connection: HostConnection,
+    onFirstAttempt: () => void,
   ): Promise<void> {
     let attempt = 0;
     while (!registryHasConnection(this.hosts, connection)) {
@@ -2333,6 +2381,7 @@ export class HostRuntimeStore {
         });
         return;
       } catch (error) {
+        onFirstAttempt();
         if (attempt === 1 || attempt % 10 === 0) {
           console.warn("[HostRuntime] configured bootstrap probe failed", {
             endpoint,
@@ -2570,6 +2619,17 @@ export class HostRuntimeStore {
       label: input.label,
       password: connection.nativeIdentity ? undefined : input.password || undefined,
       connection,
+    });
+  }
+
+  /** `address` is an `et://user@host` address; its host key must already be trusted. */
+  async probeAndUpsertEtConnection(input: {
+    address: string;
+    label?: string;
+  }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+    return this.probeAndUpsertConnection({
+      label: input.label,
+      connection: createEtHostConnection(input.address),
     });
   }
 
@@ -3038,8 +3098,7 @@ export class HostRuntimeStore {
       if (nextIds.has(serverId)) {
         continue;
       }
-      this.hostObservations.get(serverId)?.unsubscribe();
-      void this.hostObservations.get(serverId)?.observation.release();
+      this.hostObservations.get(serverId)?.stop();
       this.hostObservations.delete(serverId);
       this.fleetDirectoryDemand.get(serverId)?.();
       this.fleetDirectoryDemand.delete(serverId);
@@ -3112,19 +3171,16 @@ export class HostRuntimeStore {
       client?.isConnected && supportsRoutesFrom(client, snapshot?.activeConnection);
     const previous = this.hostObservations.get(serverId);
     if (canDiscover && previous?.client === client) return;
-    previous?.unsubscribe();
-    void previous?.observation.release();
+    previous?.stop();
     this.hostObservations.delete(serverId);
     if (!client || !canDiscover) return;
-    const observation = client.observeHosts();
     let onlineTargets: Set<string> | null = null;
-    const apply = (directory: HostDirectory) => {
-      if (this.hostObservations.get(serverId)?.observation !== observation) return;
+    const apply = (hosts: DiscoveredHost[]) => {
+      if (this.hostObservations.get(serverId)?.client !== client) return;
       const previouslyOnline = onlineTargets;
       onlineTargets = new Set();
-      for (const target of directory.hosts) {
-        if (!target.serverId || target.serverId === serverId) continue;
-        if (target.status === "online") onlineTargets.add(target.serverId);
+      for (const target of hosts) {
+        if (target.online) onlineTargets.add(target.serverId);
         const { profiles: next } = upsertHostConnectionInProfiles({
           profiles: this.hosts,
           serverId: target.serverId,
@@ -3144,23 +3200,14 @@ export class HostRuntimeStore {
             target.serverId,
             this.acquireDirectoryDemand(target.serverId),
           );
-        if (
-          previouslyOnline &&
-          target.status === "online" &&
-          !previouslyOnline.has(target.serverId)
-        )
+        if (previouslyOnline && target.online && !previouslyOnline.has(target.serverId))
           void this.controllers.get(target.serverId)?.reconnectVia(serverId);
       }
     };
-    const registration = { client, observation, unsubscribe: () => {} };
-    this.hostObservations.set(serverId, registration);
-    registration.unsubscribe = observation.subscribe({
-      snapshot: apply,
-      update: (message) => {
-        if (message.type === "hosts.changed") apply(message.payload.directory);
-      },
-    });
-    void observation.ready.catch(() => undefined);
+    // Registered first: the observation may report synchronously.
+    const observation = { client, stop: () => {} };
+    this.hostObservations.set(serverId, observation);
+    observation.stop = observeHostDirectory(serverId, client, apply);
   }
 
   private syncSessionReplica(serverId: string, snapshot: HostRuntimeSnapshot): void {
@@ -3441,6 +3488,8 @@ export class HostRuntimeStore {
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    const storeOwner = this.storeTimelineOwner(serverId);
+    if (storeOwner) return storeOwner.fetchTimeline(agentId, request);
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
@@ -3459,6 +3508,56 @@ export class HostRuntimeStore {
     }
   }
 
+  /** The chat outline's prompt index: the store's timeline on Rust builds, the daemon elsewhere. */
+  async listAgentTimelinePrompts(
+    serverId: string,
+    agentId: string,
+  ): Promise<AgentTimelinePromptIndexPayload> {
+    const storeOwner = this.storeTimelineOwner(serverId);
+    if (storeOwner) return storeOwner.listPrompts(agentId);
+    const client = this.getClient(serverId);
+    if (!client) throw new Error("Host is not connected");
+    return client.listAgentTimelinePrompts(agentId);
+  }
+
+  /** Chat find's search: the store's timeline on Rust builds, the daemon elsewhere. */
+  async searchAgentTimeline(
+    serverId: string,
+    options: AgentTimelineSearchOptions,
+  ): Promise<AgentTimelineSearchPayload> {
+    const storeOwner = this.storeTimelineOwner(serverId);
+    if (storeOwner) return storeOwner.searchTimeline(options.agentId, options.query);
+    const client = this.getClient(serverId);
+    if (!client) throw new Error("Host is not connected");
+    return client.searchAgentTimeline(options);
+  }
+
+  /**
+   * Rust builds: the host's store-fed timeline owner, made on first use, so a chat that asks for
+   * its timeline before the session publishes the owner reads the same one. Null elsewhere.
+   */
+  private storeTimelineOwner(serverId: string): StoreTimelineOwner | null {
+    const existing = this.storeTimelineOwnerByServer.get(serverId);
+    if (existing) return existing;
+    const directory = this.directorySyncByServer.get(serverId);
+    if (!directory) return null;
+    const owner = createStoreTimelineOwner({
+      serverId,
+      replaceDemandedAgentIds: (agentIds) => directory.setAgentRouteDemand(agentIds),
+      drainQueuedAgentMessage: (agentId) => this.drainQueuedAgentMessage(serverId, agentId),
+    });
+    if (!owner) return null;
+    this.storeTimelineOwnerByServer.set(serverId, owner);
+    const dispose = owner.dispose.bind(owner);
+    owner.dispose = () => {
+      if (this.storeTimelineOwnerByServer.get(serverId) === owner) {
+        this.storeTimelineOwnerByServer.delete(serverId);
+      }
+      dispose();
+    };
+    return owner;
+  }
+
   createViewedTimelineOwner(
     serverId: string,
     ports: ViewedTimelineOwnerPorts,
@@ -3467,6 +3566,8 @@ export class HostRuntimeStore {
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const replica = this.timelineReplicaByServer.get(serverId);
     if (!replica) throw new Error(`Unknown host runtime for serverId ${serverId}`);
+    const storeOwner = this.storeTimelineOwner(serverId);
+    if (storeOwner) return storeOwner;
     return createViewedTimelineOwner({
       serverId,
       replica,
@@ -3704,6 +3805,10 @@ export interface HostMutations {
     label?: string;
   }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;
   probeAndUpsertRemoteEtConnection: HostRuntimeStore["probeAndUpsertRemoteEtConnection"];
+  probeAndUpsertEtConnection: (input: {
+    address: string;
+    label?: string;
+  }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;
   beginLinkPairing: () => LinkPairing;
   renameHost: (serverId: string, label: string) => Promise<void>;
   setHostPassword: (serverId: string, password: string) => Promise<void>;
@@ -3723,6 +3828,7 @@ export function useHostMutations(): HostMutations {
       probeAndUpsertDirectConnection: (input) => store.probeAndUpsertDirectConnection(input),
       probeAndUpsertRemoteSshConnection: (input) => store.probeAndUpsertRemoteSshConnection(input),
       probeAndUpsertRemoteEtConnection: (input) => store.probeAndUpsertRemoteEtConnection(input),
+      probeAndUpsertEtConnection: (input) => store.probeAndUpsertEtConnection(input),
       beginLinkPairing: () => store.beginLinkPairing(),
       renameHost: (serverId, label) => store.renameHost(serverId, label),
       setHostPassword: (serverId, password) => store.setHostPassword(serverId, password),

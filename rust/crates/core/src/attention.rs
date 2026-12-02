@@ -14,27 +14,20 @@ use crate::{ApiResult, Ctx, internal};
 
 pub const TOPIC: &str = "attention";
 
-pub(crate) fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
-    ctx.db.with(|c| {
-        c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS attention (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                target TEXT NOT NULL,
-                workspace_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                UNIQUE(kind, target));",
-        )?;
-        // Added after the first release of the table.
-        let has_reason = c
-            .prepare("SELECT 1 FROM pragma_table_info('attention') WHERE name='reason'")?
-            .exists([])?;
-        if !has_reason {
-            c.execute_batch("ALTER TABLE attention ADD COLUMN reason TEXT;")?;
-        }
-        Ok(())
-    })
+/// Table `attention`: part of core's baseline step ([`crate::ctx::MIGRATIONS`]).
+pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS attention (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            reason TEXT,
+            UNIQUE(kind, target));",
+    )?;
+    Ok(())
 }
 
 fn kind_str(k: AttentionKind) -> String {
@@ -212,4 +205,5 @@ pub(crate) fn register(reg: &mut Registry) {
                 .await
         },
     );
+    reg.topic_events::<Vec<Attention>, paseo_protocol::CollectionChange<Attention>>(TOPIC);
 }

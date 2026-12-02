@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2277,6 +2278,10 @@ export const fr: TranslationResources = {
         title: "SSH distant",
         description: "Connexion via le client SSH de bureau.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "Connexion via et:// avec une clé SSH de cet appareil.",
+      },
       scanQr: {
         title: "Scanner le code QR",
         description: "Connexion chiffrée via le relais.",
@@ -2372,6 +2377,58 @@ export const fr: TranslationResources = {
         targetRequired: "L’hôte SSH est requis",
         invalidTarget: "Saisissez un hôte ssh:// valide",
         failedToConnect: "Impossible de se connecter en SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "Connectez-vous au daemon Paseo sur un hôte qui exécute etserver.",
+      fields: {
+        address: "Adresse ET",
+      },
+      key: {
+        title: "Clé SSH sur cet appareil",
+        loading: "Chargement de la clé…",
+        missing:
+          "Aucune clé SSH pour l’instant. Générez-en une ou importez une clé privée OpenSSH.",
+        authorizedKeysHint: "Ajoutez cette ligne à ~/.ssh/authorized_keys sur l’hôte.",
+        fields: {
+          privateKey: "Clé privée OpenSSH",
+          passphrase: "Phrase secrète",
+          optional: "Facultatif",
+        },
+        actions: {
+          copy: "Copier la clé publique",
+          copied: "Copiée",
+          generate: "Générer une clé",
+          import: "Importer une clé",
+          save: "Enregistrer la clé",
+        },
+        errors: {
+          notOpenSsh: "Collez une clé au format OpenSSH (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "Collez une seule clé",
+          passphraseRequired: "Cette clé est chiffrée. Saisissez sa phrase secrète",
+          malformed: "Impossible de lire cette clé",
+          storage: "Impossible de lire le magasin de clés. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "Première connexion à cet hôte. Vérifiez que la clé d’hôte correspond avant de lui faire confiance.",
+        mismatch:
+          "La clé d’hôte a changé depuis que vous lui avez fait confiance. Quelqu’un intercepte peut-être la connexion. Ne faites confiance à la nouvelle clé que si vous savez pourquoi elle a changé.",
+        trust: "Faire confiance et se connecter",
+      },
+      actions: {
+        cancel: "Annuler",
+        connect: "Se connecter",
+        connecting: "Connexion…",
+      },
+      errors: {
+        addressRequired: "L’adresse ET est requise",
+        invalidAddress: "Saisissez une adresse comme et://user@host",
+        userRequired: "Ajoutez l’utilisateur SSH : et://user@host",
+        keyRequired: "Générez ou importez d’abord une clé SSH",
+        failedToConnect: "Impossible de se connecter via ET. {{detail}}",
       },
     },
     link: {
@@ -3959,7 +4016,46 @@ export const fr: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.fr,
   rustHost: {
+    clusters: {
+      trigger: "Clusters",
+      allClusters: "Tous les clusters",
+      addCluster: "Ajouter un cluster",
+      needsAttention: "Requiert votre attention",
+      editCluster: "Modifier {{name}}",
+      offline: "Hors ligne",
+      form: {
+        addTitle: "Ajouter un cluster",
+        editTitle: "Modifier le cluster",
+        helper:
+          "Collez les adresses d'hôtes du cluster. Paseo les essaie dans l'ordre et utilise la première qui répond.",
+        name: "Nom",
+        namePlaceholder: "Maison",
+        addresses: "Adresses d'entrée",
+        addressesHint: "Une par ligne : hôte:port, ou une URL ws:// ou wss://",
+        token: "Jeton client",
+        tokenKeepHint: "Laissez vide pour garder le jeton enregistré",
+        showToken: "Afficher le jeton",
+        hideToken: "Masquer le jeton",
+        cancel: "Annuler",
+        save: "Enregistrer",
+        saving: "Connexion...",
+        remove: "Retirer le cluster",
+        removeConfirmTitle: "Retirer {{name}} ?",
+        removeConfirmMessage:
+          "Paseo oublie ses adresses et son jeton et n'affiche plus ses agents. Les hôtes continuent de tourner.",
+        removeConfirm: "Retirer",
+        errors: {
+          nameRequired: "Saisissez un nom",
+          addressesRequired: "Saisissez au moins une adresse",
+          addressesInvalid: "Impossible de lire {{addresses}}",
+          tokenRequired: "Saisissez le jeton client",
+          unreachable: "Connexion impossible : {{detail}}",
+          save: "Impossible d'enregistrer le cluster",
+        },
+      },
+    },
     daemon: {
       title: "Daemon",
       loadFailed: "Impossible de charger l’état du daemon",

@@ -1,7 +1,7 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { CheckCircle2, ChevronRight, CircleAlert, SquareTerminal } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Pressable, type PressableStateCallbackType, ScrollView, Text, View } from "react-native";
@@ -9,14 +9,11 @@ import invariant from "tiny-invariant";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
-import {
-  useWorkspaceSetupStore,
-  type WorkspaceSetupSnapshot,
-} from "@/stores/workspace-setup-store";
+import type { WorkspaceSetupSnapshot } from "@/stores/workspace-setup-store";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useWorkspaceSetupSnapshot } from "@/panels/use-workspace-setup-snapshot";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -202,36 +199,6 @@ function buildCommandRowState(args: BuildCommandRowPropsArgs) {
   const showDetail = isExpanded || isAutoExpanded;
   const processedLog = hasLog ? processCarriageReturns(commandLog) : "";
   return { hasError, hasLog, isExpandable, isAutoExpanded, showDetail, processedLog };
-}
-
-function useWorkspaceSetupSnapshot(serverId: string, workspaceId: string, enabled: boolean) {
-  const client = useHostRuntimeClient(serverId);
-  const key = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-  const snapshot = useWorkspaceSetupStore((state) => (key ? (state.snapshots[key] ?? null) : null));
-  const applySnapshot = useWorkspaceSetupStore((state) => state.applySnapshot);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!client || !enabled) return;
-    setError(null);
-    const subscription = client.observeWorkspaceSetup(workspaceId);
-    const detach = subscription.subscribe({
-      snapshot: (response) => {
-        applySnapshot({ serverId, workspaceId, snapshot: response.snapshot });
-      },
-      update: (message) => {
-        if (message.type === "workspace_setup_progress")
-          applySnapshot({ serverId, workspaceId, snapshot: message.payload });
-      },
-      error: (failure) => setError(failure instanceof Error ? failure.message : String(failure)),
-    });
-    return () => {
-      detach();
-      void subscription
-        .release()
-        .catch((failure) => console.warn("Failed to release setup observation", failure));
-    };
-  }, [client, enabled, serverId, applySnapshot, workspaceId]);
-  return { snapshot, error };
 }
 
 function useExpandedSetupCommands() {

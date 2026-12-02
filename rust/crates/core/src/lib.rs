@@ -13,11 +13,13 @@ pub mod ctx;
 pub mod db;
 pub mod events;
 pub mod fsutil;
+pub mod hooks;
 pub mod ids;
 mod progress;
 pub mod project_config;
 pub mod registry;
 pub mod scope;
+pub mod secrets;
 pub mod server;
 pub mod services;
 

@@ -15,7 +15,7 @@ use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, Router, SubEvent, Subscription, internal, lock,
 };
 use paseo_protocol::types::HostInfo;
-use paseo_protocol::{BUILD_VERSION, code};
+use paseo_protocol::{code, version_cmp};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -71,9 +71,17 @@ const LINK_SECRET: &str = "cluster.link_secret";
 pub struct HostStatus {
     #[serde(flatten)]
     pub info: HostInfo,
-    /// Why a direct link is down (e.g. versions differ).
+    /// Why a direct link is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The version the host runs, when known (it gossips it with its links).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The host runs an older version than the newest one in the cluster:
+    /// it needs `daemon.update.apply` (or `cluster.update`). Such a host
+    /// stays linked and routable; the app shows it as "update required".
+    #[serde(default)]
+    pub update_required: bool,
 }
 
 /// Which neighbours `host` is connected to, as it last said. Gossiped over
@@ -86,6 +94,9 @@ pub struct LinkReport {
     /// Unix millis, increasing per host; the newer report wins.
     pub at: i64,
     pub up: Vec<String>,
+    /// The version `host` runs, so every member learns every other's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// One link to a neighbour, kept up by [`Cluster::run_link`].
@@ -158,6 +169,26 @@ pub struct Cluster {
     anti_entropy: Duration,
 }
 
+/// This crate's tables (W2): `cluster_invites`, `cluster_entries`. Append
+/// steps; never edit a released one.
+pub static MIGRATIONS: paseo_core::db::Migrations = paseo_core::db::Migrations {
+    owner: "cluster",
+    steps: &[
+        // 1: the v3.0 baseline.
+        |c| {
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS cluster_invites (
+                    hash TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL,
+                    spent_at INTEGER,
+                    -- The host that spent it, so that host may retry the handshake.
+                    host_id TEXT);",
+            )?;
+            crate::log::init_schema(c)
+        },
+    ],
+};
+
 impl Cluster {
     pub fn new(ctx: &Ctx) -> anyhow::Result<Arc<Self>> {
         let cfg: ClusterConfig = ctx.config.section("cluster")?;
@@ -168,22 +199,7 @@ impl Cluster {
             .address
             .or_else(|| (!listen.ends_with(":0")).then(|| listen.to_string()))
             .map(|a| ws_url(&a));
-        ctx.db.with(|c| {
-            c.execute_batch(
-                "CREATE TABLE IF NOT EXISTS cluster_invites (
-                    hash TEXT PRIMARY KEY,
-                    expires_at INTEGER NOT NULL,
-                    spent_at INTEGER);",
-            )?;
-            // The host that spent it, so that host may retry the handshake.
-            let has_host: bool = c
-                .prepare("SELECT 1 FROM pragma_table_info('cluster_invites') WHERE name='host_id'")?
-                .exists([])?;
-            if !has_host {
-                c.execute_batch("ALTER TABLE cluster_invites ADD COLUMN host_id TEXT")?;
-            }
-            Ok(())
-        })?;
+        ctx.db.migrate(&[&MIGRATIONS])?;
         let secret = ctx.db.kv_get_now(LINK_SECRET)?;
         let (log, flood_rx) = LwwLog::open(&ctx.db, &ctx.host_id)?;
         Ok(Arc::new(Self {
@@ -350,6 +366,22 @@ impl Cluster {
         let Some(token) = self.link_secret() else {
             return false;
         };
+        if crate::et::is_et(address) {
+            let body = serde_json::to_vec(&RemovedParams { token }).unwrap_or_default();
+            let path = crate::api::REMOVED_PATH;
+            return match crate::et::post_json(&self.ctx.config.home, address, path, &body, FAREWELL)
+                .await
+            {
+                Ok((200..=299, b)) => {
+                    serde_json::from_slice::<RemovedResult>(&b).is_ok_and(|r| r.removed)
+                }
+                Ok(_) => false,
+                Err(e) => {
+                    tracing::debug!(address, "ask whether removed: {e}");
+                    false
+                }
+            };
+        }
         let res = reqwest::Client::new()
             .post(removed_url(address))
             .timeout(FAREWELL)
@@ -502,6 +534,7 @@ impl Cluster {
                 host: self.me().into(),
                 at: now_ms().max(floor.saturating_add(1)),
                 up,
+                version: Some(self.ctx.version.clone()),
             };
             known.insert(report.host.clone(), report.clone());
             report
@@ -636,19 +669,29 @@ impl Cluster {
     pub fn host_list(&self) -> Vec<HostStatus> {
         let state = self.log.state();
         let me = self.me().to_string();
+        let member = state.member(&me);
         let mut out = vec![HostStatus {
             info: HostInfo {
                 id: me.clone(),
-                name: self.ctx.host_name.clone(),
-                address: state.member(&me).and_then(|m| m.address),
+                // The record's name: a join may have made it unique.
+                name: member
+                    .as_ref()
+                    .map_or_else(|| self.ctx.host_name.clone(), |m| m.name.clone()),
+                address: member.and_then(|m| m.address),
                 reachable: true,
                 hops: Some(0),
             },
             error: None,
+            version: Some(self.ctx.version.clone()),
+            update_required: false,
         }];
         if state.cluster().is_none() {
             return out;
         }
+        let versions: HashMap<String, String> = lock(&self.reports)
+            .values()
+            .filter_map(|r| Some((r.host.clone(), r.version.clone()?)))
+            .collect();
         let routes = self.routes(&state);
         let slots = lock(&self.links).clone();
         for m in state
@@ -663,6 +706,7 @@ impl Cluster {
                 .get(&m.host_id)
                 .filter(|_| route.is_none())
                 .and_then(|s| lock(&s.error).clone());
+            let version = versions.get(&m.host_id).cloned();
             out.push(HostStatus {
                 info: HostInfo {
                     id: m.host_id,
@@ -672,7 +716,23 @@ impl Cluster {
                     hops: route.map(|r| r.0),
                 },
                 error,
+                version,
+                update_required: false,
             });
+        }
+        // Behind the newest version any reachable member runs.
+        let newest = out
+            .iter()
+            .filter(|h| h.info.reachable)
+            .filter_map(|h| h.version.clone())
+            .max_by(|a, b| version_cmp(a, b));
+        if let Some(newest) = newest {
+            for h in &mut out {
+                h.update_required = h
+                    .version
+                    .as_deref()
+                    .is_some_and(|v| version_cmp(v, &newest).is_lt());
+            }
         }
         out
     }
@@ -753,7 +813,7 @@ impl Cluster {
         let secret = self
             .link_secret()
             .ok_or_else(|| ApiError::internal("this host has no link token"))?;
-        let client = dial_link(&slot.address, &secret).await?;
+        let client = dial_link(&self.ctx.config.home, &slot.address, &secret).await?;
         if client.welcome.host != slot.peer {
             return Err(ApiError::conflict(format!(
                 "{} answers as host {}, expected {}",
@@ -1064,6 +1124,10 @@ impl Router for Cluster {
     fn cluster_id(&self) -> Option<String> {
         self.log.state().cluster().map(|c| c.id)
     }
+
+    fn resolve_host(&self, target: &str) -> String {
+        self.resolve(&self.log.state(), target)
+    }
 }
 
 /// Tell a neighbour whose link this host just dropped (unlink, removal) the
@@ -1098,20 +1162,26 @@ async fn farewell(
     }
 }
 
-/// Connect to a member's WebSocket address, refusing another build.
-pub(crate) async fn dial(address: &str, token: &str) -> ApiResult<Client> {
-    let client = Client::connect(address, token)
-        .await
-        .map_err(|e| ApiError::unavailable(format!("connect {address}: {e}")))?;
-    version_check(&client.welcome.version, &client.welcome.host)?;
+/// Connect to a member's WebSocket address. Another build is let in: it
+/// shows `update_required` in `host.list` (V3 W3).
+pub(crate) async fn dial(home: &std::path::Path, address: &str, token: &str) -> ApiResult<Client> {
+    let client = crate::et::connect(
+        home,
+        address,
+        token,
+        paseo_core::server::PING_INTERVAL,
+        paseo_core::server::IDLE_TIMEOUT,
+    )
+    .await
+    .map_err(|e| ApiError::unavailable(format!("connect {address}: {e}")))?;
     Ok(client)
 }
 
 /// [`dial`] for a link: a shorter keepalive, so a hung peer (and every call
 /// routed through it) fails after [`LINK_IDLE`]. A refused token (401) is
 /// `unauthorized`.
-async fn dial_link(address: &str, token: &str) -> ApiResult<Client> {
-    let client = Client::connect_with_keepalive(address, token, LINK_PING, LINK_IDLE)
+async fn dial_link(home: &std::path::Path, address: &str, token: &str) -> ApiResult<Client> {
+    let client = crate::et::connect(home, address, token, LINK_PING, LINK_IDLE)
         .await
         .map_err(|e| {
             let msg = format!("connect {address}: {e}");
@@ -1121,20 +1191,7 @@ async fn dial_link(address: &str, token: &str) -> ApiResult<Client> {
                 ApiError::unavailable(msg)
             }
         })?;
-    version_check(&client.welcome.version, &client.welcome.host)?;
     Ok(client)
-}
-
-pub(crate) fn version_check(theirs: &str, who: &str) -> ApiResult<()> {
-    if theirs == BUILD_VERSION {
-        return Ok(());
-    }
-    Err(ApiError::new(
-        code::VERSION_MISMATCH,
-        format!(
-            "versions differ: {who} runs {theirs}, this host runs {BUILD_VERSION}; update so both run the same build"
-        ),
-    ))
 }
 
 /// The caller a call leaving this host carries: the daemon itself travels as

@@ -430,3 +430,46 @@ it("keeps a workspace whose archive is being undone when a refresh snapshot omit
     store.clearSession(serverId);
   }
 });
+
+it("commits a store-fed directory, keeping row identity and scripts, and diffs it for the cache", () => {
+  const serverId = "store-directory-replica";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const project = normalizeProjectDescriptor({
+    projectId: "project",
+    projectDisplayName: "project",
+    projectRootPath: "/repo/project",
+    projectKind: "git",
+  });
+  const row = normalizeWorkspaceDescriptor(workspace("w1"));
+  const first = replica.commitDirectory({
+    workspaces: new Map([["w1", row]]),
+    projects: new Map([["project", project]]),
+  });
+  expect(first.map((m) => `${m.kind}:${m.type}:${m.id}`)).toEqual([
+    "workspace:upsert:w1",
+    "project:upsert:project",
+  ]);
+  expect(useSessionStore.getState().sessions[serverId]?.hasHydratedWorkspaces).toBe(true);
+
+  // Scripts arrive as script_status updates, not from the topics.
+  const scripts = [{ scriptName: "web" }] as unknown as typeof row.scripts;
+  store.setWorkspaces(serverId, new Map([["w1", { ...row, scripts }]]));
+  const kept = useSessionStore.getState().sessions[serverId]?.workspaces.get("w1");
+  expect(
+    replica.commitDirectory({
+      workspaces: new Map([["w1", normalizeWorkspaceDescriptor(workspace("w1"))]]),
+      projects: new Map([["project", { ...project }]]),
+    }),
+  ).toEqual([]);
+  expect(useSessionStore.getState().sessions[serverId]?.workspaces.get("w1")).toBe(kept);
+
+  const removed = replica.commitDirectory({ workspaces: new Map(), projects: new Map() });
+  expect(removed.map((m) => `${m.kind}:${m.type}:${m.id}`)).toEqual([
+    "workspace:delete:w1",
+    "project:delete:project",
+  ]);
+  expect(useSessionStore.getState().sessions[serverId]?.workspaces.size).toBe(0);
+  store.clearSession(serverId);
+});

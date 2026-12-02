@@ -14,18 +14,25 @@ use serde::{Deserialize, Serialize};
 /// Overrides `[server] listen` (same forms); `daemon run --listen` beats it.
 pub const LISTEN_ENV: &str = "PASEO_LISTEN";
 
+/// Debug builds only: the version the daemon reports instead of its build
+/// version (tests of updates and mixed-version clusters).
+pub const REPORT_VERSION_ENV: &str = "PASEO_RS_REPORT_VERSION";
+
 /// Top-level tables the feature crates read with [`Config::section`]. Any other
 /// name is a typo, so [`Config::load`] refuses it.
 pub const SECTIONS: &[&str] = &[
     "agents",
     "cluster",
     "dictation",
+    "forge",
     "llm",
     "notify",
     "plugins",
     "projects",
+    "secrets",
     "skills",
     "terminals",
+    "update",
     "workspaces",
 ];
 
@@ -226,6 +233,27 @@ impl Config {
         }
     }
 
+    /// The version this host reports (welcome, `host.info`, cluster links):
+    /// [`BUILD_VERSION`](crate::protocol::BUILD_VERSION). Debug builds take
+    /// [`REPORT_VERSION_ENV`], else `[update] report_version`, so tests can
+    /// run a cluster of mixed versions; release builds ignore both.
+    pub fn reported_version(&self) -> String {
+        let build = crate::protocol::BUILD_VERSION.to_string();
+        if !cfg!(debug_assertions) {
+            return build;
+        }
+        if let Ok(v) = std::env::var(REPORT_VERSION_ENV)
+            && !v.is_empty()
+        {
+            return v;
+        }
+        self.sections
+            .get("update")
+            .and_then(|u| u.get("report_version"))
+            .and_then(|v| v.as_str())
+            .map_or(build, String::from)
+    }
+
     pub fn host_name(&self) -> String {
         self.host_name.clone().unwrap_or_else(|| {
             std::fs::read_to_string("/etc/hostname")
@@ -259,6 +287,30 @@ mod tests {
         assert_eq!(array.server.listen.to_string(), "127.0.0.1:1,127.0.0.1:2");
         assert!(parse("[server]\nlisten = []\n").is_err());
         assert_eq!(Config::default().server.listen.addrs(), ["127.0.0.1:7767"]);
+        Ok(())
+    }
+
+    /// Every table the README's `config.toml` reference shows has to load.
+    #[test]
+    fn every_section_the_readme_documents_is_known() -> anyhow::Result<()> {
+        let readme = include_str!("../../../README.md");
+        let block = readme
+            .split("## config.toml")
+            .nth(1)
+            .and_then(|rest| rest.split("```toml").nth(1))
+            .and_then(|rest| rest.split("```").next())
+            .context("README has a config.toml block")?;
+        let names: Vec<&str> = block
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('['))
+            .filter_map(|line| line.split([']', '.']).next())
+            .filter(|name| *name != "server")
+            .collect();
+        assert!(names.contains(&"forge"), "{names:?}");
+        for name in names {
+            assert!(SECTIONS.contains(&name), "README documents [{name}]");
+        }
+        parse("[forge]\nstatus_poll_secs = 5\n")?;
         Ok(())
     }
 

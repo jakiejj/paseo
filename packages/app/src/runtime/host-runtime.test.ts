@@ -2762,6 +2762,51 @@ describe("HostRuntimeController", () => {
     expect(directProbeCalls).toBe(1);
   });
 
+  it("builds a routed client again when its origin switched to another connection", async () => {
+    useHostRuntimeClock();
+    const route: HostConnection = {
+      id: "via:srv_parent",
+      type: "routed",
+      originServerId: "srv_parent",
+    };
+    const host = makeHost({ connections: [route] });
+    const createdClients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        getClientId: async () => "cid_routed",
+        createClient: () => {
+          const client = new FakeDaemonClient();
+          createdClients.push(client);
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async () => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    await controller.start({ autoProbe: false });
+    try {
+      expect(controller.getSnapshot().connectionStatus).toBe("online");
+      const first = controller.getClient() as unknown as FakeDaemonClient;
+      // The origin closed the socket this client shared; it cannot reconnect on its own.
+      first.setConnectionState({ status: "disposed" });
+      expect(controller.getSnapshot().connectionStatus).toBe("offline");
+
+      await controller.reconnectVia("srv_parent");
+
+      expect(controller.getSnapshot().connectionStatus).toBe("online");
+      const current = controller.getClient() as unknown as FakeDaemonClient;
+      expect(current).not.toBe(first);
+      expect(current.isConnected).toBe(true);
+      expect(first.ensureConnectedCalls).toBe(0);
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it("keeps active client generation stable during background probe cycles", async () => {
     useHostRuntimeClock();
     const host = makeHost({
@@ -6685,6 +6730,45 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
 
     store.syncHosts([]);
+  it("settles boot after the first configured daemon probe and keeps retrying in the background", async () => {
+    const previousOverride = process.env.EXPO_PUBLIC_LOCAL_DAEMON;
+    process.env.EXPO_PUBLIC_LOCAL_DAEMON = "configured-host:7000";
+    let probes = 0;
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          probes += 1;
+          if (probes === 1) throw new Error("daemon not up yet");
+          return {
+            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+            serverId: "srv_configured",
+            hostname: "configured",
+          };
+        },
+        getClientId: async () => "cid_test_runtime",
+        readInitialConnectionHint: () => null,
+      },
+      storage: createMemoryHostRuntimeStorage(),
+    });
+
+    try {
+      // Startup stops waiting for a host once boot settles, so it must not wait for retries.
+      await store.boot();
+      expect(probes).toBe(1);
+      expect(store.getHosts()).toHaveLength(0);
+
+      await vi.waitFor(() => expect(store.getHosts()[0]?.serverId).toBe("srv_configured"), {
+        timeout: 3000,
+      });
+    } finally {
+      if (previousOverride === undefined) {
+        delete process.env.EXPO_PUBLIC_LOCAL_DAEMON;
+      } else {
+        process.env.EXPO_PUBLIC_LOCAL_DAEMON = previousOverride;
+      }
+      store.syncHosts([]);
+    }
   });
 });
 

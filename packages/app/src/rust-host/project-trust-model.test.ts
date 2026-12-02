@@ -8,7 +8,34 @@ import {
   selectUntrustedProjectPath,
   trustFlowForPath,
   type TrustPlan,
+  untrustedProjects,
 } from "./project-trust-model";
+
+describe("untrustedProjects", () => {
+  const item = (id: string, kind: string, target: string, workspaceId: string) => ({
+    id,
+    kind,
+    target,
+    workspace_id: workspaceId,
+    title: "",
+    created_at: 1,
+  });
+
+  it("keeps project_untrusted items, ordered by path then workspace", () => {
+    expect(
+      untrustedProjects([
+        item("a1", "project_untrusted", "/repo/b", "w2"),
+        item("a2", "agent_finished", "agent-1", "w1"),
+        item("a3", "project_untrusted", "/repo/a", "w9"),
+        item("a4", "project_untrusted", "/repo/b", "w1"),
+      ]),
+    ).toEqual([
+      { path: "/repo/a", workspaceId: "w9" },
+      { path: "/repo/b", workspaceId: "w1" },
+      { path: "/repo/b", workspaceId: "w2" },
+    ]);
+  });
+});
 
 describe("selectUntrustedProjectPath", () => {
   const projects = [

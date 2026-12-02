@@ -10,7 +10,8 @@ import {
 } from "@/utils/test-daemon-connection";
 
 export type RemoteHostMethod = "ssh" | "et";
-export type AddHostMethod = "direct" | RemoteHostMethod | "link" | "scan";
+/** `etTunnel` is the Rust daemon over the native ET tunnel; `et` is Remote ET. */
+export type AddHostMethod = "direct" | RemoteHostMethod | "etTunnel" | "link" | "scan";
 
 export function parseRemoteHostInput(method: RemoteHostMethod, address: string, password: string) {
   const target = address.trim();

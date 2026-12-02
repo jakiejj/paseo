@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CommandCenterContribution } from "./contributions";
-import type { CommandCenterFileResult, CommandCenterWorkspaceResult } from "./results";
+import type {
+  CommandCenterFileResult,
+  CommandCenterTimelineResult,
+  CommandCenterWorkspaceResult,
+} from "./results";
 import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
 import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
@@ -60,6 +64,23 @@ const file: CommandCenterFileResult = {
   run: () => undefined,
 };
 
+function message(id: string): CommandCenterTimelineResult {
+  return {
+    kind: "timeline",
+    id: `timeline:${id}`,
+    serverId: "server",
+    agentId: "agent",
+    title: `found in ${id}`,
+    titleRanges: [{ start: 0, length: 5 }],
+    subtitle: "Agent · host",
+    activityAt: null,
+    run: () => undefined,
+  };
+}
+
+// Merged best first by the hosts; the section keeps their order.
+const messages = [message("best"), message("next")];
+
 const workspaces = [
   workspace("current", { daysAgo: 0 }),
   workspace("payments", { daysAgo: 1, title: "Payments refactor" }),
@@ -92,7 +113,13 @@ function listed(
     currentWorkspaceId: "workspace:server:current",
     contributions,
     files: [file],
-    titles: { recentWorkspaces: "Recent workspaces", workspaces: "Workspaces", files: "Files" },
+    messages,
+    titles: {
+      recentWorkspaces: "Recent workspaces",
+      workspaces: "Workspaces",
+      files: "Files",
+      messages: "Messages",
+    },
   });
   return projectCommandCenterRows(sections, COMMAND_CENTER_LIST_METRICS.desktop).rows.map((row) =>
     row.kind === "section" ? `# ${row.title ?? ""}` : row.key,
@@ -177,5 +204,17 @@ describe("command center tabs", () => {
       "Settings",
       "Group by status",
     ]);
+  });
+
+  it("Messages lists the hosts' timeline hits in their order, only for a query", () => {
+    expect(listed("messages", "found")).toEqual(["# Messages", "timeline:best", "timeline:next"]);
+    expect(listed("messages", "")).toEqual([]);
+  });
+
+  it("All puts timeline hits after workspaces and before files", () => {
+    const rows = listed("all", "i");
+    expect(rows.indexOf("# Messages")).toBeGreaterThan(rows.indexOf("# Workspaces"));
+    expect(rows.indexOf("# Messages")).toBeLessThan(rows.indexOf("# Files"));
+    expect(listed("all", "")).not.toContain("timeline:best");
   });
 });

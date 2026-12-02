@@ -1,4 +1,23 @@
-import type { ProjectTrust, UntrustedProject } from "./client";
+import type { WireAttention } from "@/subscriptions/wire";
+import type { ProjectTrust } from "./client";
+
+/** A `project_untrusted` attention item: its target is the project path. */
+export interface UntrustedProject {
+  path: string;
+  workspaceId: string;
+}
+
+/** The `project_untrusted` items of the `attention` topic, ordered by path then workspace. */
+export function untrustedProjects(attention: Iterable<WireAttention>): UntrustedProject[] {
+  const projects: UntrustedProject[] = [];
+  for (const item of attention) {
+    if (item.kind === "project_untrusted")
+      projects.push({ path: item.target, workspaceId: item.workspace_id });
+  }
+  return projects.sort(
+    (a, b) => a.path.localeCompare(b.path) || a.workspaceId.localeCompare(b.workspaceId),
+  );
+}
 
 /**
  * The untrusted project path for the active workspace: a `project_untrusted` attention item raised

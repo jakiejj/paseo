@@ -1,12 +1,7 @@
 import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
 import type { FileVersion } from "@getpaseo/protocol/messages";
-import {
-  persistAttachmentFromBytes,
-  releaseAttachmentPreviewUrl,
-  resolveAttachmentPreviewUrl,
-} from "@/attachments/service";
-import { createPreviewAttachmentId, getFileNameFromPath } from "@/attachments/utils";
 import type { FileKind, FileObservation, FileSession } from "./handle";
+import { createFilePreviewUrl } from "./preview-url";
 
 export interface DaemonFileFeatures {
   // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
@@ -15,11 +10,15 @@ export interface DaemonFileFeatures {
   fileByteWrites: boolean;
 }
 
-/** A file session over a daemon connection. */
-export function createDaemonFileSession(
-  client: DaemonClient,
-  features: DaemonFileFeatures,
-): FileSession {
+export type DaemonFileClient = Pick<DaemonClient, "readFile" | "subscribeFile" | "writeFile">;
+
+/** A file session over a daemon connection. `daemon-session.rust.ts` is the Rust daemon's. */
+export function createDaemonFileSession(input: {
+  client: DaemonFileClient;
+  serverId: string;
+  features: DaemonFileFeatures;
+}): FileSession {
+  const { client, features } = input;
   return {
     async observe(target, onObservation) {
       if (!features.workspaceFileEditing) {
@@ -72,26 +71,7 @@ export function createDaemonFileSession(
         ...expected,
       });
     },
-    async createUrl({ target, bytes, mimeType }) {
-      const attachment = await persistAttachmentFromBytes({
-        id: createPreviewAttachmentId({
-          mimeType,
-          path: `${target.cwd}/${target.path}`,
-          contentLength: bytes.byteLength,
-          contentKey: String(Date.now()),
-        }),
-        bytes,
-        mimeType,
-        fileName: getFileNameFromPath(target.path),
-      });
-      const url = await resolveAttachmentPreviewUrl(attachment);
-      return {
-        url,
-        release() {
-          void releaseAttachmentPreviewUrl({ attachment, url });
-        },
-      };
-    },
+    createUrl: createFilePreviewUrl,
   };
 }
 

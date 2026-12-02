@@ -106,7 +106,11 @@ export async function archiveSelectedWorkspaces(input: {
     try {
       const risks = await Promise.all(
         worktrees.map(async ({ entry, client }) => {
-          const risk = await deps.readWorktreeRisk(client, entry.workspaceDirectory);
+          const risk = await deps.readWorktreeRisk(
+            client,
+            entry.serverId,
+            entry.workspaceDirectory,
+          );
           if (risk.isDirty) dirtyWorktrees.add(entry);
           return {
             workspaceName: entry.name,

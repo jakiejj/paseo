@@ -196,43 +196,21 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Tables as the first builds made them, before the columns later added in
-/// place (`ALTER TABLE ... ADD COLUMN` at startup), with a row in each.
+/// Tables as a v1 build made them (no `user_version` stamp), with a row in each.
 const OLD_SCHEMA: &str = "
     CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         git INTEGER NOT NULL, created_at INTEGER NOT NULL);
-    CREATE TABLE workspaces (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL,
-        path TEXT NOT NULL, title TEXT NOT NULL, branch TEXT,
-        archived INTEGER NOT NULL DEFAULT 0, created_by_daemon INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL, created_by TEXT, base TEXT);
-    CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
-        archived INTEGER NOT NULL, status TEXT NOT NULL,
-        auto_title INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL, created_at INTEGER NOT NULL);
-    CREATE TABLE timeline_items (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,
-        idx INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, done INTEGER NOT NULL,
-        created_at INTEGER NOT NULL);
-    CREATE TABLE cluster_invites (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL,
-        spent_at INTEGER);
     CREATE TABLE tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         kind TEXT NOT NULL, agent_id TEXT, workspace_id TEXT, created_at INTEGER NOT NULL,
         revoked_at INTEGER);
-    INSERT INTO cluster_invites VALUES ('h', 1, NULL);
     INSERT INTO tokens VALUES ('tok_0000000000000001', 'x', 'old', 'client', NULL, NULL, 1, NULL);
 ";
 
-fn columns(db: &std::path::Path, table: &str) -> anyhow::Result<Vec<String>> {
-    let c = rusqlite::Connection::open(db)?;
-    let mut st = c.prepare("SELECT name FROM pragma_table_info(?1)")?;
-    let names = st
-        .query_map([table], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(names)
-}
-
-/// A database left by an older build gains the newer columns on startup, and
-/// its rows still read and write through the daemon.
+/// W2: a database from before migrations (v1 never stamped one, so version
+/// 0) is the last one not upgraded. It is renamed to `paseo.db.<version>.bak`,
+/// kept intact, and the daemon starts empty and writes.
 #[tokio::test]
-async fn an_older_database_is_upgraded_in_place() -> anyhow::Result<()> {
+async fn a_pre_migrations_database_is_set_aside() -> anyhow::Result<()> {
     let repo_dir = tempfile::tempdir()?;
     let repo = std::fs::canonicalize(common::init_repo(repo_dir.path())?)?;
     let repo_s = repo.to_string_lossy().into_owned();
@@ -245,24 +223,6 @@ async fn an_older_database_is_upgraded_in_place() -> anyhow::Result<()> {
                 "INSERT INTO projects VALUES ('prj_0000000000000001', ?1, 'repo', 1, 1)",
                 [&repo_s],
             )?;
-            c.execute(
-                "INSERT INTO workspaces (id, project_id, kind, path, title, branch, created_at)
-                 VALUES ('wks_0000000000000001', 'prj_0000000000000001', 'main', ?1, 'repo', 'main', 1)",
-                [&repo_s],
-            )?;
-            let agent = json!({
-                "id": "agt_0000000000000001", "workspace_id": "wks_0000000000000001",
-                "provider": "claude", "title": "old agent", "status": "closed",
-                "archived": true, "created_at": 1, "updated_at": 1,
-            });
-            c.execute(
-                "INSERT INTO agents VALUES ('agt_0000000000000001', 'wks_0000000000000001', 1, 'closed', 0, ?1, 1)",
-                [agent.to_string()],
-            )?;
-            c.execute_batch(
-                "INSERT INTO timeline_items VALUES ('itm_1', 'agt_0000000000000001', 0,
-                     'user_message', '{\"text\":\"hi\"}', 1, 1);",
-            )?;
             Ok(())
         })();
         String::new()
@@ -270,41 +230,103 @@ async fn an_older_database_is_upgraded_in_place() -> anyhow::Result<()> {
     .await?;
     setup?;
 
-    let db = d.home.join("paseo.db");
-    for (table, added) in [
-        ("agents", &["options", "config_options", "create_op"][..]),
-        ("timeline_items", &["rev"]),
-        ("workspaces", &["create_op", "auto_branch", "title_auto"]),
-        ("cluster_invites", &["host_id"]),
-        ("tokens", &["issuer", "expires_at"]),
-    ] {
-        let cols = columns(&db, table)?;
-        for col in added {
-            assert!(cols.iter().any(|c| c == col), "{table}.{col} in {cols:?}");
-        }
-    }
+    // The old file is kept, rows and all.
+    let bak = d.home.join("paseo.db.0.bak");
+    let old = rusqlite::Connection::open(&bak)?;
+    let n: i64 = old.query_row("SELECT count(*) FROM projects", [], |r| r.get(0))?;
+    assert_eq!(n, 1, "{}", bak.display());
+    let v: i32 = rusqlite::Connection::open(d.home.join("paseo.db"))?.pragma_query_value(
+        None,
+        "user_version",
+        |r| r.get(0),
+    )?;
+    assert_eq!(v, paseo_core::db::FORMAT_VERSION);
 
-    // Old rows read back; new rows write.
+    // The daemon starts empty and writes.
     let client = d.client().await?;
-    let call = |m: &'static str, p: Value| {
-        let client = &client;
-        async move { client.call(m, p, None).await }
-    };
-    let projects = call("project.list", Value::Null).await?;
-    assert_eq!(projects[0]["path"], json!(repo_s), "{projects}");
-    let ws = call("workspace.get", json!({"id": "wks_0000000000000001"})).await?;
-    assert_eq!(ws["branch"], json!("main"), "{ws}");
-    let agent = call("agent.get", json!({"id": "agt_0000000000000001"})).await?;
-    assert_eq!(agent["title"], json!("old agent"), "{agent}");
-    let items = call("agent.timeline.get", json!({"id": "agt_0000000000000001"})).await?;
-    assert!(items.to_string().contains("\"hi\""), "{items}");
-    let tokens = call("token.list", Value::Null).await?;
-    assert!(tokens.to_string().contains("\"old\""), "{tokens}");
-    let created = call(
-        "workspace.create",
-        json!({"project_id": "prj_0000000000000001", "branch": "feature", "op": "op-1"}),
-    )
-    .await?;
-    assert_eq!(created["branch"], json!("feature"), "{created}");
+    let projects = client.call("project.list", Value::Null, None).await?;
+    assert_eq!(projects, json!([]), "{projects}");
+    let tokens = client.call("token.list", Value::Null, None).await?;
+    assert!(!tokens.to_string().contains("\"old\""), "{tokens}");
+    let opened = client
+        .call("project.open", json!({ "path": repo_s }), None)
+        .await?;
+    assert_eq!(opened["project"]["path"], json!(repo_s), "{opened}");
+    Ok(())
+}
+
+/// W2: a restart keeps projects and tokens, and every table owner the daemon
+/// recorded is one `paseo_daemon::migrations()` applies at start.
+#[tokio::test]
+async fn a_restart_keeps_data() -> anyhow::Result<()> {
+    let repo_dir = tempfile::tempdir()?;
+    let repo = std::fs::canonicalize(common::init_repo(repo_dir.path())?)?;
+    let repo_s = repo.to_string_lossy().into_owned();
+    let d = common::Daemon::start().await?;
+    let client = d.client().await?;
+    client
+        .call("project.open", json!({ "path": repo_s }), None)
+        .await?;
+    let owners: Vec<String> = d.ctx.db.applied()?.into_iter().map(|(o, _)| o).collect();
+    let listed: Vec<&str> = paseo_daemon::migrations().iter().map(|m| m.owner).collect();
+    for o in &owners {
+        assert!(
+            listed.contains(&o.as_str()),
+            "{o} missing from migrations()"
+        );
+    }
+    // Restart: stop the first daemon, build a second one on the same home.
+    d.ctx.cancel.cancel();
+    let ctx = paseo_daemon::build(Config::load(&d.home)?).await?;
+    let projects = ctx
+        .call_local(
+            paseo_core::Caller::Client { name: "t".into() },
+            "project.list",
+            Value::Null,
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    assert!(projects.to_string().contains(&repo_s), "{projects}");
+    assert!(
+        ctx.auth
+            .list()
+            .await?
+            .iter()
+            .any(|t| t.name == common::TOKEN_NAME)
+    );
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// W2: a database written by a newer build is refused with its version, and
+/// left as it was.
+#[tokio::test]
+async fn a_newer_database_is_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    common::write_config(&home, "127.0.0.1:0", "")?;
+    {
+        let db = paseo_core::db::Db::open(&home.join("paseo.db"))?;
+        db.migrate(&paseo_daemon::migrations())?;
+        let steps = paseo_agents::MIGRATIONS.steps.len() + 1;
+        db.with(|c| {
+            Ok(c.execute(
+                "UPDATE schema_migrations SET version=?1 WHERE owner='agents'",
+                [steps as i64],
+            )?)
+        })?;
+    }
+    let err = paseo_daemon::build(Config::load(&home)?)
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    let want = format!(
+        "agents schema version {}",
+        paseo_agents::MIGRATIONS.steps.len() + 1
+    );
+    assert!(err.contains(&want) && err.contains("newer Paseo"), "{err}");
     Ok(())
 }

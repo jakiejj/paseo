@@ -1,6 +1,6 @@
-# v2 spec (proposal)
+# v2 spec
 
-v2 builds the items that [DESIGN.md "Later versions"](DESIGN.md#later-versions) and the [DAEMON-SPEC selection sheet](DAEMON-SPEC.md) defer. Each section gives the proposal, the API, why, and the cost. Accept or reject each one in the selection sheet at the end. [API.md](API.md) stays the source of truth for v1 names.
+v2 builds the items that [DESIGN.md "Later versions"](DESIGN.md#later-versions) and the [DAEMON-SPEC selection sheet](DAEMON-SPEC.md) defer. Each section gives the proposal, the API, why, and the cost, and a **Status** line says how the build differs. [API.md](API.md) is the source of truth for names and behavior as built.
 
 Rules carried over from v1: no compatibility with Paseo (TS), every host runs the same build (D7), methods are defined once in the registry and appear on WebSocket, MCP and the CLI (D2), and no users or roles (D6).
 
@@ -27,11 +27,13 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V1. Fork, seed and handoff
 
+**Status:** done. `agent.fork` also takes `mode`, `prompt` and `title`, and `at_rev` defaults to the latest item. A handoff to another host needs `to.workspace_id` on that host; without `to.host` it stays in the source's workspace.
+
 **Proposal:** a new agent can start from another agent's transcript, on any provider and any host in the cluster.
 
 - `agent.create` takes `seed: {agent, up_to_rev?, mode?}`. `agent` is host-qualified (`h_laptop/a_12`), so the source can be on another host; the creating host reads it with `agent.timeline.get` along the cluster route. `up_to_rev` defaults to the latest item. `mode` is `full` (default) or `summary`.
 - `agent.fork {id, at_rev, provider?, model?, worktree?}` is `agent.create` with the source's workspace, provider and model as defaults and `seed` set. With `worktree: true` it creates a worktree from the source workspace's current branch HEAD.
-- `agent.handoff {id, to: {provider?, model?, host?}}` is a fork at the latest rev followed by archiving the source. The source's timeline gets a system notice naming the new agent.
+- `agent.handoff {id, to: {provider?, model?, host?, workspace_id?}}` is a fork at the latest rev followed by archiving the source. A handoff to another host needs `to.workspace_id`. The source's timeline gets a system notice naming the new agent.
 - The new agent's timeline starts with a `seeded_from {agent, rev, mode}` item, so the app can link back.
 - **The user picks the mode each time.** The fork and handoff sheet shows the transcript size and offers `full` or `summary`; `full` is preselected. Agents calling over MCP pass `mode` the same way.
 
@@ -44,6 +46,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 **Cost:** ~0.6k Rust. The new agent gets the transcript, not the provider's internal state, so long-running tool context (cached file reads, compaction) is lost. Say so in the fork UI.
 
 ## V2. Shared threads
+
+**Status:** done as proposed, including the addressable prompt queue (`agent.queue*`) and the `agent.queue` topic.
 
 **Proposal:** a thread is a daemon-owned message list that the user and several agents post into. Each agent keeps its own conversation; the thread is where they coordinate.
 
@@ -60,6 +64,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V3. Checkpoints and rewind, for any provider
 
+**Status:** done. A restore refuses while an agent in the workspace is `running` or `blocked`.
+
 **Proposal:** the daemon takes file checkpoints only when the user or an agent asks for one, never automatically. Restoring files and rewinding a conversation are separate actions; neither does the other. Both work for every ACP provider.
 
 - **Checkpoint:** `workspace.checkpoint {workspace, label?}`, in a git workspace, writes the working tree (tracked and untracked, honouring `.gitignore`) to a tree object through a temporary index (`GIT_INDEX_FILE=… git add -A && git write-tree`), makes a commit object whose parent is HEAD, and stores it under `refs/paseo/checkpoints/<workspace>/<id>`. Nothing touches the user's index, stash or branch. Agents call it over MCP for their own workspace, for example before a risky refactor.
@@ -74,6 +80,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V4. App stages 2 and 3, generated client types
 
+**Status:** done, with one deviation: the stage 1 adapter stays as the connection and the old client's calls. Every topic goes through the subscription store (`packages/app/src/subscriptions`) and the adapter holds no subscriptions. `host-runtime`, `session-store`, `directory-sync` and `replica-cache` remain because the same app still serves the TypeScript daemon. The generated client is `rust/client-ts` (`@paseo-rs/client`); the v2 UI is in `packages/app/src/rust-v2`.
+
 **Proposal:** finish D10. The stage 1 adapter goes away.
 
 - **Generated types:** a `paseo-codegen ts` command writes TypeScript types and a typed `call()` / `subscribe()` client from the registry's `schemars` schemas. CI fails if the checked-in output differs. This is the D2 piece v1 skipped.
@@ -86,6 +94,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 **Cost:** the largest v2 item: about 25k lines of app client and data layer replaced, and type churn across ~330 files.
 
 ## V5. Mobile direct ET and native zstd decode
+
+**Status:** done. The native side is the app's `paseo-et-tunnel` module; it builds without the ET SDK, and then only TCP and zstd work.
 
 **Proposal:**
 
@@ -100,9 +110,11 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V6. Terminals survive a daemon restart
 
+**Status:** done. The holder's socket is `pty-<version>.sock` in `$PASEO_RS_HOME`. `paseo daemon stop --kill-terminals` also ends every holder's terminals; the desktop app passes it when it quits with "keep the daemon running" off.
+
 **Proposal:** D7's `pty-holder`, with one change: its protocol is versioned, because updating the binary while the holder runs is the normal case.
 
-- `paseo pty-holder` runs as its own process, started by the daemon on first use and detached from it. It owns PTYs and a ring buffer per terminal (1 MiB) and nothing else. Unix socket `$PASEO_RS_HOME/pty.sock`, mode 0600.
+- `paseo pty-holder` runs as its own process, started by the daemon on first use and detached from it. It owns PTYs and a ring buffer per terminal (1 MiB) and nothing else. Unix socket `$PASEO_RS_HOME/pty-<version>.sock`, mode 0600; the version in the name lets an old and a new holder run side by side across an upgrade.
 - Operations: `hello {version}`, `create {cmd, args, cwd, env, size}`, `write`, `resize`, `read {id, from_offset}` (streams), `kill`, `list` (with exit status).
 - The emulator stays in the daemon. On start, the daemon lists the holder's terminals and rebuilds each headless mirror by replaying the ring buffer, so `terminal.output` resumes by byte offset as before.
 - **Upgrade:** a daemon that finds a holder with a different version keeps using it (the operations above never change meaning; new ones are added) and starts new terminals in a new holder. The old holder exits when its last terminal does.
@@ -113,6 +125,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 **Cost:** ~1.5k Rust. One more process to account for in `paseo daemon status`.
 
 ## V7. GitHub forge and change-request watches
+
+**Status:** done. `forge.pr.create` also takes `base`; the poll intervals are `[forge] status_poll_secs` and `watch_poll_secs`.
 
 **Proposal:** GitHub through `gh`, the same approach as Paseo. GitLab and Gitea stay dropped.
 
@@ -127,6 +141,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V8. Moving a workspace between hosts
 
+**Status:** done. Progress shows on the target's `clone` topic. The bundle travels on the internal `workspace.move.bundle` topic, which the target resumes by byte offset.
+
 **Proposal:** `workspace.move {workspace, to_host, carry_uncommitted?, archive_source?}` with no shared remote needed.
 
 1. On the source: if `carry_uncommitted`, commit the working tree to a temporary ref the way V3 takes a checkpoint. Write a `git bundle` of the branch (and that ref) relative to the project's default branch.
@@ -140,6 +156,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V9. Steering and background tasks
 
+**Status:** steering is done over ACP's steering extension, which `claude-agent-acp` and `codex-acp` both support, so no native adapter was built. `agent.task.stop` still returns `unsupported`: the adapters publish task ids only to JetBrains AIR clients.
+
 **Proposal:** ask for them in ACP first; add a native adapter only for a provider whose ACP adapter still lacks them when V1–V8 ship.
 
 - Track the ACP spec for in-turn messages and task control. If ACP adds them, implement them in `crates/agents/src/acp.rs` and the reserved `agent.steer` and `agent.task.stop` light up for every provider that supports them.
@@ -151,6 +169,8 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 ## V10. Several clusters in the app
 
+**Status:** done. One daemon change came with it: `cluster.join` renames a member whose name a live member already has to `<name>-2`, `-3`, …, so the app and `--host` tell them apart.
+
 **Proposal:** the app keeps a list of clusters, each with its entry addresses and client token, and a switcher in the sidebar. The agent list and attention merge across the clusters the app is connected to. Daemon: no change (a host belongs to one cluster in any version).
 
 Raft stays deferred. Last-write-wins has not caused a problem in v1, and Raft would stop writes on a cluster of laptops that sleep. Revisit if two hosts are seen disagreeing about membership.
@@ -158,6 +178,8 @@ Raft stays deferred. Last-write-wins has not caused a problem in v1, and Raft wo
 **Cost:** client only; small once V4's store is keyed by host.
 
 ## V11. Lifecycle hooks instead of a plugin runtime
+
+**Status:** done. Each hook may be one command or a list, `PASEO_HOOK` names the event, and `[hooks]` is gated by project trust like the other command sections.
 
 **Proposal:** no plugin runtime in v2 either. Add shell hooks in project config, next to `worktree.setup`, gated by project trust like the rest of the file:
 
@@ -175,6 +197,8 @@ Hooks run with a 60 s timeout, their output goes to the daemon log, and a failur
 ## V12. Small deferred items
 
 Take these as needed; each is under a day.
+
+**Status:** every row is done. `Project.remote` keeps a local path or `file://` remote verbatim (apart from a trailing `/`) instead of normalizing it like a URL.
 
 | Item                                    | Proposal                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -20,5 +20,59 @@ pub use frame::*;
 /// build; a mismatch is refused (D7).
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// The build version. Hosts with a different version refuse each other.
+/// The build version. A cluster member on another version shows
+/// `update_required` until `cluster.update` brings it level (V3 W3).
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Order two versions like semver: dotted numbers compare numerically, a
+/// `-pre` suffix sorts before the same version without one, and anything not
+/// numeric compares as text.
+pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn split(v: &str) -> (&str, Option<&str>) {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (v, None),
+        }
+    }
+    let ((ca, pa), (cb, pb)) = (split(a), split(b));
+    let mut xs = ca.split('.');
+    let mut ys = cb.split('.');
+    loop {
+        let ord = match (xs.next(), ys.next()) {
+            (None, None) => break,
+            (x, y) => {
+                let (x, y) = (x.unwrap_or("0"), y.unwrap_or("0"));
+                match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(x), Ok(y)) => x.cmp(&y),
+                    _ => x.cmp(y),
+                }
+            }
+        };
+        if ord.is_ne() {
+            return ord;
+        }
+    }
+    match (pa, pb) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_cmp;
+    use std::cmp::Ordering::*;
+
+    #[test]
+    fn versions_order_like_semver() {
+        assert_eq!(version_cmp("0.1.0", "0.1.0"), Equal);
+        assert_eq!(version_cmp("0.2.0", "0.10.0"), Less);
+        assert_eq!(version_cmp("1.0.0-beta.1", "1.0.0"), Less);
+        assert_eq!(version_cmp("v1.2", "1.2.0"), Equal);
+        assert_eq!(version_cmp("1.2.1", "1.2.0"), Greater);
+    }
+}

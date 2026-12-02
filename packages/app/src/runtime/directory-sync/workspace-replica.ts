@@ -268,6 +268,60 @@ export class WorkspaceDirectoryReplica {
     return mutations;
   }
 
+  /**
+   * Rust builds: the whole directory from the subscription store, on every change of its topics.
+   * Rows that did not change keep their identity and are not written; a row keeps its scripts,
+   * which arrive as `script_status` deltas. Returns the rows to persist.
+   */
+  commitDirectory(next: {
+    workspaces: ReadonlyMap<string, WorkspaceDescriptor>;
+    projects: ReadonlyMap<string, ProjectDescriptor>;
+  }): DirectoryReplicaMutation[] {
+    const previous = this.snapshot();
+    const workspaces = new Map<string, WorkspaceDescriptor>();
+    for (const [id, incoming] of next.workspaces) {
+      const current = previous.workspaces.get(id);
+      const row = current ? { ...incoming, scripts: current.scripts } : incoming;
+      workspaces.set(id, current && equal(current, row) ? current : row);
+    }
+    const projects = new Map<string, ProjectDescriptor>();
+    for (const [id, incoming] of next.projects) {
+      const current = previous.projects.get(id);
+      projects.set(id, current && equal(current, incoming) ? current : incoming);
+    }
+    const removed = [...previous.workspaces.keys()].filter((id) => !workspaces.has(id));
+    const unchanged =
+      removed.length === 0 &&
+      workspaces.size === previous.workspaces.size &&
+      projects.size === previous.projects.size &&
+      [...workspaces].every(([id, row]) => previous.workspaces.get(id) === row) &&
+      [...projects].every(([id, row]) => previous.projects.get(id) === row);
+    if (!unchanged) {
+      this.replace({ workspaces, projects });
+      for (const workspaceId of removed) {
+        if (this.workspaces.has(workspaceId)) continue;
+        clearWorkspaceArchivePending({ serverId: this.serverId, workspaceId });
+        useWorkspaceSetupStore.getState().removeWorkspace({ serverId: this.serverId, workspaceId });
+      }
+    }
+    useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, true);
+    if (unchanged) return [];
+    return [
+      ...diffRows(
+        previous.workspaces,
+        this.workspaces,
+        (id, value) => ({ kind: "workspace", type: "upsert", id, value }),
+        (id) => ({ kind: "workspace", type: "delete", id }),
+      ),
+      ...diffRows(
+        previous.projects,
+        this.projects,
+        (id, value) => ({ kind: "project", type: "upsert", id, value }),
+        (id) => ({ kind: "project", type: "delete", id }),
+      ),
+    ];
+  }
+
   snapshot(): WorkspaceDirectorySnapshot {
     return { workspaces: this.workspaces, projects: this.projects };
   }
@@ -367,4 +421,17 @@ export class WorkspaceDirectoryReplica {
       this.workspaceIdsByProject.set(workspace.projectId, workspaceIds);
     }
   }
+}
+
+/** Upserts for the rows `next` changed or added, deletes for the ones it dropped. */
+function diffRows<T>(
+  previous: ReadonlyMap<string, T>,
+  next: ReadonlyMap<string, T>,
+  upsert: (id: string, value: T) => DirectoryReplicaMutation,
+  remove: (id: string) => DirectoryReplicaMutation,
+): DirectoryReplicaMutation[] {
+  const mutations: DirectoryReplicaMutation[] = [];
+  for (const [id, value] of next) if (previous.get(id) !== value) mutations.push(upsert(id, value));
+  for (const id of previous.keys()) if (!next.has(id)) mutations.push(remove(id));
+  return mutations;
 }

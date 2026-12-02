@@ -1,3 +1,4 @@
+import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2262,6 +2263,10 @@ export const ru: TranslationResources = {
         title: "Удалённый SSH",
         description: "Подключение через SSH-клиент настольного приложения.",
       },
+      et: {
+        title: "Eternal Terminal",
+        description: "Подключение по et:// с SSH-ключом этого устройства.",
+      },
       scanQr: {
         title: "Сканировать QR-код",
         description: "Зашифрованное подключение через ретранслятор.",
@@ -2357,6 +2362,57 @@ export const ru: TranslationResources = {
         targetRequired: "Укажите хост SSH",
         invalidTarget: "Укажите корректный хост ssh://",
         failedToConnect: "Не удалось подключиться по SSH. {{detail}}",
+      },
+    },
+    et: {
+      title: "Eternal Terminal",
+      helper: "Подключитесь к демону Paseo на хосте, где запущен etserver.",
+      fields: {
+        address: "Адрес ET",
+      },
+      key: {
+        title: "SSH-ключ на этом устройстве",
+        loading: "Загрузка ключа...",
+        missing: "SSH-ключа пока нет. Создайте его или импортируйте закрытый ключ OpenSSH.",
+        authorizedKeysHint: "Добавьте эту строку в ~/.ssh/authorized_keys на хосте.",
+        fields: {
+          privateKey: "Закрытый ключ OpenSSH",
+          passphrase: "Парольная фраза",
+          optional: "Необязательно",
+        },
+        actions: {
+          copy: "Копировать открытый ключ",
+          copied: "Скопировано",
+          generate: "Создать ключ",
+          import: "Импортировать ключ",
+          save: "Сохранить ключ",
+        },
+        errors: {
+          notOpenSsh: "Вставьте ключ в формате OpenSSH (BEGIN OPENSSH PRIVATE KEY)",
+          multipleKeys: "Вставьте только один ключ",
+          passphraseRequired: "Этот ключ зашифрован. Введите парольную фразу",
+          malformed: "Не удалось прочитать этот ключ",
+          storage: "Не удалось прочитать хранилище ключей. {{detail}}",
+        },
+      },
+      hostKey: {
+        unknown:
+          "Первое подключение к этому хосту. Прежде чем доверять ключу хоста, убедитесь, что он совпадает.",
+        mismatch:
+          "Ключ хоста изменился с тех пор, как вы ему доверились. Возможно, кто-то перехватывает подключение. Доверяйте новому ключу, только если знаете, почему он изменился.",
+        trust: "Доверять и подключить",
+      },
+      actions: {
+        cancel: "Отмена",
+        connect: "Подключить",
+        connecting: "Подключение...",
+      },
+      errors: {
+        addressRequired: "Укажите адрес ET",
+        invalidAddress: "Укажите адрес вида et://user@host",
+        userRequired: "Добавьте пользователя SSH: et://user@host",
+        keyRequired: "Сначала создайте или импортируйте SSH-ключ",
+        failedToConnect: "Не удалось подключиться по ET. {{detail}}",
       },
     },
     link: {
@@ -3940,7 +3996,46 @@ export const ru: TranslationResources = {
       },
     },
   },
+  rustV2: rustV2.ru,
   rustHost: {
+    clusters: {
+      trigger: "Кластеры",
+      allClusters: "Все кластеры",
+      addCluster: "Добавить кластер",
+      needsAttention: "Требует внимания",
+      editCluster: "Изменить {{name}}",
+      offline: "Не в сети",
+      form: {
+        addTitle: "Добавить кластер",
+        editTitle: "Изменить кластер",
+        helper:
+          "Вставьте адреса хостов кластера. Paseo пробует их по порядку и использует первый ответивший.",
+        name: "Название",
+        namePlaceholder: "Дом",
+        addresses: "Адреса входа",
+        addressesHint: "По одному в строке: хост:порт или URL ws:// или wss://",
+        token: "Токен клиента",
+        tokenKeepHint: "Оставьте пустым, чтобы сохранить текущий токен",
+        showToken: "Показать токен",
+        hideToken: "Скрыть токен",
+        cancel: "Отмена",
+        save: "Сохранить",
+        saving: "Подключение...",
+        remove: "Удалить кластер",
+        removeConfirmTitle: "Удалить {{name}}?",
+        removeConfirmMessage:
+          "Paseo забудет его адреса и токен и перестанет показывать его агентов. Хосты продолжат работать.",
+        removeConfirm: "Удалить",
+        errors: {
+          nameRequired: "Введите название",
+          addressesRequired: "Введите хотя бы один адрес",
+          addressesInvalid: "Не удаётся прочитать {{addresses}}",
+          tokenRequired: "Введите токен клиента",
+          unreachable: "Не удалось подключиться: {{detail}}",
+          save: "Не удалось сохранить кластер",
+        },
+      },
+    },
     daemon: {
       title: "Демон",
       loadFailed: "Не удалось загрузить состояние демона",

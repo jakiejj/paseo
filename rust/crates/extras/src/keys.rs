@@ -1,7 +1,7 @@
 //! The Groq key behind dictation and the LLM. A key from the config file
 //! (`api_key`, or the `api_key_env` variable) wins. Otherwise the app can store
-//! one with `groq.key.set`; it lives in the kv table (the database file is
-//! 0600) and takes effect without a restart.
+//! one with `groq.key.set`; it lives in the OS keychain, or the kv table where
+//! there is none (`paseo_core::secrets`), and takes effect without a restart.
 //!
 //! The stored key is per host and never replicates: a host without a key
 //! already forwards dictation and LLM calls to a peer that has one, judged
@@ -10,7 +10,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use paseo_core::{ApiError, Ctx, Empty, MethodOpts, Registry, internal, lock};
+use paseo_core::secrets::SecretStore;
+use paseo_core::{ApiError, Empty, MethodOpts, Registry, internal, lock};
 use reqwest::header::HeaderValue;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,26 +20,38 @@ use crate::config::Secret;
 
 const STORED_KEY: &str = "extras.groq_key";
 
-#[derive(Debug)]
 pub struct GroqKeys {
     dictation_cfg: Option<Secret>,
     llm_cfg: Option<Secret>,
     stored: Mutex<Option<Secret>>,
+    secrets: Arc<dyn SecretStore>,
     /// Held across a `set`'s store and swap so concurrent sets end in the same state on disk and in memory.
     set_lock: tokio::sync::Mutex<()>,
 }
 
+impl std::fmt::Debug for GroqKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GroqKeys")
+            .field("dictation_cfg", &self.dictation_cfg)
+            .field("llm_cfg", &self.llm_cfg)
+            .field("stored", &self.stored)
+            .field("secrets", &self.secrets.kind())
+            .finish()
+    }
+}
+
 impl GroqKeys {
-    pub fn load(
-        ctx: &Ctx,
+    pub async fn load(
+        secrets: Arc<dyn SecretStore>,
         dictation_cfg: Option<Secret>,
         llm_cfg: Option<Secret>,
     ) -> anyhow::Result<Self> {
-        let stored = ctx.db.kv_get_now(STORED_KEY)?.and_then(|k| Secret::new(&k));
+        let stored = secrets.get(STORED_KEY).await?.and_then(|k| Secret::new(&k));
         Ok(Self {
             dictation_cfg,
             llm_cfg,
             stored: Mutex::new(stored),
+            secrets,
             set_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -132,7 +145,7 @@ pub fn register(reg: &mut Registry, keys: Arc<GroqKeys>) {
     reg.method(
         "groq.key.set",
         MethodOpts::client("Store this host's Groq key (\"\" clears it); a config.toml key wins and makes this a conflict"),
-        move |req, p: SetParams| {
+        move |_req, p: SetParams| {
             let k = k.clone();
             async move {
                 let new = Secret::new(&p.key);
@@ -150,8 +163,8 @@ pub fn register(reg: &mut Registry, keys: Arc<GroqKeys>) {
                 }
                 let _g = k.set_lock.lock().await;
                 match &new {
-                    Some(key) => req.ctx.db.kv_set(STORED_KEY, key.expose()).await,
-                    None => req.ctx.db.kv_delete(STORED_KEY).await,
+                    Some(key) => k.secrets.set(STORED_KEY, key.expose()).await,
+                    None => k.secrets.delete(STORED_KEY).await,
                 }
                 .map_err(internal)?;
                 let cleared = new.is_none();
@@ -181,14 +194,37 @@ pub fn register(reg: &mut Registry, keys: Arc<GroqKeys>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paseo_core::db::Db;
+    use paseo_core::secrets::SqliteSecrets;
+
+    fn sqlite() -> Arc<dyn SecretStore> {
+        Arc::new(SqliteSecrets::new(
+            Db::open_in_memory().expect("in-memory database"),
+        ))
+    }
 
     fn keys(dictation: Option<&str>, llm: Option<&str>, stored: Option<&str>) -> GroqKeys {
         GroqKeys {
             dictation_cfg: dictation.and_then(Secret::new),
             llm_cfg: llm.and_then(Secret::new),
             stored: Mutex::new(stored.and_then(Secret::new)),
+            secrets: sqlite(),
             set_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// `load` reads the key `groq.key.set` stored through the secret store.
+    #[tokio::test]
+    async fn load_reads_the_stored_key() -> anyhow::Result<()> {
+        let secrets = sqlite();
+        secrets.set(STORED_KEY, "gsk_saved").await?;
+        let k = GroqKeys::load(secrets, None, None).await?;
+        assert_eq!(k.status().source, Source::Stored);
+        assert_eq!(
+            k.llm().map(|s| s.expose().to_string()).as_deref(),
+            Some("gsk_saved")
+        );
+        Ok(())
     }
 
     /// A config key for one capability leaves the other on the stored key, so
@@ -216,6 +252,7 @@ mod tests {
             dictation_cfg: Secret::new("gsk_cfg_LEAK"),
             llm_cfg: None,
             stored: Mutex::new(Secret::new("gsk_stored_LEAK")),
+            secrets: sqlite(),
             set_lock: tokio::sync::Mutex::new(()),
         };
         let shown = format!("{keys:?}");

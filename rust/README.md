@@ -9,7 +9,9 @@ cargo install --path crates/daemon     # installs `paseo` into ~/.cargo/bin
 paseo daemon run                       # foreground; Ctrl-C, SIGTERM or `paseo daemon stop` stops it
 ```
 
-State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, worktrees and the CLI's cached token. The daemon listens on `127.0.0.1:7767` by default.
+State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, worktrees, the local socket `paseo.sock` and the CLI's cached token. The daemon listens on `127.0.0.1:7767` and on `paseo.sock` by default.
+
+Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
 The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`, or else a pinned version through `npx`, so the host needs Node and the provider's own CLI login. On the first agent launch through the fallback, the daemon waits for the executable lookup so the long-lived adapter can run directly.
 
@@ -17,14 +19,36 @@ Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI d
 Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
 set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.providers.antigravity]`.
 
+Both adapters support ACP's steering extension, so their agents report the `steer` capability: `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. Stopping a single background task (`agent.task.stop`) is not supported by any provider yet.
+
 Hosts in a cluster must run the same build. A link to a host on another build is refused, and the reason shows in `paseo hosts`.
+
+### Smaller builds
+
+Each optional crate is a Cargo feature of `paseo-daemon`, all on by default. Workspaces, terminals and agents are always built. A compiled-out feature's methods, topics and capabilities are absent: `rpc.list` and MCP don't list them, and calling one gets the unknown-method error.
+
+| Feature   | Crate           | What goes                                                                |
+| --------- | --------------- | ------------------------------------------------------------------------ |
+| `cluster` | `paseo-cluster` | Clusters, links and routing to other hosts; `et://` addresses            |
+| `et`      | (cluster)       | Dialing `et://` over Eternal Terminal (needs protoc, libsodium, OpenSSL) |
+| `extras`  | `paseo-extras`  | Dictation, structured generation, the Groq key, ntfy notifications       |
+| `forge`   | `paseo-forge`   | GitHub pull request status, create and merge, merge watches (`gh`)       |
+| `mcp`     | `paseo-mcp`     | The `/mcp` endpoint agents use for Paseo tools                           |
+| `skills`  | `paseo-skills`  | Installing Paseo's orchestration skills into agents' skill roots         |
+| `threads` | `paseo-threads` | Shared threads that the user and several agents post into                |
+
+`et` turns on `cluster`. `portable` is every feature except `et`, for builds without protoc, libsodium, OpenSSL or access to the private et-tunnel repo (CI builds this way). For example, a single host with no MCP tools and no extras:
+
+```bash
+cargo install --path crates/daemon --no-default-features --features threads,forge,skills
+```
 
 ## CLI
 
 ```bash
 paseo daemon run [--listen ADDR]...    # foreground; one daemon per $PASEO_RS_HOME; --listen (repeat or comma list) beats PASEO_LISTEN and [server] listen
 paseo daemon run --allow-origin ORIGIN # also admit browsers from ORIGIN (repeat or comma list), on top of [server] allowed_origins
-paseo daemon stop [--timeout SECS]     # SIGTERM via $PASEO_RS_HOME/daemon.pid, waits for exit (default 30); Unix only
+paseo daemon stop [--timeout SECS] [--kill-terminals]   # SIGTERM via $PASEO_RS_HOME/daemon.pid, waits for exit (default 30); Unix only
 paseo daemon status                    # daemon.status: version, uptime, pid, paths, counts, providers on PATH; says so when no daemon runs or it does not answer
 paseo daemon install [--print]         # systemd user unit / launchd agent (see "Running as a service")
 paseo methods                          # every method and topic (--json adds the schemas)
@@ -52,7 +76,8 @@ paseo workspace create --project ID [--branch B] [--title T]   # a git worktree 
 paseo workspace archive <id>           # agents and terminals stop; a daemon-made worktree is removed
 paseo terminal ls [--workspace ID]
 paseo terminal create [--cwd DIR | --workspace ID] [--title T] [-- cmd...]
-paseo terminal kill <id>
+paseo terminal kill <id>               # it stays listed as exited
+paseo terminal rm <id>                 # kill it and everything it started, and forget it
 paseo terminal capture <id> [--scrollback N]
 paseo terminal attach <id>             # raw TTY to the terminal, sized to this window; Ctrl-] detaches
 paseo attention [ls]                   # finished agents, pending permissions, waiting terminals
@@ -64,7 +89,7 @@ paseo cluster create|invite|join|link|unlink|remove|leave|get   # see "Clusters"
 paseo debug dump [TABLE...]            # the SQLite state as JSON, {table: [rows]}; no daemon needed (see below)
 ```
 
-`--url` (env `PASEO_URL`, e.g. `ws://127.0.0.1:7767/ws`), `--token` (env `PASEO_TOKEN`), `--host <id or name>` and `--json` work on every command. Without `--json`, lists print as tables and other results as text; `call` and `cluster` print JSON either way. Output piped into a reader that quits early (`paseo methods | head`) ends quietly. `--host` routes the call to another member of the cluster; commands that take a directory (`project open`, `--cwd`) then need an absolute path on that host, since the local directory is never sent. Without `--token`, the CLI gets a token named `cli` from the running daemon and caches it in `$PASEO_RS_HOME/cli-token` (mode `0600`; the home dir is kept `0700`). To get it, the CLI writes a one-use `cli-bootstrap` token to the database, calls `token.issue` with it, then revokes and deletes it. It does this only when `--url` is this home's daemon (the `listen` address, or loopback on its port); any other `--url` needs `--token`. A cached token the daemon rejects is replaced once.
+`--url` (env `PASEO_URL`, e.g. `ws://127.0.0.1:7767/ws`), `--token` (env `PASEO_TOKEN`), `--host <id or name>` and `--json` work on every command. Without `--json`, lists print as tables and other results as text; `call` and `cluster` print JSON either way. Output piped into a reader that quits early (`paseo methods | head`) ends quietly. `--host` routes the call to another member of the cluster; commands that take a directory (`project open`, `--cwd`) then need an absolute path on that host, since the local directory is never sent. `--url et://[user@]host` reaches a daemon on another machine over Eternal Terminal without a token (see [Remote access over Eternal Terminal](#remote-access-over-eternal-terminal)). Without `--url` and `--token`, the CLI talks to this home's daemon over `$PASEO_RS_HOME/paseo.sock` (mode `0600`, so only you can connect) and needs no token. When the socket is missing or does not answer, it uses TCP: without `--token`, the CLI gets a token named `cli` from the running daemon and caches it in `$PASEO_RS_HOME/cli-token` (mode `0600`; the home dir is kept `0700`). To get it, the CLI writes a one-use `cli-bootstrap` token to the database, calls `token.issue` with it, then revokes and deletes it. It does this only when `--url` is this home's daemon (the `listen` address, or loopback on its port); any other `--url` needs `--token`. A cached token the daemon rejects is replaced once.
 
 `paseo debug dump` opens `$PASEO_RS_HOME/paseo.db` read-only and prints every table (or the ones named) as an array of rows. Text holding JSON is inlined. Secrets print as `<redacted>`: token and invite hashes, any column or JSON field named `*_hash`, `*_key`, `*_token`, `*secret*` or `*password*`, and `kv` values under such keys (the cluster link secret, a stored Groq key). Transcripts are not secrets and print as stored.
 
@@ -124,6 +149,11 @@ name = "Gemini"
 clone_root = "/home/me/code"           # project.clone target; default ~/code
 worktree_root = "/home/me/worktrees"   # default $PASEO_RS_HOME/worktrees
 
+[forge]
+status_poll_secs = 60                  # forge.status topic poll while subscribed
+watch_poll_secs = 300                  # change-request watch (auto_archive_on_merge)
+gh_timeout_secs = 30                   # per gh run
+
 [terminals]
 idle_ms = 5000                         # quiet time after output before "waiting" attention
 scrollback = 2000                      # lines kept per terminal
@@ -143,16 +173,20 @@ api_key_env = "GROQ_API_KEY"           # name of the env var that holds the key
 # via_host = "workstation"             # without a key, forward clips to this host
 
 [llm]
-url = "https://api.groq.com/openai/v1/chat/completions"
+url = "https://api.groq.com/openai/v1/chat/completions"  # Groq; uses the Groq key
 model = "openai/gpt-oss-20b"           # must support response_format json_schema
-api_key_env = "GROQ_API_KEY"
+api_key_env = "GROQ_API_KEY"           # default only without base_url
 # api_key = "gsk_…"
+# base_url = "http://127.0.0.1:11434/v1"  # any OpenAI-compatible API instead of Groq; model required, key optional
 
 [notify]
 # enabled = true                       # unset: off until `notify.test` opts in; false forces off
 server = "https://ntfy.sh"
 # topic = "paseo-…"                    # default: the cluster's topic, else a random one kept in the DB
 scheme = "paseo-rs"                    # deep link scheme in the notification's Click URL (the Paseo RS app's)
+
+[secrets]                              # where groq.key.set keeps the key
+store = "auto"                         # OS keychain if it answers at start, else the database; "sqlite" never asks the keychain
 
 [skills]                               # where `skill.select` installs the bundled skills
 targets = ["~/.agents/skills", "~/.claude/skills", "~/.gemini/config/skills"]  # the default
@@ -182,11 +216,34 @@ args = ["stdio"]
 [mcp.docs]
 url = "https://docs.example.com/mcp"
 headers = { Authorization = "Bearer …" }
+
+[hooks]                                # one command or a list each
+agent_finished = "scripts/notify.sh"   # an agent went idle (or stopped on an error)
+turn_finished = "…"                    # every turn end
+workspace_archived = "…"
+agent_started = "…"                    # an agent was created in the workspace
+permission_requested = "…"             # an agent asks for a permission
+checkout_changed = "…"                 # the checked-out branch changed
 ```
+
+#### Lifecycle hooks
+
+`[hooks]` commands run with `sh -c` in the workspace directory (the project directory once an archived worktree is gone), with these variables set:
+
+| Variable           | Value                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PASEO_HOOK`       | the hook's key under `[hooks]`                                                                                                                                                          |
+| `PASEO_AGENT`      | the agent id; empty for `workspace_archived` and `checkout_changed`                                                                                                                     |
+| `PASEO_WORKSPACE`  | the workspace id                                                                                                                                                                        |
+| `PASEO_STATUS`     | `idle` or `error` (`agent_finished`); the stop reason, e.g. `end_turn`, `cancelled`, or `error` (`turn_finished`); `archived`; `started`; `pending` (`permission_requested`); `changed` |
+| `PASEO_PERMISSION` | `permission_requested` only: the request's title, prefixed with the agent's                                                                                                             |
+| `PASEO_BRANCH`     | `checkout_changed` only: the new branch                                                                                                                                                 |
+
+A hook runs after the event and never holds it up or fails it. Each command gets 60 s, after which its process group is killed; its exit code and output go to the daemon log. A cancelled turn fires `turn_finished` but not `agent_finished`. `checkout_changed` fires on a `git.checkout`, a branch rename, and a switch made outside Paseo that the daemon notices while the app shows the workspace's git status. For anything bigger, connect as a client.
 
 ### Trust
 
-A cloned repo's `.paseo/config.toml` can run any shell command, so its `worktree.setup`, `worktree.teardown`, `scripts` and `mcp` sections stay off until you trust the project. Read the sections, then trust the hash you reviewed:
+A cloned repo's `.paseo/config.toml` can run any shell command, so its `worktree.setup`, `worktree.teardown`, `scripts`, `mcp` and `hooks` sections stay off until you trust the project. Read the sections, then trust the hash you reviewed:
 
 ```bash
 paseo project trust /home/me/code/app --status   # what `project trust` would trust
@@ -206,7 +263,7 @@ paseo daemon install                   # writes the unit below for this binary, 
 paseo daemon install --print           # print it instead of writing it
 ```
 
-It prints the commands that enable the service. The unit is named `paseo-rs` (launchd label `sh.paseo.rs.daemon`) so it never replaces the TypeScript Paseo's `paseo.service`. On shutdown (SIGTERM or Ctrl-C) the daemon hangs up its terminals and waits up to 10s for agent adapters to stop before it exits.
+It prints the commands that enable the service. The unit is named `paseo-rs` (launchd label `sh.paseo.rs.daemon`) so it never replaces the TypeScript Paseo's `paseo.service`. On shutdown (SIGTERM or Ctrl-C) the daemon waits up to 10s for agent adapters to stop before it exits. Terminals keep running. Their processes belong to `paseo pty-holder`, a separate process the daemon starts on first terminal use (`setsid`, socket `$PASEO_RS_HOME/pty-<version>.sock`, log `pty-holder.log`). The next daemon reattaches to them and rebuilds each screen from the holder's last 1 MiB of output. After an upgrade the old holder keeps its terminals and exits when the last one is gone; new terminals go to the new holder. The units leave the holder running when the daemon stops (`KillMode=process`, launchd `AbandonProcessGroup`). To end every terminal with the daemon, stop it with `paseo daemon stop --kill-terminals`. `paseo daemon status` lists the holders.
 
 One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid`, which holds its pid and listen address, and a second one exits with an error naming the running pid. Other commands connect to that listen address, so a daemon started with `--listen` needs no `--url`. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
 
@@ -252,13 +309,31 @@ launchd does not expand `~`, so write absolute paths.
 
 ## Remote access over Eternal Terminal
 
-Keep the daemon on loopback and forward its port over [Eternal Terminal](https://eternalterminal.dev). ET reconnects after network changes and sleep, and the daemon has no public port.
+Keep the daemon on loopback and reach it over [Eternal Terminal](https://eternalterminal.dev). ET reconnects after network changes and sleep, and the daemon has no public port. The CLI and cluster links speak ET themselves (the `et` feature, on by default), so you need no `et -t` forward:
+
+```bash
+paseo --url et://me@workstation ls
+paseo --url et://me@workstation token issue --name phone   # runs `paseo token issue` on workstation over SSH
+```
+
+The address is `et://[user@]host[:et_port][?ssh=PORT&port=DAEMON_PORT]`. `user` defaults to `$USER`, the ET port to 2022, the SSH port to 22, and the daemon port to 7767. The remote host needs `etserver` running and `paseo` on the `PATH` of a login shell, or in `~/.local/bin` or `~/.cargo/bin`.
+
+How a connection is made:
+
+- **SSH bootstrap.** Auth tries ssh-agent (`SSH_AUTH_SOCK`), then `$PASEO_SSH_IDENTITY`, then `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa` without a passphrase. `~/.ssh/config` is not read, so put the user and ports in the address.
+- **Host keys.** The first connection pins the host key in `$PASEO_RS_HOME/et_known_hosts`, which uses OpenSSH `known_hosts` syntax. A changed key is refused with `does not match`; delete the line to trust the new key.
+- **Tunnel.** The WebSocket runs through the ET tunnel to the remote `127.0.0.1:<port>`. The tunnel survives network changes: the CLI watches the local route and tells ET when the path changes.
+- **Token.** Without `--token`, the CLI runs `paseo token issue --json --name cli-<hostname>` on the host over SSH and caches the result in `$PASEO_RS_HOME/et-tokens.json` (`0600`), keyed by the canonical address. A cached token the daemon refuses is reissued once.
+
+The app follows the same flow. Over SSH it runs `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name <name>'` and reads `{"token": …}` from the output, skipping any login-shell noise before the first `{`. It then opens the ET tunnel to `127.0.0.1:7767` and sends `hello` over it.
+
+Without the `et` feature, `et://` addresses fail with an error. Any byte tunnel still works by hand:
 
 ```bash
 et --tunnel 7767:7767 me@workstation   # local 7767 -> workstation's 127.0.0.1:7767; some ET builds read -t as a pty request
 ```
 
-Then point the app or CLI at `ws://127.0.0.1:7767/ws` with a token from that host. Any byte tunnel works the same way, including `ssh -L`.
+Then point the app or CLI at `ws://127.0.0.1:7767/ws` with a token from that host. `ssh -L` works the same way.
 
 The daemon has no TLS: tokens cross the network in clear text. It logs a warning at startup when `listen` is not loopback, Tailscale (100.64.0.0/10) or a private LAN address.
 
@@ -302,23 +377,24 @@ paseo --host B ls                            # any command, run on B
 
 Remove a member with `paseo cluster remove <host id>`. Removal is permanent, so the host cannot rejoin with its old id. Drop a single link with `paseo cluster unlink <host id> [--peer <host id>]`. `paseo cluster join --address` reaches the inviting host by another route, and `--self-address` sets the address the cluster dials for this host. `paseo cluster leave [--force]` asks a neighbour to remove this host, then forgets the cluster here; client tokens it already has keep working. The last member leaves without asking anyone, and `--force` leaves even when no member answers. A host that left is removed like any other, so it cannot rejoin that cluster with its old id.
 
-**Linking over ET.** Forward a local port to each neighbour and advertise that address. If A and B both run on loopback:
+**Linking over ET.** Advertise an `et://` address and members dial it over Eternal Terminal, as the CLI does. Each host advertises the address its neighbours SSH to:
 
 ```bash
-# on A: reach B at 127.0.0.1:7801
-et -t 7801:7767 me@B
-# on B: reach A at 127.0.0.1:7802
-et -t 7802:7767 me@A
+# on A
+paseo cluster create home --address et://me@hostA
+paseo cluster invite
+# on B
+paseo cluster join <code> --self-address et://me@hostB
 ```
 
-Set `[cluster] address = "ws://127.0.0.1:7802"` on A and `"ws://127.0.0.1:7801"` on B, so each advertises the address its neighbour dials. Both ends of a link dial each other.
+Or set `[cluster] address = "et://me@hostA"`. Each daemon SSHes with its own user's keys and pins host keys in its own `et_known_hosts`. Link tokens still come from the join handshake, which goes over the tunnel as well. Without the `et` feature, use one `et -t <local>:7767` forward per neighbour and advertise `ws://127.0.0.1:<local>`.
 
 ## Dictation and LLM
 
-Both use Groq. Set the key from the app (`groq.key.set`, stored on this host and used without a restart), set `GROQ_API_KEY` in the daemon's environment, or add `api_key` under `[dictation]` and `[llm]`. A key in the config wins, and `groq.key.set` then answers `conflict`. Each host keeps its own key; hosts without one forward to a host that has one.
+Both use Groq by default. Set the key from the app (`groq.key.set`, stored on this host and used without a restart), set `GROQ_API_KEY` in the daemon's environment, or add `api_key` under `[dictation]` and `[llm]`. A key in the config wins, and `groq.key.set` then answers `conflict`. Each host keeps its own key; hosts without one forward to a host that has one.
 
 - **Dictation**: the app streams Opus/Ogg to `dictation.start`, then `dictation.finish` returns the text. A host without a key forwards the clip to `[dictation] via_host`, or else to the first reachable host that advertises the `dictation` capability.
-- **LLM**: names agents and workspaces from their first prompt. A host without a key asks a cluster host that has one (`llm` capability). With no key anywhere, agents keep the prompt's first line as their title and workspaces keep theirs.
+- **LLM**: names agents and workspaces from their first prompt and writes summary seeds. `[llm] base_url` points it at any OpenAI-compatible server instead (Ollama, OpenAI, OpenRouter); its key comes only from `api_key` / `api_key_env`, so the Groq key never goes there, and a local server needs none. With neither `base_url` nor a Groq key, workspace names and summary seeds run on the agent's own provider: a hidden, tool-less session that never shows up as an agent. Otherwise a host asks a cluster host that has a key (`llm` capability). Agent titles use only `base_url` or a Groq key; without one they stay the prompt's first line.
 
 ## Notifications (ntfy)
 
@@ -377,7 +453,7 @@ Agents reach the daemon at `/mcp` with their own token. The tools are the method
 
 ## The existing Paseo app
 
-The app in `packages/app` speaks the old protocol. [app-adapter](app-adapter/README.md) is a drop-in `@getpaseo/client` that speaks this daemon's protocol. Alias it in Metro and connect with a token from `paseo token issue`. Its README covers the setup and what is not supported yet.
+The app in `packages/app` runs against this daemon when built with `PASEO_RS_ADAPTER=1`. [app-adapter](app-adapter/README.md) stands in for `@getpaseo/client`: it owns the connection and maps the old client's calls. Every topic the app reads goes through the app's subscription store (`packages/app/src/subscriptions`), typed by `@paseo-rs/client`, and the v2 screens (fork, threads, checkpoints, pull requests, moving a workspace) live in `packages/app/src/rust-v2`. Connect with a token from `paseo token issue`. The adapter's README covers the setup and what is not supported.
 
 To serve the web app from the daemon, export it with the adapter and point `[server] web_root` at the output:
 
@@ -404,7 +480,7 @@ The app manages its daemon the way Paseo manages the TypeScript one, without lau
 - It starts `paseo daemon run` detached, with state in `~/.paseo-rs` (`PASEO_RS_HOME` overrides it). The daemon's own log is `daemon.log`; output from before that log opens goes to `desktop-launch.log`.
 - It issues a client token named `desktop` once and keeps it in `$PASEO_RS_HOME/desktop-token` (mode 0600). The renderer gets the token over IPC for the daemon's listen address and connects over TCP.
 - It passes `--allow-origin paseo://app`, the renderer's origin. A daemon you start yourself rejects the app with 403 unless `[server] allowed_origins` lists `paseo://app`.
-- It stops a daemon it started when you quit, unless Settings keeps the daemon running. A daemon it did not start (yours, or a service) is used as is and left running.
+- It stops a daemon it started when you quit, unless Settings keeps the daemon running. Quitting runs `paseo daemon stop --kill-terminals`, so no shell outlives the app; an update or a version mismatch restarts the daemon and leaves terminals with the holder. A daemon it did not start (yours, or a service) is used as is and left running.
 
 The app is unsigned, so Gatekeeper blocks the first launch. Open it with right-click > Open, or run `xattr -dr com.apple.quarantine "/Applications/Paseo RS.app"`.
 
@@ -419,6 +495,21 @@ cargo test -p paseo-daemon                   # includes the end-to-end test (tes
 ```
 
 Run tests one package at a time. Tests use temp homes and port 0, so they never touch a running daemon.
+
+### Generated TypeScript client
+
+`client-ts/` (`@paseo-rs/client`) is the typed TypeScript client. Its `src/generated/` is written by `paseo-codegen` from the method registry and its `schemars` schemas: `types.ts` holds every params, result, snapshot and delta type, and `api.ts` maps each method and topic name to them (`Methods`, `Topics`) plus their permission and doc. `src/client.ts` (hand-written) speaks the D1 protocol over a minimal `Transport` with typed `call()` and `subscribe()`. Internal methods are left out.
+
+Regenerate after adding or changing a method, topic or any type they use, and commit the result:
+
+```bash
+cargo run -q -p paseo-codegen -- ts           # write client-ts/src/generated
+cargo run -q -p paseo-codegen -- ts --check   # exit 1 if the checked-in files are stale
+cargo test -p paseo-codegen                   # the same check, as a test
+npx tsc --noEmit -p client-ts                 # type-check the package
+```
+
+To give a topic typed events, call `reg.topic_events::<Snapshot, Delta>("name")` right after `reg.topic(...)`; topics without it get `unknown` and are listed when you run the generator. Two different Rust types with the same name become `Name` and `Name2`; the generator warns, and renaming one in Rust fixes it.
 
 ### Benchmarks
 

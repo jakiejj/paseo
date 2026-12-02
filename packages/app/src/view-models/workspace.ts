@@ -1,0 +1,194 @@
+// Workspaces and projects as the app shows them, mapped from the Rust daemon's wire shapes (D10
+// stage 2). The TypeScript daemon's path still builds the same descriptors from its payloads
+// (stores/session-store.ts normalize*Descriptor).
+
+import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import type {
+  WireAgent,
+  WireAttention,
+  WireProject,
+  WireSetupSummary,
+  WireTerminal,
+  WireWorkspace,
+} from "@/subscriptions/wire";
+import { workspacePlacement } from "./agent";
+
+export type WorkspaceStatus = WorkspaceDescriptor["status"];
+type SetupStatus = NonNullable<WorkspaceDescriptor["setupStatus"]>;
+
+/** Attention about the project (`project_untrusted`) or a thread, not the work in the workspace. */
+const NOT_WORKSPACE_WORK = new Set(["project_untrusted", "thread_post"]);
+
+/**
+ * The sidebar status of a workspace, from its agents, terminals and attention items. Terminals
+ * count like agents (docs/terminal-activity.md): a running command is running, a prompt is needs
+ * input, and `terminal_waiting` is finished.
+ */
+export function workspaceStatus(
+  agents: readonly WireAgent[],
+  attention: readonly WireAttention[],
+  terminals: readonly WireTerminal[],
+): WorkspaceStatus {
+  if (
+    agents.some((a) => a.status === "blocked") ||
+    terminals.some((t) => t.activity === "needs_input")
+  )
+    return "needs_input";
+  if (agents.some((a) => a.status === "error")) return "failed";
+  if (
+    agents.some((a) => a.status === "running" || a.status === "starting") ||
+    terminals.some((t) => t.activity === "running")
+  )
+    return "running";
+  if (attention.some((a) => !NOT_WORKSPACE_WORK.has(a.kind))) return "attention";
+  return "done";
+}
+
+/** The app's setup words: `succeeded` is `completed`. */
+export function setupStatus(state: WireSetupSummary["status"]): SetupStatus {
+  if (state === "succeeded") return "completed";
+  if (state === "failed") return "failed";
+  return "running";
+}
+
+/** `host/owner/repo` as a URL the forge helpers parse. */
+export function projectRemoteUrl(project: WireProject | undefined): string | null {
+  return project?.remote ? `https://${project.remote}` : null;
+}
+
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function workspaceKind(worktree: boolean, isGit: boolean): WorkspaceDescriptor["workspaceKind"] {
+  if (worktree) return "worktree";
+  return isGit ? "local_checkout" : "directory";
+}
+
+/** A project row; the Rust project id is stable, so it is also the key. */
+export function toProjectDescriptor(project: WireProject): ProjectDescriptor {
+  return {
+    projectId: project.id,
+    projectKey: project.id,
+    projectDisplayName: project.name || baseName(project.path),
+    projectCustomName: null,
+    projectRootPath: project.path,
+    projectKind: project.git ? "git" : "directory",
+    remote: project.remote ?? null,
+  };
+}
+
+export interface WorkspaceViewContext {
+  project: WireProject | undefined;
+  /** The workspace's agents that are not archived. */
+  agents: readonly WireAgent[];
+  attention: readonly WireAttention[];
+  terminals: readonly WireTerminal[];
+  setup: WireSetupSummary | undefined;
+}
+
+export function toWorkspaceDescriptor(
+  workspace: WireWorkspace,
+  ctx: WorkspaceViewContext,
+): WorkspaceDescriptor {
+  const { project } = ctx;
+  const projectPath = project?.path ?? workspace.path;
+  const isGit = project?.git ?? Boolean(workspace.branch);
+  const worktree = workspace.kind === "worktree";
+  return {
+    id: workspace.id,
+    projectId: workspace.project_id,
+    projectDisplayName: project?.name || baseName(projectPath),
+    projectCustomName: null,
+    projectCustomIconRevision: null,
+    projectRootPath: projectPath,
+    workspaceDirectory: workspace.path,
+    ...(worktree ? { worktreeSlug: baseName(workspace.path) } : {}),
+    // Shows the setup tab; null hides it.
+    setupStatus: ctx.setup ? setupStatus(ctx.setup.status) : null,
+    projectKind: isGit ? "git" : "directory",
+    workspaceKind: workspaceKind(worktree, isGit),
+    background: false,
+    name: workspace.title || workspace.branch || baseName(workspace.path),
+    title: workspace.title || null,
+    pinnedAt: null,
+    labels: [],
+    status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    createdAt: new Date(workspace.created_at),
+    lastUserMessageAt: null,
+    // Scripts arrive as `script_status` updates; the replica keeps the row's current list.
+    scripts: [],
+    gitRuntime: isGit
+      ? {
+          currentBranch: workspace.branch ?? null,
+          remoteUrl: projectRemoteUrl(project),
+        }
+      : null,
+    githubRuntime: null,
+    project: workspacePlacement(workspace, project),
+    autoArchiveOnMerge: workspace.auto_archive_on_merge ?? false,
+  };
+}
+
+export interface WorkspaceTopics {
+  workspaces: Iterable<WireWorkspace>;
+  projects: Iterable<WireProject>;
+  agents: Iterable<WireAgent>;
+  attention: Iterable<WireAttention>;
+  terminals: Iterable<WireTerminal>;
+  setups: ReadonlyMap<string, WireSetupSummary>;
+}
+
+export interface WorkspaceDirectoryView {
+  workspaces: Map<string, WorkspaceDescriptor>;
+  projects: Map<string, ProjectDescriptor>;
+}
+
+function groupBy<T>(items: Iterable<T>, key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const group = groups.get(k);
+    if (group) group.push(item);
+    else groups.set(k, [item]);
+  }
+  return groups;
+}
+
+const NONE: readonly never[] = [];
+
+/** Every workspace that is not archived, and every project, keyed as the session store keys them. */
+export function toWorkspaceDirectory(topics: WorkspaceTopics): WorkspaceDirectoryView {
+  const projects = new Map<string, WireProject>();
+  for (const project of topics.projects) projects.set(project.id, project);
+  const agents = groupBy(
+    Array.from(topics.agents).filter((a) => !a.archived),
+    (a) => a.workspace_id,
+  );
+  const attention = groupBy(topics.attention, (a) => a.workspace_id);
+  const terminals = groupBy(topics.terminals, (t) => t.workspace_id);
+
+  const workspaces = new Map<string, WorkspaceDescriptor>();
+  for (const workspace of topics.workspaces) {
+    if (workspace.archived) continue;
+    workspaces.set(
+      workspace.id,
+      toWorkspaceDescriptor(workspace, {
+        project: projects.get(workspace.project_id),
+        agents: agents.get(workspace.id) ?? NONE,
+        attention: attention.get(workspace.id) ?? NONE,
+        terminals: terminals.get(workspace.id) ?? NONE,
+        setup: topics.setups.get(workspace.id),
+      }),
+    );
+  }
+  const projectRows = new Map<string, ProjectDescriptor>();
+  for (const project of projects.values()) {
+    projectRows.set(project.id, toProjectDescriptor(project));
+  }
+  return { workspaces, projects: projectRows };
+}

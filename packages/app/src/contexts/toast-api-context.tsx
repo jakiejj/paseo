@@ -11,6 +11,11 @@ export function useToast(): ToastApi {
   return value;
 }
 
+/** The toast API, or null outside a ToastProvider (hooks that also run in headless surfaces). */
+export function useOptionalToast(): ToastApi | null {
+  return useContext(ToastContext);
+}
+
 export function ToastApiProvider({ api, children }: { api: ToastApi; children: ReactNode }) {
   return <ToastContext.Provider value={api}>{children}</ToastContext.Provider>;
 }

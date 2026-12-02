@@ -87,6 +87,7 @@ export function describeActiveConnection(
     case "remoteSsh":
       return { kind: "ssh", endpoint: connection.endpoint };
     case "remoteEt":
+    case "et":
       return { kind: "et", endpoint: connection.endpoint };
     case "routed":
       return { kind: "routed", endpoint: connection.endpoint };
@@ -116,6 +117,8 @@ export function describeHostConnection(
       return { kind: "ssh", endpoint: connection.host };
     case "remoteEt":
       return { kind: "et", endpoint: connection.host };
+    case "et":
+      return { kind: "et", endpoint: connection.address };
     case "routed":
       return { kind: "routed", endpoint: connection.originServerId };
     case "directTcp": {

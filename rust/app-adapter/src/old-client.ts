@@ -7,6 +7,7 @@
 export type {
   AgentForkContextOptions,
   AgentTimelinePromptIndexPayload,
+  AgentTimelineSearchOptions,
   AgentTimelineSearchPayload,
   CreateAgentRequestOptions,
   CreatePaseoWorktreeInput,

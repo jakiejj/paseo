@@ -18,6 +18,11 @@ pub struct Project {
     /// True when `path` is a git repository.
     pub git: bool,
     pub created_at: Timestamp,
+    /// Normalized URL of the repository's `origin` (else first) remote,
+    /// `host/owner/repo` (no scheme, user, port or `.git`; host lowercased).
+    /// Two clones of one remote are two projects with the same `remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -45,6 +50,10 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     pub created_at: Timestamp,
+    /// Archive this workspace (and its daemon-made worktree) when its pull
+    /// request merges (V7 change-request watch). Set with `workspace.update`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_archive_on_merge: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -74,8 +83,8 @@ pub struct Agent {
     /// Parent agent for child agents (may live on another host: `host/id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// Capabilities the session supports: `set_option`, `set_mode`, `set_model`.
-    /// (`steer`, `rewind` and `background_tasks` are reserved for after v1.)
+    /// Capabilities the session supports: `set_option`, `set_mode`, `set_model`,
+    /// and `rewind` (every agent). (`steer` and `background_tasks` are reserved.)
     #[serde(default)]
     pub capabilities: Vec<String>,
     /// Provider's own session id, used to resume.
@@ -152,6 +161,11 @@ pub enum TimelineKind {
     /// `max_tokens`, ... `cancelled_by` is the cancelling caller's name, set
     /// only when `reason` is `cancelled`.
     TurnEnd,
+    /// `{agent, rev, mode}` — first item of an agent started from another
+    /// agent's transcript (`agent.create` `seed`, `agent.fork`,
+    /// `agent.handoff`, `agent.rewind`): `agent` is the host-qualified
+    /// source, `rev` the last source rev included, `mode` `full` or `summary`.
+    SeededFrom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -197,6 +211,10 @@ pub enum AttentionKind {
     /// servers that were skipped because the project is not trusted (or the
     /// file changed since). `target` is the project path; `project.trust` clears it.
     ProjectUntrusted,
+    /// A thread post mentioned the user, or landed in a thread the user
+    /// created while no client watched it. `target` is the thread id
+    /// (host-local); posting in the thread as the user clears it.
+    ThreadPost,
 }
 
 /// Why a `terminal_waiting` item was raised.

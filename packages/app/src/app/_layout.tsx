@@ -46,6 +46,8 @@ import { PluginCommandCenterActions } from "@/plugins/command-center/registratio
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
 import { ProjectTrustCalloutSource } from "@/rust-host/project-trust-callout-source";
+import { ClusterRoot } from "@/clusters/cluster-boot";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { DownloadToast } from "@/components/download-toast";
 import { QuittingOverlay } from "@/components/quitting-overlay";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -157,8 +159,10 @@ import {
 import { PluginCatalogSync } from "@/plugins";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
+import { installNativeZstd } from "@/rust-host/et/zstd";
 
 polyfillCrypto();
+installNativeZstd();
 
 export interface HostRuntimeBootstrapState {
   splashError: string | null;
@@ -566,6 +570,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <LegacyAgentSkillsMigration />
         <WorktreeSetupCalloutSource />
         <ProjectTrustCalloutSource />
+        {isRustDaemonAdapterBuild ? <ClusterRoot /> : null}
         <CommandCenterRootActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />

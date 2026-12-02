@@ -95,3 +95,6 @@ cli:
   - "packages/server/**"
   - "packages/plugin/**"
   - "plugins/**"
+
+rust:
+  - "rust/**"

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  addProjectProgressLabel,
   applyAvailableAddProjectHosts,
   selectableAddProjectHosts,
   failAddProjectSubmission,
   moveAddProjectActiveIndex,
   openAddProjectFlow,
+  progressAddProjectSubmission,
   resolveAddProjectKey,
   selectAddProjectHost,
   selectAddProjectRow,
@@ -99,6 +101,19 @@ describe("Add Project flow", () => {
       message: "Unable to clone project",
     });
     expect(selectAddProjectTab(state, "existing").submission).toEqual({ status: "idle" });
+  });
+
+  it("labels a running clone's progress and drops it when the submission ends", () => {
+    let state = openAddProjectFlow({ hosts: [HOST] });
+    expect(progressAddProjectSubmission(state, { phase: "x", fraction: null })).toBe(state);
+    state = startAddProjectSubmission(state);
+    expect(addProjectProgressLabel(state)).toBeNull();
+    state = progressAddProjectSubmission(state, { phase: "Resolving deltas", fraction: null });
+    expect(addProjectProgressLabel(state)).toBe("Resolving deltas");
+    state = progressAddProjectSubmission(state, { phase: "Receiving objects", fraction: 0.421 });
+    expect(addProjectProgressLabel(state)).toBe("Receiving objects 42%");
+    state = failAddProjectSubmission(state, "Unable to clone project");
+    expect(addProjectProgressLabel(state)).toBeNull();
   });
 
   it("clears a failure once the user edits the input or picks another row", () => {
