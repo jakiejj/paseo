@@ -1295,9 +1295,11 @@ async fn input_before_the_first_prompt_is_not_echoed_ahead_of_it() -> anyhow::Re
 
 #[tokio::test]
 async fn a_flood_is_not_held_back_by_the_mirror() -> anyhow::Result<()> {
-    // Parsing `yes` runs near 1 MB/s even in release, so 20 MB within the
-    // 10 s `wait_exit` allows means the reader did not wait for the mirror.
-    // `-opost`: the kernel's newline translation alone is about that slow.
+    // Parsing `yes` runs near 1 MB/s even in release, so 20 MB within 15 s
+    // means the reader did not wait for the mirror. The flood itself takes
+    // about 8 s on a Mac, so the usual 10 s `wait_exit` is too tight there
+    // under load. `-opost`: the kernel's newline translation alone is about
+    // that slow.
     let (_dir, ctx) = setup().await?;
     let started = std::time::Instant::now();
     let id = create(
@@ -1306,7 +1308,11 @@ async fn a_flood_is_not_held_back_by_the_mirror() -> anyhow::Result<()> {
                "args": ["-c", "stty -opost; yes | head -c 20000000; stty opost; echo; echo DO''NE"]}),
     )
     .await?;
-    wait_exit(&ctx, &id).await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while wait_exit(&ctx, &id).await.is_err() {}
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("20 MB of yes took over 15 s"))?;
     eprintln!("20 MB of yes in {:?}", started.elapsed());
     // The mirror skipped most of it but shows the end.
     assert!(capture(&ctx, &id).await?.contains("DONE"));
