@@ -523,7 +523,18 @@ impl Api {
 async fn real_main() -> anyhow::Result<i32> {
     let cli = Cli::parse();
     let home = Config::home_dir();
-    let config = Config::load(&home)?;
+    let mut config = Config::load(&home)?;
+    // Talk to the running daemon where it actually listens (`--listen` may
+    // differ from the config).
+    if !matches!(
+        &cli.cmd,
+        Cmd::Daemon {
+            cmd: DaemonCmd::Run { .. }
+        }
+    ) && let Some(listen) = paseo_daemon::pidfile::running_listen(&home)
+    {
+        config.server.listen = paseo_core::config::Listen::parse(&listen)?;
+    }
     // Commands that work without a running daemon.
     let local = match &cli.cmd {
         Cmd::Daemon {
@@ -543,7 +554,8 @@ async fn real_main() -> anyhow::Result<i32> {
                 }
             }
             // Lock before logging, so a second daemon never touches the log.
-            let _lock = paseo_daemon::pidfile::acquire(&config.home)?;
+            let _lock =
+                paseo_daemon::pidfile::acquire(&config.home, &config.server.listen.to_string())?;
             paseo_daemon::logfile::init(&config.home)?;
             tracing::info!(pid = std::process::id(), home = %config.home.display(), "starting");
             paseo_daemon::run(config).await?;

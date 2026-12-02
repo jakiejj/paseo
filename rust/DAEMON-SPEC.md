@@ -45,7 +45,7 @@ These parts make the daemon reachable from a client. Every preset needs all of t
   - `restart_server_request`, `shutdown_server_request`
   - `daemon.update`, which runs `npm i -g @getpaseo/cli@latest`. Not borrowed; the new project ships its own binary.
 - **Rust design:** one binary that is both daemon and CLI (`<name> daemon start`, `<name> hooks …`, client commands later). The supervisor becomes either an optional `paseo-daemon supervise` mode or nothing, letting systemd/launchd/Electron restart the daemon. Graceful shutdown uses `tokio::signal` plus a `CancellationToken` tree.
-- **Built:** `paseo daemon run|stop|status|install`, no supervisor (DESIGN D7). The PID lock is an OS lock on `daemon.pid` with the pid inside, and no heartbeat or listen address; README "Running as a service" has the details. The shutdown and restart RPCs are after v1: `paseo daemon stop` stops the daemon with a local signal, and the service manager (systemd) restarts it.
+- **Built:** `paseo daemon run|stop|status|install`, no supervisor (DESIGN D7). The PID lock is an OS lock on `daemon.pid` with the pid and the listen address inside (the CLI uses that address while the lock is held, so `daemon run --listen` needs no matching `--url`), and no heartbeat; README "Running as a service" has the details. The shutdown and restart RPCs are after v1: `paseo daemon stop` stops the daemon with a local signal, and the service manager (systemd) restarts it.
 
 ### 0.2 HTTP and WebSocket transport
 

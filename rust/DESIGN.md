@@ -145,6 +145,8 @@ Native adapters are a later, optional layer, added only for capabilities ACP lac
 
 Labels, pins, kept-commit refs and background workspaces are left out until a need shows up.
 
+**Built:** projects, workspaces (main checkout or daemon-made worktree, ownership in SQLite), one attention table and topic (`crates/core/src/attention.rs`), and agents and terminals each in one workspace. Archiving an agent leaves its workspace alone.
+
 **Why:** Paseo's archive service alone is 952 LOC because of the kinds and ownership cases. Fewer kinds, fewer cases.
 
 ## D6. Auth: one token per caller, two kinds of caller

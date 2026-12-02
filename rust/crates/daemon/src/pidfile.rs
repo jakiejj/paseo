@@ -1,5 +1,7 @@
 //! One daemon per home: `daemon run` holds an exclusive lock on
-//! `$PASEO_RS_HOME/daemon.pid` for its whole life and writes its pid there.
+//! `$PASEO_RS_HOME/daemon.pid` for its whole life and writes its pid there,
+//! then its listen address on a second line so the CLI finds a daemon started
+//! with `--listen`.
 //!
 //! The lock, not the pid, says whether a daemon runs: the OS drops it when the
 //! process dies, so a stale file from a crash never blocks a start and a reused
@@ -23,16 +25,20 @@ pub struct PidLock {
     _file: File,
 }
 
-fn read_pid(f: &mut File) -> Option<u32> {
+fn read_file(f: &mut File) -> Option<String> {
     let mut s = String::new();
     f.seek(SeekFrom::Start(0)).ok()?;
     f.read_to_string(&mut s).ok()?;
-    s.trim().parse().ok()
+    Some(s)
 }
 
-/// Take the lock and record this process's pid, or fail naming the daemon
-/// that holds it.
-pub fn acquire(home: &Path) -> anyhow::Result<PidLock> {
+fn read_pid(f: &mut File) -> Option<u32> {
+    read_file(f)?.lines().next()?.trim().parse().ok()
+}
+
+/// Take the lock and record this process's pid and listen address, or fail
+/// naming the daemon that holds it.
+pub fn acquire(home: &Path, listen: &str) -> anyhow::Result<PidLock> {
     paseo_core::fsutil::private_dir(home)?;
     let mut f = paseo_core::fsutil::private_options()
         .read(true)
@@ -55,7 +61,7 @@ pub fn acquire(home: &Path) -> anyhow::Result<PidLock> {
     }
     f.set_len(0)?;
     f.seek(SeekFrom::Start(0))?;
-    writeln!(f, "{}", std::process::id())?;
+    writeln!(f, "{}\n{listen}", std::process::id())?;
     f.sync_all()?;
     Ok(PidLock { _file: f })
 }
@@ -75,6 +81,18 @@ pub fn running(home: &Path) -> anyhow::Result<Option<u32>> {
         },
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// Listen address of the daemon running for `home`, or `None` when none runs
+/// or it did not record one.
+pub fn running_listen(home: &Path) -> Option<String> {
+    let mut f = File::open(path(home)).ok()?;
+    if !matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+        return None;
+    }
+    let s = read_file(&mut f)?;
+    let listen = s.lines().nth(1)?.trim();
+    (!listen.is_empty()).then(|| listen.to_string())
 }
 
 /// Send SIGTERM to the running daemon and wait up to `timeout` for it to
@@ -126,9 +144,11 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path();
         assert_eq!(running(home)?, None);
-        let lock = acquire(home)?;
+        assert_eq!(running_listen(home), None);
+        let lock = acquire(home, "127.0.0.1:7799")?;
         assert_eq!(running(home)?, Some(std::process::id()));
-        let err = acquire(home)
+        assert_eq!(running_listen(home).as_deref(), Some("127.0.0.1:7799"));
+        let err = acquire(home, "127.0.0.1:7799")
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
@@ -136,8 +156,9 @@ mod tests {
         assert!(err.contains(&std::process::id().to_string()), "{err}");
         drop(lock);
         assert_eq!(running(home)?, None);
+        assert_eq!(running_listen(home), None);
         // A stale file from a dead daemon does not block a start.
-        let again = acquire(home)?;
+        let again = acquire(home, "127.0.0.1:7799")?;
         assert_eq!(running(home)?, Some(std::process::id()));
         drop(again);
         Ok(())

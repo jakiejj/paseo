@@ -202,7 +202,7 @@ paseo daemon install --print           # print it instead of writing it
 
 It prints the commands that enable the service. The unit is named `paseo-rs` (launchd label `sh.paseo.rs.daemon`) so it never replaces the TypeScript Paseo's `paseo.service`. On shutdown (SIGTERM or Ctrl-C) the daemon hangs up its terminals and waits up to 10s for agent adapters to stop before it exits.
 
-One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid` and a second one exits with an error naming the running pid. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
+One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid`, which holds its pid and listen address, and a second one exits with an error naming the running pid. Other commands connect to that listen address, so a daemon started with `--listen` needs no `--url`. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
 
 ### systemd (user unit)
 
