@@ -890,6 +890,7 @@ async fn archived_workspaces_refuse_terminals_and_scripts() -> anyhow::Result<()
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn alive(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
         !s.rsplit(')')
@@ -898,6 +899,18 @@ fn alive(pid: i32) -> bool {
             .trim_start()
             .starts_with('Z')
     })
+}
+
+/// Exists and is not a zombie, by `ps` (no `/proc`).
+#[cfg(not(target_os = "linux"))]
+fn alive(pid: i32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| {
+            let stat = String::from_utf8_lossy(&o.stdout);
+            !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+        })
 }
 
 async fn create(ctx: &Ctx, params: Value) -> anyhow::Result<String> {
@@ -943,7 +956,7 @@ async fn daemon_answers_queries_while_attached() -> anyhow::Result<()> {
     call(
         &ctx,
         "terminal.input",
-        json!({"id": id, "data": "stty raw -echo; printf '\\033[c'; timeout --foreground 1 dd bs=1 count=64 2>/dev/null | od -An -c; stty sane; echo EN''D\r"}),
+        json!({"id": id, "data": "stty raw -echo min 0 time 30; printf '\\033[c'; dd bs=1 count=64 2>/dev/null | od -An -c; stty sane; echo EN''D\r"}),
     )
     .await?;
     let seen = read_until(&mut out, "END").await?;
@@ -1043,9 +1056,11 @@ async fn remove_kills_escaped_processes_and_frees_the_terminal() -> anyhow::Resu
     let (dir, ctx) = setup().await?;
     let d = dir.path().display();
     // One escapee keeps the pty as stdio; the other leaves it entirely.
+    // perl calls setsid(2): the `setsid` command is Linux-only.
+    let setsid = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die'";
     let script = format!(
-        "setsid sh -c 'echo $$ > {d}/p1; exec sleep 60' & \
-         setsid sh -c 'echo $$ > {d}/p2; exec sleep 60' </dev/null >/dev/null 2>&1 & \
+        "{setsid} sh -c 'echo $$ > {d}/p1; exec sleep 60' & \
+         {setsid} sh -c 'echo $$ > {d}/p2; exec sleep 60' </dev/null >/dev/null 2>&1 & \
          exec sleep 60"
     );
     let id = create(
@@ -1255,8 +1270,10 @@ async fn input_before_the_first_prompt_is_not_echoed_ahead_of_it() -> anyhow::Re
     std::fs::write(dir.path().join(".bashrc"), "sleep 0.3\nPS1='prompt$ '\n")?;
     let id = create(
         &ctx,
+        // macOS's bash otherwise starts with a notice that zsh is the default.
         json!({"workspace_id": "wks_1", "command": "bash",
-               "env": {"HOME": dir.path().to_string_lossy()}}),
+               "env": {"HOME": dir.path().to_string_lossy(),
+                       "BASH_SILENCE_DEPRECATION_WARNING": "1"}}),
     )
     .await?;
     call(

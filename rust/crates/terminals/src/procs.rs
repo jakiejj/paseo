@@ -1,10 +1,13 @@
 //! Processes a terminal started that `killpg` misses: jobs an interactive
 //! shell moved to their own process group, daemons that called `setsid`, and
-//! anything still holding the pty. Linux reads `/proc`; elsewhere this finds
-//! nothing and removal relies on the process group alone.
+//! anything still holding the pty. Linux reads `/proc`. macOS asks `ps` for
+//! processes, `getsid` for their session and `lsof` for holders of the pty,
+//! and the manager records what is left of the session when the leader is
+//! reaped (see [`session`]). Elsewhere this finds nothing and removal relies
+//! on the process group alone.
 
 /// A process, identified by pid and start time so a reused pid is never signalled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Proc {
     pub pid: i32,
     start: u64,
@@ -95,12 +98,132 @@ mod imp {
             .collect()
     }
 
-    pub fn same(p: &Proc) -> bool {
-        stat(p.pid).is_some_and(|s| s.start == p.start)
+    pub fn current(procs: &[Proc]) -> Vec<Proc> {
+        procs
+            .iter()
+            .filter(|p| stat(p.pid).is_some_and(|s| s.start == p.start))
+            .copied()
+            .collect()
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::Proc;
+    use nix::unistd::{Pid, getsid};
+    use std::collections::{HashMap, HashSet};
+    use std::hash::{Hash, Hasher};
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// `lstart` (a date to the second) as a number: equal only for equal dates.
+    fn start<'a>(lstart: impl Iterator<Item = &'a str>) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        lstart.for_each(|word| word.hash(&mut h));
+        h.finish()
+    }
+
+    fn run(cmd: &mut Command) -> String {
+        cmd.env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// `ps -o pid=,ppid=,lstart=` for `pids`, or every process: pid to (ppid, start).
+    fn ps(pids: Option<&[Proc]>) -> HashMap<i32, (i32, u64)> {
+        let mut cmd = Command::new("/bin/ps");
+        cmd.args(["-o", "pid=,ppid=,lstart="]);
+        match pids {
+            Some(ps) => cmd.arg("-p").arg(
+                ps.iter()
+                    .map(|p| p.pid.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            None => cmd.arg("-A"),
+        };
+        run(&mut cmd)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                let pid = f.next()?.parse().ok()?;
+                let ppid = f.next()?.parse().ok()?;
+                Some((pid, (ppid, start(f))))
+            })
+            .collect()
+    }
+
+    fn in_session(pid: i32, leader: i32) -> bool {
+        getsid(Some(Pid::from_raw(pid))).is_ok_and(|s| s.as_raw() == leader)
+    }
+
+    fn procs(all: &HashMap<i32, (i32, u64)>, pids: impl IntoIterator<Item = i32>) -> Vec<Proc> {
+        let me = std::process::id() as i32;
+        pids.into_iter()
+            .filter(|p| *p != me && *p > 1)
+            .filter_map(|pid| all.get(&pid).map(|&(_, start)| Proc { pid, start }))
+            .collect()
+    }
+
+    /// When a session leader exits, macOS revokes its pty from every process
+    /// that holds it and its descendants are reparented: with the leader
+    /// gone there is nothing left to find here (see [`session`]).
+    pub fn find(leader: Option<i32>, leader_alive: bool, tty: Option<&Path>) -> Vec<Proc> {
+        let Some(leader) = leader.filter(|_| leader_alive) else {
+            return vec![];
+        };
+        let all = ps(None);
+        let mut found: HashSet<i32> = all
+            .keys()
+            .copied()
+            .filter(|p| in_session(*p, leader))
+            .collect();
+        let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
+        for (pid, (ppid, _)) in &all {
+            children.entry(*ppid).or_default().push(*pid);
+        }
+        let mut stack = vec![leader];
+        while let Some(p) = stack.pop() {
+            for c in children.get(&p).into_iter().flatten() {
+                if found.insert(*c) {
+                    stack.push(*c);
+                }
+            }
+        }
+        if let Some(tty) = tty {
+            let out = run(Command::new("/usr/sbin/lsof").arg("-wt").arg(tty));
+            found.extend(out.lines().filter_map(|l| l.trim().parse::<i32>().ok()));
+        }
+        procs(&all, found)
+    }
+
+    pub fn session(leader: i32) -> Vec<Proc> {
+        let all = ps(None);
+        let members: Vec<i32> = all
+            .keys()
+            .copied()
+            .filter(|p| in_session(*p, leader))
+            .collect();
+        procs(&all, members)
+    }
+
+    pub fn current(procs: &[Proc]) -> Vec<Proc> {
+        if procs.is_empty() {
+            return vec![];
+        }
+        let now = ps(Some(procs));
+        procs
+            .iter()
+            .filter(|p| now.get(&p.pid).is_some_and(|&(_, start)| start == p.start))
+            .copied()
+            .collect()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod imp {
     use super::Proc;
     use std::path::Path;
@@ -109,8 +232,8 @@ mod imp {
         vec![]
     }
 
-    pub fn same(_: &Proc) -> bool {
-        false
+    pub fn current(_: &[Proc]) -> Vec<Proc> {
+        vec![]
     }
 }
 
@@ -121,15 +244,21 @@ mod imp {
 /// which stays ours while we hold the master).
 pub use imp::find;
 
+/// The processes in the session `leader` led, which outlive it. macOS only:
+/// there the leader's exit revokes the pty, so jobs it left behind hold
+/// nothing `find` can see. Call it once the leader is reaped, before its pid
+/// can name anything else; the session's id stays reserved while it has
+/// members.
+#[cfg(target_os = "macos")]
+pub use imp::session;
+
 /// SIGKILL each process that is still the one found.
 pub fn kill(procs: &[Proc]) {
-    for p in procs {
-        if imp::same(p)
-            && let Err(e) = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(p.pid),
-                nix::sys::signal::Signal::SIGKILL,
-            )
-        {
+    for p in imp::current(procs) {
+        if let Err(e) = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(p.pid),
+            nix::sys::signal::Signal::SIGKILL,
+        ) {
             tracing::debug!("kill {}: {e}", p.pid);
         }
     }

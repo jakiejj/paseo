@@ -145,12 +145,22 @@ struct WriteReq {
 }
 
 /// Most query-answer bytes queued for the writer; more are dropped.
+#[cfg(target_os = "linux")]
 const REPLY_QUEUE: usize = 4096;
 
 /// Query answers are dropped while the program has this many unread input
 /// bytes: it is not reading them, and filling its input queue would leave no
 /// room for the user's keys (Ctrl-C included).
+#[cfg(target_os = "linux")]
 const REPLY_BACKLOG: usize = 1024;
+
+// On the BSDs (macOS included) a pty master's write blocks once about 1022
+// input bytes are unread (`TTYHOG`), Ctrl-C included: a backlog under the
+// limit plus a full queue of answers must stay well below it.
+#[cfg(not(target_os = "linux"))]
+const REPLY_QUEUE: usize = 256;
+#[cfg(not(target_os = "linux"))]
+const REPLY_BACKLOG: usize = 512;
 
 /// Writes to the pty, made by one thread in order. Input goes before any
 /// queued query answers. Answers are best effort: a program that floods
@@ -309,6 +319,9 @@ pub struct Term {
     reaped: AtomicBool,
     /// Something still holds the pty slave (the reader has not seen EOF).
     pty_open: AtomicBool,
+    /// What was left of the leader's session when it was reaped (macOS
+    /// only, see [`procs::session`]).
+    left_behind: Mutex<Vec<procs::Proc>>,
     activity: Mutex<Activity>,
     /// `Some` until an integrated shell draws its first prompt (see [`Held`]).
     held: Mutex<Option<Held>>,
@@ -534,11 +547,13 @@ impl Term {
     fn ties(&self) -> Vec<procs::Proc> {
         let reaped = self.reaped.load(Ordering::SeqCst);
         let pinned = !reaped || self.pty_open.load(Ordering::SeqCst);
-        procs::find(
+        let mut ties = procs::find(
             self.pid.filter(|_| pinned).map(|p| p as i32),
             !reaped,
             self.tty.as_deref(),
-        )
+        );
+        ties.extend(lock(&self.left_behind).iter().copied());
+        ties
     }
 }
 
@@ -705,6 +720,7 @@ impl Manager {
             pid: child.process_id(),
             reaped: AtomicBool::new(false),
             pty_open: AtomicBool::new(true),
+            left_behind: Mutex::new(vec![]),
             activity: Mutex::new(Activity::default()),
             held: Mutex::new(spec.integrated.then(Held::default)),
             attention: tokio::sync::Mutex::new(()),
@@ -756,6 +772,10 @@ impl Manager {
         let wait_term = term.clone();
         std::thread::spawn(move || {
             let status = wait_child(&mut *child);
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = wait_term.pid {
+                *lock(&wait_term.left_behind) = procs::session(pid as i32);
+            }
             wait_term.reaped.store(true, Ordering::SeqCst);
             // Let the reader and the mirror drain what the child wrote before
             // it exited. A background job still holding the pty would keep it

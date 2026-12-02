@@ -101,6 +101,11 @@ unfunction _paseo_zdotdir_back _paseo_zdotdir_done
 // empty line); the array subscript is arithmetic, so it sets the flag and
 // expands to nothing (`-` keeps it quiet under `set -u`). `_paseo_precmd`
 // returns the status it found, so a user PROMPT_COMMAND after it sees `$?`.
+// Bash before 4.4 (macOS ships 3.2) has no PS0: a DEBUG trap marks the
+// first command after the prompt instead. PROMPT_COMMAND arms it last; an
+// empty line runs `_paseo_precmd` first, which disarms it unmarked. bash
+// restores `$?` after the trap, and it returns 0 so `extdebug` runs every
+// command.
 const BASHRC: &str = r#"if [[ -n "${PASEO_BASH_LOGIN-}" ]]; then
   unset PASEO_BASH_LOGIN
   if [[ -r /etc/profile ]]; then . /etc/profile; fi
@@ -119,7 +124,22 @@ _paseo_precmd() {
   return $s
 }
 PROMPT_COMMAND="_paseo_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-PS0="${PS0-}"'\e]633;C\a${_paseo_none[_paseo_running=1]-}'
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+  PS0="${PS0-}"'\e]633;C\a${_paseo_none[_paseo_running=1]-}'
+else
+  _paseo_preexec() {
+    if [[ ${_paseo_armed-} == 1 ]]; then
+      _paseo_armed=0
+      if [[ $BASH_COMMAND != _paseo_precmd ]]; then
+        _paseo_running=1
+        printf '\e]633;C\a'
+      fi
+    fi
+    return 0
+  }
+  trap _paseo_preexec DEBUG
+  PROMPT_COMMAND="$PROMPT_COMMAND;_paseo_armed=1"
+fi
 "#;
 
 /// Write the scripts under `dir`; returns `dir`.
