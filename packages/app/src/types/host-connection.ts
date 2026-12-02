@@ -512,6 +512,7 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
         },
       });
     case "routed":
+    case "remoteEt":
       return null;
   }
 }

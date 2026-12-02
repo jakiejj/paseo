@@ -637,7 +637,8 @@ function createDefaultDeps(
         ...((connection.type !== "remoteEt" || !connection.nativeIdentity) && host.password
           ? { password: host.password }
           : {}),
-        localCredential: () => readDesktopManagedLocalCredential(connection),
+        localCredential: () =>
+          readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
         const origin = resolveOrigin(connection.originServerId);

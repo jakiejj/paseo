@@ -1264,7 +1264,16 @@ test("incoming host approval is private, survives restart, and cannot dial", asy
 
   const offline = new ConnectedHosts(home, self);
   cleanup.push(() => offline.close());
-  expect((await offline.list()).hosts).toEqual([{ ...onlineHost, status: "offline" }]);
+  const [offlineHost] = (await offline.list()).hosts;
+  expect(offlineHost).toMatchObject({
+    registrationId: saved.registrationId,
+    serverId: peerId,
+    status: "offline",
+    direction: "incoming",
+  });
+  expect(offlineHost).not.toHaveProperty("version");
+  expect(offlineHost).not.toHaveProperty("permissions");
+  expect(offlineHost).not.toHaveProperty("connectedAt");
 });
 
 test("reverse offers only grant the access manager's permissions to a verified peer", async () => {
@@ -1306,7 +1315,6 @@ test("reverse offers only grant the access manager's permissions to a verified p
   expect(revoked).toMatchObject({ status: "online" });
   expect(revoked).not.toHaveProperty("reverseEnabled");
 });
-
 
 /** Real WebSocket proxy records the A–B physical wire without replacing either daemon. */
 async function hostWire(b: TestPaseoDaemon, options: { legacyFlowControl?: boolean } = {}) {
