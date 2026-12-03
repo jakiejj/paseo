@@ -979,7 +979,7 @@ async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
         .await?;
     assert_eq!(agent["title"], LLM_TITLE, "{agent}");
 
-    // A title given to create: the LLM is asked, its answer dropped.
+    // A title given to create: nothing to replace, so the LLM is not asked.
     let named = client
         .call(
             "workspace.create",
@@ -989,19 +989,14 @@ async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
         .await?;
     let named_id = named["id"].as_str().context("workspace id")?.to_string();
     prompt_in(named_id.clone()).await?;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while llm
-        .workspace_calls
-        .load(std::sync::atomic::Ordering::SeqCst)
-        < 2
-    {
-        if tokio::time::Instant::now() > deadline {
-            bail!("workspace.autoname never asked the LLM for the titled workspace");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    // The write follows the LLM answer; give it time to land if it were wrong.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The autoname request is spawned after the prompt; give it time to run if it would.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        llm.workspace_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a titled workspace has no placeholder for the LLM to replace"
+    );
     assert_eq!(title_of(named_id).await?, "Mine");
     Ok(())
 }

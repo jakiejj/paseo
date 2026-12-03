@@ -40,6 +40,7 @@ import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cach
 
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
+import { clusterTokenStorage } from "@/clusters/token-storage";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
 it("requests the managed connection credential through desktop main without a web hint", async () => {
@@ -3576,7 +3577,19 @@ describe("HostRuntimeStore", () => {
     expect(store.getHosts()[0]?.connections.map((connection) => connection.id)).toEqual([
       directA.id,
     ]);
-    expect(await readRegistry(storage)).toEqual(storedWithUnreadableEntries);
+    // Loading moves the passwords out of the registry and saves it; the unreadable entries stay.
+    await vi.waitFor(async () =>
+      expect(await readRegistry(storage)).toMatchObject([
+        { serverId: "srv_a", connections: [{ id: directA.id }, futureConnection] },
+        { serverId: "srv_b" },
+        storedWithUnreadableEntries[2],
+      ]),
+    );
+    for (const entry of (await readRegistry(storage)) as object[]) {
+      expect(entry).not.toHaveProperty("password");
+    }
+    expect(await clusterTokenStorage.getItem("paseo:host-password:srv_a")).toBe("secret-a");
+    expect(await clusterTokenStorage.getItem("paseo:host-password:srv_b")).toBe("secret-b");
 
     store.syncHosts([]);
   });
@@ -3589,12 +3602,12 @@ describe("HostRuntimeStore", () => {
     expect(await readRegistry(storage)).toMatchObject([
       {
         serverId: "srv_a",
-        password: "secret-a",
         connections: [{ id: directA.id }, futureConnection],
       },
-      { serverId: "srv_b", password: "secret-b", label: "renamed" },
+      { serverId: "srv_b", label: "renamed" },
       storedWithUnreadableEntries[2],
     ]);
+    expect(await clusterTokenStorage.getItem("paseo:host-password:srv_b")).toBe("secret-b");
 
     store.syncHosts([]);
   });
@@ -3616,14 +3629,20 @@ describe("HostRuntimeStore", () => {
       ["srv_legacy", "old-secret"],
     ]);
     await vi.waitFor(async () =>
+      expect(await clusterTokenStorage.getItem("paseo:host-password:srv_legacy")).toBe(
+        "old-secret",
+      ),
+    );
+    await vi.waitFor(async () =>
       expect(await readRegistry(storage)).toMatchObject([
-        { serverId: "srv_legacy", password: "old-secret" },
+        {
+          serverId: "srv_legacy",
+          connections: [{ ...directA, useTls: false }, futureConnection],
+        },
       ]),
     );
-    expect(await readRegistry(storage)).toMatchObject([
-      { connections: [{ ...directA, useTls: false }, futureConnection] },
-    ]);
     const [written] = (await readRegistry(storage)) as Array<{ connections: unknown[] }>;
+    expect(written).not.toHaveProperty("password");
     expect(written?.connections[0]).not.toHaveProperty("password");
 
     store.syncHosts([]);
@@ -3895,7 +3914,9 @@ describe("HostRuntimeStore", () => {
     const color = store.setHostColor("srv_appearance", "teal");
     const icon = store.setHostIcon("srv_appearance", "mini");
     const display = store.setHostBadgeDisplay("srv_appearance", "icon");
-    await Promise.resolve();
+    // The password store is written first, so the registry write lands a few ticks later.
+    await vi.waitFor(() => expect(writeCount).toBe(1));
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
     expect(writeCount).toBe(1);
 
     firstWrite.resolve();
