@@ -136,6 +136,48 @@ interface HelpSectionCase {
 describe("keyboard-shortcuts", () => {
   const matchingCases: MatchingShortcutCase[] = [
     {
+      name: "matches Back on macOS web via Cmd+[",
+      event: { key: "[", code: "BracketLeft", metaKey: true },
+      context: { isMac: true, usesDesktopBindings: false },
+      action: "navigation.back",
+    },
+    {
+      name: "matches Forward on macOS web via Cmd+]",
+      event: { key: "]", code: "BracketRight", metaKey: true },
+      context: { isMac: true, usesDesktopBindings: false },
+      action: "navigation.forward",
+    },
+    {
+      name: "matches Back on macOS desktop via Ctrl+-",
+      event: { key: "-", code: "Minus", ctrlKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "navigation.back",
+    },
+    {
+      name: "matches Forward on macOS desktop via Ctrl+Shift+-",
+      event: { key: "_", code: "Minus", ctrlKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "navigation.forward",
+    },
+    {
+      name: "matches Back on non-mac desktop via Alt+Left",
+      event: { key: "ArrowLeft", code: "ArrowLeft", altKey: true },
+      context: { usesDesktopBindings: true },
+      action: "navigation.back",
+    },
+    {
+      name: "matches Forward on non-mac web via Alt+Right",
+      event: { key: "ArrowRight", code: "ArrowRight", altKey: true },
+      action: "navigation.forward",
+    },
+    {
+      name: "keeps Previous workspace on macOS desktop Cmd+[",
+      event: { key: "[", code: "BracketLeft", metaKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "workspace.navigate.relative",
+      payload: { delta: -1 },
+    },
+    {
       name: "matches Cmd+O to open project",
       event: { key: "o", code: "KeyO", metaKey: true },
       context: { isMac: true },
@@ -470,6 +512,26 @@ describe("keyboard-shortcuts", () => {
   });
 
   const nonMatchingCases: NonMatchingShortcutCase[] = [
+    {
+      name: "leaves Alt+Left to a focused text field",
+      event: { key: "ArrowLeft", code: "ArrowLeft", altKey: true },
+      context: { focusScope: "editable" },
+    },
+    {
+      name: "leaves Alt+Left to the message input",
+      event: { key: "ArrowLeft", code: "ArrowLeft", altKey: true },
+      context: { focusScope: "message-input" },
+    },
+    {
+      name: "leaves Alt+Right to a focused terminal",
+      event: { key: "ArrowRight", code: "ArrowRight", altKey: true },
+      context: { focusScope: "terminal" },
+    },
+    {
+      name: "leaves Cmd+[ to a focused browser pane on macOS web",
+      event: { key: "[", code: "BracketLeft", metaKey: true },
+      context: { isMac: true, focusScope: "browser" },
+    },
     {
       name: "does not keep old Mod+Alt+N binding",
       event: { key: "n", code: "KeyN", metaKey: true, altKey: true },

@@ -84,6 +84,10 @@ export const en = {
     },
   },
   shell: {
+    navigation: {
+      back: "Back",
+      forward: "Forward",
+    },
     menu: {
       toggleSidebar: "Toggle sidebar",
       open: "Open menu",
@@ -3474,6 +3478,8 @@ export const en = {
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
+        navigateBack: "Go back",
+        navigateForward: "Go forward",
         toggleCommandCenter: "Toggle command center",
         showKeyboardShortcuts: "Show keyboard shortcuts",
         toggleLeftSidebar: "Toggle left sidebar",

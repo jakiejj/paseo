@@ -87,6 +87,10 @@ export const es: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "Atrás",
+      forward: "Adelante",
+    },
     menu: {
       toggleSidebar: "Alternar barra lateral",
       open: "abrir menú",
@@ -3391,6 +3395,8 @@ export const es: TranslationResources = {
         closePane: "Cerrar panel",
         newTerminal: "Nueva terminal",
         searchFiles: "Buscar archivos",
+        navigateBack: "Ir atrás",
+        navigateForward: "Ir adelante",
         toggleCommandCenter: "Alternar centro de comando",
         showKeyboardShortcuts: "Mostrar atajos de teclado",
         toggleLeftSidebar: "Alternar barra lateral izquierda",

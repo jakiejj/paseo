@@ -86,6 +86,10 @@ export const ar: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "رجوع",
+      forward: "تقدم",
+    },
     menu: {
       toggleSidebar: "تبديل الشريط الجانبي",
       open: "فتح القائمة",
@@ -3355,6 +3359,8 @@ export const ar: TranslationResources = {
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
+        navigateBack: "الرجوع",
+        navigateForward: "التقدم",
         toggleCommandCenter: "تبديل مركز القيادة",
         showKeyboardShortcuts: "إظهار اختصارات لوحة المفاتيح",
         toggleLeftSidebar: "تبديل الشريط الجانبي الأيسر",

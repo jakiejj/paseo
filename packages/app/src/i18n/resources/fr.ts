@@ -87,6 +87,10 @@ export const fr: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "Précédent",
+      forward: "Suivant",
+    },
     menu: {
       toggleSidebar: "Afficher/masquer la barre latérale",
       open: "Ouvrir le menu",
@@ -3395,6 +3399,8 @@ export const fr: TranslationResources = {
         closePane: "Fermer le panneau",
         newTerminal: "Nouveau terminal",
         searchFiles: "Rechercher des fichiers",
+        navigateBack: "Revenir en arrière",
+        navigateForward: "Avancer",
         toggleCommandCenter: "Afficher/masquer la palette de commandes",
         showKeyboardShortcuts: "Afficher les raccourcis clavier",
         toggleLeftSidebar: "Afficher/masquer la barre latérale gauche",

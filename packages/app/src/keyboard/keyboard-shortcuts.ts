@@ -157,6 +157,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
   general: [
     "toggle-command-center",
     "search-files",
+    "navigation-back",
+    "navigation-forward",
     "show-shortcuts",
     "toggle-settings",
     "cycle-theme",
@@ -237,6 +239,8 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "workspace-pane-close": "settings.shortcuts.help.closePane",
   "workspace-terminal-new": "settings.shortcuts.help.newTerminal",
   "search-files": "settings.shortcuts.help.searchFiles",
+  "navigation-back": "settings.shortcuts.help.navigateBack",
+  "navigation-forward": "settings.shortcuts.help.navigateForward",
   "toggle-command-center": "settings.shortcuts.help.toggleCommandCenter",
   "show-shortcuts": "settings.shortcuts.help.showKeyboardShortcuts",
   "toggle-left-sidebar": "settings.shortcuts.help.toggleLeftSidebar",
@@ -715,6 +719,77 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "workspace-next",
       section: "workspaces",
       label: "Next workspace",
+    },
+  },
+
+  // --- Back / Forward through visited places ---
+  // Limited to the "other" focus scope: text fields, terminals, the command center
+  // and browser panes keep these keys. macOS desktop already gives Cmd+[ / Cmd+] to
+  // Previous / Next workspace, so it takes VS Code's Ctrl+- / Ctrl+Shift+- instead.
+  {
+    id: "navigation-back-cmd-bracket-mac-web",
+    action: "navigation.back",
+    combo: "Cmd+[",
+    when: { mac: true, desktopBindings: false, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-back",
+      section: "general",
+      label: "Go back",
+    },
+  },
+  {
+    id: "navigation-forward-cmd-bracket-mac-web",
+    action: "navigation.forward",
+    combo: "Cmd+]",
+    when: { mac: true, desktopBindings: false, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-forward",
+      section: "general",
+      label: "Go forward",
+    },
+  },
+  {
+    id: "navigation-back-ctrl-minus-mac-desktop",
+    action: "navigation.back",
+    combo: "Ctrl+-",
+    when: { mac: true, desktopBindings: true, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-back",
+      section: "general",
+      label: "Go back",
+    },
+  },
+  {
+    id: "navigation-forward-ctrl-shift-minus-mac-desktop",
+    action: "navigation.forward",
+    combo: "Ctrl+Shift+-",
+    when: { mac: true, desktopBindings: true, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-forward",
+      section: "general",
+      label: "Go forward",
+    },
+  },
+  {
+    id: "navigation-back-alt-left-non-mac",
+    action: "navigation.back",
+    combo: "Alt+ArrowLeft",
+    when: { mac: false, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-back",
+      section: "general",
+      label: "Go back",
+    },
+  },
+  {
+    id: "navigation-forward-alt-right-non-mac",
+    action: "navigation.forward",
+    combo: "Alt+ArrowRight",
+    when: { mac: false, commandCenter: false, focusScope: "other" },
+    help: {
+      id: "navigation-forward",
+      section: "general",
+      label: "Go forward",
     },
   },
 

@@ -33,7 +33,8 @@ export type ShortcutAction =
   | { kind: "open-project-picker" }
   | { kind: "callback"; name: ShortcutCallbackName }
   | { kind: "command-center-toggle"; nextOpen: boolean; tab?: "files" }
-  | { kind: "shortcuts-dialog-toggle"; nextOpen: boolean };
+  | { kind: "shortcuts-dialog-toggle"; nextOpen: boolean }
+  | { kind: "navigation-history"; direction: "back" | "forward" };
 
 const NONE: ShortcutAction = { kind: "none" };
 
@@ -217,6 +218,10 @@ export function routeKeyboardShortcut(
         return { kind: "command-center-toggle", nextOpen: true, tab: "files" };
       }
       return dispatch({ id: "workspace.project.pick", scope: "workspace" });
+    case "navigation.back":
+      return { kind: "navigation-history", direction: "back" };
+    case "navigation.forward":
+      return { kind: "navigation-history", direction: "forward" };
     case "shortcuts.dialog.toggle":
       return { kind: "shortcuts-dialog-toggle", nextOpen: !ctx.shortcutsDialogOpen };
     default:

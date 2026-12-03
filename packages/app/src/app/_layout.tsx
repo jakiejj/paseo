@@ -1,4 +1,6 @@
 import { useHardwareKeyboardPresent } from "@/keyboard";
+import { useNavigationHistoryRecorder } from "@/navigation/history/use-navigation-history";
+import { useMouseNavigationButtons } from "@/navigation/history/use-mouse-navigation";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
 import {
   WindowLayoutProvider,
@@ -452,6 +454,8 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     cycleTheme,
   });
 
+  useNavigationHistoryRecorder();
+  useMouseNavigationButtons(keyboardShortcutsEnabled);
   useActiveWorktreeNewAction();
   useGlobalNewWorkspaceAction();
 

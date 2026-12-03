@@ -87,6 +87,10 @@ export const ptBR: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "Voltar",
+      forward: "Avançar",
+    },
     menu: {
       toggleSidebar: "Alternar barra lateral",
       open: "Abrir menu",
@@ -3373,6 +3377,8 @@ export const ptBR: TranslationResources = {
         closePane: "Fechar painel",
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
+        navigateBack: "Voltar",
+        navigateForward: "Avançar",
         toggleCommandCenter: "Alternar central de comandos",
         showKeyboardShortcuts: "Mostrar atalhos de teclado",
         toggleLeftSidebar: "Alternar barra lateral esquerda",

@@ -431,6 +431,18 @@ describe("routeKeyboardShortcut — toggle dialogs", () => {
   });
 });
 
+describe("routeKeyboardShortcut — navigation history", () => {
+  it.each([
+    ["navigation.back", "back"],
+    ["navigation.forward", "forward"],
+  ] as const)("routes %s to a %s traversal", (action, direction) => {
+    expect(routeKeyboardShortcut({ action, payload: null }, makeCtx())).toEqual({
+      kind: "navigation-history",
+      direction,
+    });
+  });
+});
+
 describe("routeKeyboardShortcut — unknown actions", () => {
   it("returns none for unknown action ids", () => {
     expect(

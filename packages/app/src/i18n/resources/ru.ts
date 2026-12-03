@@ -87,6 +87,10 @@ export const ru: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "Назад",
+      forward: "Вперёд",
+    },
     menu: {
       toggleSidebar: "Переключить боковую панель",
       open: "Открыть меню",
@@ -3379,6 +3383,8 @@ export const ru: TranslationResources = {
         closePane: "Закрыть панель",
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
+        navigateBack: "Перейти назад",
+        navigateForward: "Перейти вперёд",
         toggleCommandCenter: "Переключить командный центр",
         showKeyboardShortcuts: "Показать сочетания клавиш",
         toggleLeftSidebar: "Переключить левую боковую панель",

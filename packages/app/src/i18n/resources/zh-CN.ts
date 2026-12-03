@@ -86,6 +86,10 @@ export const zhCN: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "后退",
+      forward: "前进",
+    },
     menu: {
       toggleSidebar: "切换侧边栏",
       open: "打开菜单",
@@ -3277,6 +3281,8 @@ export const zhCN: TranslationResources = {
         closePane: "关闭窗格",
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
+        navigateBack: "后退",
+        navigateForward: "前进",
         toggleCommandCenter: "切换命令中心",
         showKeyboardShortcuts: "显示键盘快捷键",
         toggleLeftSidebar: "切换左侧边栏",

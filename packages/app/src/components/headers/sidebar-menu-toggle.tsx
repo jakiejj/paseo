@@ -13,6 +13,10 @@ import {
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
+import {
+  NavigationHistoryButtons,
+  NavigationHistoryButtonsPlaceholder,
+} from "@/navigation/history/navigation-history-buttons";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
 
@@ -110,26 +114,43 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     return null;
   }
 
-  if (!isMobile && hasTopLeftWindowControls) {
+  if (isMobile) {
+    return <SidebarMenuToggleButton {...props} isMobile resolvedStyle={resolvedStyle} />;
+  }
+
+  // Back and Forward sit beside the sidebar toggle on wide layouts. When the window
+  // owns that corner they float there too, so the header only holds their space.
+  if (hasTopLeftWindowControls) {
     return (
-      <View pointerEvents="none" style={placeholderStyle}>
-        <View style={styles.desktopMenuIconSpace} />
+      <View pointerEvents="none" style={styles.desktopRow}>
+        <View style={placeholderStyle}>
+          <View style={styles.desktopMenuIconSpace} />
+        </View>
+        <NavigationHistoryButtonsPlaceholder />
       </View>
     );
   }
 
-  return <SidebarMenuToggleButton {...props} isMobile={isMobile} resolvedStyle={resolvedStyle} />;
+  return (
+    <View style={styles.desktopRow}>
+      <SidebarMenuToggleButton {...props} isMobile={false} resolvedStyle={resolvedStyle} />
+      <NavigationHistoryButtons tooltipSide={props.tooltipSide ?? "right"} />
+    </View>
+  );
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
   const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
   return (
-    <SidebarMenuToggleButton
-      {...props}
-      isMobile={false}
-      extraMutedIdleIcon
-      resolvedStyle={resolvedStyle}
-    />
+    <View style={styles.desktopRow}>
+      <SidebarMenuToggleButton
+        {...props}
+        isMobile={false}
+        extraMutedIdleIcon
+        resolvedStyle={resolvedStyle}
+      />
+      <NavigationHistoryButtons tooltipSide={props.tooltipSide ?? "right"} extraMutedIcons />
+    </View>
   );
 }
 
@@ -139,6 +160,10 @@ const styles = StyleSheet.create((theme) => ({
       xs: 0,
       md: -theme.spacing[2],
     },
+  },
+  desktopRow: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   mobileMenuIcon: {
     width: MOBILE_MENU_LINE_WIDTH,

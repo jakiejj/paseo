@@ -87,6 +87,10 @@ export const ja: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "戻る",
+      forward: "進む",
+    },
     menu: {
       toggleSidebar: "サイドバーを切り替え",
       open: "メニューを開く",
@@ -3353,6 +3357,8 @@ export const ja: TranslationResources = {
         closePane: "ペインを閉じる",
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
+        navigateBack: "戻る",
+        navigateForward: "進む",
         toggleCommandCenter: "コマンドセンターを切り替え",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",

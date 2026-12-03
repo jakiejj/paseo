@@ -86,6 +86,10 @@ export const ko: TranslationResources = {
     },
   },
   shell: {
+    navigation: {
+      back: "뒤로",
+      forward: "앞으로",
+    },
     menu: {
       toggleSidebar: "사이드바 토글",
       open: "메뉴 열기",
@@ -3339,6 +3343,8 @@ export const ko: TranslationResources = {
         closePane: "창 닫기",
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
+        navigateBack: "뒤로 가기",
+        navigateForward: "앞으로 가기",
         toggleCommandCenter: "명령 센터 토글",
         showKeyboardShortcuts: "키보드 단축키 표시",
         toggleLeftSidebar: "왼쪽 사이드바 토글",

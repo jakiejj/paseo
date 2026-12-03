@@ -28,6 +28,7 @@ import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { traverseNavigationHistoryNow } from "@/navigation/history/runtime";
 import {
   type ActiveWorkspaceSelection,
   navigateToLastWorkspace,
@@ -158,6 +159,10 @@ export function useKeyboardShortcuts({
       }
       case "shortcuts-dialog-toggle":
         useKeyboardShortcutsStore.getState().setShortcutsDialogOpen(action.nextOpen);
+        return true;
+      case "navigation-history":
+        // Consume the keys even with nowhere to go, so the browser does not run its own Back.
+        traverseNavigationHistoryNow(action.direction);
         return true;
     }
   };
