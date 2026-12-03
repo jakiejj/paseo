@@ -21,7 +21,7 @@ import { MarkdownBlockStack } from "./block-stack";
 import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
-import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import { isPairingLinkInMarkdown, PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
@@ -231,6 +231,9 @@ const MarkdownPart = memo(function MarkdownPart({
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
+    if (!external && isPairingLinkInMarkdown(pressed.url)) {
+      return { kind: "copy", url: pressed.url };
+    }
     const link = readLink(pressed);
     const { serverId, workspaceId, workspaceRoot } = environment;
     const workspace =

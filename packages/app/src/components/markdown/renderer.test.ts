@@ -18,7 +18,12 @@ import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
-import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import {
+  isPairingLinkInMarkdown,
+  isRecognizedLink,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -48,6 +53,16 @@ it("treats only a parsed path or code span as a link the author did not write", 
   expect(isRecognizedLink({ sourceType: "inline-code" })).toBe(true);
   expect(isRecognizedLink({ sourceType: "markdown" })).toBe(false);
   expect(isRecognizedLink({})).toBe(false);
+});
+
+it("recognizes native pairing links without accepting unrelated deep links", async () => {
+  const url =
+    "paseo://pair#connect=relay%3A%2F%2Fexample.test%3A443%2Fsrv_test%3Fpassword%3Dexample";
+  const source = prepareMarkdownSource(`<${url}>`).render();
+  expect(await parseMarkdown(source)).toHaveProperty("children.0.children.0.attributes.url", url);
+  expect(isPairingLinkInMarkdown(url)).toBe(true);
+  expect(isPairingLinkInMarkdown("paseo://workspace#connect=example")).toBe(false);
+  expect(isPairingLinkInMarkdown("paseo://pair#connect=")).toBe(false);
 });
 
 describe("shared Markdown source adaptation", () => {

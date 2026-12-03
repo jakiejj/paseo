@@ -8,7 +8,7 @@ use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, 
 use paseo_protocol::types::{Agent, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
@@ -74,6 +74,9 @@ struct CreateParams {
     /// Start from another agent's transcript (V1 seeding, see seed.rs).
     #[serde(default)]
     seed: Option<crate::seed::SeedParams>,
+    /// Instructions supplied to the provider with this agent's prompts.
+    #[serde(default)]
+    system_prompt: Option<String>,
     /// A `provider.profiles.set` profile of `provider`: its model, mode and
     /// options apply where this call gives none (options key by key).
     #[serde(default)]
@@ -171,6 +174,16 @@ struct OptionParams {
     /// A config option's id, or its category (`thought_level`).
     key: String,
     value: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ApplyConfigParams {
+    id: String,
+    provider: String,
+    model: Option<String>,
+    mode: Option<String>,
+    #[serde(default)]
+    options: store::Options,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -438,15 +451,48 @@ struct ProfilesListParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ProfileSetParams {
-    provider: String,
+struct ProfilesReplaceParams {
+    profiles: Vec<profiles::Profile>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct AdvisorProfiles {
+    profiles: Vec<DelegationProfile>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct DelegationProfile {
     name: String,
-    #[serde(default)]
+    provider: String,
     model: Option<String>,
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    options: store::Options,
+    mode_id: Option<String>,
+    thinking_option_id: Option<String>,
+    system_prompt: Option<String>,
+    notes: Option<String>,
+    options: std::collections::BTreeMap<String, Value>,
+}
+
+impl From<profiles::Profile> for DelegationProfile {
+    fn from(p: profiles::Profile) -> Self {
+        let mut options = p.options;
+        let thought_level = options.remove("thought_level");
+        Self {
+            name: p.name,
+            provider: p.provider,
+            model: p.model,
+            mode_id: p.mode,
+            thinking_option_id: p.details.thinking_option_id.or(thought_level),
+            system_prompt: p.details.system_prompt,
+            notes: p.details.notes,
+            options: p.details.launch_options.unwrap_or_else(|| {
+                options
+                    .into_iter()
+                    .map(|(key, value)| (key, Value::String(value)))
+                    .collect()
+            }),
+        }
+    }
 }
 
 /// `{deleted: id}`: what `agent.delete` / `provider.profiles.delete` removed.
@@ -536,7 +582,7 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         MethodOpts::client(
             "Create or replace a provider profile, chosen at agent.create {profile}",
         ),
-        move |req, p: ProfileSetParams| {
+        move |req, p: profiles::Profile| {
             let a = a.clone();
             async move {
                 if !a.providers.exists(&p.provider) {
@@ -545,21 +591,27 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
                         p.provider
                     )));
                 }
-                profiles::set(
-                    &req.ctx,
-                    profiles::Profile {
-                        provider: p.provider,
-                        name: p.name,
-                        model: p.model,
-                        mode: p.mode,
-                        options: p.options,
-                        updated_at: 0,
-                    },
-                )
-                .await
+                profiles::set(&req.ctx, p).await
             }
         },
     );
+
+    reg.method(
+        "provider.profiles.replace",
+        MethodOpts::client("Save the host's complete agent profile list atomically"),
+        |req, p: ProfilesReplaceParams| async move { profiles::replace(&req.ctx, p.profiles).await },
+    );
+    reg.method(
+        "profiles.list",
+        MethodOpts::agent("List named launch profiles, including their delegation notes").mcp(),
+        |req, p: ProfilesListParams| async move {
+            let profiles = profiles::list(&req.ctx, p.provider).await?;
+            ApiResult::<AdvisorProfiles>::Ok(AdvisorProfiles {
+                profiles: profiles.into_iter().map(DelegationProfile::from).collect(),
+            })
+        },
+    );
+    reg.capability("agent_profiles");
 
     reg.method(
         "provider.profiles.delete",
@@ -614,6 +666,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         .ok_or_else(|| {
                             ApiError::not_found(format!("no {} profile {name:?}", p.provider))
                         })?;
+                    if p.system_prompt.is_none() {
+                        p.system_prompt = prof.details.system_prompt.clone();
+                    }
                     let chosen = prof.apply(profiles::Chosen {
                         model: p.model.take(),
                         mode: p.mode.take(),
@@ -669,6 +724,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         parent,
                         session_id: None,
                         options: p.options,
+                        system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
                         create_op: op.map(String::from),
                     })
                     .await?;
@@ -743,14 +799,17 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     None => None,
                 };
                 let res = rt
-                    .prompt(Prompt {
-                        text: p.text,
-                        images: p.images,
-                        sender: req.caller.name().to_string(),
-                        source: source(&req.ctx, &a, &req.caller).await,
-                    })
+                    .prompt_with_op(
+                        Prompt {
+                            text: p.text,
+                            images: p.images,
+                            sender: req.caller.name().to_string(),
+                            source: source(&req.ctx, &a, &req.caller).await,
+                        },
+                        op,
+                    )
                     .await?;
-                if let Some(op) = op {
+                if let Some(op) = op.filter(|_| !res.queued) {
                     let v = serde_json::to_value(&res).map_err(internal)?;
                     store::save_prompt_op(&req.ctx, &p.id, op, &v).await?;
                 }
@@ -856,7 +915,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::client("Switch the agent's model"),
         move |_req, p: ModelParams| {
             let a = a.clone();
-            async move { a.get(&p.id).await?.set_model(&p.model).await }
+            async move {
+                let lock = op_lock(&format!("config:{}", p.id));
+                let _guard = lock.lock().await;
+                a.get(&p.id).await?.set_model(&p.model).await
+            }
         },
     );
 
@@ -866,7 +929,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::client("Switch the agent's mode"),
         move |_req, p: ModeParams| {
             let a = a.clone();
-            async move { a.get(&p.id).await?.set_mode(&p.mode).await }
+            async move {
+                let lock = op_lock(&format!("config:{}", p.id));
+                let _guard = lock.lock().await;
+                a.get(&p.id).await?.set_mode(&p.mode).await
+            }
         },
     );
 
@@ -878,7 +945,38 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         ),
         move |_req, p: OptionParams| {
             let a = a.clone();
-            async move { a.get(&p.id).await?.set_option(&p.key, &p.value).await }
+            async move {
+                let lock = op_lock(&format!("config:{}", p.id));
+                let _guard = lock.lock().await;
+                a.get(&p.id).await?.set_option(&p.key, &p.value).await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.config.apply",
+        MethodOpts::client("Apply an agent's model, mode and session options together"),
+        move |_req, p: ApplyConfigParams| {
+            let a = a.clone();
+            async move {
+                let lock = op_lock(&format!("config:{}", p.id));
+                let _guard = lock.lock().await;
+                let rt = a.get(&p.id).await?;
+                if rt.agent().provider != p.provider {
+                    return Err(ApiError::conflict("the agent's provider changed"));
+                }
+                if let Some(model) = p.model {
+                    rt.set_model(&model).await?;
+                }
+                if let Some(mode) = p.mode {
+                    rt.set_mode(&mode).await?;
+                }
+                for (key, value) in p.options {
+                    rt.set_option(&key, &value).await?;
+                }
+                Ok(rt.agent())
+            }
         },
     );
 
@@ -1111,6 +1209,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     parent: None,
                     session_id: Some(p.session_id),
                     options: Default::default(),
+                    system_prompt: None,
                     create_op: None,
                 })
                 .await

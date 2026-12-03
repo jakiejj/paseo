@@ -118,6 +118,8 @@ type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
 tokio::task_local! {
     /// Cancelled when the agent withdraws the request being handled.
     static WITHDRAWN: CancellationToken;
+    /// The JSON-RPC id of the agent request currently handled by this task.
+    static REQUEST_ID: Value;
 }
 
 /// Inside [`Handler::request`]: cancelled when the agent withdraws that
@@ -125,6 +127,11 @@ tokio::task_local! {
 /// with [`RpcError::request_cancelled`] or a result.
 pub fn request_withdrawn() -> CancellationToken {
     WITHDRAWN.try_with(Clone::clone).unwrap_or_default()
+}
+
+/// The JSON-RPC id of the request currently handled by this task.
+pub fn request_id() -> Option<Value> {
+    REQUEST_ID.try_with(Clone::clone).ok()
 }
 
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
@@ -146,6 +153,7 @@ pub struct Conn {
     incoming: Mutex<HashMap<String, CancellationToken>>,
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
+    process_exited: CancellationToken,
     pid: Option<u32>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     closed: Mutex<bool>,
@@ -208,6 +216,7 @@ impl Conn {
             next_id: AtomicU64::new(1),
             pid: child.id(),
             child: Mutex::new(Some(child)),
+            process_exited: CancellationToken::new(),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
             linked: None,
@@ -251,6 +260,14 @@ impl Conn {
                     next_id: AtomicU64::new(1),
                     pid: linked.as_ref().and_then(|l| l.pid),
                     child: Mutex::new(None),
+                    process_exited: linked.as_ref().map_or_else(
+                        || {
+                            let exited = CancellationToken::new();
+                            exited.cancel();
+                            exited
+                        },
+                        |conn| conn.process_exited.clone(),
+                    ),
                     stderr: linked
                         .as_ref()
                         .map_or_else(Default::default, |l| l.stderr.clone()),
@@ -329,7 +346,10 @@ impl Conn {
                 paseo_core::lock(&self.incoming).insert(key.clone(), withdrawn.clone());
                 tokio::spawn(async move {
                     let res = WITHDRAWN
-                        .scope(withdrawn, handler.request(&conn, &method, params))
+                        .scope(
+                            withdrawn,
+                            REQUEST_ID.scope(id.clone(), handler.request(&conn, &method, params)),
+                        )
                         .await;
                     paseo_core::lock(&conn.incoming).remove(&key);
                     let reply = match res {
@@ -402,6 +422,23 @@ impl Conn {
         method: &str,
         params: Value,
     ) -> Result<impl std::future::Future<Output = Result<Value, RpcError>> + use<>, RpcError> {
+        let (_, reply) = self.send_request_with_id(method, params).await?;
+        Ok(reply)
+    }
+
+    /// Write a request and return its id and response future. The id lets a
+    /// caller send `$/cancel_request` if the remote peer withdraws it.
+    pub async fn send_request_with_id(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<
+        (
+            u64,
+            impl std::future::Future<Output = Result<Value, RpcError>> + use<>,
+        ),
+        RpcError,
+    > {
         if self.is_closed() {
             return Err(RpcError::closed(&self.stderr_tail()));
         }
@@ -414,10 +451,11 @@ impl Conn {
             return Err(e);
         }
         let stderr = self.stderr.clone();
-        Ok(async move {
+        let reply = async move {
             rx.await
                 .unwrap_or_else(|_| Err(RpcError::closed(&tail(&stderr))))
-        })
+        };
+        Ok((id, reply))
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {
@@ -442,6 +480,11 @@ impl Conn {
         tail(&self.stderr)
     }
 
+    /// Wait for the child to exit, including when the stdout reader took it for reaping.
+    pub async fn wait_for_process_exit(&self) {
+        self.process_exited.cancelled().await;
+    }
+
     /// Stop the adapter and everything it started. Signals first: a write
     /// blocked on a full stdin pipe holds the stdin lock until the process dies.
     pub async fn kill(&self) {
@@ -461,8 +504,11 @@ impl Conn {
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
             let _ = child.start_kill();
+            let exited = self.process_exited.clone();
             tokio::spawn(async move {
-                let _ = child.wait().await;
+                if child.wait().await.is_ok() {
+                    exited.cancel();
+                }
             });
         }
         self.mark_closed();
@@ -477,12 +523,17 @@ impl Conn {
     fn reap(&self) {
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
+            let exited = self.process_exited.clone();
             tokio::spawn(async move {
-                if tokio::time::timeout(std::time::Duration::from_secs(2), child.wait())
-                    .await
-                    .is_err()
-                {
-                    let _ = child.kill().await;
+                let result =
+                    match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait())
+                        .await
+                    {
+                        Ok(result) => result.map(|_| ()),
+                        Err(_) => child.kill().await,
+                    };
+                if result.is_ok() {
+                    exited.cancel();
                 }
             });
         }

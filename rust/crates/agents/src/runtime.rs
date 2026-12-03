@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -87,7 +89,7 @@ pub struct ConfigOption {
     pub choices: Vec<Choice>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prompt {
     pub text: String,
     pub images: Vec<Image>,
@@ -98,7 +100,7 @@ pub struct Prompt {
 }
 
 /// The agent a prompt came from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub host: String,
     pub agent_id: String,
@@ -183,13 +185,14 @@ pub struct QueuedPrompt {
 }
 
 /// A prompt in [`State::queue`].
+#[derive(Clone, Serialize, Deserialize)]
 struct Queued {
     id: String,
     created_at: i64,
     p: Prompt,
 }
 
-fn queue_list(queue: &VecDeque<Queued>) -> Vec<QueuedPrompt> {
+fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
     queue
         .iter()
         .enumerate()
@@ -262,14 +265,23 @@ struct Live {
     images: bool,
     /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
+    instructions_sent: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionStart {
+    Prompt,
+    Import,
+    Recover,
 }
 
 struct State {
     agent: Agent,
+    system_prompt: Option<String>,
     auto_title: bool,
     tl: Timeline,
     live: Option<Live>,
-    queue: VecDeque<Queued>,
+    queue: VecDeque<Arc<Queued>>,
     /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
     turn: u64,
     /// The queued prompt that preempted this turn (`agent.queue.promote`).
@@ -400,6 +412,7 @@ impl AgentRt {
             queue_tx: watch::Sender::new(vec![]),
             st: tokio::sync::Mutex::new(State {
                 agent,
+                system_prompt: None,
                 auto_title,
                 tl,
                 live: None,
@@ -616,23 +629,34 @@ impl AgentRt {
     // ----- prompts and turns -----
 
     pub async fn prompt(self: &Arc<Self>, p: Prompt) -> ApiResult<PromptResult> {
+        self.prompt_with_op(p, None).await
+    }
+
+    pub async fn prompt_with_op(
+        self: &Arc<Self>,
+        p: Prompt,
+        op: Option<&str>,
+    ) -> ApiResult<PromptResult> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
         let id = new_id("prm");
         if st.busy {
-            st.queue.push_back(Queued {
+            let mut queue = st.queue.clone();
+            queue.push_back(Arc::new(Queued {
                 id: id.clone(),
                 created_at: now_ms(),
                 p,
-            });
-            self.publish_queue(&st);
-            return Ok(PromptResult {
+            }));
+            let result = PromptResult {
                 prompt: id,
                 queued: true,
-                position: st.queue.len(),
-            });
+                position: queue.len(),
+            };
+            self.replace_queue(&mut st, queue, op.map(|op| (op, &result)))
+                .await?;
+            return Ok(result);
         }
         st.busy = true;
         self.begin_turn(&mut st, &p).await;
@@ -665,18 +689,49 @@ impl AgentRt {
         }
     }
 
-    /// Drop every queued prompt; returns how many there were.
-    fn clear_queue(&self, st: &mut State) -> usize {
-        let n = st.queue.len();
-        st.queue.clear();
+    async fn replace_queue(
+        &self,
+        st: &mut State,
+        queue: VecDeque<Arc<Queued>>,
+        op: Option<(&str, &PromptResult)>,
+    ) -> ApiResult<()> {
+        let json = serde_json::to_string(&queue.iter().map(Arc::as_ref).collect::<Vec<_>>())
+            .map_err(internal)?;
+        store::save_queue(&self.ctx, &st.agent.id, json, op).await?;
+        st.queue = queue;
         self.publish_queue(st);
-        n
+        Ok(())
     }
 
-    fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
-        let q = st.queue.pop_front()?;
-        self.publish_queue(st);
-        Some(q.p)
+    /// Drop every queued prompt; returns how many there were.
+    async fn clear_queue(&self, st: &mut State) -> ApiResult<usize> {
+        let n = st.queue.len();
+        if n > 0 {
+            self.replace_queue(st, VecDeque::new(), None).await?;
+        }
+        Ok(n)
+    }
+
+    async fn remove_queue_at(&self, st: &mut State, index: usize) -> ApiResult<Arc<Queued>> {
+        let mut queue = st.queue.clone();
+        let q = queue
+            .remove(index)
+            .ok_or_else(|| ApiError::not_found("no queued prompt"))?;
+        self.replace_queue(st, queue, None).await?;
+        Ok(q)
+    }
+
+    async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
+        if st.queue.is_empty() {
+            return None;
+        }
+        match self.remove_queue_at(st, 0).await {
+            Ok(q) => Some(Arc::unwrap_or_clone(q).p),
+            Err(e) => {
+                tracing::error!(agent = %st.agent.id, "could not take queued prompt: {e}");
+                None
+            }
+        }
     }
 
     /// The queued prompts, next first (`agent.queue`).
@@ -700,13 +755,8 @@ impl AgentRt {
             .iter()
             .position(|q| q.id == prompt)
             .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
-        let Some(q) = st.queue.remove(i) else {
-            return Err(ApiError::not_found(format!("no queued prompt {prompt}")));
-        };
         if !st.busy {
-            // Nothing runs (a queue outlives its turn loop only in a race):
-            // send it now.
-            self.publish_queue(&st);
+            let q = Arc::unwrap_or_clone(self.remove_queue_at(&mut st, i).await?);
             let Some(me) = self.me.upgrade() else {
                 return Err(ApiError::not_found("agent is gone"));
             };
@@ -721,8 +771,9 @@ impl AgentRt {
                 queue,
             });
         }
-        st.queue.push_front(q);
-        self.publish_queue(&st);
+        let mut queue = st.queue.clone();
+        queue.make_contiguous()[..=i].rotate_right(1);
+        self.replace_queue(&mut st, queue, None).await?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, by, "queued prompt promoted");
         st.promoted = Some(prompt.to_string());
@@ -745,8 +796,7 @@ impl AgentRt {
             .iter()
             .position(|q| q.id == prompt)
             .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
-        st.queue.remove(i);
-        self.publish_queue(&st);
+        self.remove_queue_at(&mut st, i).await?;
         Ok(queue_list(&st.queue))
     }
 
@@ -864,7 +914,6 @@ impl AgentRt {
             self.apply(&mut st, effects).await;
             if st.agent.archived {
                 st.busy = false;
-                self.clear_queue(&mut st);
                 return;
             }
             let reason = match outcome {
@@ -880,7 +929,13 @@ impl AgentRt {
                         json!({"message": message, "code": e.code}),
                     )
                     .await;
-                    let dropped = self.clear_queue(&mut st);
+                    let dropped = match self.clear_queue(&mut st).await {
+                        Ok(n) => n,
+                        Err(e) => {
+                            tracing::error!(agent = %st.agent.id, "could not clear queued prompts: {e}");
+                            0
+                        }
+                    };
                     if dropped > 0 {
                         self.push(
                             &mut st,
@@ -925,7 +980,7 @@ impl AgentRt {
                 "agent.turn_finished",
                 json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason}),
             );
-            if let Some(next) = self.pop_queue(&mut st) {
+            if let Some(next) = self.pop_queue(&mut st).await {
                 self.begin_turn(&mut st, &next).await;
                 p = next;
                 continue;
@@ -958,7 +1013,7 @@ impl AgentRt {
 
     /// One prompt round trip. Returns the stop reason.
     async fn run_turn(self: &Arc<Self>, p: &Prompt) -> ApiResult<String> {
-        let live = self.ensure_live(false).await?;
+        let live = self.ensure_live(SessionStart::Prompt).await?;
         {
             let mut st = self.st.lock().await;
             if st.agent.status == AgentStatus::Starting {
@@ -967,6 +1022,19 @@ impl AgentRt {
             }
         }
         let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
+        // ACP has no portable system-role message. Send the profile context
+        // on the first prompt of this adapter connection.
+        let instructions = if live.instructions_sent.load(Ordering::Relaxed) {
+            None
+        } else {
+            self.st.lock().await.system_prompt.clone()
+        };
+        if let Some(instructions) = &instructions {
+            blocks.insert(0, json!({
+                "type": "text",
+                "text": format!("<paseo-system version=\"1\" kind=\"agent-instructions\">\n{}\n</paseo-system>", escape_xml(instructions))
+            }));
+        }
         // A seeded agent's transcript goes ahead of its first prompt (seed.rs).
         let seed_of = self.agent().id;
         let seeded = match crate::seed::pending_block(&self.ctx, &seed_of, live.embedded).await {
@@ -1014,6 +1082,9 @@ impl AgentRt {
             )
             .await
             .map_err(internal)?;
+        if instructions.is_some() {
+            live.instructions_sent.store(true, Ordering::Relaxed);
+        }
         drop(gate);
         if seeded {
             crate::seed::sent(&self.ctx, &seed_of).await;
@@ -1075,8 +1146,7 @@ impl AgentRt {
     }
 
     /// Start the adapter and open (or resume) the session if it is not running.
-    /// `import`: replay the provider's history into the timeline instead of dropping it.
-    async fn ensure_live(self: &Arc<Self>, import: bool) -> ApiResult<Live> {
+    async fn ensure_live(self: &Arc<Self>, start: SessionStart) -> ApiResult<Live> {
         let _start = self.start_lock.lock().await;
         if self.ctx.cancel.is_cancelled() {
             return Err(ApiError::unavailable("daemon is shutting down"));
@@ -1106,6 +1176,11 @@ impl AgentRt {
                     "agent changed while opening the provider",
                 ));
             }
+            if matches!(start, SessionStart::Prompt) && st.cancelled {
+                return Err(ApiError::conflict(
+                    "prompt cancelled while opening the provider",
+                ));
+            }
             st.token.take()
         };
         let token = match token {
@@ -1128,10 +1203,7 @@ impl AgentRt {
         if let Some(pid) = conn.pid() {
             procs::record(&self.ctx, pid, &agent.id).await;
         }
-        match self
-            .handshake(&conn, &agent, &ws, &token, &pc, import)
-            .await
-        {
+        match self.handshake(&conn, &agent, &ws, &token, &pc, start).await {
             Ok(live) => {
                 let mut st = self.st.lock().await;
                 if st.epoch != epoch {
@@ -1171,7 +1243,7 @@ impl AgentRt {
         ws: &Workspace,
         token: &str,
         pc: &ProjectConfig,
-        import: bool,
+        start: SessionStart,
     ) -> ApiResult<Live> {
         let t0 = Instant::now();
         let init = conn
@@ -1193,13 +1265,13 @@ impl AgentRt {
         let new_params = json!({"cwd": ws.path, "mcpServers": mcp});
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
-                self.st.lock().await.drop_updates = !import;
+                self.st.lock().await.drop_updates = start != SessionStart::Import;
                 let params = json!({"sessionId": sid, "cwd": ws.path, "mcpServers": mcp});
                 let r = conn.request("session/load", params).await;
                 self.st.lock().await.drop_updates = false;
                 match r {
                     Ok(v) => (sid.clone(), v),
-                    Err(e) if import => return Err(internal(e)),
+                    Err(e) if start != SessionStart::Prompt => return Err(internal(e)),
                     Err(e) => {
                         let msg = format!(
                             "Could not resume the previous session ({e}); started a new one."
@@ -1211,7 +1283,7 @@ impl AgentRt {
                     }
                 }
             }
-            (Some(_), false) if import => {
+            (Some(_), false) if start != SessionStart::Prompt => {
                 return Err(ApiError::unsupported(format!(
                     "provider {} cannot load sessions",
                     agent.provider
@@ -1274,10 +1346,22 @@ impl AgentRt {
                 }
             }
         }
-        if let Some(want) = &agent.model
-            && cur_model.as_ref() != Some(want)
+        let mut wanted = self.st.lock().await.options.clone();
+        let model_with_effort = agent.model.as_deref().and_then(|model| {
+            wanted.get("thought_level").and_then(|effort| {
+                let base = model.split_once('[').map_or(model, |(base, _)| base);
+                let variant = format!("{base}[{effort}]");
+                models.iter().any(|m| m.id == variant).then_some(variant)
+            })
+        });
+        if model_with_effort.is_some() {
+            wanted.remove("thought_level");
+        }
+        let requested_model = model_with_effort.as_deref().or(agent.model.as_deref());
+        if let Some(want) = requested_model
+            && cur_model.as_deref() != Some(want)
             && !models.is_empty()
-            && !models.iter().any(|m| &m.id == want)
+            && !models.iter().any(|m| m.id == want)
         {
             // Below, the agent's model becomes the adapter's current one.
             self.system(&format!(
@@ -1285,13 +1369,13 @@ impl AgentRt {
                 cur_model.as_deref().unwrap_or("its default")
             ))
             .await;
-        } else if let Some(want) = &agent.model
-            && cur_model.as_ref() != Some(want)
-            && models.iter().any(|m| &m.id == want)
+        } else if let Some(want) = requested_model
+            && cur_model.as_deref() != Some(want)
+            && models.iter().any(|m| m.id == want)
         {
             match set_value(conn, &session_id, model_cfg.as_deref(), "model", want).await {
                 Ok(r) => {
-                    cur_model = Some(want.clone());
+                    cur_model = Some(want.to_owned());
                     after_set(&mut opts, &r, model_cfg.as_deref(), want);
                 }
                 Err(e) => {
@@ -1301,7 +1385,6 @@ impl AgentRt {
             }
         }
         // After the model: an option's choices can depend on it.
-        let wanted = self.st.lock().await.options.clone();
         for (key, want) in &wanted {
             let Some(o) = find_option(&opts, key) else {
                 self.system(&format!("This agent has no option {key}"))
@@ -1412,6 +1495,7 @@ impl AgentRt {
             load_session,
             images,
             embedded,
+            instructions_sent: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1444,10 +1528,10 @@ impl AgentRt {
     /// the permission requests it answers.
     pub async fn cancel(&self, by: &str) -> ApiResult<()> {
         let mut st = self.st.lock().await;
+        self.clear_queue(&mut st).await?;
         if !st.busy {
             return Ok(());
         }
-        self.clear_queue(&mut st);
         let pending = self.mark_cancelled(&mut st, by).await;
         drop(st);
         self.send_cancel(pending).await
@@ -1975,8 +2059,8 @@ impl AgentRt {
     /// This agent only; [`Agents::archive`] also archives its children.
     async fn archive(&self) -> ApiResult<Agent> {
         let mut st = self.st.lock().await;
+        self.clear_queue(&mut st).await?;
         st.epoch += 1;
-        self.clear_queue(&mut st);
         st.cancelled = true;
         self.cancel_permissions(&mut st, "cancelled", None).await;
         if let Some(live) = st.live.take() {
@@ -2134,40 +2218,52 @@ impl AgentRt {
             .clear_attention(&st.agent.id, &[AttentionKind::PermissionPending])
             .await;
         if notify {
-            let a = &st.agent;
-            let _ = attention::raise(
-                &self.ctx,
-                AttentionKind::AgentError,
-                &a.id,
-                &a.workspace_id,
-                &a.title,
+            self.notify_recovery_error(
+                &st.agent,
+                "The daemon restarted during a turn; the turn was interrupted.",
             )
             .await;
-            // The notifier pushes on the event, not the item: without it
-            // the phone never hears the turn was lost.
-            self.ctx.events.emit(
-                "agent.error",
-                json!({"agent_id": a.id, "message": "The daemon restarted during a turn; the turn was interrupted."}),
-            );
         }
     }
 
-    /// After [`AgentRt::recover`]: start the adapter and resume the provider
-    /// session (`session/load`), then send `reprompt` if given. Prompts that
-    /// arrive meanwhile queue behind the start, as on import.
-    async fn resume_session(self: Arc<Self>, reprompt: Option<Prompt>) {
-        {
-            let mut st = self.st.lock().await;
-            if st.busy || st.agent.archived || st.agent.session_id.is_none() {
-                return;
-            }
-            st.busy = true;
-            let a = &st.agent;
-            tracing::info!(agent = %a.id, provider = %a.provider, reprompt = reprompt.is_some(), "agent resuming after restart");
-            self.update(&mut st, |a| a.status = AgentStatus::Starting)
-                .await;
+    async fn notify_recovery_error(&self, agent: &Agent, message: &str) {
+        let _ = attention::raise(
+            &self.ctx,
+            AttentionKind::AgentError,
+            &agent.id,
+            &agent.workspace_id,
+            &agent.title,
+        )
+        .await;
+        self.ctx.events.emit(
+            "agent.error",
+            json!({"agent_id": agent.id, "workspace_id": agent.workspace_id, "message": message}),
+        );
+    }
+
+    /// Reserve the runtime before returning from startup so incoming calls
+    /// see that recovery owns the next turn.
+    async fn start_recovery(self: &Arc<Self>, reprompt: Option<Prompt>) {
+        let mut st = self.st.lock().await;
+        if st.busy || st.agent.archived || (st.agent.session_id.is_none() && st.queue.is_empty()) {
+            return;
         }
-        let res = self.ensure_live(false).await;
+        st.busy = true;
+        let a = &st.agent;
+        tracing::info!(agent = %a.id, provider = %a.provider, reprompt = reprompt.is_some(), "agent resuming after restart");
+        self.update(&mut st, |a| a.status = AgentStatus::Starting)
+            .await;
+        let rt = self.clone();
+        tokio::spawn(rt.resume_session(reprompt));
+    }
+
+    async fn resume_session(self: Arc<Self>, reprompt: Option<Prompt>) {
+        let has_session = self.agent().session_id.is_some();
+        let res = if has_session {
+            self.ensure_live(SessionStart::Recover).await.map(|_| ())
+        } else {
+            Ok(())
+        };
         if self.ctx.cancel.is_cancelled() {
             return;
         }
@@ -2177,16 +2273,22 @@ impl AgentRt {
                 "Could not resume the session after the restart: {}",
                 e.message
             );
-            self.push(&mut st, TimelineKind::System, text(msg)).await;
+            self.push(&mut st, TimelineKind::System, text(&msg)).await;
+            if (reprompt.is_some() || !st.queue.is_empty()) && !st.agent.archived && !st.deleted {
+                self.notify_recovery_error(&st.agent, &msg).await;
+            }
         }
         if st.agent.archived || st.deleted {
             st.busy = false;
-            self.clear_queue(&mut st);
             return;
         }
-        let next = self
-            .pop_queue(&mut st)
-            .or_else(|| reprompt.filter(|_| res.is_ok() && !st.cancelled));
+        let next = if res.is_ok() && !st.cancelled {
+            self.pop_queue(&mut st)
+                .await
+                .or_else(|| reprompt.filter(|_| st.queue.is_empty()))
+        } else {
+            None
+        };
         match next {
             Some(p) => {
                 self.begin_turn(&mut st, &p).await;
@@ -2220,7 +2322,7 @@ impl AgentRt {
     /// `idle_for: Some(d)`: the idle sweep; stops the adapter once idle for
     /// `d`, skipping busy agents and adapters that cannot resume (stopping
     /// those would lose the conversation). `None`: shutdown.
-    async fn stop_process(&self, idle_for: Option<Duration>) {
+    async fn stop_process(&self, idle_for: Option<Duration>) -> Option<Arc<Conn>> {
         let Some(idle_for) = idle_for else {
             // Shutdown: kill through the slot first, so a turn holding `st`
             // (or a start mid-handshake) cannot keep the adapter alive.
@@ -2238,20 +2340,20 @@ impl AgentRt {
                     self.agent().id
                 ),
             }
-            return;
+            return None;
         };
         let Ok(mut st) = self.st.try_lock() else {
-            return;
+            return None;
         };
         let stop = st
             .live
             .as_ref()
             .is_some_and(|l| !st.busy && l.load_session && st.last_active.elapsed() >= idle_for);
-        if stop && let Some(live) = st.live.take() {
-            let a = &st.agent;
-            tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
-            self.kill_conn(&live.conn).await;
-        }
+        let live = stop.then(|| st.live.take()).flatten()?;
+        let a = &st.agent;
+        tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
+        self.kill_conn(&live.conn).await;
+        Some(live.conn)
     }
 }
 
@@ -2367,6 +2469,7 @@ pub struct NewAgent {
     pub options: store::Options,
     /// `agent.create`'s idempotency key, stored with the new agent.
     pub create_op: Option<String>,
+    pub system_prompt: Option<String>,
 }
 
 impl Agents {
@@ -2466,6 +2569,8 @@ impl Agents {
             auto_title,
             options,
             config_options,
+            prompt_queue,
+            system_prompt,
         } = store::load_agent(&self.ctx, id)
             .await?
             .ok_or_else(|| ApiError::not_found(format!("no agent {id}")))?;
@@ -2482,6 +2587,10 @@ impl Agents {
             let mut st = rt.st.lock().await;
             st.options = options;
             st.config_options = config_options;
+            st.system_prompt = system_prompt;
+            let queue: VecDeque<Queued> = serde_json::from_str(&prompt_queue).map_err(internal)?;
+            st.queue = queue.into_iter().map(Arc::new).collect();
+            rt.queue_tx.send_replace(queue_list(&st.queue));
         }
         paseo_core::lock(&self.map).insert(id.to_string(), rt.clone());
         Ok(rt)
@@ -2530,9 +2639,12 @@ impl Agents {
             let mut st = rt.st.lock().await;
             st.token = Some(token);
             st.options = n.options;
+            st.system_prompt = n.system_prompt.clone();
         }
         paseo_core::lock(&self.map).insert(agent.id.clone(), rt.clone());
-        if let Err(e) = insert_agent(&self.ctx, &agent, auto_title, n.create_op).await {
+        if let Err(e) =
+            insert_agent(&self.ctx, &agent, auto_title, n.create_op, n.system_prompt).await
+        {
             paseo_core::lock(&self.map).remove(&agent.id);
             let _ = self.ctx.auth.revoke_agent(&agent.id).await;
             return Err(internal(e));
@@ -2559,7 +2671,7 @@ impl Agents {
             rt.update(&mut st, |a| a.status = AgentStatus::Starting)
                 .await;
         }
-        let res = rt.ensure_live(true).await;
+        let res = rt.ensure_live(SessionStart::Import).await;
         let mut st = rt.st.lock().await;
         match res {
             Ok(_) => {
@@ -2578,7 +2690,7 @@ impl Agents {
                 .await;
                 let agent = st.agent.clone();
                 // Prompts sent while the history replayed queued behind it.
-                match rt.pop_queue(&mut st) {
+                match rt.pop_queue(&mut st).await {
                     Some(next) => {
                         rt.begin_turn(&mut st, &next).await;
                         drop(st);
@@ -2591,7 +2703,6 @@ impl Agents {
             }
             Err(e) => {
                 st.busy = false;
-                rt.clear_queue(&mut st);
                 let id = st.agent.id.clone();
                 drop(st);
                 let _load = self.load_lock.lock().await;
@@ -2613,16 +2724,23 @@ impl Agents {
     }
 
     /// Restart recovery: interrupted turns are ended and the agents become
-    /// idle; then, in the background, each one's adapter is started and its
-    /// session resumed. With `agents.resume_on_startup` they are also sent
-    /// `agents.resume_prompt` (spec 2.18); otherwise nothing is prompted.
+    /// idle. Reopen only to run saved queued prompts or an enabled startup
+    /// resume prompt. An agent with no pending work reopens on its next prompt.
     pub async fn recover(&self) -> ApiResult<usize> {
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        let stale = store::interrupted_agents(&self.ctx).await?;
-        for a in &stale {
+        let candidates = store::recovery_candidates(&self.ctx).await?;
+        let mut interrupted_count = 0;
+        let mut resumable = 0;
+        for (a, interrupted) in candidates {
             let rt = self.get(&a.id).await?;
-            rt.recover(!cfg.resume_on_startup).await;
-            let reprompt = cfg.resume_on_startup.then(|| Prompt {
+            let will_reprompt = interrupted && cfg.resume_on_startup && a.session_id.is_some();
+            let has_queued_work = !rt.queue().is_empty();
+            if interrupted {
+                rt.recover(!will_reprompt && !has_queued_work).await;
+                interrupted_count += 1;
+            }
+            resumable += usize::from(will_reprompt);
+            let reprompt = will_reprompt.then(|| Prompt {
                 text: cfg
                     .resume_prompt
                     .clone()
@@ -2632,20 +2750,18 @@ impl Agents {
                 sender: "daemon".into(),
                 source: None,
             });
-            if reprompt.is_some() {
-                tokio::spawn(rt.resume_session(reprompt));
+            if has_queued_work || reprompt.is_some() {
+                rt.start_recovery(reprompt).await;
             }
         }
-        let n = stale.len();
-        if n > 0 && cfg.resume_on_startup {
-            tracing::info!("{n} agent(s) were mid-turn at shutdown; resuming their turns");
-        } else if n > 0 {
+        if interrupted_count > 0 {
             tracing::info!(
-                "{n} agent(s) were mid-turn at shutdown; their turns were interrupted and are not \
-                 resumed (agents.resume_on_startup is off)"
+                interrupted = interrupted_count,
+                resumable,
+                "recovered agents after restart"
             );
         }
-        Ok(n)
+        Ok(interrupted_count)
     }
 
     /// Delete an archived agent: its row, its timeline and its runtime. A
@@ -2665,7 +2781,6 @@ impl Agents {
             // The fence: an in-flight write (autoname, a late notification)
             // can no longer bring the rows back.
             st.deleted = true;
-            rt.clear_queue(&mut st);
             if let Some(live) = st.live.take() {
                 rt.kill_conn(&live.conn).await;
             }
@@ -2692,11 +2807,109 @@ impl Agents {
             .map_err(internal)
     }
 
-    /// Stop the adapters idle for at least [`Agents::idle_stop`].
+    /// Stop idle adapters and notify the host when a sweep drains the runtime pool.
     pub async fn stop_idle(&self) {
-        let idle_for = self.idle_stop();
+        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+        let idle_for = cfg
+            .idle_stop_secs
+            .map(Duration::from_secs)
+            .unwrap_or(IDLE_STOP);
+        let hook = cfg
+            .idle_release_hook
+            .as_deref()
+            .filter(|hook| !hook.trim().is_empty());
+        let mut released = Vec::new();
         for rt in self.all() {
-            rt.stop_process(Some(idle_for)).await;
+            if self.ctx.cancel.is_cancelled() {
+                return;
+            }
+            if let Some(conn) = rt.stop_process(Some(idle_for)).await
+                && hook.is_some()
+            {
+                released.push(conn);
+            }
+        }
+        let Some(hook) = hook.filter(|_| !released.is_empty()) else {
+            return;
+        };
+        let exited =
+            futures::future::join_all(released.iter().map(|conn| conn.wait_for_process_exit()));
+        if tokio::time::timeout(Duration::from_secs(3), exited)
+            .await
+            .is_ok()
+        {
+            self.launch_idle_release_hook(hook).await;
+        } else {
+            tracing::warn!("Idle release hook skipped because an adapter did not exit in time");
+        }
+    }
+
+    async fn launch_idle_release_hook(&self, hook: &str) {
+        let runtimes = self.all();
+        let lock_idle_runtimes = async {
+            let mut states = Vec::with_capacity(runtimes.len());
+            for rt in &runtimes {
+                let state = rt.st.lock().await;
+                if state.busy
+                    || !state.queue.is_empty()
+                    || !state.perm_items.is_empty()
+                    || rt.adapter_running()
+                {
+                    return None;
+                }
+                states.push(state);
+            }
+            Some(states)
+        };
+        let Ok(Some(states)) = tokio::time::timeout(SHUTDOWN_LOCK, lock_idle_runtimes).await else {
+            return;
+        };
+        // The state locks fence prompts and adapter starts. Hold the map
+        // lock through shell startup so no agent can register after the check.
+        let registered = paseo_core::lock(&self.map);
+        if self.ctx.cancel.is_cancelled()
+            || registered.len() != runtimes.len()
+            || runtimes.iter().any(|rt| {
+                registered
+                    .get(&rt.agent().id)
+                    .is_none_or(|current| !Arc::ptr_eq(rt, current))
+            })
+        {
+            return;
+        }
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("sh");
+            command.arg("-c").arg(hook);
+            command
+        };
+        #[cfg(not(unix))]
+        let mut command = {
+            let mut command = tokio::process::Command::new("cmd");
+            command.arg("/C").arg(hook);
+            command
+        };
+        let child = command
+            .current_dir(&self.ctx.config.home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        drop(states);
+        drop(registered);
+        match child {
+            Ok(mut child) => {
+                tokio::spawn(async move {
+                    match child.wait().await {
+                        Ok(status) if status.success() => {}
+                        Ok(status) => tracing::warn!(%status, "Idle release hook failed"),
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not wait for idle release hook")
+                        }
+                    }
+                });
+            }
+            Err(error) => tracing::warn!(%error, "Could not start idle release hook"),
         }
     }
 
@@ -3086,11 +3299,18 @@ async fn insert_agent(
     a: &Agent,
     auto_title: bool,
     create_op: Option<String>,
+    system_prompt: Option<String>,
 ) -> anyhow::Result<()> {
     let a = a.clone();
     ctx.changes
         .write(move |tx| {
             store::save_agent(tx, &a, auto_title)?;
+            if let Some(prompt) = &system_prompt {
+                tx.execute(
+                    "UPDATE agents SET system_prompt=?2 WHERE id=?1",
+                    rusqlite::params![a.id, prompt],
+                )?;
+            }
             if let Some(op) = &create_op {
                 store::set_create_op(tx, &a.id, op)?;
             }

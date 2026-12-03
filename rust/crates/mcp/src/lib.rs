@@ -194,6 +194,9 @@ fn initialize(params: &Value) -> Value {
 
 /// MCP tool names may not contain dots in many clients.
 fn tool_name(method: &str) -> String {
+    if method == "profiles.list" {
+        return "list_profiles".into();
+    }
     method.replace('.', "_")
 }
 

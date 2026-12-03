@@ -92,6 +92,8 @@ pub fn migrations() -> Vec<&'static paseo_core::db::Migrations> {
         &paseo_terminals::MIGRATIONS,
         &paseo_agents::MIGRATIONS,
     ];
+    #[cfg(feature = "extras")]
+    all.push(&paseo_extras::MIGRATIONS);
     #[cfg(feature = "threads")]
     all.push(&paseo_threads::MIGRATIONS);
     #[cfg(feature = "forge")]

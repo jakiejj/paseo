@@ -138,9 +138,11 @@ export class RustAgentExtras {
       .call("provider.list", { probe: false })
       .then((value) => {
         const parsed = wireProviderModes.safeParse(value);
-        if (!parsed.success) return;
-        this.providerModes = new Map(parsed.data.map((p) => [p.id, p.modes]));
-        this.changed(null);
+        if (parsed.success) {
+          this.providerModes = new Map(parsed.data.map((p) => [p.id, p.modes]));
+          this.changed(null);
+        }
+        return null;
       })
       .catch(() => {})
       .finally(() => {

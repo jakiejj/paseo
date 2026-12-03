@@ -15,6 +15,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Agent;
   };
+  /** Apply an agent's model, mode and session options together */
+  "agent.config.apply": {
+    params: T.ApplyConfigParams;
+    result: T.Agent;
+  };
   /** Create an agent in a workspace, optionally sending a first prompt */
   "agent.create": {
     params: T.AgentCreateParams;
@@ -420,6 +425,16 @@ export interface Methods {
     params: T.Empty;
     result: T.Status;
   };
+  /** Send a periodic check-in prompt to the calling agent */
+  "heartbeat.create": {
+    params: T.Heartbeat;
+    result: T.Schedule;
+  };
+  /** Stop a heartbeat belonging to the calling agent */
+  "heartbeat.delete": {
+    params: T.Id;
+    result: T.Empty;
+  };
   /** This host's id, name, version and capabilities */
   "host.info": {
     params: T.Empty;
@@ -454,6 +469,11 @@ export interface Methods {
   "notify.test": {
     params: T.Empty;
     result: T.TestResult;
+  };
+  /** List named launch profiles, including their delegation notes */
+  "profiles.list": {
+    params: T.ProfilesListParams;
+    result: T.AdvisorProfiles;
   };
   /** git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic */
   "project.clone": {
@@ -510,15 +530,45 @@ export interface Methods {
     params: T.ProfilesListParams;
     result: T.Profile[];
   };
+  /** Save the host's complete agent profile list atomically */
+  "provider.profiles.replace": {
+    params: T.ProfilesReplaceParams;
+    result: T.Profile[];
+  };
   /** Create or replace a provider profile, chosen at agent.create {profile} */
   "provider.profiles.set": {
-    params: T.ProfileSetParams;
+    params: T.ProfileInput;
     result: T.Profile;
   };
   /** Every method and topic with JSON schemas */
   "rpc.list": {
     params: T.Empty;
     result: T.MethodInfo[];
+  };
+  /** Create or replace a recurring prompt */
+  "schedule.create": {
+    params: T.DefinitionInput;
+    result: T.Schedule;
+  };
+  /** Remove a recurring prompt */
+  "schedule.delete": {
+    params: T.Id;
+    result: T.Empty;
+  };
+  /** List recurring prompts and heartbeats */
+  "schedule.list": {
+    params: T.Empty;
+    result: T.Schedule[];
+  };
+  /** Read recent runs for a schedule */
+  "schedule.logs": {
+    params: T.Id;
+    result: T.Run[];
+  };
+  /** Pause or resume a recurring prompt */
+  "schedule.pause": {
+    params: T.Pause;
+    result: T.Empty;
   };
   /** Scripts from the project config with their running terminal */
   "script.list": {
@@ -851,6 +901,7 @@ export interface MethodMeta {
 export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
   "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and drop queued prompts" },
+  "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
   "agent.delete": { perm: "agent", mcp: true, doc: "Delete an archived agent and its timeline" },
   "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new worktree" },
@@ -932,6 +983,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "git.unstage": { perm: "client", mcp: false, doc: "Unstage paths" },
   "groq.key.set": { perm: "client", mcp: false, doc: "Store this host's Groq key (\"\" clears it); a config.toml key wins and makes this a conflict" },
   "groq.key.status": { perm: "client", mcp: false, doc: "Whether this host has a Groq key for dictation and the LLM, and where it comes from" },
+  "heartbeat.create": { perm: "agent", mcp: true, doc: "Send a periodic check-in prompt to the calling agent" },
+  "heartbeat.delete": { perm: "agent", mcp: true, doc: "Stop a heartbeat belonging to the calling agent" },
   "host.info": { perm: "agent", mcp: false, doc: "This host's id, name, version and capabilities" },
   "host.list": { perm: "agent", mcp: true, doc: "Hosts in this cluster with reachability and hops" },
   "host.ping": { perm: "agent", mcp: false, doc: "Cheap liveness check: this host's clock in ms" },
@@ -939,6 +992,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
   "notify.subscribe_url": { perm: "client", mcp: false, doc: "ntfy subscribe URLs for this host's topic, for a QR code or link" },
   "notify.test": { perm: "client", mcp: false, doc: "Send a test notification; returns the ntfy topic to subscribe to" },
+  "profiles.list": { perm: "agent", mcp: true, doc: "List named launch profiles, including their delegation notes" },
   "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
   "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory and open it as a project" },
@@ -950,8 +1004,14 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
   "provider.profiles.delete": { perm: "client", mcp: false, doc: "Delete a provider profile" },
   "provider.profiles.list": { perm: "agent", mcp: false, doc: "Provider profiles (named model, mode and options), by provider and name" },
+  "provider.profiles.replace": { perm: "client", mcp: false, doc: "Save the host's complete agent profile list atomically" },
   "provider.profiles.set": { perm: "client", mcp: false, doc: "Create or replace a provider profile, chosen at agent.create {profile}" },
   "rpc.list": { perm: "agent", mcp: false, doc: "Every method and topic with JSON schemas" },
+  "schedule.create": { perm: "client", mcp: false, doc: "Create or replace a recurring prompt" },
+  "schedule.delete": { perm: "client", mcp: false, doc: "Remove a recurring prompt" },
+  "schedule.list": { perm: "client", mcp: false, doc: "List recurring prompts and heartbeats" },
+  "schedule.logs": { perm: "client", mcp: false, doc: "Read recent runs for a schedule" },
+  "schedule.pause": { perm: "client", mcp: false, doc: "Pause or resume a recurring prompt" },
   "script.list": { perm: "agent", mcp: true, doc: "Scripts from the project config with their running terminal" },
   "script.start": { perm: "agent", mcp: true, doc: "Run a project script in a terminal; returns the running one if already started" },
   "script.stop": { perm: "agent", mcp: true, doc: "Stop a running project script" },

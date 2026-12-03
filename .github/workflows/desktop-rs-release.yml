@@ -1,0 +1,386 @@
+name: Paseo RS Desktop Release
+
+on:
+  push:
+    tags:
+      - "rs-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing RS release tag, for example rs-v3.0.0"
+        required: true
+        type: string
+      checkout_ref:
+        description: "Optional source ref to build while keeping the selected tag for release metadata."
+        required: false
+        type: string
+      platform:
+        description: "Desktop platform to build."
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - linux
+
+concurrency:
+  group: paseo-rs-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.checkout_ref || inputs.tag) || github.ref }}
+  ET_TUNNEL_SDK_REV: 165202181df64ee48c00fea35ae557564a10388d
+
+jobs:
+  ensure_release:
+    name: Ensure RS GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          sparse-checkout: scripts
+
+      - name: Resolve release metadata
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Create draft release when missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG" >/dev/null 2>&1; then
+            exit 0
+          fi
+          args=(release create "$RELEASE_TAG" --repo "${{ github.repository }}" --title "Paseo $RELEASE_TAG" --notes "" --draft)
+          if [[ "$IS_PRERELEASE" == "true" ]]; then args+=(--prerelease); fi
+          gh "${args[@]}" || node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG" >/dev/null
+
+  linux:
+    name: Build RS Linux packages
+    needs: [ensure_release]
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x64
+            target: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            target: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          fetch-depth: 0
+
+      - name: Checkout pinned ET SDK
+        uses: actions/checkout@v4
+        with:
+          repository: jakiejj/et-tunnel-sdk
+          ref: ${{ env.ET_TUNNEL_SDK_REV }}
+          token: ${{ secrets.ET_TUNNEL_SDK_TOKEN }}
+          path: et-tunnel-sdk
+
+      - name: Resolve release metadata
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Set desktop package version from tag
+        run: node -e 'const fs=require("node:fs"); const p="packages/desktop/package.json"; const pkg=JSON.parse(fs.readFileSync(p,"utf8")); pkg.version=process.env.DESKTOP_VERSION; fs.writeFileSync(p,`${JSON.stringify(pkg,null,2)}\n`);'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: "@boudra"
+
+      - name: Install JavaScript dependencies
+        run: node scripts/npm-retry.mjs ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Paseo RS Linux packages
+        run: |
+          if [[ -n "$PASEO_RS_UPDATE_PUBLIC_KEY" ]]; then
+            if [[ "$RELEASE_CHANNEL" == "beta" ]]; then
+              export PASEO_RS_UPDATE_FEED=https://raw.githubusercontent.com/getpaseo/paseo/rs-update-feed/manifest-beta.json
+            else
+              export PASEO_RS_UPDATE_FEED=https://raw.githubusercontent.com/getpaseo/paseo/rs-update-feed/manifest.json
+            fi
+          fi
+          npm run build:desktop:rs -- --linux --${{ matrix.arch }} --publish never "-c.publish.releaseType=$RELEASE_TYPE" "-c.publish.channel=$RELEASE_CHANNEL"
+        env:
+          PASEO_ET_TUNNEL_SDK_DIR: ${{ github.workspace }}/et-tunnel-sdk
+          PASEO_RS_UPDATE_PUBLIC_KEY: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY }}
+          PASEO_RS_ELECTRON_BUILDER_CONFIG: electron-builder.rs-release.yml
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stage Linux desktop update manifest
+        run: |
+          mkdir -p update-manifests
+          cp "packages/desktop/release-rs/${RELEASE_CHANNEL}-linux.yml" update-manifests/
+
+      - name: Upload Linux desktop update manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-desktop-manifest-${{ matrix.target }}
+          path: update-manifests
+          retention-days: 1
+
+      - name: Stage Linux update binary
+        run: |
+          mkdir -p "update-binaries/${{ matrix.target }}"
+          cp rust/target/release/paseo "update-binaries/${{ matrix.target }}/paseo"
+
+      - name: Upload Linux update binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-update-${{ matrix.target }}
+          path: update-binaries
+          retention-days: 1
+
+      - name: Upload Linux packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release_lookup="$(node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG")"
+          gh release upload "$release_lookup" packages/desktop/release-rs/*.AppImage packages/desktop/release-rs/*.deb --clobber --repo "${{ github.repository }}"
+
+  macos:
+    name: Build and notarize RS macOS app
+    needs: [ensure_release]
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos' }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          fetch-depth: 0
+
+      - name: Checkout pinned ET SDK
+        uses: actions/checkout@v4
+        with:
+          repository: jakiejj/et-tunnel-sdk
+          ref: ${{ env.ET_TUNNEL_SDK_REV }}
+          token: ${{ secrets.ET_TUNNEL_SDK_TOKEN }}
+          path: et-tunnel-sdk
+
+      - name: Resolve release metadata
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Set desktop package version from tag
+        run: node -e 'const fs=require("node:fs"); const p="packages/desktop/package.json"; const pkg=JSON.parse(fs.readFileSync(p,"utf8")); pkg.version=process.env.DESKTOP_VERSION; fs.writeFileSync(p,`${JSON.stringify(pkg,null,2)}\n`);'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: "@boudra"
+
+      - name: Install JavaScript dependencies
+        run: node scripts/npm-retry.mjs ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Require Apple Developer signing secrets
+        env:
+          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then echo "Missing required secret for $name" >&2; exit 1; fi
+          done
+
+      - name: Build, sign and notarize Paseo RS
+        run: |
+          if [[ -n "$PASEO_RS_UPDATE_PUBLIC_KEY" ]]; then
+            if [[ "$RELEASE_CHANNEL" == "beta" ]]; then
+              export PASEO_RS_UPDATE_FEED=https://raw.githubusercontent.com/getpaseo/paseo/rs-update-feed/manifest-beta.json
+            else
+              export PASEO_RS_UPDATE_FEED=https://raw.githubusercontent.com/getpaseo/paseo/rs-update-feed/manifest.json
+            fi
+          fi
+          npm run build:desktop:rs -- --mac --arm64 --publish never -c.mac.notarize=true "-c.publish.releaseType=$RELEASE_TYPE" "-c.publish.channel=$RELEASE_CHANNEL"
+        env:
+          PASEO_ET_TUNNEL_SDK_DIR: ${{ github.workspace }}/et-tunnel-sdk
+          PASEO_RS_UPDATE_ARTIFACT_DIR: ${{ github.workspace }}/update-binaries/aarch64-apple-darwin
+          PASEO_RS_UPDATE_PUBLIC_KEY: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY }}
+          PASEO_RS_ELECTRON_BUILDER_CONFIG: electron-builder.rs-release.yml
+          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stage macOS desktop update manifest
+        run: |
+          mkdir -p update-manifests
+          cp "packages/desktop/release-rs/${RELEASE_CHANNEL}-mac.yml" update-manifests/
+
+      - name: Upload macOS desktop update manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-desktop-manifest-aarch64-apple-darwin
+          path: update-manifests
+          retention-days: 1
+
+      - name: Stage macOS update binary
+        run: test -x update-binaries/aarch64-apple-darwin/paseo
+
+      - name: Upload macOS update binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-update-aarch64-apple-darwin
+          path: update-binaries
+          retention-days: 1
+
+      - name: Upload signed macOS artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release_lookup="$(node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG")"
+          gh release upload "$release_lookup" packages/desktop/release-rs/*.dmg packages/desktop/release-rs/*.zip --clobber --repo "${{ github.repository }}"
+
+  publish_update_feeds:
+    name: Publish desktop and host update feeds
+    needs: [linux, macos]
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: "@boudra"
+
+      - name: Install JavaScript dependencies
+        run: node scripts/npm-retry.mjs ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve release metadata
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Download target binaries
+        if: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rs-update-*
+          path: update-binaries
+          merge-multiple: true
+
+      - name: Download desktop update manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rs-desktop-manifest-*
+          path: desktop-update-manifests
+
+      - name: Merge and rewrite desktop update manifests
+        run: |
+          node scripts/merge-rs-desktop-update-manifests.mjs --input desktop-update-manifests --output update-manifests --channel "$RELEASE_CHANNEL"
+          node scripts/rewrite-rs-desktop-update-manifests.mjs --directory update-manifests --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" --repository "${{ github.repository }}" --channel "$RELEASE_CHANNEL"
+
+      - name: Sign host update manifest and stage binaries
+        if: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY != '' }}
+        env:
+          PASEO_RS_UPDATE_PUBLIC_KEY: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY }}
+          PASEO_RS_UPDATE_SIGNING_KEY: ${{ secrets.PASEO_RS_UPDATE_SIGNING_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: node scripts/sign-rs-update-feed.mjs --version "$RELEASE_VERSION" --artifacts update-binaries --output packages/desktop/release-rs/update-assets
+
+      - name: Upload desktop update manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release_lookup="$(node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG")"
+          gh release upload "$release_lookup" update-manifests/*.yml --clobber --repo "${{ github.repository }}"
+
+      - name: Upload signed host update assets
+        if: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          release_lookup="$(node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG")"
+          gh release upload "$release_lookup" packages/desktop/release-rs/update-assets/* --clobber --repo "${{ github.repository }}"
+
+      - name: Publish mutable update feed branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          feed_dir="$(mktemp -d)"
+          manifest_name=manifest.json
+          if [[ "$RELEASE_CHANNEL" == "beta" ]]; then manifest_name=manifest-beta.json; fi
+          git -C "$feed_dir" init -b rs-update-feed
+          git -C "$feed_dir" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          if git -C "$feed_dir" fetch --depth=1 origin rs-update-feed; then
+            git -C "$feed_dir" checkout -B rs-update-feed FETCH_HEAD
+          fi
+          desktop_manifest="$RELEASE_CHANNEL-linux.yml"
+          if [[ -f "$feed_dir/$desktop_manifest" ]]; then
+            current_version="$(awk -F': *' '$1 == "version" { gsub(/"/, "", $2); print $2; exit }' "$feed_dir/$desktop_manifest")"
+            if CURRENT_VERSION="$current_version" NEW_VERSION="$RELEASE_VERSION" node --input-type=module -e 'import { compareReleaseVersions } from "./scripts/release-version-utils.mjs"; process.exit(compareReleaseVersions(process.env.CURRENT_VERSION, process.env.NEW_VERSION) > 0 ? 0 : 1)'; then
+              echo "The $RELEASE_CHANNEL update feed already contains a newer version ($current_version); keeping it."
+              exit 0
+            fi
+          fi
+          cp update-manifests/*.yml "$feed_dir/"
+          if [[ -f packages/desktop/release-rs/update-assets/manifest.json ]]; then
+            cp packages/desktop/release-rs/update-assets/manifest.json "$feed_dir/$manifest_name"
+          fi
+          git -C "$feed_dir" config user.name "github-actions[bot]"
+          git -C "$feed_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$feed_dir" add --all
+          if git -C "$feed_dir" diff --cached --quiet; then
+            echo "Update manifest is already current."
+            exit 0
+          fi
+          git -C "$feed_dir" commit -m "Publish Paseo RS update manifest for $RELEASE_TAG"
+          git -C "$feed_dir" push origin HEAD:refs/heads/rs-update-feed

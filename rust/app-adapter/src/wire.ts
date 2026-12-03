@@ -44,6 +44,21 @@ export interface ServerMsg {
 
 export type CollectionDelta<T> = { op: "upsert"; item: T } | { op: "remove"; id: string };
 
+export interface ProviderProfile {
+  provider: string;
+  name: string;
+  model?: string;
+  mode?: string;
+  options: Record<string, string>;
+  id?: string;
+  icon?: string;
+  color?: string;
+  notes?: string;
+  system_prompt?: string;
+  thinking_option_id?: string;
+  launch_options?: Record<string, unknown>;
+}
+
 export interface Project {
   id: string;
   path: string;

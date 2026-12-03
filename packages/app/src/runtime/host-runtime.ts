@@ -103,6 +103,7 @@ import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
 } from "@/composer/provider-switch";
+import { clusterTokenStorage } from "@/clusters/token-storage";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
@@ -1972,6 +1973,7 @@ export class HostRuntimeController {
 }
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const hostPasswordKey = (serverId: string) => `paseo:host-password:${serverId}`;
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
@@ -2288,6 +2290,26 @@ export class HostRuntimeStore {
           shouldPersistHosts = true;
         }
         profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
+        profiles = await Promise.all(
+          profiles.map(async (profile) => {
+            const key = hostPasswordKey(profile.serverId);
+            try {
+              if (profile.password) {
+                await clusterTokenStorage.setItem(key, profile.password);
+                shouldPersistHosts = true;
+                return profile;
+              }
+              const password = await clusterTokenStorage.getItem(key);
+              return password ? { ...profile, password } : profile;
+            } catch (error) {
+              console.error(
+                `[HostRuntime] Failed to migrate host password for ${profile.serverId}`,
+                error,
+              );
+              return profile;
+            }
+          }),
+        );
         if (profiles.length !== registry.hosts.length) {
           shouldPersistHosts = true;
         }
@@ -2936,6 +2958,7 @@ export class HostRuntimeStore {
     const remaining = previous.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
+    await clusterTokenStorage.removeItem(hostPasswordKey(serverId));
     await this.persistHosts();
     await this.deleteUnusedNativeEtIdentities(previous);
   }
@@ -3052,6 +3075,14 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
+    for (const host of hosts) {
+      const key = hostPasswordKey(host.serverId);
+      if (host.password) {
+        await clusterTokenStorage.setItem(key, host.password);
+      } else {
+        await clusterTokenStorage.removeItem(key);
+      }
+    }
     await this.storage.setItem(
       REGISTRY_STORAGE_KEY,
       JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),

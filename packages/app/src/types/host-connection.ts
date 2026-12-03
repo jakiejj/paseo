@@ -885,7 +885,10 @@ export function writeHostRegistry(
   const savedServerIds = new Set(hosts.map((host) => host.serverId));
   const written: unknown[] = hosts.map((host) => {
     const kept = unreadable.connectionsByServerId.get(host.serverId);
-    return kept ? { ...host, connections: [...host.connections, ...kept] } : host;
+    const { password: _password, ...withoutPassword } = host;
+    return kept
+      ? { ...withoutPassword, connections: [...host.connections, ...kept] }
+      : withoutPassword;
   });
   for (const entry of unreadable.hosts) {
     // A host this build saved again replaces the entry it couldn't read.

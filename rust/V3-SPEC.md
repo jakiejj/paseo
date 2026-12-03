@@ -6,20 +6,20 @@ Rules carried over: no compatibility with Paseo (TS), every host in a cluster ru
 
 ## Summary
 
-| ID  | Item                                            | Replaces                          | Priority  |
-| --- | ----------------------------------------------- | --------------------------------- | --------- |
-| W1  | Signed releases for iOS, macOS and Android      | v1/v2 local builds                | P1        |
-| W2  | Migrations: upgrades keep data                  | V12 schema version check (wipe)   | P1        |
-| W3  | Cluster-wide updates                            | D7 "same build", manual upgrades  | P1        |
-| W4  | Rust-only app                                   | D10 overlay (`.rust.ts` siblings) | P1        |
-| W5  | Secrets in the OS keychain                      | tokens in AsyncStorage and SQLite | P1        |
-| W6  | Native Codex adapter: task control              | V9 `agent.task.stop` unsupported  | P2        |
-| W7  | Summaries without a Groq key                    | spec 2.17 single Groq call        | P2        |
-| W8  | Dictation and voice mode                        | spec 7.1, 7.2                     | P2        |
-| W9  | Desktop for Linux and Windows                   | v2 macOS only                     | P2        |
-| W10 | Agents move with their workspace                | V8 "agents do not move"           | P3        |
-| W11 | Dropped features, decided again                 | spec 5.1–5.3, 3.8b/c, 7.5, 7.6    | P3        |
-| W12 | Small items                                     | various                           | as needed |
+| ID  | Item                                       | Replaces                          | Priority  |
+| --- | ------------------------------------------ | --------------------------------- | --------- |
+| W1  | Signed releases for iOS, macOS and Android | v1/v2 local builds                | P1        |
+| W2  | Migrations: upgrades keep data             | V12 schema version check (wipe)   | P1        |
+| W3  | Cluster-wide updates                       | D7 "same build", manual upgrades  | P1        |
+| W4  | Rust-only app                              | D10 overlay (`.rust.ts` siblings) | P1        |
+| W5  | Secrets in the OS keychain                 | tokens in AsyncStorage and SQLite | P1        |
+| W6  | Native Codex adapter: task control         | V9 `agent.task.stop` unsupported  | P2        |
+| W7  | Summaries without a Groq key               | spec 2.17 single Groq call        | P2        |
+| W8  | Dictation and voice mode                   | spec 7.1, 7.2                     | P2        |
+| W9  | Desktop for Linux                          | v2 macOS only                     | P2        |
+| W10 | Agents move with their workspace           | V8 "agents do not move"           | P3        |
+| W11 | Dropped features, decided again            | spec 5.1–5.3, 3.8b/c, 7.5, 7.6    | P3        |
+| W12 | Small items                                | various                           | as needed |
 
 Stays deferred past v3: Raft for the cluster record (V10's reason still holds), a native Claude adapter (its control protocol is undocumented), a plugin UI runtime (V11 hooks cover automation), and local speech models (7.3) unless W8 asks for offline use.
 
@@ -30,13 +30,15 @@ Stays deferred past v3: Raft for the cluster record (V10's reason still holds), 
 **Proposal:** one tag builds and signs every client.
 
 - **iOS:** TestFlight build of the `rust` variant (`sh.paseo.rs`). Needs Xcode 26, so the Mac build host moves to macOS 15.6 or later. Push stays on ntfy (no APNs, as decided for v1); the ntfy iOS app delivers the notification and deep-links into Paseo RS.
-- **macOS desktop:** Developer ID signing and notarization of the app with the bundled `paseo`, `paseo-daemon` and `pty-holder` binaries. Each binary is signed with the hardened runtime; `pty-holder` gets no extra entitlements.
+- **macOS desktop:** Developer ID signing and notarization of the app with the bundled `paseo` executable. That one binary contains the daemon, CLI and `pty-holder` subcommand; electron-builder signs it with the hardened runtime and no extra entitlements.
 - **Android:** a release-signed APK attached to the GitHub release, plus F-Droid metadata for the `rust` variant. Play Store waits until there is demand.
 - **CI:** the Rust workflow builds the daemon for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` with the `et` feature, once CI can read the et-tunnel repository (deploy key or making it public).
 
 **Why:** today every install is a local build from a checkout, so nobody else can use it.
 
 **Cost:** mostly pipeline work, ~1 week. Blocked on an Apple Developer Program membership (TestFlight and Developer ID) and the Xcode 26 host.
+
+**Status:** release workflows are wired, but signed artifacts are unverified. `production-rs` builds the Rust app variant for iOS, and the `release-rs-ios.yml` EAS workflow sends `rs-v…` tags to TestFlight. Its submit hook reads `RS_ASC_APP_ID` from the Expo production environment and writes it only into the `production-rs` submit profile. `production-rs-apk` plus the Android APK workflow produce a separately named Paseo RS APK. `APP_VARIANT=rust` supports source builds under the existing F-Droid build profile, but Paseo RS still needs its own F-Droid metadata entry and listing; the root Fastlane listing belongs to Paseo. `desktop-rs-release.yml` builds Linux packages and requests hardened runtime, Developer ID signing and notarization for macOS. These workflows require the ET SDK read token; macOS additionally requires the Apple certificate, password, Apple ID, app-specific password, team ID, EAS iOS signing credentials, and a Paseo RS app record in App Store Connect. The credentials, app record, and F-Droid entry must be configured before signed release distribution is complete.
 
 ## W2. Migrations: upgrades keep data
 
@@ -55,7 +57,7 @@ Stays deferred past v3: Raft for the cluster record (V10's reason still holds), 
 
 ## W3. Cluster-wide updates
 
-**Status:** done, with these differences. `daemon.update.check`, `daemon.update.apply {version}` and `cluster.update {version}` are in `crates/daemon/src/update.rs`. The feed is `[update] feed` (unset, so updates are off) and lists per `<arch>-<os>` target a URL, sha256 and ed25519 signature over `paseo-release\n{version}\n{target}\n{sha256}\n`. `RELEASE_PUBLIC_KEY` is a placeholder that makes apply refuse until a real key is set before a release; `[update] public_key` overrides it for tests. Apply swaps the binary atomically (old one kept as `.prev`), shuts down gracefully and re-execs the new binary in place with the same pid, falling back to exit code 75 for systemd/launchd; the desktop manager has no exit-code restart, so it relies on the pid staying the same. `cluster.update` goes farthest host first and this host last, waits for each host to show reachable on the new version in `host.list`, and stops at the first failure. A mixed cluster now links and routes (the build check is gone); `host.list` reports each host's `version` and `update_required`. Read-only mode for a host that is behind is not enforced: it is reported only.
+**Status:** implemented; release signing and feed activation remain configuration work. `daemon.update.check`, `daemon.update.apply {version}` and `cluster.update {version}` are in `crates/daemon/src/update.rs`. Each feed entry lists a target URL, SHA-256 and Ed25519 signature over `paseo-release\n{version}\n{target}\n{sha256}\n`. `PASEO_RS_UPDATE_PUBLIC_KEY` and `PASEO_RS_UPDATE_FEED` compile the public key and feed into release daemons; `[update] public_key` and `[update] feed` override them. With neither feed configured, host self-updates stay off. Apply swaps the binary atomically (old one kept as `.prev`), shuts down gracefully and re-execs the new binary in place with the same PID, falling back to exit code 75 for systemd/launchd. `cluster.update` goes farthest host first and this host last, waits for each host to show reachable on the new version in `host.list`, and stops at the first failure. Mixed-version clusters link and route; `host.list` reports each host's `version` and `update_required`. A behind host is not restricted to read-only mode. The desktop release workflow publishes platform update metadata to the `rs-update-feed` branch even before host self-updates are enabled; when the Ed25519 key and matching private signing secret are configured, it also signs host binaries and publishes the host manifest. Feed publication rejects an older release for the selected stable or beta channel. The private signing key and repository variable are not configured here.
 
 **Proposal:** D7 requires every host to run the same build. v3 makes that cheap to keep.
 
@@ -70,14 +72,16 @@ Stays deferred past v3: Raft for the cluster record (V10's reason still holds), 
 
 ## W4. Rust-only app
 
-**Proposal:** make the `rust` variant the app.
+**Proposal:** keep Paseo and Paseo RS as separate products and make the `rust` variant's daemon path Rust-only.
 
-- Delete the TypeScript-daemon paths the overlay replaces: `host-runtime`, `session-store`, `directory-sync`, `replica-cache` and the old-client calls in the adapter. Each `.rust.ts` sibling becomes the base file, and `PASEO_RS_ADAPTER` and `rust-overlay-exports.test.ts` go.
-- The app keeps its name and ID if this ships as Paseo's successor, or stays `sh.paseo.rs` if both live side by side. That is an open question below.
+- Keep the existing Paseo app and TypeScript daemon; Paseo RS uses `sh.paseo.rs` and selects the Rust adapter and `.rust` modules with `APP_VARIANT=rust`.
+- Keep shared host, session and cache code when it only uses the adapter contract. Move TypeScript-daemon transports and migrations out of the RS bundle. Keep the overlay export check while both products share app sources.
 
-**Why:** two implementations behind one import path double every app change and keep dead code in the bundle.
+**Why:** Paseo RS should not ship or call the TypeScript daemon client while both products can continue sharing app UI and local state machinery.
 
-**Cost:** mostly deletion. Needs the decision on whether the TS daemon keeps shipping.
+**Cost:** boundary cleanup across Metro resolution and app runtime modules.
+
+**Status:** built with these differences. Paseo and Paseo RS ship side by side; Paseo keeps the TypeScript daemon and RS remains `sh.paseo.rs`. The build now selects the Rust adapter only through `APP_VARIANT=rust`; the separate `PASEO_RS_ADAPTER` switch is removed. TypeScript `fetch_agents`, `fetch_workspaces`, `listProjects` and project-event transport calls live in `runtime/directory-sync/legacy-client.ts`; `legacy-client.rust.ts` replaces that module in RS. The Rust build also skips cleanup of the TypeScript daemon's legacy replica cache. A clean Electron export source map includes both Rust replacements, excludes both TypeScript modules, and contains no `packages/client/src` modules. The shared host runtime, session store and replica cache remain because they consume the adapter interface and own app state; `rust/app-adapter` maps that interface to Rust RPCs.
 
 ## W5. Secrets in the OS keychain
 
@@ -87,7 +91,7 @@ Stays deferred past v3: Raft for the cluster record (V10's reason still holds), 
 
 **Cost:** ~0.5k TS, ~0.5k Rust.
 
-**Status:** built, with these differences. App: `packages/app/src/clusters/token-storage.{ts,native.ts,electron.ts}` picks the token store by Metro extension: `expo-secure-store` (`AFTER_FIRST_UNLOCK`, key characters outside `[A-Za-z0-9._-]` become `_`) on iOS/Android, a new `window.paseoDesktop.secrets` bridge on Electron (main process encrypts each value with `safeStorage` into `userData/secrets.json`, `packages/desktop/src/features/secret-store.ts`; writes fail when `safeStorage` is unavailable), and AsyncStorage on browser web. A token still in AsyncStorage moves to the secure store on its first read (`secret-storage.ts` `moveOnRead`). Not done: the entry host profile still carries the token as its password in the host registry (`@paseo:daemon-registry`, AsyncStorage), like every host password; moving host passwords is the remaining step. Host: `paseo_core::secrets` (`SecretStore` trait; `SqliteSecrets` on the `kv` table; a `keyring` 3 backend on macOS Keychain, Secret Service via zbus on Linux, Credential Manager on Windows), opened once per daemon by `secrets::for_ctx` and kept in `ctx.services`. The keychain is probed at start (10 s timeout); if it does not answer, SQLite is used for the daemon's lifetime, so a value never splits across the two. `[secrets] store = "sqlite"` skips the keychain; tests call `secrets::use_sqlite(ctx)`. Keychain items are service `sh.paseo.rs`, account `<key>@<daemon home>`. A kv value moves to the keychain on first read. Only the Groq key uses it: forge auth is `gh`'s own (Paseo stores no forge token). `cluster.link_secret` stays in `kv`.
+**Status:** built, with these differences. App: `packages/app/src/clusters/token-storage.{ts,native.ts,electron.ts}` picks the token store by Metro extension: `expo-secure-store` (`AFTER_FIRST_UNLOCK`, key characters outside `[A-Za-z0-9._-]` become `_`) on iOS/Android, a new `window.paseoDesktop.secrets` bridge on Electron (main process encrypts each value with `safeStorage` into `userData/secrets.json`, `packages/desktop/src/features/secret-store.ts`; writes fail when `safeStorage` is unavailable), and AsyncStorage on browser web. Cluster tokens migrate on first read. Host passwords now use the same platform store under `paseo:host-password:<serverId>`; startup moves saved passwords out of `@paseo:daemon-registry`, and every registry write omits them. Host: `paseo_core::secrets` (`SecretStore` trait; `SqliteSecrets` on the `kv` table; a `keyring` 3 backend on macOS Keychain, Secret Service via zbus on Linux, Credential Manager on Windows), opened once per daemon by `secrets::for_ctx` and kept in `ctx.services`. The keychain is probed at start (10 s timeout); if it does not answer, SQLite is used for the daemon's lifetime, so a value never splits across the two. `[secrets] store = "sqlite"` skips the keychain; tests call `secrets::use_sqlite(ctx)`. Keychain items are service `sh.paseo.rs`, account `<key>@<daemon home>`. A kv value moves to the keychain on first read. Only the Groq key uses it: forge auth is `gh`'s own (Paseo stores no forge token). `cluster.link_secret` stays in `kv`.
 
 ## W6. Native Codex adapter: task control
 
@@ -97,7 +101,7 @@ Skip this if the ACP adapters publish task ids to all clients by the time W1–W
 
 **Cost:** ~4k Rust.
 
-**Status:** built, with these differences. `crates/agents/src/codex.rs` (+ `codex/items.rs`) runs `codex app-server` and serves the daemon an in-process ACP connection (`Conn::in_process`), so the runtime is unchanged. It is selected per provider by `[agents.providers.codex] adapter = "native"` (default `acp`), not `[providers.codex]`. It covers prompt, cancel (`turn/interrupt`), steer (`turn/steer`; outside a turn it returns `promptRequired`), command/file/permission approvals, `requestUserInput` and MCP form elicitations, modes (read-only / auto / full-access), model and reasoning effort as config options, timeline items, resume via `thread/resume`, and background terminals. Background tasks go through a Paseo ACP extension (`_paseo/tasks`, `_paseo/task/stop`, advertised as `_meta.paseo.backgroundTasks`), which gives the `background_tasks` capability and the new `agent.tasks` plus `agent.task.stop` methods; the running turn's foreground commands are not listed. Not done: `serverRequest/resolved` withdrawals are not propagated to pending permission prompts; one Codex thread per app-server process. Tests: `crates/agents/tests/codex_native.rs` against the scripted `paseo-fake-codex` binary.
+**Status:** built, with these differences. `crates/agents/src/codex.rs` (+ `codex/items.rs`) runs `codex app-server` and serves the daemon an in-process ACP connection (`Conn::in_process`), so the runtime is unchanged. It is selected per provider by `[agents.providers.codex] adapter = "native"` (default `acp`), not `[providers.codex]`. It covers prompt, cancel (`turn/interrupt`), steer (`turn/steer`; outside a turn it returns `promptRequired`), command/file/permission approvals, `requestUserInput` and MCP form elicitations, modes (read-only / auto / full-access), model and reasoning effort as config options, timeline items, resume via `thread/resume`, and background terminals. Background tasks go through a Paseo ACP extension (`_paseo/tasks`, `_paseo/task/stop`, advertised as `_meta.paseo.backgroundTasks`), which gives the `background_tasks` capability and the new `agent.tasks` plus `agent.task.stop` methods; the running turn's foreground commands are not listed. `serverRequest/resolved` now cancels the matching pending ACP approval request so a prompt withdrawn by Codex cannot remain answerable in the app. One Codex thread per app-server process remains. Tests: `crates/agents/tests/codex_native.rs` against the scripted `paseo-fake-codex` binary.
 
 ## W7. Summaries without a Groq key
 
@@ -121,11 +125,15 @@ The default is the agent's own provider, so summary seeds work for everyone with
 
 **Cost:** dictation ~2k Rust and app; voice mode another ~4k.
 
+**Status:** dictation is implemented for Paseo RS: `crates/extras/src/dictation.rs` accepts streamed audio, transcribes through the configured OpenAI-compatible endpoint (Groq by default), and can route a clip to a cluster host with a key; `rust/app-adapter` and the app hook provide the upload flow. The legacy real-time voice UI is not exposed on Paseo RS, and voice mode remains deferred until dictation usage justifies it. Local speech models remain deferred.
+
 ## W9. Desktop for Linux and Windows
 
 **Proposal:** Linux AppImage and `.deb` first, since the daemon already runs there. Windows needs the pty-holder ported to ConPTY and named pipes and the hooks run through `cmd`/PowerShell; it comes after Linux and only if asked for.
 
 **Cost:** Linux ~2 days of packaging. Windows ~2k Rust for the holder plus testing.
+
+**Status:** Linux x64 AppImage and `.deb` artifacts build. The `.deb` was installed and launched, then quit through the desktop window; the smoke confirmed that the Rust daemon also stopped. AppImage and extracted-package quit smokes passed. The Linux executable identifier is `paseo-rs` because Debian alternatives reject spaces. CI still needs access to the private ET SDK repository before it can build; a local package patch was used for this smoke. Windows remains deferred.
 
 ## W10. Agents move with their workspace
 
@@ -137,27 +145,27 @@ The default is the agent's own provider, so summary seeds work for everyone with
 
 ## W11. Dropped features, decided again
 
-These were dropped in v1. They are listed so each gets an explicit call for v3; the default is to keep them dropped.
+V3 adds host-local schedules and agent heartbeats. The other features in this table remain deferred.
 
-| ID   | Feature                                   | Note                                                                   |
-| ---- | ----------------------------------------- | ---------------------------------------------------------------------- |
-| 5.1  | Schedules (cron)                          | V11 hooks plus system cron cover most uses                             |
-| 5.2  | Heartbeats                                | needs 5.1                                                              |
-| 5.3  | Service proxy and ports                   | the largest of the set; ET tunnels cover port access for one user      |
-| 3.8b | GitLab forge                              | V7's forge trait makes each forge ~1.5k                                |
-| 3.8c | Gitea forge                               | same                                                                   |
-| 7.5  | Browser tools (MCP to the client browser) | needs the desktop app as the browser host                              |
+| ID   | Feature                                   | Note                                                                         |
+| ---- | ----------------------------------------- | ---------------------------------------------------------------------------- |
+| 5.1  | Schedules (cron)                          | Daemon RPCs support cron and intervals, existing agents and new agents in an existing workspace, pause/resume, and bounded run history. |
+| 5.2  | Heartbeats                                | An agent can create and delete its own recurring check-ins through MCP. |
+| 5.3  | Service proxy and ports                   | the largest of the set; ET tunnels cover port access for one user            |
+| 3.8b | GitLab forge                              | V7's forge trait makes each forge ~1.5k                                      |
+| 3.8c | Gitea forge                               | same                                                                         |
+| 7.5  | Browser tools (MCP to the client browser) | needs the desktop app as the browser host                                    |
 | 7.6  | Usage reports                             | ACP adapters report token usage; a per-agent total is cheap, a report is not |
 
 ## W12. Small items
 
-| Item                         | Proposal                                                                                                    |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Cross-host search ranking    | `agent.search` returns a score so the app can merge hosts by relevance instead of by host order            |
-| Diagnostics bundle           | `daemon.diagnostics` zips the log, config (secrets removed) and version info for a bug report               |
-| Mobile ET field test         | test direct ET on cellular and across network changes; fix what roaming breaks                              |
-| Seed mode per provider limit | warn in the fork sheet when a `full` seed exceeds the target model's context                                |
-| Hooks on more events         | `agent_started`, `permission_requested`, `checkout_changed`                                                 |
+| Item                         | Proposal                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| Cross-host search ranking    | `agent.search` returns a score so the app can merge hosts by relevance instead of by host order |
+| Diagnostics bundle           | `daemon.diagnostics` zips the log, config (secrets removed) and version info for a bug report   |
+| Mobile ET field test         | test direct ET on cellular and across network changes; fix what roaming breaks                  |
+| Seed mode per provider limit | warn in the fork sheet when a `full` seed exceeds the target model's context                    |
+| Hooks on more events         | `agent_started`, `permission_requested`, `checkout_changed`                                     |
 
 **Status (Hooks on more events):** done. `agent_started` fires on agent create (`agent.started`), `permission_requested` on every permission request (`agent.permission` now carries `workspace_id`; `PASEO_PERMISSION` has the title), `checkout_changed` whenever a workspace's stored branch changes (`workspace.checkout_changed`: `git.checkout`, a rename, or a switch the `git.status` watcher saw; `PASEO_BRANCH` has the branch).
 
@@ -177,25 +185,29 @@ These were dropped in v1. They are listed so each gets an explicit call for v3; 
 
 ## Selection sheet
 
-| ID  | Item                            | KEEP | DROP / later |
-| --- | ------------------------------- | ---- | ------------ |
-| W1  | Signed releases                 | [ ]  | [ ]          |
-| W2  | Migrations                      | [ ]  | [ ]          |
-| W3  | Cluster-wide updates            | [ ]  | [ ]          |
-| W4  | Rust-only app                   | [ ]  | [ ]          |
-| W5  | Secrets in the keychain         | [ ]  | [ ]          |
-| W6  | Native Codex adapter            | [ ]  | [ ]          |
-| W7  | Summaries without a Groq key    | [ ]  | [ ]          |
-| W8  | Dictation and voice             | [ ]  | [ ]          |
-| W9  | Linux and Windows desktop       | [ ]  | [ ]          |
-| W10 | Agents move with workspace      | [ ]  | [ ]          |
-| W11 | Dropped features (mark per row) | [ ]  | [ ]          |
-| W12 | Small items (mark per row)      | [ ]  | [ ]          |
+| ID  | Item                               | KEEP | DROP / later |
+| --- | ---------------------------------- | ---- | ------------ |
+| W1  | Signed releases                    | [x]  | [ ]          |
+| W2  | Migrations                         | [x]  | [ ]          |
+| W3  | Cluster-wide updates               | [x]  | [ ]          |
+| W4  | Rust-only app                      | [x]  | [ ]          |
+| W5  | Secrets in the keychain            | [x]  | [ ]          |
+| W6  | Native Codex adapter               | [x]  | [ ]          |
+| W7  | Summaries without a Groq key       | [x]  | [ ]          |
+| W8  | Dictation                          | [x]  | [ ]          |
+| W8  | Voice mode                         | [ ]  | [x]          |
+| W9  | Linux desktop                      | [x]  | [ ]          |
+| W9  | Windows desktop                    | [ ]  | [x]          |
+| W10 | Agents move with workspace         | [x]  | [ ]          |
+| W11 | All listed dropped features        | [ ]  | [x]          |
+| W12 | Hooks, search ranking, diagnostics | [x]  | [ ]          |
+| W12 | Mobile ET field test               | [ ]  | [x]          |
+| W12 | Seed context warning               | [ ]  | [x]          |
 
 ## Open questions
 
-1. **Apple Developer Program:** W1 needs a paid membership for TestFlight and Developer ID notarization. Join, or keep iOS on the simulator and macOS unsigned?
-2. **Paseo RS and Paseo:** does Paseo RS replace Paseo (same app ID, TS daemon retired) or ship beside it? This decides W4's app ID and whether the TS paths can go.
-3. **et-tunnel in CI:** give CI a deploy key for the private repository, or make it public?
-4. **W11:** which dropped features come back, if any?
-5. **Windows:** in v3, or Linux only?
+1. **Apple release credentials:** TestFlight and notarized macOS releases need an Apple Developer membership, an App Store Connect app for `sh.paseo.rs`, `RS_ASC_APP_ID` in the Expo production environment, EAS signing credentials, and the GitHub Actions secrets listed under W1.
+2. **Private SDK access:** configure `ET_TUNNEL_SDK_TOKEN` with read access to `jakiejj/et-tunnel-sdk` for the RS desktop workflow.
+3. **W3 release signing:** configure the `PASEO_RS_UPDATE_PUBLIC_KEY` repository variable and matching `PASEO_RS_UPDATE_SIGNING_KEY` secret before enabling host self-updates. The desktop release workflow publishes the signed host feed and compiles its URL and key into the desktop daemon.
+4. **W1 F-Droid entry:** prepare and submit metadata for `sh.paseo.rs` to fdroiddata after the first RS release tag exists; keep its listing separate from Paseo's.
+5. **W11 and deferred checks:** all listed dropped features stay dropped. Voice mode and Windows desktop are deferred. The mobile ET field test and seed context warning are not release requirements; the latter needs provider context metadata that is not currently exposed.

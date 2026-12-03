@@ -50,6 +50,9 @@ struct Inner {
     app: OnceLock<Arc<Conn>>,
     /// The agent end of the ACP pair: to the runtime.
     acp: OnceLock<Arc<Conn>>,
+    /// Approval requests awaiting a decision in the Paseo client, keyed by
+    /// Codex's JSON-RPC request id.
+    pending_approvals: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     st: Mutex<St>,
 }
 
@@ -559,6 +562,15 @@ struct AppSide(Arc<Inner>);
 impl Handler for AppSide {
     async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
         let i = &self.0;
+        if method == "serverRequest/resolved" {
+            if let Some(id) = params.get("requestId") {
+                if let Some(cancel) = paseo_core::lock(&i.pending_approvals).remove(&id.to_string())
+                {
+                    cancel.cancel();
+                }
+            }
+            return;
+        }
         // One thread per process; anything else (a subagent's) is not ours.
         if let Some(t) = params["threadId"].as_str()
             && i.st().thread.as_deref().is_some_and(|ours| ours != t)
@@ -610,10 +622,27 @@ impl Handler for AppSide {
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval" => {
                 let req = items::approval_request(&sid, method, &params);
-                let outcome = acp
-                    .request("session/request_permission", req)
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let request_id = crate::acp::request_id().map(|id| id.to_string());
+                if let Some(id) = &request_id {
+                    paseo_core::lock(&i.pending_approvals).insert(id.clone(), cancel.clone());
+                }
+                let outcome = match acp
+                    .send_request_with_id("session/request_permission", req)
                     .await
-                    .unwrap_or(Value::Null);
+                {
+                    Ok((acp_id, reply)) => tokio::select! {
+                        result = reply => result.unwrap_or(Value::Null),
+                        _ = cancel.cancelled() => {
+                            let _ = acp.notify("$/cancel_request", json!({"id": acp_id})).await;
+                            Value::Null
+                        }
+                    },
+                    Err(_) => Value::Null,
+                };
+                if let Some(id) = request_id {
+                    paseo_core::lock(&i.pending_approvals).remove(&id);
+                }
                 Ok(items::approval_reply(
                     method,
                     &params,

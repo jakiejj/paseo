@@ -40,7 +40,7 @@ function workspace(id: string, path: string) {
   };
 }
 
-function connect(host: string) {
+function connect(hostId: string) {
   const subs: OpenSub[] = [];
   const source: TopicSource = {
     subscribe(topic, _params, handlers) {
@@ -50,7 +50,7 @@ function connect(host: string) {
     },
     call: () => Promise.resolve(null),
   };
-  subscriptions.setSource(host, source);
+  subscriptions.setSource(hostId, source);
   const open = (topic: string) => subs.find((s) => s.topic === topic && !s.closed);
   const snapshotAll = () => {
     open("terminals")!.handlers.snapshot([terminal("t1", "w1"), terminal("t2", "w2")], {
@@ -65,9 +65,13 @@ function connect(host: string) {
 }
 
 const hosts: string[] = [];
-function host(name: string): string {
+function hostForTest(name: string): string {
   hosts.push(name);
   return name;
+}
+
+function allSubscriptionsClosed(subs: readonly OpenSub[]): boolean {
+  return subs.every((sub) => sub.closed);
 }
 
 afterEach(() => {
@@ -78,7 +82,7 @@ const ids = (payload: TerminalDirectoryPayload) => payload.terminals.map((t) => 
 
 describe("observeTerminalDirectory", () => {
   it("lists the scope's terminals once every topic loads, then on each change", async () => {
-    const fake = connect(host("dir-1"));
+    const fake = connect(hostForTest("dir-1"));
     const seen: TerminalDirectoryPayload[] = [];
     const error = vi.fn();
     const release = observeTerminalDirectory(
@@ -99,11 +103,11 @@ describe("observeTerminalDirectory", () => {
     expect(error).not.toHaveBeenCalled();
 
     release();
-    await vi.waitFor(() => expect(fake.subs.every((s) => s.closed)).toBe(true));
+    await vi.waitFor(() => expect(allSubscriptionsClosed(fake.subs)).toBe(true));
   });
 
   it("lists every terminal without a scope, and none for a path no workspace has", async () => {
-    const fake = connect(host("dir-2"));
+    const fake = connect(hostForTest("dir-2"));
     const all: TerminalDirectoryPayload[] = [];
     const none: TerminalDirectoryPayload[] = [];
     const releaseAll = observeTerminalDirectory(
@@ -128,12 +132,12 @@ describe("observeTerminalDirectory", () => {
 
 describe("listTerminalDirectory", () => {
   it("waits for the topics, lists by workspace id, then lets them go", async () => {
-    const fake = connect(host("dir-3"));
+    const fake = connect(hostForTest("dir-3"));
     const listed = listTerminalDirectory({} as never, { serverId: "dir-3", workspaceId: "w2" });
     fake.snapshotAll();
     const payload = await listed;
     expect(payload.terminals.map((t) => [t.id, t.cwd])).toEqual([["t2", "/other"]]);
     expect(payload.requestId).toMatch(/^terminal-directory-/);
-    await vi.waitFor(() => expect(fake.subs.every((s) => s.closed)).toBe(true));
+    await vi.waitFor(() => expect(allSubscriptionsClosed(fake.subs)).toBe(true));
   });
 });

@@ -36,10 +36,13 @@ use sha2::{Digest, Sha256};
 
 /// The ed25519 public key (base64 of the 32 raw bytes) that signs releases.
 ///
-/// PLACEHOLDER: set the real release key here before shipping a release
-/// that should update itself. While it is the placeholder, `apply` refuses
-/// unless `[update] public_key` is set.
-pub const RELEASE_PUBLIC_KEY: &str = "PLACEHOLDER";
+/// The release workflow can set this at compile time with
+/// `PASEO_RS_UPDATE_PUBLIC_KEY`. While it is unset, `apply` refuses unless
+/// `[update] public_key` is configured.
+pub const RELEASE_PUBLIC_KEY: &str = match option_env!("PASEO_RS_UPDATE_PUBLIC_KEY") {
+    None => "PLACEHOLDER",
+    Some(key) => key,
+};
 
 /// Exit code when the re-exec after an update fails: non-zero, so systemd's
 /// `Restart=on-failure` and launchd's `KeepAlive` start the new binary.
@@ -82,7 +85,7 @@ pub struct Release {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
-    /// Keyed by [`target`], e.g. `aarch64-macos`, `x86_64-linux`.
+    /// Keyed by [`target`], e.g. `aarch64-apple-darwin`, `x86_64-linux`.
     pub targets: std::collections::BTreeMap<String, Artifact>,
 }
 
@@ -98,7 +101,11 @@ pub struct Artifact {
 
 /// This host's target key in the manifest: `<arch>-<os>` as Rust names them.
 pub fn target() -> String {
-    format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
+    let os = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        other => other,
+    };
+    format!("{}-{os}", std::env::consts::ARCH)
 }
 
 /// The bytes a release signature covers.
@@ -186,9 +193,18 @@ struct ClusterUpdateResult {
 }
 
 fn config(ctx: &Ctx) -> ApiResult<UpdateConfig> {
-    ctx.config
+    let mut cfg: UpdateConfig = ctx
+        .config
         .section("update")
-        .map_err(|e| ApiError::bad_request(format!("{e:#}")))
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+    if cfg.feed.is_none() {
+        if let Some(feed) = option_env!("PASEO_RS_UPDATE_FEED") {
+            if !feed.is_empty() {
+                cfg.feed = Some(feed.to_owned());
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 fn feed(cfg: &UpdateConfig) -> ApiResult<&str> {
@@ -199,7 +215,7 @@ fn feed(cfg: &UpdateConfig) -> ApiResult<&str> {
 
 fn public_key(cfg: &UpdateConfig) -> ApiResult<Vec<u8>> {
     let key = cfg.public_key.as_deref().unwrap_or(RELEASE_PUBLIC_KEY);
-    if key == "PLACEHOLDER" {
+    if key.is_empty() || key == "PLACEHOLDER" {
         return Err(ApiError::unavailable(
             "this build has no release signing key; set [update] public_key",
         ));

@@ -10,6 +10,10 @@ export interface AddParams {
   url: string;
 }
 
+export interface AdvisorProfiles {
+  profiles: DelegationProfile[];
+}
+
 export interface Agent {
   archived: boolean;
   /**
@@ -77,6 +81,8 @@ export interface AgentCreateParams {
   provider: string;
   /** Start from another agent's transcript (V1 seeding, see seed.rs). */
   seed?: SeedParams | null;
+  /** Instructions supplied to the provider with this agent's prompts. */
+  system_prompt?: string | null;
   title?: string | null;
   workspace_id: string;
 }
@@ -109,6 +115,14 @@ export type AgentStatus =
 export interface AgentWaitParams {
   id: string;
   timeout_ms?: number | null;
+}
+
+export interface ApplyConfigParams {
+  id: string;
+  mode?: string | null;
+  model?: string | null;
+  options?: Record<string, string>;
+  provider: string;
 }
 
 export interface ApplyParams {
@@ -223,6 +237,28 @@ export interface Branches {
   local: string[];
   remote: string[];
 }
+
+export type Cadence =
+  | {
+    every_ms: number;
+    type: "every";
+  }
+  | {
+    expression: string;
+    timezone: string | null;
+    type: "cron";
+  };
+
+export type CadenceInput =
+  | {
+    every_ms: number;
+    type: "every";
+  }
+  | {
+    expression: string;
+    timezone?: string | null;
+    type: "cron";
+  };
 
 export interface CaptureParams {
   /** Last line of `lines` (inclusive), as `start`. Default: the last line. */
@@ -481,6 +517,35 @@ export interface DaemonStatus {
   version: string;
   /** Active (unarchived) workspaces; null when the count failed. */
   workspaces: number | null;
+}
+
+export interface Definition {
+  cadence: Cadence;
+  expires_at: number | null;
+  max_runs: number | null;
+  name: string;
+  prompt: string;
+  target: Target;
+}
+
+export interface DefinitionInput {
+  cadence: CadenceInput;
+  expires_at?: number | null;
+  max_runs?: number | null;
+  name: string;
+  prompt: string;
+  target: Target;
+}
+
+export interface DelegationProfile {
+  modeId: string | null;
+  model: string | null;
+  name: string;
+  notes: string | null;
+  options: Record<string, unknown>;
+  provider: string;
+  systemPrompt: string | null;
+  thinkingOptionId: string | null;
 }
 
 /** `{deleted: id}`: what `agent.delete` / `provider.profiles.delete` removed. */
@@ -780,6 +845,12 @@ export interface HandoffTo {
   workspace_id?: string | null;
 }
 
+export interface Heartbeat {
+  every_ms: number;
+  name: string;
+  prompt: string;
+}
+
 /** A connected pty-holder, for `paseo daemon status`. */
 export interface HolderStatus {
   pid: number;
@@ -854,6 +925,10 @@ export type HostStatusChange =
     id: string;
     op: "remove";
   };
+
+export interface Id {
+  id: string;
+}
 
 export interface IdParams {
   id: string;
@@ -1142,6 +1217,11 @@ export interface PathsParams {
   workspace_id: string;
 }
 
+export interface Pause {
+  id: string;
+  paused: boolean;
+}
+
 /** A permission request waiting for an answer (`agent.permissions`). */
 export interface PendingPermission {
   agent_id: string;
@@ -1223,14 +1303,40 @@ export interface PostResult {
 
 export type PrState = "open" | "closed" | "merged";
 
+/** Presentation and launch values used by the shared profile editor. */
 export interface Profile {
+  color?: string;
+  icon?: string;
+  id?: string;
+  launch_options?: Record<string, unknown>;
   mode?: string;
   model?: string;
   name: string;
+  notes?: string;
   /** Session config options, as `agent.create`'s `options`. */
   options: Record<string, string>;
   provider: string;
+  system_prompt?: string;
+  thinking_option_id?: string;
   updated_at: number;
+}
+
+/** Presentation and launch values used by the shared profile editor. */
+export interface ProfileInput {
+  color?: string | null;
+  icon?: string | null;
+  id?: string | null;
+  launch_options?: Record<string, unknown> | null;
+  mode?: string | null;
+  model?: string | null;
+  name: string;
+  notes?: string | null;
+  /** Session config options, as `agent.create`'s `options`. */
+  options?: Record<string, string>;
+  provider: string;
+  system_prompt?: string | null;
+  thinking_option_id?: string | null;
+  updated_at?: number;
 }
 
 export interface ProfileKeyParams {
@@ -1238,16 +1344,12 @@ export interface ProfileKeyParams {
   provider: string;
 }
 
-export interface ProfileSetParams {
-  mode?: string | null;
-  model?: string | null;
-  name: string;
-  options?: Record<string, string>;
-  provider: string;
-}
-
 export interface ProfilesListParams {
   provider?: string | null;
+}
+
+export interface ProfilesReplaceParams {
+  profiles: ProfileInput[];
 }
 
 export interface Project {
@@ -1491,6 +1593,22 @@ export interface RewindParams {
   rev: number;
 }
 
+export interface Run {
+  detail: string | null;
+  id: string;
+  started_at: number;
+  status: string;
+}
+
+export interface Schedule {
+  definition: Definition;
+  heartbeat: boolean;
+  id: string;
+  next_at: number | null;
+  paused: boolean;
+  runs: number;
+}
+
 export interface ScriptInfo {
   command: string;
   name: string;
@@ -1732,6 +1850,17 @@ export interface Suggestion {
   /** Absolute path. */
   path: string;
 }
+
+export type Target =
+  | {
+    agent_id: string;
+    kind: "agent";
+  }
+  | {
+    kind: "workspace";
+    provider: string;
+    workspace_id: string;
+  };
 
 /** `agent.tasks` params. */
 export interface TaskListParams {

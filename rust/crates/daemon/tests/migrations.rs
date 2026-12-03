@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use paseo_core::db::{Db, Migrations};
+use paseo_core::db::{Db, FORMAT_VERSION, Migrations};
 use rusqlite::Connection;
 
 fn lock_path() -> PathBuf {
@@ -130,17 +130,30 @@ fn every_past_version_upgrades_to_the_current_schema() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("paseo.db");
         {
-            let older: Vec<Migrations> = all
-                .iter()
-                .map(|m| Migrations {
-                    owner: m.owner,
-                    steps: &m.steps[..past.min(m.steps.len())],
-                })
-                .collect();
-            let db = Db::open(&path)?;
-            db.migrate(&older.iter().collect::<Vec<_>>())?;
-            // A row the upgrade must keep.
-            db.with(|c| Ok(c.execute("INSERT INTO kv VALUES ('kept', 'yes')", [])?))?;
+            // Db::open applies today's database-owned steps immediately.
+            // Construct the older file before opening it with the new build.
+            let mut connection = Connection::open(&path)?;
+            let tx = connection.transaction()?;
+            tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+            tx.execute_batch(
+                "CREATE TABLE schema_migrations (owner TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            )?;
+            for m in &all {
+                // Even a v3 database opened before daemon initialization has
+                // its first database-owned step, which creates the kv table.
+                let n = if m.owner == "db" { past.max(1) } else { past }.min(m.steps.len());
+                for step in &m.steps[..n] {
+                    step(&tx)?;
+                }
+                if n > 0 {
+                    tx.execute(
+                        "INSERT INTO schema_migrations VALUES (?1, ?2)",
+                        (m.owner, n),
+                    )?;
+                }
+            }
+            tx.execute("INSERT INTO kv VALUES ('kept', 'yes')", [])?;
+            tx.commit()?;
         }
         let db = Db::open(&path)?;
         db.migrate(&all)?;

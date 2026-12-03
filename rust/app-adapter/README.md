@@ -35,13 +35,13 @@ It imports `@getpaseo/protocol/*` types only, resolved from `packages/protocol/s
 
 ## Point the app at the adapter
 
-**Metro (native and web app).** `packages/app/metro.config.cjs` has an opt-in hook: with
-`PASEO_RS_ADAPTER=1` its `resolveRequest` maps `@getpaseo/client` and the subpaths above to this
-directory and adds it to `watchFolders`. `PASEO_RS_ADAPTER_DIR` overrides the directory. Unset, the
-config is unchanged.
+**Metro (native and web app).** `packages/app/metro.config.cjs` selects this adapter for
+`APP_VARIANT=rust`; its `resolveRequest` maps `@getpaseo/client` and the subpaths above to this
+directory and adds it to `watchFolders`. `PASEO_RS_ADAPTER_DIR` overrides the directory. Other app
+variants use the TypeScript daemon client.
 
 ```bash
-PASEO_RS_ADAPTER=1 EXPO_PUBLIC_LOCAL_DAEMON=localhost:<rust port> \
+APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:<rust port> \
   npx expo start --web --port 8091   # from packages/app
 ```
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use paseo_core::db::Migrations;
 use paseo_core::{ApiResult, Ctx, internal};
-use paseo_protocol::types::{Agent, AgentStatus, TimelineItem, TimelineKind};
+use paseo_protocol::types::{Agent, TimelineItem, TimelineKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -17,6 +17,8 @@ pub static MIGRATIONS: Migrations = Migrations {
     steps: &[
         // 1: the v3.0 baseline.
         baseline,
+        durable_prompt_queue,
+        agent_instructions,
     ],
 };
 
@@ -72,6 +74,49 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     crate::npx::init_schema(c)?;
     crate::providers::init_schema(c)?;
     Ok(())
+}
+
+fn durable_prompt_queue(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN prompt_queue TEXT NOT NULL DEFAULT '[]';")?;
+    Ok(())
+}
+
+fn agent_instructions(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN system_prompt TEXT;")?;
+    Ok(())
+}
+
+pub async fn save_queue(
+    ctx: &Ctx,
+    id: &str,
+    queue: String,
+    op: Option<(&str, &super::runtime::PromptResult)>,
+) -> ApiResult<()> {
+    let id = id.to_string();
+    let op = op
+        .map(|(key, result)| {
+            Ok::<_, serde_json::Error>((key.to_string(), serde_json::to_string(result)?))
+        })
+        .transpose()
+        .map_err(internal)?;
+    ctx.db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            anyhow::ensure!(
+                tx.execute(
+                    "UPDATE agents SET prompt_queue=?2 WHERE id=?1",
+                    params![id, queue]
+                )? == 1,
+                "agent no longer exists"
+            );
+            if let Some((key, result)) = op {
+                write_prompt_op(&tx, &id, &key, &result)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
 }
 
 fn enum_str<T: serde::Serialize>(v: T) -> String {
@@ -146,21 +191,23 @@ pub async fn prompt_op(ctx: &Ctx, agent_id: &str, op: &str) -> ApiResult<Option<
 /// Record `agent.prompt`'s `op` and its result; drops ones past the TTL.
 pub async fn save_prompt_op(ctx: &Ctx, agent_id: &str, op: &str, result: &Value) -> ApiResult<()> {
     let (agent_id, op, result) = (agent_id.to_string(), op.to_string(), result.to_string());
-    let now = paseo_core::ids::now_ms();
     ctx.db
-        .call(move |c| {
-            c.execute(
-                "DELETE FROM prompt_ops WHERE created_at < ?1",
-                [now - PROMPT_OP_TTL_MS],
-            )?;
-            c.execute(
-                "INSERT OR REPLACE INTO prompt_ops (agent_id, op, result, created_at) VALUES (?1,?2,?3,?4)",
-                params![agent_id, op, result, now],
-            )?;
-            Ok(())
-        })
+        .call(move |c| write_prompt_op(c, &agent_id, &op, &result))
         .await
         .map_err(internal)
+}
+
+fn write_prompt_op(c: &Connection, agent_id: &str, op: &str, result: &str) -> anyhow::Result<()> {
+    let now = paseo_core::ids::now_ms();
+    c.execute(
+        "DELETE FROM prompt_ops WHERE created_at < ?1",
+        [now - PROMPT_OP_TTL_MS],
+    )?;
+    c.execute(
+        "INSERT OR REPLACE INTO prompt_ops (agent_id, op, result, created_at) VALUES (?1,?2,?3,?4)",
+        params![agent_id, op, result, now],
+    )?;
+    Ok(())
 }
 
 /// Session config options by option id or category: `thought_level` → `high`.
@@ -172,28 +219,32 @@ pub struct Loaded {
     pub options: Options,
     /// The adapter's last `configOptions` (`null` before any session).
     pub config_options: Value,
+    pub prompt_queue: String,
+    pub system_prompt: Option<String>,
 }
 
 pub async fn load_agent(ctx: &Ctx, id: &str) -> ApiResult<Option<Loaded>> {
     let id = id.to_string();
-    let row: Option<(String, bool, String, String)> = ctx
+    let row: Option<(String, bool, String, String, String, Option<String>)> = ctx
         .db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT json, auto_title, options, config_options FROM agents WHERE id=?1",
+                "SELECT json, auto_title, options, config_options, prompt_queue, system_prompt FROM agents WHERE id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?)
         })
         .await
         .map_err(internal)?;
-    row.map(|(j, auto_title, o, co)| {
+    row.map(|(j, auto_title, o, co, prompt_queue, system_prompt)| {
         Ok(Loaded {
             agent: serde_json::from_str(&j).map_err(internal)?,
             auto_title,
             options: serde_json::from_str(&o).unwrap_or_default(),
             config_options: serde_json::from_str(&co).unwrap_or_default(),
+            prompt_queue,
+            system_prompt,
         })
     })
     .transpose()
@@ -251,18 +302,27 @@ pub async fn list_agents(
         .collect()
 }
 
-/// Agents left mid-turn by a previous daemon run.
-pub async fn interrupted_agents(ctx: &Ctx) -> ApiResult<Vec<Agent>> {
-    let all = list_agents(ctx, None, Some(false)).await?;
-    Ok(all
-        .into_iter()
-        .filter(|a| {
-            matches!(
-                a.status,
-                AgentStatus::Running | AgentStatus::Starting | AgentStatus::Blocked
-            )
+/// Agents left mid-turn or with queued prompts from a previous daemon run.
+pub async fn recovery_candidates(ctx: &Ctx) -> ApiResult<Vec<(Agent, bool)>> {
+    let rows: Vec<(String, bool)> = ctx
+        .db
+        .call(|c| {
+            let mut stmt = c.prepare(
+                "SELECT json, status IN ('starting', 'running', 'blocked') AS interrupted
+             FROM agents WHERE archived=0 AND (interrupted OR prompt_queue <> '[]')
+             ORDER BY created_at",
+            )?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?)
         })
-        .collect())
+        .await
+        .map_err(internal)?;
+    rows.into_iter()
+        .map(|(json, interrupted)| {
+            Ok((serde_json::from_str(&json).map_err(internal)?, interrupted))
+        })
+        .collect()
 }
 
 pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
@@ -430,6 +490,14 @@ pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<Timel
         .await?
         .into_iter()
         .filter(|i| !i.done)
-        .map(|i| TimelineItem { done: true, ..i })
+        .map(|mut item| {
+            // The request belonged to the old provider connection. Keep its
+            // history, but record that it can no longer receive an answer.
+            if item.kind == TimelineKind::Permission && item.data["answer"].is_null() {
+                item.data["answer"] = serde_json::json!("cancelled");
+            }
+            item.done = true;
+            item
+        })
         .collect())
 }

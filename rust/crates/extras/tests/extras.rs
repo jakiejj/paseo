@@ -363,6 +363,91 @@ fn client() -> Caller {
 }
 
 #[tokio::test]
+async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<()> {
+    let (sent, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
+        reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
+            let sent = sent.clone();
+            async move {
+                sent.send(p).map_err(paseo_core::internal)?;
+                Ok(json!({"prompt": "prm_1"}))
+            }
+        });
+    }).await?;
+    let call = |caller, method, params| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(caller, method, params, None, None).await }
+    };
+
+    let schedule = call(
+        client(),
+        "schedule.create",
+        json!({
+            "name": "Review", "prompt": "Check the queue",
+            "cadence": {"type": "every", "every_ms": 1000},
+            "target": {"kind": "agent", "agent_id": "agt_1"}, "max_runs": 1
+        }),
+    )
+    .await?;
+    assert_eq!(schedule["runs"], 0);
+    let owner = |agent_id: &str| Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: agent_id.into(),
+        workspace_id: "wks_1".into(),
+        name: agent_id.into(),
+    };
+    let heartbeat = call(
+        owner("agt_1"),
+        "heartbeat.create",
+        json!({"name": "Check in", "prompt": "Send your status", "every_ms": 1000}),
+    )
+    .await?;
+    let err = call(
+        owner("agt_2"),
+        "heartbeat.delete",
+        json!({"id": heartbeat["id"]}),
+    )
+    .await
+    .expect_err("other agents cannot delete this heartbeat");
+    assert_eq!(err.code, "not_found");
+
+    let first = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+        .await?
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+        .await?
+        .unwrap();
+    let mut senders = [first["sender"].as_str(), second["sender"].as_str()];
+    senders.sort();
+    assert_eq!(
+        senders,
+        [Some("heartbeat:Check in"), Some("schedule:Review")]
+    );
+    assert_eq!(first["id"], "agt_1");
+    assert_eq!(second["id"], "agt_1");
+    call(
+        owner("agt_1"),
+        "heartbeat.delete",
+        json!({"id": heartbeat["id"]}),
+    )
+    .await?;
+    let runs = call(client(), "schedule.logs", json!({"id": schedule["id"]})).await?;
+    assert_eq!(runs[0]["status"], "sent");
+    let schedules = call(client(), "schedule.list", json!({})).await?;
+    assert_eq!(schedules.as_array().unwrap().len(), 1);
+    assert_eq!(schedules[0]["runs"], 1);
+    assert_eq!(schedules[0]["next_at"], Value::Null);
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
 async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
     let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\ntopic = \"t1\"\n");

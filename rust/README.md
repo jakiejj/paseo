@@ -13,7 +13,7 @@ State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLi
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
-The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`, or else a pinned version through `npx`, so the host needs Node and the provider's own CLI login. On the first agent launch through the fallback, the daemon waits for the executable lookup so the long-lived adapter can run directly.
+The built-in `claude` and `codex` providers use the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`. The fallback uses Node and `npx` to find the executable for a pinned version. An agent can wait for that first lookup so its adapter runs directly for the lifetime of the session. Catalog discovery can start while the lookup runs. The host also needs the provider's own CLI login.
 
 Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP.
 Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
@@ -137,6 +137,7 @@ https = false                          # true behind a TLS proxy: the login cook
 resume_on_startup = false              # after a restart, prompt agents that were running
 resume_prompt = "Resume working."      # the prompt sent then
 idle_stop_secs = 3600                  # stop an idle adapter; the next prompt resumes the session
+# idle_release_hook = "notify-idle"    # run in PASEO_RS_HOME when a sweep releases the final agent runtime
 probe = true                           # start each installed provider once to learn its models and modes
 
 [agents.providers.gemini]              # add an ACP agent (claude and codex are built in)
@@ -266,6 +267,13 @@ paseo daemon install --print           # print it instead of writing it
 It prints the commands that enable the service. The unit is named `paseo-rs` (launchd label `sh.paseo.rs.daemon`) so it never replaces the TypeScript Paseo's `paseo.service`. On shutdown (SIGTERM or Ctrl-C) the daemon waits up to 10s for agent adapters to stop before it exits. Terminals keep running. Their processes belong to `paseo pty-holder`, a separate process the daemon starts on first terminal use (`setsid`, socket `$PASEO_RS_HOME/pty-<version>.sock`, log `pty-holder.log`). The next daemon reattaches to them and rebuilds each screen from the holder's last 1 MiB of output. After an upgrade the old holder keeps its terminals and exits when the last one is gone; new terminals go to the new holder. The units leave the holder running when the daemon stops (`KillMode=process`, launchd `AbandonProcessGroup`). To end every terminal with the daemon, stop it with `paseo daemon stop --kill-terminals`. `paseo daemon status` lists the holders.
 
 One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid`, which holds its pid and listen address, and a second one exits with an error naming the running pid. Other commands connect to that listen address, so a daemon started with `--listen` needs no `--url`. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
+
+After a restart, the timeline marks interrupted turns and cancels approvals from the old
+provider connection. The daemon reopens sessions with waiting prompts and delivers them in
+order. With an empty queue, `agents.resume_on_startup` enables `agents.resume_prompt`.
+Other sessions stay idle until the next prompt, which reopens the saved session. If recovery
+cannot reopen a session with pending work, the agent keeps its session ID and waiting prompts
+and asks for attention. Review the timeline before taking over.
 
 ### systemd (user unit)
 
@@ -411,6 +419,40 @@ Nothing is posted until you opt in. `notify.test` opts in this host and every re
 
 Subscribe to the topic in the ntfy app. Hosts in a cluster share one topic. Anyone who knows a topic on the public server can read it, so the default is a random one. Set `[notify] server` to a self-hosted ntfy if that matters to you.
 
+## Agent profiles
+
+In Paseo RS, open **Settings → Hosts**, select a host, then open **Agent profiles**.
+Save a provider, model, mode, thinking setting, and provider options to reuse from
+the composer. Profiles belong to the selected host. Add notes so agents can choose
+a suitable profile through the `list_profiles` MCP tool.
+
+Profile instructions are part of the new agent's configuration. ACP adapters receive
+them as context with the first prompt on each adapter connection. Choosing a profile
+for an existing agent applies its model, mode, and options.
+
+## Schedules and heartbeats
+
+A schedule runs on the host that owns its target. Use a cron expression with an optional
+IANA time zone, or an interval in milliseconds. A schedule can queue a prompt for an
+existing agent or start a fresh agent in an existing workspace.
+
+```bash
+paseo call schedule.create '{
+  "name": "Daily review",
+  "prompt": "Review the open work and report blockers.",
+  "cadence": {"type": "cron", "expression": "0 9 * * 1-5", "timezone": "America/Los_Angeles"},
+  "target": {"kind": "agent", "agent_id": "agt_example"}
+}'
+paseo call schedule.list
+paseo call schedule.logs '{"id":"sch_example"}'
+paseo call schedule.pause '{"id":"sch_example","paused":true}'
+paseo call schedule.delete '{"id":"sch_example"}'
+```
+
+Agents can create and stop their own heartbeat with the `heartbeat_create` and
+`heartbeat_delete` MCP tools. Schedules skip slots missed while the daemon was down.
+Run history keeps the latest 50 records per schedule.
+
 ## Skills
 
 The daemon bundles skills that teach agents to drive Paseo over MCP (`paseo`, `paseo-advisor`, `paseo-committee`, `paseo-handoff`). Nothing is installed until you pick them:
@@ -453,14 +495,14 @@ Agents reach the daemon at `/mcp` with their own token. The tools are the method
 
 ## The existing Paseo app
 
-The app in `packages/app` runs against this daemon when built with `PASEO_RS_ADAPTER=1`. [app-adapter](app-adapter/README.md) stands in for `@getpaseo/client`: it owns the connection and maps the old client's calls. Every topic the app reads goes through the app's subscription store (`packages/app/src/subscriptions`), typed by `@paseo-rs/client`, and the v2 screens (fork, threads, checkpoints, pull requests, moving a workspace) live in `packages/app/src/rust-v2`. Connect with a token from `paseo token issue`. The adapter's README covers the setup and what is not supported.
+The app in `packages/app` runs against this daemon with `APP_VARIANT=rust`. [app-adapter](app-adapter/README.md) stands in for `@getpaseo/client`: it owns the connection and maps the old client's calls. Every topic the app reads goes through the app's subscription store (`packages/app/src/subscriptions`), typed by `@paseo-rs/client`, and the v2 screens (fork, threads, checkpoints, pull requests, moving a workspace) live in `packages/app/src/rust-v2`. Connect with a token from `paseo token issue`. The adapter's README covers the setup and what is not supported.
 
 To serve the web app from the daemon, export it with the adapter and point `[server] web_root` at the output:
 
 ```bash
 npm ci && npm run build:app-deps             # repo root, once
 cd packages/app
-PASEO_RS_ADAPTER=1 EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 \
+APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 \
   npx expo export --platform web --output-dir /path/to/web/dist
 paseo token issue --name browser --web       # open the URL with the host in EXPO_PUBLIC_LOCAL_DAEMON
 ```
@@ -471,9 +513,9 @@ Files under `/_expo/static/` and hashed files under `/assets/` are served `immut
 
 ### Desktop app (Paseo RS)
 
-`npm run build:desktop:rs` (repo root) builds Paseo RS: the Electron app with this daemon in place of the TypeScript one. It builds `paseo` with `cargo build --release`, exports the renderer with the adapter, bundles the main process, and runs electron-builder with `packages/desktop/electron-builder.rs.yml`. Arguments go to electron-builder. On a Mac the default gives an unsigned dmg and zip in `packages/desktop/release-rs`; `-- --linux dir` gives an unpacked Linux app.
+`npm run build:desktop:rs` (repo root) builds Paseo RS: the Electron app with this daemon in place of the TypeScript one. It builds `paseo` with `cargo build --release`, exports the renderer with the adapter, bundles the main process, and runs electron-builder with `packages/desktop/electron-builder.rs.yml`. Arguments go to electron-builder. On a Mac the default gives a dmg and zip in `packages/desktop/release-rs`; without a signing identity they are unsigned. `-- --linux dir` gives an unpacked Linux app. Release CI uses `PASEO_ET_TUNNEL_SDK_DIR` to patch the private SDK from a pinned checkout without changing `Cargo.lock`.
 
-Paseo RS has the app ID `sh.paseo.rs` and its own Electron user data, so it installs next to Paseo. It has no auto-update and does not install a `paseo` CLI. The bundled binary is in `Paseo RS.app/Contents/Resources/bin/paseo`.
+Paseo RS has the app ID `sh.paseo.rs` and its own Electron user data, so it installs next to Paseo. Signed release builds use Electron's updater feed from the `rs-update-feed` branch; local builds use the unsigned config and have no update feed. The Rust daemon has a separate signed self-update feed, enabled only when its release key and feed are configured. Paseo RS does not install a `paseo` CLI. The bundled binary is in `Paseo RS.app/Contents/Resources/bin/paseo`.
 
 The app manages its daemon the way Paseo manages the TypeScript one, without launchd:
 
@@ -482,9 +524,9 @@ The app manages its daemon the way Paseo manages the TypeScript one, without lau
 - It passes `--allow-origin paseo://app`, the renderer's origin. A daemon you start yourself rejects the app with 403 unless `[server] allowed_origins` lists `paseo://app`.
 - It stops a daemon it started when you quit, unless Settings keeps the daemon running. Quitting runs `paseo daemon stop --kill-terminals`, so no shell outlives the app; an update or a version mismatch restarts the daemon and leaves terminals with the holder. A daemon it did not start (yours, or a service) is used as is and left running.
 
-The app is unsigned, so Gatekeeper blocks the first launch. Open it with right-click > Open, or run `xattr -dr com.apple.quarantine "/Applications/Paseo RS.app"`.
+Local builds without an Apple Developer ID signing identity are unsigned, so Gatekeeper blocks the first launch. Open the app with right-click > Open, or run `xattr -dr com.apple.quarantine "/Applications/Paseo RS.app"`. The `Paseo RS Desktop Release` workflow signs and notarizes macOS artifacts when its Apple signing secrets are configured.
 
-To run it from source, start the Expo dev server with `PASEO_RS_ADAPTER=1`, then Electron from `packages/desktop` with `PASEO_DESKTOP_DAEMON=rust` and `PASEO_RS_BIN` set to a built `paseo`. The daemon also admits the dev server's origin (`EXPO_DEV_URL`, default `http://localhost:8081`) when the app is unpackaged.
+To run it from source, start the Expo dev server with `APP_VARIANT=rust`, then Electron from `packages/desktop` with `PASEO_DESKTOP_DAEMON=rust` and `PASEO_RS_BIN` set to a built `paseo`. The daemon also admits the dev server's origin (`EXPO_DEV_URL`, default `http://localhost:8081`) when the app is unpackaged.
 
 ## Development
 

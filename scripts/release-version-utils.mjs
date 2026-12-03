@@ -2,6 +2,7 @@ const versionPattern =
   /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<prerelease>[0-9A-Za-z.-]+))?$/;
 const sourceTagPattern =
   /^(?:(?:desktop(?:-(?:windows|linux|macos))?|android)-)?v(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const paseoRsTagPattern = /^(?:android-rs|rs)-v(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
 function assertInteger(value, label) {
   if (!Number.isInteger(value) || value < 0) {
@@ -85,10 +86,12 @@ export function formatReleaseVersion({ major, minor, patch, prerelease = null })
 
 export function normalizeReleaseTag(rawTag) {
   const trimmed = rawTag.trim().replace(/^refs\/tags\//, "");
+  const paseoRsMatch = trimmed.match(paseoRsTagPattern);
+  if (paseoRsMatch?.groups?.version) return `rs-v${paseoRsMatch.groups.version}`;
   const match = trimmed.match(sourceTagPattern);
   if (!match?.groups?.version) {
     throw new Error(
-      `Unsupported release tag "${rawTag}". Expected vX.Y.Z, vX.Y.Z-beta.N, desktop-v..., or android-v...`,
+      `Unsupported release tag "${rawTag}". Expected vX.Y.Z, vX.Y.Z-beta.N, desktop-v..., android-v..., or rs-v...`,
     );
   }
   return `v${match.groups.version}`;
@@ -96,7 +99,8 @@ export function normalizeReleaseTag(rawTag) {
 
 export function getReleaseInfoFromSourceTag(sourceTag) {
   const releaseTag = normalizeReleaseTag(sourceTag);
-  const parsed = parseReleaseVersion(releaseTag.slice(1));
+  const version = releaseTag.startsWith("rs-v") ? releaseTag.slice(4) : releaseTag.slice(1);
+  const parsed = parseReleaseVersion(version);
   return {
     sourceTag,
     releaseTag,

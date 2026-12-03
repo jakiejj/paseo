@@ -171,6 +171,69 @@ describe("connection", () => {
   });
 });
 
+describe("host agent profiles", () => {
+  it("lists, saves and applies profiles through the shared client", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["agent_profiles"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    let stored: unknown[] = [
+      { provider: "claude", name: "Existing", options: { thought_level: "low" } },
+    ];
+    daemon.methods.set("provider.profiles.list", () => stored);
+    daemon.methods.set(
+      "provider.profiles.replace",
+      (params) => (stored = params.profiles as unknown[]),
+    );
+    daemon.methods.set("agent.create", () => agent("a1"));
+    daemon.methods.set("agent.config.apply", () => agent("a1"));
+    agents.upsert(agent("a1"), { skipSend: true });
+
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.agentProfiles === true);
+    const { config } = await c.getDaemonConfig();
+    expect(config.agentProfiles).toMatchObject([{ name: "Existing", thinkingOptionId: "low" }]);
+    const profile = {
+      id: "profile-advisor",
+      provider: "claude",
+      name: "Advisor",
+      notes: "Read-only advice",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      systemPrompt: "Analyze the evidence",
+      options: { feature: true },
+    };
+    const saved = await c.patchDaemonConfig({ agentProfiles: [profile] });
+    expect(saved.config.agentProfiles).toMatchObject([profile]);
+
+    await c.createAgent({
+      workspaceId: "w1",
+      provider: "claude",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      systemPrompt: profile.systemPrompt,
+      providerOptions: profile.options,
+    });
+    expect(calls("agent.create")[0].params).toMatchObject({
+      mode: "plan",
+      system_prompt: profile.systemPrompt,
+      options: { feature: "true", thought_level: "high" },
+    });
+    await c.applyAgentConfig("a1", { modeId: "plan" }, { expectedProvider: "claude" });
+    expect(calls("agent.config.apply")[0].params).toMatchObject({
+      id: "a1",
+      provider: "claude",
+      mode: "plan",
+      options: {},
+    });
+  });
+});
+
 describe("calls", () => {
   it("maps old requests onto API.md methods", async () => {
     daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));

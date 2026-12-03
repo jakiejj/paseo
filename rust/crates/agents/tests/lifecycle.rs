@@ -1066,6 +1066,7 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
             .filter(|m| m["method"] == "session/prompt")
             .count()
     };
+    assert!(loads().is_empty());
     let items: Vec<TimelineItem> =
         serde_json::from_value(call("agent.timeline.get", json!({"id": a.id})).await?)?;
     let n = items.len();
@@ -1111,6 +1112,215 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     assert!(!items.iter().any(|i| i.data["text"] == "earlier answer"));
     assert!(items.len() > before);
     ctx2.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_recovers_queued_prompts_in_order() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let db_path = home.join("paseo.db");
+    write_config(home)?;
+    let ctx = boot(home, Db::open(&db_path)?).await?;
+    let agent = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hang"}),
+    )
+    .await?;
+    let id = &agent["id"];
+    until("initial prompt", || {
+        read_log(home)
+            .iter()
+            .any(|entry| entry["method"] == "session/prompt")
+    })
+    .await?;
+
+    let first = json!({"id": id, "text": "first queued prompt", "op": "first"});
+    let accepted = call_as(&ctx, &phone(), "agent.prompt", first.clone()).await?;
+    assert_eq!(accepted["queued"], true);
+    let removed = call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id": id, "text": "removed queued prompt"}),
+    )
+    .await?;
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id": id, "text": "last queued prompt"}),
+    )
+    .await?;
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.queue.remove",
+        json!({"id": id, "prompt": removed["prompt"]}),
+    )
+    .await?;
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    let ctx = boot(home, Db::open(&db_path)?).await?;
+    assert_eq!(
+        call_as(&ctx, &phone(), "agent.prompt", first).await?,
+        accepted
+    );
+    let done = call_as(&ctx, &phone(), "agent.wait", json!({"id": id})).await?;
+    assert_eq!(done["status"], "idle");
+    let sent: Vec<_> = read_log(home)
+        .into_iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["params"]["prompt"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!("hang"),
+            json!("first queued prompt"),
+            json!("last queued prompt")
+        ]
+    );
+    assert_eq!(
+        call_as(&ctx, &phone(), "agent.queue", json!({"id": id})).await?,
+        json!([])
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_cancels_pending_permission_in_history() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let agent: Agent = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "needs permission"}),
+        )
+        .await?,
+    )?;
+    let blocked: Agent = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.wait", json!({"id": agent.id})).await?,
+    )?;
+    assert_eq!(blocked.status, AgentStatus::Blocked);
+    assert!(
+        attention(&ctx)
+            .await?
+            .contains(&(AttentionKind::PermissionPending, agent.id.clone()))
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.timeline.get",
+            json!({"id": agent.id}),
+        )
+        .await?,
+    )?;
+    let permissions = of_kind(&items, TimelineKind::Permission);
+    assert_eq!(permissions.len(), 1);
+    assert!(permissions[0].done);
+    assert_eq!(permissions[0].data["answer"], "cancelled");
+    assert_eq!(
+        call_as(&ctx, &phone(), "agent.permissions", json!({"id": agent.id})).await?,
+        json!([])
+    );
+    assert!(
+        !attention(&ctx)
+            .await?
+            .contains(&(AttentionKind::PermissionPending, agent.id.clone()))
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_reports_failed_resume_without_replacing_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    write_config(home)?;
+    let db_path = home.join("paseo.db");
+    let ctx = boot(home, Db::open(&db_path)?).await?;
+    let agent: Agent = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "hang"}),
+        )
+        .await?,
+    )?;
+    until("first prompt", || {
+        read_log(home)
+            .iter()
+            .any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let before: Agent = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.get", json!({"id": agent.id})).await?,
+    )?;
+    assert!(before.session_id.is_some());
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    write_config_with(home, ", FAKE_ACP_FAIL_LOAD = \"1\"")?;
+    let config = home.join("config.toml");
+    let body = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        &config,
+        body.replacen("[agents]\n", "[agents]\nresume_on_startup = true\n", 1),
+    )?;
+    let (ctx, mut events) = boot_watching(home, Db::open(&db_path)?).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await?;
+            if event.kind == "agent.error" && event.data["agent_id"] == json!(agent.id) {
+                assert!(
+                    event.data["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("saved session is unavailable"))
+                );
+                break Ok::<(), anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    let after: Agent = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.wait", json!({"id": agent.id})).await?,
+    )?;
+    assert_eq!(after.session_id, before.session_id);
+    let log = read_log(home);
+    for method in ["session/new", "session/prompt", "session/load"] {
+        assert_eq!(
+            log.iter().filter(|m| m["method"] == method).count(),
+            1,
+            "{method}"
+        );
+    }
+    assert!(
+        attention(&ctx)
+            .await?
+            .contains(&(AttentionKind::AgentError, agent.id.clone()))
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
     Ok(())
 }
 
@@ -3197,6 +3407,88 @@ async fn idle_adapters_are_stopped_and_resume_on_the_next_prompt() -> anyhow::Re
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_release_hook_runs_once_after_the_last_runtime_exits() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let cfg = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg,
+        std::fs::read_to_string(&cfg)?.replacen(
+            "[agents]\n",
+            "[agents]\nidle_stop_secs = 1\nidle_release_hook = \"echo released >> idle-release.log\"\n",
+            1,
+        ),
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let hook_log = e.dir.path().join("idle-release.log");
+    let count = || {
+        e.ctx
+            .db
+            .with(|c| {
+                Ok(
+                    c.query_row("SELECT count(*) FROM agent_processes", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap_or(-1)
+    };
+
+    let busy = e.create(Some("hang")).await?;
+    until("busy agent prompt", || {
+        e.log()
+            .iter()
+            .any(|m| m["params"]["prompt"][0]["text"] == "hang")
+    })
+    .await?;
+    let idle = e.create(Some("hi")).await?;
+    e.wait(&idle.id).await?;
+    assert_eq!(count(), 2);
+
+    until("first runtime released", || count() == 1).await?;
+    assert!(!hook_log.exists(), "another agent was still running");
+    let pid: u32 = e
+        .ctx
+        .db
+        .with(|c| Ok(c.query_row("SELECT pid FROM agent_processes", [], |r| r.get(0))?))?;
+    e.call("agent.cancel", json!({"id": busy.id})).await?;
+    e.wait(&busy.id).await?;
+    until("idle release hook", || {
+        std::fs::read_to_string(&hook_log).as_deref().ok() == Some("released\n")
+    })
+    .await?;
+    let still_running = tokio::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await?
+        .success();
+    assert!(!still_running, "adapter still running when hook fired");
+    until("released process record cleared", || count() == 0).await?;
+
+    let agents = e
+        .ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .expect("agents installed");
+    agents.stop_idle().await;
+    assert_eq!(std::fs::read_to_string(&hook_log)?, "released\n");
+
+    e.call("agent.prompt", json!({"id": idle.id, "text": "again"}))
+        .await?;
+    e.wait(&idle.id).await?;
+    until("idle release hook after reopening", || {
+        std::fs::read_to_string(&hook_log).as_deref().ok() == Some("released\nreleased\n")
+    })
+    .await?;
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
 /// `agent.sessions.list` reads Claude Code and Codex transcripts under the
 /// provider's HOME, for the workspace's directory, newest first, without
 /// sessions already adopted by an agent.
@@ -4351,6 +4643,58 @@ async fn answers_are_only_for_questions() -> anyhow::Result<()> {
         )
         .await;
     assert_eq!(res.err().map(|e| e.code), Some("bad_request".into()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_profile_metadata_and_instructions_reach_the_provider() -> anyhow::Result<()> {
+    let e = env().await?;
+    let profile = json!({
+        "id": "advisor", "name": "Advisor", "provider": "fake",
+        "model": "big", "mode": "plan", "thinking_option_id": "high",
+        "notes": "Independent advice", "system_prompt": "Inspect the logs and explain.",
+        "launch_options": {"feature": true},
+    });
+    let apply = |profiles| e.call("provider.profiles.replace", json!({"profiles": profiles}));
+    let saved = apply(vec![profile.clone()]).await?;
+    assert_eq!(saved[0]["id"], "advisor");
+    assert!(apply(vec![profile.clone(), profile]).await.is_err());
+    let listed = e.call("profiles.list", json!({})).await?;
+    assert_eq!(listed["profiles"][0]["notes"], "Independent advice");
+    assert_eq!(listed["profiles"][0]["thinkingOptionId"], "high");
+    assert_eq!(listed["profiles"][0]["options"], json!({"feature": true}));
+
+    let out = e
+        .call(
+            "agent.create",
+            json!({
+                "workspace_id": WS, "provider": "fake", "profile": "Advisor",
+                "prompt": "Review the branch"
+            }),
+        )
+        .await?;
+    let id = out["id"].as_str().expect("agent id");
+    e.wait(id).await?;
+    let log = e.log();
+    let prompt = log
+        .iter()
+        .find(|m| m["method"] == "session/prompt")
+        .expect("provider received a prompt");
+    let blocks = prompt["params"]["prompt"]
+        .as_array()
+        .expect("prompt blocks");
+    assert!(
+        blocks[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect the logs and explain.")
+    );
+    assert_eq!(blocks[1]["text"], "Review the branch");
+    let rows = e.items(id).await?;
+    assert_eq!(
+        of_kind(&rows, TimelineKind::UserMessage)[0].data["text"],
+        "Review the branch"
+    );
     Ok(())
 }
 

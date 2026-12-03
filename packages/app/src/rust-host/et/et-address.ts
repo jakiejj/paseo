@@ -41,9 +41,27 @@ function parsePort(value: string): number | null {
 
 export function parseEtAddress(input: string): EtAddressParseResult {
   const a = input.trim();
-  const fail = (error: string): EtAddressParseResult => ({ ok: false, error });
-  if (!isEtAddress(a)) return fail("Not an et:// address");
-  let rest = a.slice(ET_SCHEME.length);
+  if (!isEtAddress(a)) return { ok: false, error: "Not an et:// address" };
+  const split = splitAddress(a.slice(ET_SCHEME.length));
+  if (!split.ok) return split;
+  const authority = parseAuthority(split.authority);
+  if (!authority.ok) return authority;
+  const etPort = parseEtPort(authority.etPortText);
+  if (!etPort.ok) return etPort;
+  const query = parseAddressQuery(split.query);
+  if (!query.ok) return query;
+  return {
+    ok: true,
+    address: { ...authority.address, etPort: etPort.port, ...query.ports },
+  };
+}
+
+interface Failure {
+  ok: false;
+  error: string;
+}
+
+function splitAddress(rest: string): { ok: true; authority: string; query: string } | Failure {
   let query = "";
   const q = rest.indexOf("?");
   if (q >= 0) {
@@ -53,46 +71,71 @@ export function parseEtAddress(input: string): EtAddressParseResult {
   const slash = rest.indexOf("/");
   const authority = slash >= 0 ? rest.slice(0, slash) : rest;
   const path = slash >= 0 ? rest.slice(slash) : "";
-  if (!["", "/", "/ws", "/ws/"].includes(path)) return fail("et:// addresses take no path");
+  if (!["", "/", "/ws", "/ws/"].includes(path)) {
+    return { ok: false, error: "et:// addresses take no path" };
+  }
+  return { ok: true, authority, query };
+}
 
+function parseAuthority(
+  authority: string,
+): { ok: true; address: Pick<EtAddress, "user" | "host">; etPortText: string | null } | Failure {
   const at = authority.lastIndexOf("@");
   const user = at >= 0 ? authority.slice(0, at) : null;
   const hostport = at >= 0 ? authority.slice(at + 1) : authority;
   if (user !== null && (user.length === 0 || hasControlOrSpace(user) || user.includes(":"))) {
-    return fail("Bad user name");
+    return { ok: false, error: "Bad user name" };
   }
+  const parsedHost = parseHostPort(hostport);
+  if (!parsedHost.ok) return parsedHost;
+  return {
+    ok: true,
+    address: { user, host: parsedHost.host },
+    etPortText: parsedHost.etPortText,
+  };
+}
 
+function parseHostPort(
+  hostport: string,
+): { ok: true; host: string; etPortText: string | null } | Failure {
   let host: string;
   let etPortText: string | null = null;
   if (hostport.startsWith("[")) {
     const close = hostport.indexOf("]");
-    if (close < 0) return fail("Unclosed [");
+    if (close < 0) return { ok: false, error: "Unclosed [" };
     host = hostport.slice(1, close);
     const after = hostport.slice(close + 1);
     if (after !== "") {
-      if (!after.startsWith(":")) return fail("Unexpected text after ]");
+      if (!after.startsWith(":")) return { ok: false, error: "Unexpected text after ]" };
       etPortText = after.slice(1);
     }
   } else {
     const colon = hostport.indexOf(":");
     if (colon >= 0) {
       etPortText = hostport.slice(colon + 1);
-      if (etPortText.includes(":")) return fail("Put an IPv6 host in brackets");
+      if (etPortText.includes(":")) {
+        return { ok: false, error: "Put an IPv6 host in brackets" };
+      }
       host = hostport.slice(0, colon);
     } else {
       host = hostport;
     }
   }
   if (host.length === 0 || host.length > 253 || hasControlOrSpace(host) || /[/@[\]?#]/.test(host)) {
-    return fail("Bad host");
+    return { ok: false, error: "Bad host" };
   }
+  return { ok: true, host, etPortText };
+}
 
-  let etPort = DEFAULT_ET_PORT;
-  if (etPortText !== null) {
-    const port = parsePort(etPortText);
-    if (port === null) return fail(`Bad et port "${etPortText}"`);
-    etPort = port;
-  }
+function parseEtPort(value: string | null): { ok: true; port: number } | Failure {
+  if (value === null) return { ok: true, port: DEFAULT_ET_PORT };
+  const port = parsePort(value);
+  return port === null ? { ok: false, error: `Bad et port "${value}"` } : { ok: true, port };
+}
+
+function parseAddressQuery(
+  query: string,
+): { ok: true; ports: Pick<EtAddress, "sshPort" | "daemonPort"> } | Failure {
   let sshPort = DEFAULT_SSH_PORT;
   let daemonPort = DEFAULT_DAEMON_PORT;
   for (const kv of query.split("&")) {
@@ -100,16 +143,18 @@ export function parseEtAddress(input: string): EtAddressParseResult {
     const eq = kv.indexOf("=");
     const key = eq >= 0 ? kv.slice(0, eq) : kv;
     const value = eq >= 0 ? kv.slice(eq + 1) : null;
-    if (value !== null && (key === "ssh" || key === "port")) {
-      const port = parsePort(value);
-      if (port === null) return fail(`Bad ${key === "ssh" ? "ssh" : "daemon"} port "${value}"`);
-      if (key === "ssh") sshPort = port;
-      else daemonPort = port;
-    } else {
-      return fail(`Unknown option "${kv}" (known: ssh=, port=)`);
+    if (value === null || (key !== "ssh" && key !== "port")) {
+      return { ok: false, error: `Unknown option "${kv}" (known: ssh=, port=)` };
     }
+    const port = parsePort(value);
+    if (port === null) {
+      const label = key === "ssh" ? "ssh" : "daemon";
+      return { ok: false, error: `Bad ${label} port "${value}"` };
+    }
+    if (key === "ssh") sshPort = port;
+    else daemonPort = port;
   }
-  return { ok: true, address: { user, host, etPort, sshPort, daemonPort } };
+  return { ok: true, ports: { sshPort, daemonPort } };
 }
 
 function bracketedHost(host: string): string {

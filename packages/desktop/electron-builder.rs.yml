@@ -7,6 +7,7 @@ appId: sh.paseo.rs
 productName: Paseo RS
 executableName: Paseo RS
 afterPack: ./scripts/after-pack-rs.js
+afterSign: ./scripts/after-sign-rs.js
 directories:
   output: release-rs
 # main-rs.js carries the main process with its dependencies inlined, so no node_modules ship.
@@ -26,25 +27,26 @@ extraResources:
     to: bin
   - from: assets/icon.png
     to: icon.png
-# No release feed: the published updates are the TypeScript app's.
-publish: null
 mac:
   artifactName: "Paseo-RS-${version}-${arch}.${ext}"
   minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools
   icon: assets/icon.icns
-  # Unsigned for now. Gatekeeper blocks the first launch; see rust/README.md.
-  identity: null
-  hardenedRuntime: false
+  hardenedRuntime: true
   notarize: false
+  binaries:
+    - Contents/Resources/bin/paseo
   target:
     - dmg
     - zip
 linux:
+  # update-alternatives rejects spaces in its name; keep the binary/command identifier stable.
+  executableName: paseo-rs
   category: Development
   icon: assets
   artifactName: "Paseo-RS-${version}-${arch}.${ext}"
   maintainer: "Mohamed Boudra <hello@moboudra.com>"
   vendor: "Paseo"
   target:
-    - dir
+    - AppImage
+    - deb

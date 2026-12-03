@@ -16,6 +16,14 @@ import {
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { AgentDirectoryReplica } from "./agent-replica";
+import {
+  fetchAgents as fetchLegacyAgents,
+  fetchWorkspaces as fetchLegacyWorkspaces,
+  listProjects as listLegacyProjects,
+  observeAgents as observeLegacyAgents,
+  observeProjectUpdates,
+  observeWorkspaces as observeLegacyWorkspaces,
+} from "./legacy-client";
 import { createAgentFeed } from "./agent-feed";
 import type { AgentFeed } from "./agent-feed-contract";
 import { createWorkspaceFeed } from "./workspace-feed";
@@ -469,7 +477,7 @@ export class DirectorySync {
   private observeDirectoryEvents(): void {
     if (this.eventSubscription) return;
     const { client, source } = this.requireOnline();
-    this.eventSubscription = client.observeEvents(["project.update"]);
+    this.eventSubscription = observeProjectUpdates(client);
     this.eventSubscription.subscribe({
       snapshot: () => {},
       update: (message) => {
@@ -812,7 +820,7 @@ export class DirectorySync {
       let payload: FetchWorkspacesPayload;
       if (subscribe) {
         void this.workspaceSubscription?.release().catch(() => undefined);
-        const subscription = client.observeWorkspaces(query);
+        const subscription = observeLegacyWorkspaces(client, query);
         this.workspaceSubscription = subscription;
         subscription.subscribe({
           snapshot: () => {},
@@ -822,7 +830,7 @@ export class DirectorySync {
           },
         });
         payload = await subscription.ready;
-      } else payload = await client.fetchWorkspaces(query);
+      } else payload = await fetchLegacyWorkspaces(client, query);
       // Fetch both directories together, but apply the project baseline before the
       // workspace page's empty-project overlays, regardless of response order.
       await projectsReady;
@@ -920,7 +928,7 @@ export class DirectorySync {
       if (subscribe) {
         if (subscribe.subscriptionId) throw new Error("Subscription IDs are assigned by the host");
         void this.agentSubscription?.release().catch(() => undefined);
-        const subscription = client.observeAgents(query);
+        const subscription = observeLegacyAgents(client, query);
         this.agentSubscription = subscription;
         subscription.subscribe({
           snapshot: () => {},
@@ -930,7 +938,7 @@ export class DirectorySync {
           },
         });
         payload = await subscription.ready;
-      } else payload = await client.fetchAgents(query);
+      } else payload = await fetchLegacyAgents(client, query);
       this.assertAgentTransactionCurrent(client, source, transaction);
       transaction.snapshot.entries.push(...payload.entries);
       transaction.snapshot.subscriptionId ??= payload.subscriptionId ?? null;
@@ -1041,7 +1049,8 @@ export class DirectorySync {
     transaction: DirectoryTransaction<WorkspaceRefreshSnapshot, WorkspaceDirectoryDelta>,
     supportsDirectorySync: boolean,
   ): Promise<void> {
-    const payload = await client.listProjects(
+    const payload = await listLegacyProjects(
+      client,
       supportsDirectorySync
         ? { sync: transaction.snapshot.requestCursors.projects ?? {} }
         : undefined,

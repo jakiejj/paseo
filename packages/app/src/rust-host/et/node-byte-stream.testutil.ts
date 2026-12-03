@@ -31,10 +31,8 @@ export function nodeByteStream(socket: Socket): ByteStream {
   });
   return {
     async read(maxBytes) {
-      while (queue.length === 0 && !ended && !failure) {
-        await new Promise<void>((resolve) => {
-          waiter = resolve;
-        });
+      if (queue.length === 0 && !ended && !failure) {
+        await new Promise<void>((resolve) => (waiter = resolve));
       }
       if (queue.length > 0) {
         const head = queue[0];
@@ -50,7 +48,14 @@ export function nodeByteStream(socket: Socket): ByteStream {
     },
     write(data) {
       return new Promise<void>((resolve, reject) => {
-        socket.write(data, (error) => (error ? reject(error) : resolve()));
+        let settled = false;
+        const finish = (error?: Error | null) => {
+          if (settled) return;
+          settled = true;
+          if (error) reject(error);
+          else resolve();
+        };
+        socket.write(data, finish);
       });
     },
     close() {

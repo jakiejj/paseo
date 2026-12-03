@@ -90,3 +90,11 @@ it("renders a pending streaming link as a non-interactive link-styled span", () 
   expect(span?.style.color).toBe("rgb(56, 189, 248)");
   expect(span?.style.overflowWrap).toBe("anywhere");
 });
+
+it("lets a mouse drag select pairing-link text instead of dragging the URL", () => {
+  const anchor = renderAnchor({
+    url: "paseo://pair#connect=example",
+    sourceType: "markdown",
+  });
+  expect(anchor.draggable).toBe(false);
+});

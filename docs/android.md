@@ -7,9 +7,10 @@ Controlled by `APP_VARIANT` in `packages/app/app.config.js` (vanilla Expo, no cu
 | Variant       | App name    | Package ID       |
 | ------------- | ----------- | ---------------- |
 | `production`  | Paseo       | `sh.paseo`       |
+| `rust`        | Paseo RS    | `sh.paseo.rs`    |
 | `development` | Paseo Debug | `sh.paseo.debug` |
 
-EAS profiles: `development`, `production`, and `production-apk` in `packages/app/eas.json`.
+EAS profiles: `development`, `production`, `production-rs`, `production-apk`, and `production-rs-apk` in `packages/app/eas.json`. The RS profiles set `APP_VARIANT=rust`; the Android APK workflow publishes a separate Paseo RS release asset.
 
 `development` uses Android `debug`.
 
@@ -224,6 +225,17 @@ PASEO_FDROID_BUILD=1 APP_VARIANT=production npx expo prebuild --platform android
 cd android
 PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
 ```
+
+For Paseo RS, set `APP_VARIANT=rust` for both commands. That selects `sh.paseo.rs` and the Rust app adapter:
+
+```bash
+cd packages/app
+PASEO_FDROID_BUILD=1 APP_VARIANT=rust npx expo prebuild --platform android --clean --non-interactive
+cd android
+PASEO_FDROID_BUILD=1 APP_VARIANT=rust ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
+```
+
+The F-Droid metadata entry must use this build variant and the Paseo RS listing; the existing root `fastlane/metadata/android/` listing belongs to Paseo.
 
 The flag must be present for both prebuild and Gradle because Gradle starts Metro for the release bundle. Keep the source build serial and daemon-free as shown above: compiling every Expo module can exhaust memory when Gradle workers run in parallel. The profile enables source-built Expo modules, excludes the proprietary camera, Firebase notification, and Expo development-client native modules, disables Gradle dependency metadata, and substitutes JavaScript stubs for camera and notifications. The resulting app supports direct and pasted-link pairing but not QR scanning or push notifications.
 

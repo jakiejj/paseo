@@ -11,9 +11,14 @@ mod keys;
 mod llm;
 mod notify;
 mod peers;
+mod schedule;
+
+pub use schedule::MIGRATIONS;
 
 /// Create tables, register methods and topics, store services.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    ctx.db.migrate(&[&MIGRATIONS])?;
+    schedule::register(reg);
     // Transcribing a long clip can take a while; ntfy and chat calls are short.
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -35,6 +40,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
 /// Runs after every crate registered (registry installed): background tasks, restart recovery.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
+    schedule::start(ctx).await?;
     match ctx.services.get::<notify::Notifier>() {
         Some(n) => n.spawn(),
         None => tracing::warn!("extras::start called without init; notifications are off"),

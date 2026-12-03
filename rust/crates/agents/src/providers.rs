@@ -29,6 +29,9 @@ pub struct AgentsConfig {
     /// Stop an adapter after this long without activity (default 3600).
     #[serde(default)]
     pub idle_stop_secs: Option<u64>,
+    /// Run a host command after an idle sweep releases the last runtime.
+    #[serde(default)]
+    pub idle_release_hook: Option<String>,
     /// Start an installed provider's adapter once to learn its models and
     /// modes when none are cached yet (default true).
     #[serde(default)]

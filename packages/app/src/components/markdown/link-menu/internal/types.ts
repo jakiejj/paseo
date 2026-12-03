@@ -24,6 +24,7 @@ type PathInspection = Extract<AssistantFileLinkInspection, { kind: "path" }>;
 
 /** What a link in Markdown leads to. */
 export type LinkMenuSubject =
+  | { kind: "copy"; url: string }
   | { kind: "web"; url: string; workspace: LinkMenuWorkspace | null }
   | {
       kind: "path";
@@ -33,7 +34,7 @@ export type LinkMenuSubject =
     };
 
 export type OpenedLink =
-  | Extract<LinkMenuSubject, { kind: "web" }>
+  | Extract<LinkMenuSubject, { kind: "web" | "copy" }>
   | (Extract<LinkMenuSubject, { kind: "path" }> & {
       lookup: Promise<AssistantFileLinkPath | null>;
       /** Null while the host is being asked, and when nothing matches. */

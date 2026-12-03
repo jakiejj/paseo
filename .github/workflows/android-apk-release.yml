@@ -5,6 +5,8 @@ on:
     tags:
       - "v*"
       - "android-v*"
+      - "rs-v*"
+      - "android-rs-v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -32,7 +34,17 @@ jobs:
 
       - name: Resolve release tag
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: |
+          node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+          if [[ "$SOURCE_TAG" == rs-v* || "$SOURCE_TAG" == android-rs-v* ]]; then
+            echo "APP_VARIANT=rust" >> "$GITHUB_ENV"
+            echo "EAS_PROFILE=production-rs-apk" >> "$GITHUB_ENV"
+            echo "APK_PREFIX=paseo-rs" >> "$GITHUB_ENV"
+          else
+            echo "APP_VARIANT=production" >> "$GITHUB_ENV"
+            echo "EAS_PROFILE=production-apk" >> "$GITHUB_ENV"
+            echo "APK_PREFIX=paseo" >> "$GITHUB_ENV"
+          fi
 
       - name: Ensure GitHub release exists
         env:
@@ -77,7 +89,17 @@ jobs:
 
       - name: Resolve release tag
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: |
+          node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+          if [[ "$SOURCE_TAG" == rs-v* || "$SOURCE_TAG" == android-rs-v* ]]; then
+            echo "APP_VARIANT=rust" >> "$GITHUB_ENV"
+            echo "EAS_PROFILE=production-rs-apk" >> "$GITHUB_ENV"
+            echo "APK_PREFIX=paseo-rs" >> "$GITHUB_ENV"
+          else
+            echo "APP_VARIANT=production" >> "$GITHUB_ENV"
+            echo "EAS_PROFILE=production-apk" >> "$GITHUB_ENV"
+            echo "APK_PREFIX=paseo" >> "$GITHUB_ENV"
+          fi
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -105,7 +127,7 @@ jobs:
           set -euo pipefail
           cd packages/app
 
-          build_json="$(npx eas build --platform android --profile production-apk --non-interactive --wait --json)"
+          build_json="$(npx eas build --platform android --profile "$EAS_PROFILE" --non-interactive --wait --json)"
           echo "$build_json" > "$RUNNER_TEMP/eas-build.json"
 
           build_id="$(jq -r 'if type == "array" then .[0].id // empty else .id // empty end' "$RUNNER_TEMP/eas-build.json")"
@@ -134,7 +156,7 @@ jobs:
             exit 1
           fi
 
-          asset_name="paseo-${RELEASE_TAG}-android.apk"
+          asset_name="${APK_PREFIX}-${RELEASE_TAG}-android.apk"
           asset_path="$RUNNER_TEMP/$asset_name"
 
           curl --fail --location --output "$asset_path" "$artifact_url"

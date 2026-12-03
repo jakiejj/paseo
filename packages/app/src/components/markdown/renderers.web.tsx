@@ -23,7 +23,7 @@ import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
 import { MermaidFence } from "./fence/mermaid";
-import { isRecognizedLink, markdownLinkSource } from "./source";
+import { isPairingLinkInMarkdown, isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { WebBlockquote } from "./quote-block.web";
@@ -104,6 +104,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
       {...copyAnchorProps}
       href={forgeUrl ?? anchorProps.href}
       style={anchorStyle}
+      draggable={isPairingLinkInMarkdown(link.url) ? false : undefined}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onContextMenu={handleContextMenu}

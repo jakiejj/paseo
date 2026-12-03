@@ -1273,6 +1273,52 @@ async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result
     .context("the cluster never formed")?;
     let pids: Vec<Value> = [a, b].iter().map(|h| json!(h.3.id())).collect();
 
+    // Seed the host that updates first with real state and a terminal that is
+    // still running when the new daemon takes over.
+    let repo = common::init_repo(&b.0)?;
+    let opened = call_json(&b.0, "project.open", json!({"path": repo})).await?;
+    let workspace = opened["workspace"]["id"].as_str().context("workspace id")?;
+    let issued = call_json(&b.0, "token.issue", json!({"name": "before-update"})).await?;
+    let token = issued["token"].as_str().context("client token")?;
+    let terminal = call_json(
+        &b.0,
+        "terminal.create",
+        json!({
+            "workspace_id": workspace,
+            "command": "sh",
+            "args": ["-c", "echo upgrade-terminal-ready; exec sleep 90"]
+        }),
+    )
+    .await?;
+    let terminal_id = terminal["id"].as_str().context("terminal id")?;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let capture = call_json(&b.0, "terminal.capture", json!({"id": terminal_id})).await?;
+            if capture["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("upgrade-terminal-ready"))
+            {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let before = call_json(&b.0, "daemon.status", Value::Null).await?;
+    let holder_pid = before["pty_holders"][0]["pid"]
+        .as_u64()
+        .context("holder pid")?;
+
+    let failed = call_json(&a.0, "cluster.update", json!({"version": "98.0.0"})).await?;
+    assert_eq!(failed["complete"], false, "{failed}");
+    assert_eq!(failed["hosts"][0]["name"], "beta", "{failed}");
+    assert_eq!(failed["hosts"][0]["status"], "failed", "{failed}");
+    assert_eq!(failed["hosts"][1]["status"], "skipped", "{failed}");
+    assert!(reachable(&a.0, paseo_protocol::BUILD_VERSION).await);
+    for h in [a, b] {
+        assert!(!h.1.with_file_name("paseo.prev").exists());
+    }
+
     let r = call_json(&a.0, "cluster.update", json!({"version": NEW})).await?;
     assert_eq!(r["complete"], json!(true), "{r}");
     let statuses: Vec<&Value> = r["hosts"]
@@ -1289,6 +1335,34 @@ async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result
     })
     .await
     .context("the cluster never came back on the new version")?;
+    let client =
+        paseo_core::client::Client::connect(&format!("ws://127.0.0.1:{}/ws", b.2), token).await?;
+    let recovered = client
+        .call("workspace.get", json!({"id": workspace}), None)
+        .await?;
+    assert_eq!(recovered, opened["workspace"]);
+    let capture = client
+        .call("terminal.capture", json!({"id": terminal_id}), None)
+        .await?;
+    assert!(
+        capture["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("upgrade-terminal-ready")
+    );
+    let after = client.call("daemon.status", Value::Null, None).await?;
+    assert_eq!(after["pty_holders"][0]["pid"], json!(holder_pid));
+    assert_eq!(after["pty_holders"][0]["terminals"], json!(1));
+    let terminals = client
+        .call("terminal.list", json!({"workspace_id": workspace}), None)
+        .await?;
+    assert_eq!(terminals[0]["id"], terminal_id);
+    assert_eq!(terminals[0]["running"], true);
+    client
+        .call("terminal.remove", json!({"id": terminal_id}), None)
+        .await?;
+    client.shutdown().await;
+
     for (h, pid) in [a, b].iter().zip(&pids) {
         let st = call_json(&h.0, "daemon.status", Value::Null).await?;
         assert_eq!(&st["pid"], pid, "the daemon restarts in place");

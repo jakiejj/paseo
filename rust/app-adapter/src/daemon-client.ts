@@ -7,9 +7,12 @@
 import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
+  AgentProvider,
 } from "@getpaseo/protocol/agent-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
+  AgentConfigApply,
+  AgentProfile,
   AgentSkillSelection,
   AgentSkillsSaveResult,
   AgentSkillsStatus,
@@ -78,6 +81,7 @@ import type {
   SkillSelection,
   DaemonStatus,
   ProviderInfo,
+  ProviderProfile,
   ProviderSession,
   GitDiffFile,
   GitLogEntry,
@@ -632,6 +636,9 @@ class AdapterDaemonClient {
       },
       features: {
         connectedHosts: true,
+        ...(info.capabilities.includes("agent_profiles")
+          ? { agentProfiles: true, agentConfigApply: true }
+          : {}),
         diffSubscription: true,
         // "All changes" (merge-base vs worktree); see view-models/git-diff.ts diffParams.
         checkoutDiffAll: true,
@@ -959,10 +966,7 @@ class AdapterDaemonClient {
     const params: Record<string, unknown> = { workspace_id: workspaceId, provider };
     const prompt = options.initialPrompt;
     if (prompt) params.prompt = prompt;
-    const { model, thinking, mode, title } = createAgentSettings(options);
-    Object.assign(params, await this.agentModelParams(provider, model, thinking));
-    if (mode) params.mode = mode;
-    if (title) params.title = title;
+    Object.assign(params, await this.agentCreationParams(provider, options));
     // The daemon reads the idempotency key from the params, not the envelope.
     if (options.idempotencyKey) params.op = options.idempotencyKey;
     const agent = await this.conn.call<Agent>("agent.create", params, { host: this.host });
@@ -977,6 +981,29 @@ class AdapterDaemonClient {
       agent: snapshot,
     });
     return snapshot;
+  }
+
+  private async agentCreationParams(
+    provider: string,
+    options: CreateAgentRequestOptions,
+  ): Promise<Record<string, unknown>> {
+    const params: Record<string, unknown> = {};
+    const { model, thinking, mode, title } = createAgentSettings(options);
+    const modelParams = await this.agentModelParams(provider, model, thinking);
+    const profileOptions = stringOptions({
+      ...options.config?.featureValues,
+      ...options.config?.providerOptions,
+      ...options.featureValues,
+      ...options.providerOptions,
+    });
+    if (modelParams.model) params.model = modelParams.model;
+    const launchOptions = { ...profileOptions, ...modelParams.options };
+    if (Object.keys(launchOptions).length) params.options = launchOptions;
+    const instructions = options.systemPrompt ?? options.config?.systemPrompt;
+    if (instructions?.trim()) params.system_prompt = instructions;
+    if (mode) params.mode = mode;
+    if (title) params.title = title;
+    return params;
   }
 
   /** The `model` and `options.thought_level` params of `agent.create`. */
@@ -1164,6 +1191,44 @@ class AdapterDaemonClient {
       id: agentId,
       key: "thought_level",
       value: thinkingOptionId,
+    });
+    return null;
+  }
+
+  async applyAgentConfig(
+    agentId: string,
+    config: AgentConfigApply,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<null> {
+    const agent = await this.agentById(agentId);
+    if (!agent) throw new DaemonRpcError("not_found", "Agent not found");
+    if (options?.expectedProvider && options.expectedProvider !== agent.provider) {
+      throw new DaemonRpcError("conflict", "The agent's provider changed");
+    }
+    if (config.modelId === null || config.thinkingOptionId === null) {
+      throw notSupported("Resetting the model or thinking option");
+    }
+    const rawOptions = { ...config.featureValues, ...config.options };
+    if (Object.values(rawOptions).some((value) => value === null)) {
+      throw notSupported("Resetting an agent option");
+    }
+    const settings = stringOptions(rawOptions);
+    if (Object.keys(settings).length !== Object.keys(rawOptions).length) {
+      throw notSupported("Setting a non-scalar agent option");
+    }
+    const currentModel = agent.model ? splitEffort(agent.model) : null;
+    const model =
+      config.modelId ??
+      (config.thinkingOptionId && currentModel?.effort ? currentModel.model : undefined);
+    const effort = config.thinkingOptionId ?? (model ? currentModel?.effort : undefined);
+    const modelParams = await this.agentModelParams(agent.provider, model, effort ?? undefined);
+    const resultOptions = { ...settings, ...modelParams.options };
+    await this.call("agent.config.apply", {
+      id: agentId,
+      provider: agent.provider,
+      model: modelParams.model,
+      mode: config.modeId,
+      options: resultOptions,
     });
     return null;
   }
@@ -1913,27 +1978,41 @@ class AdapterDaemonClient {
   async getDaemonConfig(
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
-    const providers = await this.loadProviders();
+    const supportsProfiles = this.hostInfo?.capabilities.includes("agent_profiles");
+    const [providers, profiles] = await Promise.all([
+      this.loadProviders(),
+      supportsProfiles
+        ? this.call<ProviderProfile[]>("provider.profiles.list", {})
+        : Promise.resolve(undefined),
+    ]);
     return {
       requestId: this.requestId(requestId),
-      config: toDaemonConfig(providers, {
-        usage: this.hostHasUsage(),
-        terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
-      }),
+      config: {
+        ...toDaemonConfig(providers, {
+          usage: this.hostHasUsage(),
+          terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
+        }),
+        ...(profiles ? { agentProfiles: profiles.map(toAgentProfile) } : {}),
+      },
     };
   }
 
-  /**
-   * The Rust daemon always serves its MCP tools to agents, so `mcp.injectIntoAgents` is on and
-   * a patch of it is a no-op. Other daemon settings have no Rust equivalent. Answers the same
-   * config as `getDaemonConfig`, because the app caches the returned config in its place.
-   */
   async patchDaemonConfig(
     patch: MutableDaemonConfigPatch,
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const keys = Object.keys(patch);
-    if (keys.some((k) => k !== "mcp")) throw notSupported("Changing these host settings");
+    if (keys.some((key) => key !== "mcp" && key !== "agentProfiles")) {
+      throw notSupported("Changing these host settings");
+    }
+    if (patch.agentProfiles) {
+      if (!this.hostInfo?.capabilities.includes("agent_profiles")) {
+        throw notSupported("Changing agent profiles");
+      }
+      await this.call("provider.profiles.replace", {
+        profiles: patch.agentProfiles.map(toProviderProfile),
+      });
+    }
     return this.getDaemonConfig(requestId);
   }
 
@@ -2340,6 +2419,52 @@ class AdapterDaemonClient {
       .then((started) => this.call("dictation.cancel", { session: started.session }))
       .catch((error) => this.logger.warn({ err: error }, "dictation cancel failed"));
   }
+}
+
+function toAgentProfile(profile: ProviderProfile): AgentProfile {
+  const { thought_level: thoughtLevel, ...options } = profile.options;
+  return {
+    // Older RS profiles were identified by (provider, name).
+    id: profile.id ?? JSON.stringify([profile.provider, profile.name]),
+    name: profile.name,
+    provider: profile.provider,
+    model: profile.model,
+    modeId: profile.mode,
+    thinkingOptionId: profile.thinking_option_id ?? thoughtLevel,
+    options: profile.launch_options ?? options,
+    systemPrompt: profile.system_prompt,
+    notes: profile.notes,
+    icon: profile.icon,
+    color: profile.color,
+  };
+}
+
+function toProviderProfile(profile: AgentProfile): ProviderProfile {
+  const options = profile.options ?? profile.featureValues ?? {};
+  return {
+    id: profile.id,
+    name: profile.name,
+    provider: profile.provider,
+    model: profile.model,
+    mode: profile.modeId,
+    thinking_option_id: profile.thinkingOptionId,
+    options: stringOptions(options),
+    launch_options: options,
+    system_prompt: profile.systemPrompt,
+    notes: profile.notes,
+    icon: profile.icon,
+    color: profile.color,
+  };
+}
+
+function stringOptions(options: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(options).flatMap(([key, value]) =>
+      typeof value === "string" || typeof value === "boolean" || typeof value === "number"
+        ? [[key, String(value)]]
+        : [],
+    ),
+  );
 }
 
 /** The agent settings of a create request: each top-level option wins over `config`. */

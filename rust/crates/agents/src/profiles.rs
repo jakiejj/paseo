@@ -5,6 +5,8 @@
 //! cache, not in `config.toml`: the daemon never rewrites its config file,
 //! and profiles are edited from the app at runtime. Each host keeps its own.
 
+use std::collections::{BTreeMap, HashSet};
+
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -25,6 +27,27 @@ pub struct Profile {
     pub options: Options,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(flatten)]
+    pub details: ProfileDetails,
+}
+
+/// Presentation and launch values used by the shared profile editor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct ProfileDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_options: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 /// What `agent.create` asked for explicitly; the profile fills the gaps.
@@ -40,6 +63,11 @@ impl Profile {
     /// win key by key, the profile's other keys stay.
     pub fn apply(&self, explicit: Chosen) -> Chosen {
         let mut options = self.options.clone();
+        if let Some(level) = &self.details.thinking_option_id {
+            options
+                .entry("thought_level".into())
+                .or_insert_with(|| level.clone());
+        }
         options.extend(explicit.options);
         Chosen {
             model: explicit.model.or_else(|| self.model.clone()),
@@ -97,30 +125,76 @@ pub async fn get(ctx: &Ctx, provider: &str, name: &str) -> ApiResult<Option<Prof
         .transpose()
 }
 
-/// Insert or replace a profile (the name is trimmed; empty is `bad_request`).
-pub async fn set(ctx: &Ctx, mut p: Profile) -> ApiResult<Profile> {
-    p.name = p.name.trim().to_string();
+fn normalize(mut p: Profile) -> ApiResult<Profile> {
+    p.name = p.name.trim().to_owned();
     if p.name.is_empty() {
         return Err(ApiError::bad_request("profile name is empty"));
     }
     let blank = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
     p.model = blank(p.model);
     p.mode = blank(p.mode);
+    p.details.system_prompt = blank(p.details.system_prompt);
+    p.details.thinking_option_id = blank(p.details.thinking_option_id);
+    Ok(p)
+}
+
+fn write(c: &Connection, p: &Profile) -> anyhow::Result<()> {
+    c.execute(
+        "INSERT INTO provider_profiles (provider, name, json, updated_at) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(provider, name) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+        params![p.provider, p.name, serde_json::to_string(p)?, p.updated_at],
+    )?;
+    Ok(())
+}
+
+/// Insert or replace a profile (the name is trimmed; empty is `bad_request`).
+pub async fn set(ctx: &Ctx, p: Profile) -> ApiResult<Profile> {
+    let mut p = normalize(p)?;
     p.updated_at = paseo_core::ids::now_ms();
-    let json = serde_json::to_string(&p).map_err(internal)?;
-    let (provider, name, at) = (p.provider.clone(), p.name.clone(), p.updated_at);
     ctx.db
         .call(move |c| {
-            c.execute(
-                "INSERT INTO provider_profiles (provider, name, json, updated_at) VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(provider, name) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
-                params![provider, name, json, at],
-            )?;
-            Ok(())
+            write(c, &p)?;
+            Ok(p)
         })
         .await
-        .map_err(internal)?;
-    Ok(p)
+        .map_err(internal)
+}
+
+/// Replace the editor's host-local list in one transaction, including renames.
+pub async fn replace(ctx: &Ctx, list: Vec<Profile>) -> ApiResult<Vec<Profile>> {
+    let list: Vec<_> = list.into_iter().map(normalize).collect::<ApiResult<_>>()?;
+    let mut keys = HashSet::new();
+    let mut ids = HashSet::new();
+    for profile in &list {
+        if !keys.insert((&profile.provider, &profile.name)) {
+            return Err(ApiError::bad_request(
+                "a provider cannot have two profiles with the same name",
+            ));
+        }
+        if let Some(id) = &profile.details.id
+            && (id.trim().is_empty() || !ids.insert(id))
+        {
+            return Err(ApiError::bad_request(
+                "profile ids must be nonempty and unique",
+            ));
+        }
+    }
+    ctx.db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM provider_profiles", [])?;
+            let mut list = list;
+            let now = paseo_core::ids::now_ms();
+            for p in &mut list {
+                p.updated_at = now;
+                write(&tx, p)?;
+            }
+            tx.commit()?;
+            list.sort_by(|a, b| (&a.provider, &a.name).cmp(&(&b.provider, &b.name)));
+            Ok(list)
+        })
+        .await
+        .map_err(internal)
 }
 
 /// Whether a profile was there to delete.
@@ -157,6 +231,7 @@ mod tests {
             mode: Some("plan".into()),
             options: opts(&[("thought_level", "high"), ("effort", "max")]),
             updated_at: 0,
+            details: ProfileDetails::default(),
         };
         // Nothing explicit: all from the profile.
         assert_eq!(

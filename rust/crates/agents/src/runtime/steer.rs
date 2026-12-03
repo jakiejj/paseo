@@ -69,9 +69,9 @@ impl AgentRt {
                     .iter()
                     .position(|q| q.id == prompt)
                     .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
-                let q = st.queue.remove(i);
-                self.publish_queue(&st);
-                q
+                Some(Arc::unwrap_or_clone(
+                    self.remove_queue_at(&mut st, i).await?,
+                ))
             }
         };
         let Some(q) = q else {
@@ -117,8 +117,9 @@ impl AgentRt {
         }
         let id = q.id.clone();
         if st.busy {
-            st.queue.push_front(q);
-            self.publish_queue(&st);
+            let mut queue = st.queue.clone();
+            queue.push_front(Arc::new(q));
+            self.replace_queue(&mut st, queue, None).await?;
             return Ok(PromptResult {
                 prompt: id,
                 queued: true,

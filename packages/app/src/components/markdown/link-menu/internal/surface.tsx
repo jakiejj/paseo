@@ -38,12 +38,17 @@ const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedCopy = withUnistyles(Copy);
 
 export function LinkMenuSurface({ link }: { link: OpenedLink }): ReactElement {
-  return link.kind === "web" ? <WebLinkMenu link={link} /> : <PathLinkMenu link={link} />;
+  if (link.kind === "path") return <PathLinkMenu link={link} />;
+  if (link.kind === "web") return <WebLinkMenu link={link} />;
+  return (
+    <ContextMenuContent testID={TEST_ID}>
+      <CopyLinkItem url={link.url} />
+    </ContextMenuContent>
+  );
 }
 
 function WebLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "web" }> }): ReactElement {
   const { t } = useTranslation();
-  const toast = useToast();
   const { url, workspace } = link;
   const openInPaseo = useMemo(() => {
     const workspaceId = workspace?.workspaceId;
@@ -51,12 +56,6 @@ function WebLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "web" }> }): 
     return () => openUrlInWorkspaceBrowser({ serverId: workspace.serverId, workspaceId, url });
   }, [url, workspace]);
   const openInBrowser = useCallback(() => void openExternalUrl(url), [url]);
-  const copy = useCallback(() => {
-    void Clipboard.setStringAsync(url).then(
-      () => toast.copied(t("workspace.linkActions.linkCopiedLabel")),
-      () => toast.error(t("workspace.tabs.toasts.copyFailed")),
-    );
-  }, [t, toast, url]);
 
   return (
     <ContextMenuContent testID={TEST_ID} sheetTitle={url}>
@@ -68,10 +67,25 @@ function WebLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "web" }> }): 
       <LinkItem icon={ThemedExternalLink} onSelect={openInBrowser} testID={`${TEST_ID}-open`}>
         {t("workspace.linkActions.openInDefaultBrowser")}
       </LinkItem>
-      <LinkItem icon={ThemedCopy} onSelect={copy} testID={`${TEST_ID}-copy`}>
-        {t("workspace.linkActions.copyLink")}
-      </LinkItem>
+      <CopyLinkItem url={url} />
     </ContextMenuContent>
+  );
+}
+
+function CopyLinkItem({ url }: { url: string }): ReactElement {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const copy = useCallback(() => {
+    void Clipboard.setStringAsync(url).then(
+      () => toast.copied(t("workspace.linkActions.linkCopiedLabel")),
+      () => toast.error(t("workspace.tabs.toasts.copyFailed")),
+    );
+  }, [t, toast, url]);
+
+  return (
+    <LinkItem icon={ThemedCopy} onSelect={copy} testID={`${TEST_ID}-copy`}>
+      {t("workspace.linkActions.copyLink")}
+    </LinkItem>
   );
 }
 

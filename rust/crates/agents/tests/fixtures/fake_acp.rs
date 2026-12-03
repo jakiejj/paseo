@@ -469,6 +469,11 @@ impl Fake {
                     reply(&id, r);
                 }
                 "session/load" => {
+                    if std::env::var_os("FAKE_ACP_FAIL_LOAD").is_some() {
+                        send(&json!({"jsonrpc": "2.0", "id": id,
+                            "error": {"code": -32603, "message": "saved session is unavailable"}}));
+                        continue;
+                    }
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
                     chunk(&sid, "user_message_chunk", "earlier question");
                     chunk(&sid, "agent_message_chunk", "earlier answer");

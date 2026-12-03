@@ -52,7 +52,9 @@ export async function listTerminalDirectory(
   client: TerminalListClient,
   scope: TerminalDirectoryScope,
 ): Promise<TerminalListPayload> {
-  return await client.listTerminals(scope.cwd, undefined, {
-    ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}),
-  });
+  return await client.listTerminals(
+    scope.cwd,
+    undefined,
+    scope.workspaceId ? { workspaceId: scope.workspaceId } : {},
+  );
 }

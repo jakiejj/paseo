@@ -241,8 +241,9 @@ describe("readHostRegistry and writeHostRegistry", () => {
     expect(hosts.map((host) => host.serverId)).toEqual(["srv_a"]);
     expect(hosts[0]?.connections).toEqual([direct]);
 
+    const { password: _password, ...savedHost } = hosts[0]!;
     expect(writeHostRegistry(hosts, unreadable)).toEqual([
-      { ...hosts[0], connections: [direct, future] },
+      { ...savedHost, connections: [direct, future] },
       unreadableHost,
       hostWithFutureField,
       "not a host",
@@ -254,7 +255,8 @@ describe("readHostRegistry and writeHostRegistry", () => {
     expect(hosts).toEqual([]);
 
     const saved = { ...makeHost("srv_a"), connections: [direct] };
-    expect(writeHostRegistry([saved], unreadable)).toEqual([saved]);
+    const { password: _password, ...savedWithoutPassword } = saved;
+    expect(writeHostRegistry([saved], unreadable)).toEqual([savedWithoutPassword]);
   });
 
   it("moves a stored direct TCP password to its host next to a connection it can't read", () => {

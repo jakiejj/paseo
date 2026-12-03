@@ -12,8 +12,10 @@ export function base64Encode(bytes: Uint8Array, pad = true): string {
     const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
     const n = (a << 16) | (b << 8) | c;
     out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
-    out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : pad ? "=" : "";
-    out += i + 2 < bytes.length ? B64[n & 63] : pad ? "=" : "";
+    if (i + 1 < bytes.length) out += B64[(n >> 6) & 63];
+    else if (pad) out += "=";
+    if (i + 2 < bytes.length) out += B64[n & 63];
+    else if (pad) out += "=";
   }
   return out;
 }

@@ -196,31 +196,46 @@ export class PaseoClient {
       this.channels.get(channel)?.bytes?.(data.subarray(3), data[0]);
       return;
     }
-    const msg = JSON.parse(data) as ServerMsg;
+    this.receiveMessage(JSON.parse(data) as ServerMsg);
+  }
+
+  private receiveMessage(msg: ServerMsg): void {
     if (msg.welcome) {
       this.welcomeWaiter?.resolve(msg);
       this.welcomeWaiter = null;
       return;
     }
     if (msg.sub !== undefined) {
-      const h = this.subs.get(msg.sub);
-      if (!h) return;
-      if (msg.delta !== undefined) h.delta?.(msg.delta as never, msg.seq ?? 0);
-      else if (msg.resync) h.resync?.();
-      else if (msg.closed) {
-        this.subs.delete(msg.sub);
-        h.closed?.(new RpcError(msg.closed));
-      }
+      this.receiveSubscriptionMessage(msg as ServerMsg & { sub: number });
       return;
     }
     if (msg.id === undefined) {
-      // An error before any id: a refused hello.
-      if (msg.err && this.welcomeWaiter) {
-        this.welcomeWaiter.reject(new RpcError(msg.err));
-        this.welcomeWaiter = null;
-      }
+      this.receiveHelloError(msg);
       return;
     }
+    this.receiveCallResponse(msg as ServerMsg & { id: number });
+  }
+
+  private receiveSubscriptionMessage(msg: ServerMsg & { sub: number }): void {
+    const handlers = this.subs.get(msg.sub);
+    if (!handlers) return;
+    if (msg.delta !== undefined) handlers.delta?.(msg.delta as never, msg.seq ?? 0);
+    else if (msg.resync) handlers.resync?.();
+    else if (msg.closed) {
+      this.subs.delete(msg.sub);
+      handlers.closed?.(new RpcError(msg.closed));
+    }
+  }
+
+  private receiveHelloError(msg: ServerMsg): void {
+    // An error before any id: a refused hello.
+    if (msg.err && this.welcomeWaiter) {
+      this.welcomeWaiter.reject(new RpcError(msg.err));
+      this.welcomeWaiter = null;
+    }
+  }
+
+  private receiveCallResponse(msg: ServerMsg & { id: number }): void {
     const p = this.pending.get(msg.id);
     if (!p) return;
     this.pending.delete(msg.id);

@@ -26,6 +26,12 @@
         "gradleCommand": ":app:bundleRelease -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease -x generateReleaseLintModel -x generateReleaseLintVitalModel"
       }
     },
+    "production-rs": {
+      "extends": "production",
+      "env": {
+        "APP_VARIANT": "rust"
+      }
+    },
     "production-apk": {
       "extends": "production",
       "distribution": "internal",
@@ -33,6 +39,12 @@
         "resourceClass": "large",
         "buildType": "apk",
         "gradleCommand": ":app:assembleRelease -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease -x generateReleaseLintModel -x generateReleaseLintVitalModel"
+      }
+    },
+    "production-rs-apk": {
+      "extends": "production-apk",
+      "env": {
+        "APP_VARIANT": "rust"
       }
     }
   },
@@ -45,6 +57,9 @@
         "track": "production",
         "releaseStatus": "completed"
       }
+    },
+    "production-rs": {
+      "ios": {}
     }
   }
 }
