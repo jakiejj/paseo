@@ -9,6 +9,14 @@
 //! raises without waiting for the quiet period. One raise per input; the
 //! next input re-arms it. Terminals start disarmed: a fresh shell prompt,
 //! or a dev server going quiet after startup, is not news.
+//!
+//! An agent CLI with Paseo's hooks installed reports its state itself
+//! (`Manager::report_hook`). Its report beats both the guess and the shell:
+//! from the first report the timing guess is off, and the shell's `C` and
+//! `D` marks no longer move the terminal's activity, until the next `A`
+//! (prompt) mark. The agent runs as one long shell command, so `C` came
+//! when it started and `D` comes when it quits; neither says anything about
+//! the agent's turn, and `A` means the agent is gone and the shell is back.
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +49,8 @@ pub struct Activity {
     running: bool,
     /// The running command printed since `C` and since the last input.
     command_output: bool,
+    /// An agent hook reported since the last `A` mark (see the module doc).
+    hooked: bool,
 }
 
 impl Activity {
@@ -51,9 +61,16 @@ impl Activity {
     }
 
     /// An OSC 633 mark, in output order. `D` makes the next tick raise
-    /// without waiting for quiet.
-    pub fn on_mark(&mut self, mark: ShellMark, now: Instant) {
+    /// without waiting for quiet. False when the mark must not move the
+    /// terminal's activity: `C` and `D` while an agent hook owns it.
+    pub fn on_mark(&mut self, mark: ShellMark, now: Instant) -> bool {
         self.integrated = true;
+        if self.hooked {
+            if mark != ShellMark::Prompt {
+                return false;
+            }
+            self.hooked = false;
+        }
         match mark {
             ShellMark::Running => {
                 self.running = true;
@@ -68,6 +85,26 @@ impl Activity {
                 }
             }
         }
+        true
+    }
+
+    /// An agent hook reported: the guess is off until the next `A` mark.
+    pub fn on_hook(&mut self) {
+        self.hooked = true;
+        self.armed = false;
+        self.last_output = None;
+        self.finished = false;
+        self.running = false;
+        self.command_output = false;
+    }
+
+    pub fn hooked(&self) -> bool {
+        self.hooked
+    }
+
+    /// A hook report raised an attention item, cleared on the next input or watcher.
+    pub fn set_raised(&mut self) {
+        self.raised = true;
     }
 
     /// Printable output after the last mark (see `Effects::printed`).
@@ -80,7 +117,8 @@ impl Activity {
 
     /// Returns true when an attention item was raised and should be cleared.
     pub fn on_input(&mut self) -> bool {
-        self.armed = true;
+        // The agent's hooks report what the input led to.
+        self.armed = !self.hooked;
         self.last_output = None;
         self.finished = false;
         self.command_output = false;
@@ -230,6 +268,45 @@ mod tests {
         assert_eq!(a.tick(t0 + IDLE * 4, IDLE, false), Action::None);
         a.on_printed(t0 + IDLE * 4);
         assert_eq!(a.tick(t0 + IDLE * 5, IDLE, false), NEEDS_INPUT);
+    }
+
+    #[test]
+    fn a_hook_overrides_the_guess_and_the_shell_until_the_prompt() {
+        let t0 = Instant::now();
+        let mut a = Activity::default();
+        a.on_mark(ShellMark::Prompt, t0);
+        a.on_input();
+        // `claude` starts: `C`, then the agent's own screen.
+        assert!(a.on_mark(ShellMark::Running, t0));
+        a.on_printed(t0);
+        a.on_hook();
+        assert!(a.hooked());
+        // Quiet, input and more quiet: the hooks report, the guess stays off.
+        assert_eq!(a.tick(t0 + IDLE * 2, IDLE, false), Action::None);
+        a.on_input();
+        a.on_printed(t0 + IDLE * 2);
+        assert_eq!(a.tick(t0 + IDLE * 4, IDLE, false), Action::None);
+        // Marks from the shell (a nested one, or the agent quitting) are ignored...
+        assert!(!a.on_mark(ShellMark::Running, t0 + IDLE * 4));
+        assert!(!a.on_mark(ShellMark::Finished(Some(0)), t0 + IDLE * 4));
+        assert_eq!(a.tick(t0 + IDLE * 4, IDLE, false), Action::None);
+        // ...until the prompt is back: the guess and the marks apply again.
+        assert!(a.on_mark(ShellMark::Prompt, t0 + IDLE * 4));
+        assert!(!a.hooked());
+        a.on_input();
+        assert!(a.on_mark(ShellMark::Running, t0 + IDLE * 5));
+        a.on_output(t0 + IDLE * 5);
+        assert!(a.on_mark(ShellMark::Finished(Some(0)), t0 + IDLE * 5));
+        assert_eq!(a.tick(t0 + IDLE * 5, IDLE, false), FINISHED);
+    }
+
+    #[test]
+    fn a_hook_raise_clears_on_input() {
+        let mut a = Activity::default();
+        a.on_hook();
+        a.set_raised();
+        assert!(a.on_input());
+        assert!(!a.seen());
     }
 
     #[test]

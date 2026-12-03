@@ -3042,7 +3042,10 @@ class AdapterDaemonClient {
     const providers = await this.loadProviders();
     return {
       requestId: this.requestId(requestId),
-      config: toDaemonConfig(providers, { usage: this.hostHasUsage() }),
+      config: toDaemonConfig(providers, {
+        usage: this.hostHasUsage(),
+        terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
+      }),
     };
   }
 

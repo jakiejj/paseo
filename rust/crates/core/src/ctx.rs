@@ -79,6 +79,8 @@ pub struct CtxInner {
     presence: Mutex<HashMap<String, usize>>,
     /// One-time browser login codes: code → (token, issued at).
     pub(crate) web_codes: Mutex<HashMap<String, (String, Instant)>>,
+    /// Addresses the HTTP server is bound to (`server::serve_on`), port 0 resolved.
+    listening: Mutex<Vec<std::net::SocketAddr>>,
 }
 
 #[derive(Clone)]
@@ -119,6 +121,7 @@ impl Ctx {
             router: OnceLock::new(),
             presence: Mutex::new(HashMap::new()),
             web_codes: Mutex::new(HashMap::new()),
+            listening: Mutex::new(Vec::new()),
         }));
         crate::attention::init_schema(&ctx)?;
         crate::project_config::init_schema(&ctx)?;
@@ -343,6 +346,34 @@ impl Ctx {
         caps.sort();
         caps.dedup();
         caps
+    }
+
+    /// Record an address the HTTP server listens on.
+    pub(crate) fn add_listening(&self, addr: std::net::SocketAddr) {
+        crate::lock(&self.listening).push(addr);
+    }
+
+    /// `http://<loopback>:<port><path>` reaching this daemon from the same
+    /// machine: a loopback listen address, else a wildcard one (`0.0.0.0`,
+    /// `::`) through `127.0.0.1` / `[::1]`. `None` before the server binds,
+    /// or when it only listens on other interfaces.
+    pub fn loopback_url(&self, path: &str) -> Option<String> {
+        let addrs = crate::lock(&self.listening).clone();
+        let pick = addrs
+            .iter()
+            .find(|a| a.ip().is_loopback())
+            .copied()
+            .or_else(|| {
+                addrs.iter().find(|a| a.ip().is_unspecified()).map(|a| {
+                    let ip: std::net::IpAddr = if a.is_ipv4() {
+                        std::net::Ipv4Addr::LOCALHOST.into()
+                    } else {
+                        std::net::Ipv6Addr::LOCALHOST.into()
+                    };
+                    std::net::SocketAddr::new(ip, a.port())
+                })
+            })?;
+        Some(format!("http://{pick}{path}"))
     }
 
     /// True while some client has an open subscription watching `key` (an agent id).

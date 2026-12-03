@@ -2489,6 +2489,20 @@ describe("plugins and usage", () => {
     expect((await c.getDaemonConfig()).config.usage).toEqual({ enabled: true });
   });
 
+  it("reports terminal agent hooks on for a host with the terminal_agent_hooks capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["terminal_agent_hooks"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect((await c.getDaemonConfig()).config.enableTerminalAgentHooks).toBe(true);
+  });
+
   it("streams usage.list's usage.report events as reports, then returns the list", async () => {
     usageHost();
     daemon.methods.set("usage.list", async (_params, _msg, emit) => {

@@ -1,6 +1,8 @@
 //! PTY terminals, screen emulation, activity tracking and scripts (spec §4, 5.3). Method names: API.md.
 
 mod activity;
+mod activity_route;
+pub mod agent_hooks;
 mod manager;
 mod output;
 mod procs;
@@ -342,8 +344,19 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let shell_dir = shell::install(ctx.config.home.join("shell-integration"))
         .inspect_err(|e| tracing::warn!("shell integration not installed: {e}"))
         .ok();
+    let hooks_on = cfg.agent_hooks;
     let m = Arc::new(Manager::new(ctx.clone(), cfg, shell_dir));
     ctx.services.put(m.clone());
+    reg.http(activity_route::router(m.clone()));
+    if hooks_on {
+        reg.capability("terminal_agent_hooks");
+    }
+    let state_file = ctx.config.home.join("agent-hooks-installed");
+    // Off the startup path: a slow home directory must not hold the daemon up.
+    tokio::task::spawn_blocking(move || match agent_hooks::HookEnv::from_process() {
+        Some(env) => agent_hooks::apply_setting(hooks_on, &env, &state_file),
+        None => tracing::warn!("agent hooks: no home directory"),
+    });
 
     let mm = m.clone();
     reg.method(

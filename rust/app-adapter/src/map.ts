@@ -1019,14 +1019,16 @@ export function toCheckoutStatus(
  * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry
  * (the Rust daemon has no per-provider switch, so each is enabled); the rest describe what the
  * Rust daemon does: MCP tools always go to agents; there is no relay, browser tools, plugins,
- * usage (unless the host advertises the `usage` capability), terminal agent hooks or auto-archive; and workspace names come from Groq
+ * usage (unless the host advertises the `usage` capability), terminal agent hooks (unless it
+ * advertises `terminal_agent_hooks`, set by `[terminals] agent_hooks` in its `config.toml`, which
+ * the app cannot change) or auto-archive; and workspace names come from Groq
  * (`workspace.autoname`), not from agent providers, so `metadataGeneration` lists none. Keys the
  * Rust daemon keeps in `config.toml` without reporting them (`resume_on_startup`,
  * `idle_stop_secs`) are left out, so the app shows its defaults.
  */
 export function toDaemonConfig(
   providers: ProviderInfo[],
-  host: { usage: boolean } = { usage: false },
+  host: { usage: boolean; terminalAgentHooks?: boolean } = { usage: false },
 ): MutableDaemonConfig {
   // Without `terminalProfiles` the app offers every built-in profile, installed or not. Offer
   // the ones whose provider this host reports available (ids match: claude, codex, opencode, pi).
@@ -1046,7 +1048,7 @@ export function toDaemonConfig(
     providers: Object.fromEntries(providers.map((p) => [p.id, { enabled: true }])),
     metadataGeneration: { providers: [] },
     autoArchiveAfterMerge: false,
-    enableTerminalAgentHooks: false,
+    enableTerminalAgentHooks: host.terminalAgentHooks === true,
     appendSystemPrompt: "",
     pluginsEnabled: false,
   };

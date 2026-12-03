@@ -126,6 +126,9 @@ fn is_private_ip(ip: IpAddr) -> bool {
 }
 
 pub async fn serve_on(ctx: Ctx, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
+    if let Ok(addr) = listener.local_addr() {
+        ctx.add_listening(addr);
+    }
     let app = router(ctx.clone());
     let cancel = ctx.cancel.clone();
     axum::serve(
@@ -157,10 +160,13 @@ impl axum::serve::Listener for TrackedListener {
     }
 }
 
-/// Connect info: the peer address and its socket's [`Progress`].
+/// Connect info: the peer address and its socket's [`Progress`]. Routes
+/// added with `Registry::http` read it as
+/// `Option<Extension<ConnectInfo<Peer>>>` (absent when the router is served
+/// elsewhere).
 #[derive(Clone)]
-struct Peer {
-    addr: SocketAddr,
+pub struct Peer {
+    pub addr: SocketAddr,
     progress: Progress,
 }
 

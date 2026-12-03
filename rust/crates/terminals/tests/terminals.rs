@@ -2004,3 +2004,124 @@ async fn titles_follow_the_program_until_renamed() -> anyhow::Result<()> {
     ctx.cancel.cancel();
     Ok(())
 }
+
+/// An agent hook in a terminal reports with the env the terminal was given;
+/// the report sets the activity and raises attention as the hook says.
+#[tokio::test]
+async fn agent_hook_reports_move_activity_and_attention() -> anyhow::Result<()> {
+    use paseo_terminals::agent_hooks::{self, HookState};
+    let (_dir, ctx) = setup().await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    eventually("listening", || async {
+        Ok(ctx.loopback_url("").map(|_| ()))
+    })
+    .await?;
+
+    let t = call(
+        &ctx,
+        "terminal.create",
+        json!({"workspace_id": "wks_1", "command": "sh", "args": ["-c",
+            "echo \"id=$PASEO_TERMINAL_ID\"; echo \"token=$PASEO_ACTIVITY_TOKEN\"; \
+             echo \"url=$PASEO_TERMINAL_ACTIVITY_URL\"; echo end; sleep 30"],
+            "env": {"PASEO_ACTIVITY_TOKEN": "inherited", "PASEO_TERMINAL_ACTIVITY_URL": "http://elsewhere"}}),
+    )
+    .await?;
+    let id = t["id"].as_str().unwrap_or_default().to_string();
+    let text = eventually("env printed", || async {
+        let cap = call(&ctx, "terminal.capture", json!({"id": id})).await?;
+        let text = cap["text"].as_str().unwrap_or_default().to_string();
+        Ok(text.contains("end").then_some(text))
+    })
+    .await?;
+    let var = |k: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("{k}=")))
+            .map(str::to_string)
+            .filter(|v| !v.is_empty())
+    };
+    assert_eq!(var("id").as_deref(), Some(id.as_str()));
+    let token = var("token").unwrap_or_default();
+    assert_eq!(token.len(), 64, "{text}");
+    let url = var("url").unwrap_or_default();
+    assert!(
+        url.starts_with("http://127.0.0.1:") && url.ends_with("/api/terminal-activity"),
+        "{text}"
+    );
+
+    let env = {
+        let (id, token, url) = (id.clone(), token.clone(), url.clone());
+        move |k: &str| match k {
+            "PASEO_TERMINAL_ID" => Some(id.clone()),
+            "PASEO_ACTIVITY_TOKEN" => Some(token.clone()),
+            "PASEO_TERMINAL_ACTIVITY_URL" => Some(url.clone()),
+            _ => None,
+        }
+    };
+    let hook = |agent: &'static str, event: &'static str, input: Option<&'static str>| {
+        let env = env.clone();
+        tokio::task::spawn_blocking(move || {
+            agent_hooks::run_hook(env, agent, event, &mut input.map(str::to_string))
+        })
+    };
+    let activity = || async {
+        let list = call(&ctx, "terminal.list", json!({})).await?;
+        anyhow::Ok(list[0]["activity"].clone())
+    };
+
+    assert_eq!(hook("claude", "UserPromptSubmit", None).await?, Some(204));
+    assert_eq!(activity().await?, "running");
+    assert_eq!(call(&ctx, "attention.list", json!({})).await?, json!([]));
+    // The turn ends: idle, and `finished` for nobody watching.
+    assert_eq!(hook("claude", "Stop", None).await?, Some(204));
+    assert_eq!(activity().await?, "idle");
+    assert_eq!(wait_attention(&ctx, &id).await?, "finished");
+    // A new turn clears it; a question raises `needs_input`.
+    assert_eq!(hook("codex", "PreToolUse", None).await?, Some(204));
+    assert_eq!(call(&ctx, "attention.list", json!({})).await?, json!([]));
+    let idle_prompt = Some(r#"{"notification_type":"idle_prompt"}"#);
+    assert_eq!(
+        hook("claude", "Notification", idle_prompt).await?,
+        Some(204)
+    );
+    assert_eq!(activity().await?, "needs_input");
+    assert_eq!(wait_attention(&ctx, &id).await?, "needs_input");
+
+    // Refusals: a wrong token or terminal, a bad body, a browser.
+    let body = |id: &str, token: &str| {
+        json!({"terminalId": id, "token": token, "state": HookState::Idle}).to_string()
+    };
+    let post = |b: String| {
+        let url = url.clone();
+        tokio::task::spawn_blocking(move || agent_hooks::post(&url, &b))
+    };
+    assert_eq!(post(body(&id, "x".repeat(64).as_str())).await?, Some(403));
+    assert_eq!(post(body("trm_nope", &token)).await?, Some(403));
+    assert_eq!(post("{\"terminalId\":1}".into()).await?, Some(400));
+    let browser = raw_post(&url, &body(&id, &token), "Origin: http://evil.test\r\n").await?;
+    assert_eq!(browser, 403);
+    assert_eq!(activity().await?, "needs_input");
+
+    // After exit the token is dead.
+    call(&ctx, "terminal.kill", json!({"id": id})).await?;
+    wait_exit(&ctx, &id).await?;
+    assert_eq!(post(body(&id, &token)).await?, Some(403));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// A raw HTTP POST with extra header lines; the status code.
+async fn raw_post(url: &str, body: &str, headers: &str) -> anyhow::Result<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rest = url.trim_start_matches("http://");
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut s = tokio::net::TcpStream::connect(authority).await?;
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).await?;
+    Ok(out.split(' ').nth(1).unwrap_or_default().parse()?)
+}

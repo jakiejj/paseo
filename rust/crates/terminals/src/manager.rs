@@ -12,7 +12,7 @@ use filedescriptor::{FileDescriptor, Pipe};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use paseo_core::ids::{new_id, now_ms};
-use paseo_core::protocol::types::{AttentionKind, Terminal, TerminalActivity};
+use paseo_core::protocol::types::{AttentionKind, AttentionReason, Terminal, TerminalActivity};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Subscription, attention, internal, lock};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use schemars::JsonSchema;
@@ -22,6 +22,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::{Action, Activity};
+use crate::agent_hooks::{self, HookState};
 use crate::output::{self, Output};
 use crate::screen::{Effects, Screen, ShellMark};
 use crate::{procs, reader};
@@ -70,6 +71,10 @@ pub struct TerminalsConfig {
     pub idle_ms: u64,
     /// History rows kept per terminal.
     pub scrollback: usize,
+    /// Install Paseo's hooks into Claude Code, Codex and OpenCode at
+    /// startup, so they report their state ([`agent_hooks`]). Off: the hooks
+    /// this daemon installed are removed.
+    pub agent_hooks: bool,
     /// Output bytes queued per `terminal.output` subscriber before it is
     /// dropped with a resync.
     pub output_buffer: usize,
@@ -81,6 +86,7 @@ impl Default for TerminalsConfig {
             idle_ms: 5000,
             scrollback: 2000,
             output_buffer: 4 << 20,
+            agent_hooks: false,
         }
     }
 }
@@ -296,6 +302,9 @@ const HOLD_AFTER_TEXT: Duration = Duration::from_millis(500);
 pub struct Term {
     pub id: String,
     pub workspace_id: String,
+    /// `PASEO_ACTIVITY_TOKEN`: what an agent hook in this terminal proves
+    /// itself with. In memory only; it dies with the terminal.
+    activity_token: String,
     info: Mutex<Terminal>,
     /// The vt100 mirror. Lock order: `screen`, then `output`.
     screen: Mutex<Screen>,
@@ -407,15 +416,19 @@ impl Term {
         for m in effects.marks {
             let mut i = lock(&self.info);
             let before = (i.activity, i.last_exit_code);
+            // False while an agent hook owns the activity (see `activity`).
+            let applies = lock(&self.activity).on_mark(m, now);
             match m {
                 ShellMark::Prompt => i.activity = Some(TerminalActivity::Idle),
-                ShellMark::Running => i.activity = Some(TerminalActivity::Running),
+                ShellMark::Running if applies => i.activity = Some(TerminalActivity::Running),
+                ShellMark::Running => {}
                 ShellMark::Finished(code) => {
-                    i.activity = Some(TerminalActivity::Idle);
+                    if applies {
+                        i.activity = Some(TerminalActivity::Idle);
+                    }
                     i.last_exit_code = code.or(i.last_exit_code);
                 }
             }
-            lock(&self.activity).on_mark(m, now);
             changed |= before != (i.activity, i.last_exit_code);
         }
         if effects.printed {
@@ -573,6 +586,12 @@ pub struct Manager {
     cli_dir: Option<PathBuf>,
 }
 
+/// Constant-time equality, so a token's prefix cannot be found by timing.
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// The directory of the running `paseo` binary (the daemon is the CLI);
 /// `None` when this process is something else, such as a test.
 fn cli_dir() -> Option<PathBuf> {
@@ -582,6 +601,9 @@ fn cli_dir() -> Option<PathBuf> {
     }
     exe.parent().map(Path::to_path_buf)
 }
+
+/// The CLI's file name in [`cli_dir`], for `PASEO_HOOK_CLI`.
+const CLI_NAME: &str = if cfg!(windows) { "paseo.exe" } else { "paseo" };
 
 /// `path` with `dir` first and nowhere else.
 pub fn prepend_path(dir: &Path, path: Option<&OsStr>) -> OsString {
@@ -670,6 +692,21 @@ impl Manager {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        // Agent hooks report here (see `agent_hooks`). Set after the
+        // caller's env, and removed when this daemon has no URL to give, so
+        // a terminal never reports to a daemon that does not own it (one
+        // opened from another daemon's terminal inherits that one's values).
+        let activity_token = paseo_core::ids::secret(32);
+        cmd.env(agent_hooks::ENV_TERMINAL_ID, &id);
+        cmd.env(agent_hooks::ENV_TOKEN, &activity_token);
+        match self.ctx.loopback_url(agent_hooks::ACTIVITY_PATH) {
+            Some(url) => cmd.env(agent_hooks::ENV_URL, url),
+            None => cmd.env_remove(agent_hooks::ENV_URL),
+        }
+        match &self.cli_dir {
+            Some(dir) => cmd.env(agent_hooks::ENV_HOOK_CLI, dir.join(CLI_NAME)),
+            None => cmd.env_remove(agent_hooks::ENV_HOOK_CLI),
+        }
         // After the caller's env, so `paseo` resolves to this daemon even
         // with a PATH of its own.
         if let Some(dir) = &self.cli_dir {
@@ -708,6 +745,7 @@ impl Manager {
         let term = Arc::new(Term {
             id: id.clone(),
             workspace_id: spec.workspace_id,
+            activity_token,
             info: Mutex::new(info.clone()),
             screen: Mutex::new(Screen::new(spec.cols, spec.rows, self.cfg.scrollback)),
             output: Mutex::new(Output::new(self.cfg.output_buffer)),
@@ -917,6 +955,7 @@ impl Manager {
         if term.hold(data.as_bytes()) {
             return Ok(());
         }
+        let interrupt = data == "\u{3}" || data == "\u{1b}";
         let (ack, done) = oneshot::channel();
         let queued = term.writes.input(WriteReq {
             data: data.into_bytes(),
@@ -931,8 +970,86 @@ impl Manager {
         done.await
             .map_err(internal)?
             .map_err(|e| ApiError::from_io(&e))?;
-        if term.transition(TerminalActivity::NeedsInput, TerminalActivity::Running) {
+        // Interrupting an agent sends no hook (Claude's `Stop` does not run
+        // on Ctrl-C or Esc): a lone interrupt to a hooked, running agent
+        // means it is back at its prompt.
+        let interrupted = interrupt
+            && lock(&term.activity).hooked()
+            && term.transition(TerminalActivity::Running, TerminalActivity::Idle);
+        if interrupted || term.transition(TerminalActivity::NeedsInput, TerminalActivity::Running) {
             upsert(&self.ctx, &term).await?;
+        }
+        Ok(())
+    }
+
+    /// The running terminal `id` whose activity token is `token`; `None`
+    /// for an unknown or exited terminal and a wrong token alike. The
+    /// compare takes the same time for an unknown id.
+    pub fn hook_target(&self, id: &str, token: &str) -> Option<Arc<Term>> {
+        let term = lock(&self.terms).get(id).cloned();
+        let expected = term.as_ref().map_or("", |t| t.activity_token.as_str());
+        let ok = same_secret(expected, token) && !expected.is_empty();
+        term.filter(|t| ok && lock(&t.info).running)
+    }
+
+    /// An agent hook's report (`POST /api/terminal-activity`). It sets the
+    /// terminal's activity and owns it until the shell's next prompt (see
+    /// `activity`). A turn that ends (running to idle) raises `finished`,
+    /// a question raises `needs_input`, unless someone watches; a new turn
+    /// clears what was raised.
+    pub async fn report_hook(&self, term: &Arc<Term>, state: HookState) -> ApiResult<()> {
+        let watched = self.ctx.is_watched(&term.id);
+        let changed = {
+            let _order = term.attention.lock().await;
+            if !lock(&term.info).running {
+                return Ok(());
+            }
+            let to = match state {
+                HookState::Running => TerminalActivity::Running,
+                HookState::Idle => TerminalActivity::Idle,
+                HookState::NeedsInput => TerminalActivity::NeedsInput,
+            };
+            let from = lock(&term.info).activity.replace(to);
+            lock(&term.activity).on_hook();
+            let reason = match (state, from) {
+                (HookState::Idle, Some(TerminalActivity::Running)) => {
+                    Some(AttentionReason::Finished)
+                }
+                (HookState::NeedsInput, f) if f != Some(TerminalActivity::NeedsInput) => {
+                    Some(AttentionReason::NeedsInput)
+                }
+                _ => None,
+            };
+            match reason {
+                Some(reason) if !watched => {
+                    let title = lock(&term.info).title.clone();
+                    attention::raise_with_reason(
+                        &self.ctx,
+                        AttentionKind::TerminalWaiting,
+                        &term.id,
+                        &term.workspace_id,
+                        &title,
+                        Some(reason),
+                    )
+                    .await?;
+                    lock(&term.activity).set_raised();
+                }
+                _ if state == HookState::Running && lock(&term.activity).seen() => {
+                    attention::clear(
+                        &self.ctx,
+                        None,
+                        Some(term.id.clone()),
+                        Some(AttentionKind::TerminalWaiting),
+                    )
+                    .await?;
+                }
+                _ => {}
+            }
+            tracing::debug!(terminal_id = %term.id, ?state, ?reason, watched, "agent hook");
+            from != Some(to)
+        };
+        if changed {
+            upsert(&self.ctx, term).await?;
         }
         Ok(())
     }
@@ -1320,7 +1437,15 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    use super::{prepend_path, run_kind};
+    use super::{prepend_path, run_kind, same_secret};
+
+    #[test]
+    fn secrets_compare_whole() {
+        assert!(same_secret("abc", "abc"));
+        assert!(!same_secret("abc", "abd"));
+        assert!(!same_secret("abc", "ab"));
+        assert!(!same_secret("", "x"));
+    }
 
     #[test]
     fn cli_dir_goes_first_once() {

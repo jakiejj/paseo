@@ -119,6 +119,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DebugCmd,
     },
+    /// Report an agent CLI's state to the terminal it runs in:
+    /// `paseo hooks <claude|codex|opencode> <event>`. Run by the hooks the
+    /// daemon installs (`[terminals] agent_hooks`); always exits 0.
+    Hooks {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+/// `paseo hooks <agent> <event>`: silent, and before any config or
+/// argument parsing that could fail, so a hook never breaks the agent.
+fn run_hooks(args: &[String]) {
+    if let [agent, event, ..] = args {
+        let mut stdin = paseo_terminals::agent_hooks::Stdin {
+            limit: std::time::Duration::from_millis(200),
+        };
+        paseo_terminals::agent_hooks::run_hook(|k| std::env::var(k).ok(), agent, event, &mut stdin);
+    }
 }
 
 #[derive(Subcommand)]
@@ -521,6 +539,11 @@ impl Api {
 }
 
 async fn real_main() -> anyhow::Result<i32> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("hooks") {
+        run_hooks(&argv[1..]);
+        return Ok(0);
+    }
     let cli = Cli::parse();
     let home = Config::home_dir();
     let mut config = Config::load(&home)?;
@@ -588,6 +611,10 @@ async fn real_main() -> anyhow::Result<i32> {
         } => {
             let dump = paseo_daemon::dump::dump(&config.home, tables)?;
             out(&serde_json::to_string_pretty(&dump)?)?;
+            return Ok(0);
+        }
+        Cmd::Hooks { args } => {
+            run_hooks(args);
             return Ok(0);
         }
         _ => None,
@@ -941,6 +968,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         Cmd::Daemon { .. }
         | Cmd::Pair { .. }
         | Cmd::Debug { .. }
+        | Cmd::Hooks { .. }
         | Cmd::Ls { .. }
         | Cmd::Run(_) => Output::Done,
     };

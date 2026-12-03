@@ -127,6 +127,7 @@ worktree_root = "/home/me/worktrees"   # default $PASEO_RS_HOME/worktrees
 idle_ms = 5000                         # quiet time after output before "waiting" attention
 scrollback = 2000                      # lines kept per terminal
 output_buffer = 4194304                # bytes queued per subscriber (4 MiB); a slower client gets a resync
+agent_hooks = false                    # install hooks so Claude Code, Codex and OpenCode report their state
 
 [cluster]
 address = "ws://10.0.0.5:7767"         # how other members reach this host; default [server] listen
