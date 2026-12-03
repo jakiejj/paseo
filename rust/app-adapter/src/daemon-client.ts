@@ -351,7 +351,9 @@ export function supportsUsageReports(features: ServerInfoStatusPayload["features
  * The old client sends `expectedProvider` so a host that switched the agent's provider meanwhile
  * refuses the change. The Rust daemon has no provider switch, so the provider cannot have moved.
  */
-type ProviderGuard = { expectedProvider?: string };
+interface ProviderGuard {
+  expectedProvider?: string;
+}
 
 // ---------------------------------------------------------------- routing
 
