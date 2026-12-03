@@ -19,6 +19,8 @@ paseo-cluster = { path = "crates/cluster" }
 paseo-extras = { path = "crates/extras" }
 paseo-mcp = { path = "crates/mcp" }
 paseo-skills = { path = "crates/skills" }
+paseo-plugin = { path = "crates/plugin" }
+paseo-plugins = { path = "crates/plugins" }
 
 anyhow = "1"
 async-trait = "0.1"

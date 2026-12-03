@@ -1380,6 +1380,7 @@ dependencies = [
  "paseo-core",
  "paseo-extras",
  "paseo-mcp",
+ "paseo-plugins",
  "paseo-protocol",
  "paseo-skills",
  "paseo-terminals",
@@ -1436,6 +1437,37 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "paseo-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "paseo-plugins"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "dirs",
+ "futures",
+ "paseo-core",
+ "paseo-plugin",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

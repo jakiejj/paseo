@@ -34,6 +34,7 @@ pub async fn build(config: Config) -> anyhow::Result<Ctx> {
     status::register(&mut reg);
     paseo_workspaces::init(&ctx, &mut reg).await?;
     paseo_terminals::init(&ctx, &mut reg).await?;
+    paseo_plugins::init(&ctx, &mut reg).await?;
     paseo_agents::init(&ctx, &mut reg).await?;
     paseo_extras::init(&ctx, &mut reg).await?;
     paseo_skills::init(&ctx, &mut reg).await?;
@@ -41,6 +42,7 @@ pub async fn build(config: Config) -> anyhow::Result<Ctx> {
     paseo_mcp::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
     paseo_terminals::start(&ctx).await?;
+    paseo_plugins::start(&ctx).await?;
     paseo_agents::start(&ctx).await?;
     paseo_extras::start(&ctx).await?;
     paseo_skills::start(&ctx).await?;

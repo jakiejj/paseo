@@ -1,0 +1,28 @@
+[package]
+name = "paseo-plugins"
+description = "Plugin registry, external plugin host, usage reports and the built-in plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseo-core.workspace = true
+paseo-plugin.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+dirs.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -19,6 +19,7 @@ paseo-cluster.workspace = true
 paseo-extras.workspace = true
 paseo-mcp.workspace = true
 paseo-skills.workspace = true
+paseo-plugins.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 schemars.workspace = true
