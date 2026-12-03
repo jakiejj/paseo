@@ -85,7 +85,7 @@ beforeEach(async () => {
   daemon.methods.set("project.list", () => [project]);
   // The app holds the workspaces topic in its own store, so the adapter looks workspaces up.
   daemon.methods.set("workspace.get", (p, msg) => {
-    const listed = daemon.methods.get("workspace.list")?.(p, msg) as Workspace[];
+    const listed = daemon.methods.get("workspace.list")?.(p, msg, () => {}) as Workspace[];
     const found = listed.find((w) => w.id === p.id);
     if (!found) throw new FakeError("not_found", `no workspace ${String(p.id)}`);
     return found;

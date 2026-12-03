@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn base_url_takes_no_groq_key() -> anyhow::Result<()> {
         let groq = LlmConfig::default();
-        assert_eq!(groq.endpoint()?.1, true);
+        assert!(groq.endpoint()?.1);
         let own = LlmConfig {
             base_url: Some("http://127.0.0.1:11434/v1/".into()),
             model: Some("m".into()),

@@ -563,11 +563,10 @@ impl Handler for AppSide {
     async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
         let i = &self.0;
         if method == "serverRequest/resolved" {
-            if let Some(id) = params.get("requestId") {
-                if let Some(cancel) = paseo_core::lock(&i.pending_approvals).remove(&id.to_string())
-                {
-                    cancel.cancel();
-                }
+            if let Some(id) = params.get("requestId")
+                && let Some(cancel) = paseo_core::lock(&i.pending_approvals).remove(&id.to_string())
+            {
+                cancel.cancel();
             }
             return;
         }
@@ -667,10 +666,10 @@ impl Handler for AppSide {
                     .request("elicitation/create", req)
                     .await
                     .unwrap_or(Value::Null);
-                let action = match reply["action"].as_str() {
-                    Some(a @ ("accept" | "decline")) => a,
-                    _ => "cancel",
-                };
+                let action = reply["action"]
+                    .as_str()
+                    .filter(|a| matches!(*a, "accept" | "decline"))
+                    .unwrap_or("cancel");
                 Ok(json!({"action": action, "content": reply["content"]}))
             }
             other => Err(RpcError::method_not_found(other)),

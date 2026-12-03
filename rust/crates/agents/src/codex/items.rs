@@ -288,10 +288,9 @@ pub fn approval_reply(method: &str, params: &Value, picked: Option<&str>) -> Val
             _ => json!({"permissions": {}, "scope": "turn"}),
         };
     }
-    let decision = match picked {
-        Some(d @ ("accept" | "acceptForSession" | "decline")) => d,
-        _ => "cancel",
-    };
+    let decision = picked
+        .filter(|d| matches!(*d, "accept" | "acceptForSession" | "decline"))
+        .unwrap_or("cancel");
     json!({"decision": decision})
 }
 

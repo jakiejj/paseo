@@ -4686,8 +4686,7 @@ async fn agent_profile_metadata_and_instructions_reach_the_provider() -> anyhow:
     assert!(
         blocks[0]["text"]
             .as_str()
-            .unwrap()
-            .contains("Inspect the logs and explain.")
+            .is_some_and(|t| t.contains("Inspect the logs and explain."))
     );
     assert_eq!(blocks[1]["text"], "Review the branch");
     let rows = e.items(id).await?;

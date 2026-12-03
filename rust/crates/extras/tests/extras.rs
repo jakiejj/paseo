@@ -419,10 +419,10 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
 
     let first = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
         .await?
-        .unwrap();
+        .expect("a prompt arrives");
     let second = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
         .await?
-        .unwrap();
+        .expect("a prompt arrives");
     let mut senders = [first["sender"].as_str(), second["sender"].as_str()];
     senders.sort();
     assert_eq!(
@@ -440,7 +440,7 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     let runs = call(client(), "schedule.logs", json!({"id": schedule["id"]})).await?;
     assert_eq!(runs[0]["status"], "sent");
     let schedules = call(client(), "schedule.list", json!({})).await?;
-    assert_eq!(schedules.as_array().unwrap().len(), 1);
+    assert_eq!(schedules.as_array().map(Vec::len), Some(1));
     assert_eq!(schedules[0]["runs"], 1);
     assert_eq!(schedules[0]["next_at"], Value::Null);
     ctx.cancel.cancel();

@@ -197,12 +197,11 @@ fn config(ctx: &Ctx) -> ApiResult<UpdateConfig> {
         .config
         .section("update")
         .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
-    if cfg.feed.is_none() {
-        if let Some(feed) = option_env!("PASEO_RS_UPDATE_FEED") {
-            if !feed.is_empty() {
-                cfg.feed = Some(feed.to_owned());
-            }
-        }
+    if cfg.feed.is_none()
+        && let Some(feed) = option_env!("PASEO_RS_UPDATE_FEED")
+        && !feed.is_empty()
+    {
+        cfg.feed = Some(feed.to_owned());
     }
     Ok(cfg)
 }

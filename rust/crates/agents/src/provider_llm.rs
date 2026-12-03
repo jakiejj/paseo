@@ -91,10 +91,11 @@ struct Collect {
 impl Handler for Collect {
     async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
         let u = &params["update"];
-        if method == "session/update" && u["sessionUpdate"] == "agent_message_chunk" {
-            if let Some(t) = u["content"]["text"].as_str() {
-                paseo_core::lock(&self.text).push_str(t);
-            }
+        if method == "session/update"
+            && u["sessionUpdate"] == "agent_message_chunk"
+            && let Some(t) = u["content"]["text"].as_str()
+        {
+            paseo_core::lock(&self.text).push_str(t);
         }
     }
     async fn request(
