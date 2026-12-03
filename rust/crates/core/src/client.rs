@@ -56,6 +56,8 @@ enum Cmd {
 #[derive(Default)]
 struct Pending {
     calls: HashMap<u64, oneshot::Sender<ServerMsg>>,
+    /// Calls that want their `{id, event, data}` frames.
+    call_events: HashMap<u64, mpsc::UnboundedSender<CallEvent>>,
     subs: HashMap<u64, mpsc::Sender<ClientEvent>>,
     channels: HashMap<u16, u64>,
     /// Channels unmapped since the reader last looked. The reader owns the
@@ -77,6 +79,13 @@ impl Pending {
         });
         self.subs.remove(&sid)
     }
+}
+
+/// An event the daemon sent on a running call, ahead of its reply.
+#[derive(Debug, Clone)]
+pub struct CallEvent {
+    pub event: String,
+    pub data: Value,
 }
 
 /// The reader's view of one binary frame.
@@ -358,11 +367,24 @@ impl Client {
                             deliver(&p, &rtx, sid, &tx, ClientEvent::Msg(Box::new(m)));
                         }
                     }
+                } else if let (Some(id), Some(event)) = (m.id, m.event.clone()) {
+                    // A call event is not the reply: hand it on, or drop it.
+                    let tx = crate::lock(&p).call_events.get(&id).cloned();
+                    if let Some(tx) = tx {
+                        let _ = tx.send(CallEvent {
+                            event,
+                            data: m.data.unwrap_or(Value::Null),
+                        });
+                    }
                 } else if let Some(id) = m.id {
                     if let Some(ch) = m.channel {
                         rd.map_channel(ch, id);
                     }
-                    let waiter = crate::lock(&p).calls.remove(&id);
+                    let waiter = {
+                        let mut g = crate::lock(&p);
+                        g.call_events.remove(&id);
+                        g.calls.remove(&id)
+                    };
                     if let Some(w) = waiter {
                         let _ = w.send(m);
                     }
@@ -461,6 +483,7 @@ impl Client {
     fn forget(&self, id: u64) {
         let mut g = crate::lock(&self.pending);
         g.calls.remove(&id);
+        g.call_events.remove(&id);
         g.drop_sub(id);
     }
 
@@ -480,9 +503,34 @@ impl Client {
         params: Value,
         host: Option<String>,
     ) -> ApiResult<Value> {
+        self.call_inner(method, params, host, None).await
+    }
+
+    /// Like [`Client::call`], also passing the call's events (`{id, event, data}` frames) to
+    /// `events` as they arrive. They all arrive before this returns.
+    pub async fn call_with_events(
+        &self,
+        method: &str,
+        params: Value,
+        host: Option<String>,
+        events: mpsc::UnboundedSender<CallEvent>,
+    ) -> ApiResult<Value> {
+        self.call_inner(method, params, host, Some(events)).await
+    }
+
+    async fn call_inner(
+        &self,
+        method: &str,
+        params: Value,
+        host: Option<String>,
+        events: Option<mpsc::UnboundedSender<CallEvent>>,
+    ) -> ApiResult<Value> {
         let id = self.id();
         let (tx, rx) = oneshot::channel();
         self.register(id, tx, None)?;
+        if let Some(events) = events {
+            crate::lock(&self.pending).call_events.insert(id, events);
+        }
         let mut guard = self.in_flight(id, false);
         let m = ClientMsg::call(id, method, params).with_host(host);
         if let Err(e) = self.send(m).await {

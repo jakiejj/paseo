@@ -1279,10 +1279,17 @@ fn handle(
         )));
     }
     if let Some(method) = m.call {
+        let sink_out = out.clone();
+        let sink: crate::registry::EventSink = Arc::new(move |event, data| {
+            let out = sink_out.clone();
+            Box::pin(async move {
+                let _ = out.send(Out::msg(ServerMsg::event(id, event, data))).await;
+            })
+        });
         let (ctx2, caller2, conn2, out2, st2) = (
             ctx.clone(),
             caller.clone(),
-            conn.clone(),
+            conn.for_call(sink),
             out.clone(),
             state.clone(),
         );

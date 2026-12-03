@@ -1467,6 +1467,7 @@ dependencies = [
  "paseo-core",
  "paseo-plugin",
  "reqwest",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

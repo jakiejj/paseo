@@ -129,6 +129,13 @@ pub struct ServerMsg {
     /// The subscription ended (topic gone, error).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<ApiError>,
+    /// Progress event for the running call `id`, sent before its `ok`/`err`. Clients that do not
+    /// know the event ignore the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    /// The event's payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ServerMsg {
@@ -143,6 +150,15 @@ impl ServerMsg {
         Self {
             id: Some(id),
             err: Some(err),
+            ..Default::default()
+        }
+    }
+    /// An event on running call `id`: `{id, event, data}`.
+    pub fn event(id: u64, event: impl Into<String>, data: Value) -> Self {
+        Self {
+            id: Some(id),
+            event: Some(event.into()),
+            data: Some(data),
             ..Default::default()
         }
     }
@@ -223,6 +239,16 @@ mod tests {
         // Old clients may still send `op`; it must parse.
         let m: ClientMsg = serde_json::from_str(r#"{"id":1,"call":"host.ping","op":"x"}"#)?;
         assert_eq!(m.call.as_deref(), Some("host.ping"));
+        Ok(())
+    }
+
+    #[test]
+    fn call_event_wire_shape() -> serde_json::Result<()> {
+        let m = ServerMsg::event(7, "usage.report", serde_json::json!({"id": "x"}));
+        assert_eq!(
+            serde_json::to_value(&m)?,
+            serde_json::json!({"id": 7, "event": "usage.report", "data": {"id": "x"}})
+        );
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ pub use provider::{
     CommandKind, ProviderLaunch, ProviderPlugin, ProviderPlugins, ProviderStatus, ToolCall,
     ToolCallContext, ToolCallPatch,
 };
-pub use serve::serve;
+pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use usage::UsageSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

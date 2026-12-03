@@ -348,6 +348,27 @@ paseo call skill.add '{"url":"https://github.com/o/my-skill"}'   # optional "pat
 
 Installed folders carry a `.paseo-rs-managed.json` manifest. Paseo only updates or removes files it wrote and leaves folders without a manifest alone. The selection is re-applied on every daemon start, which keeps installed skills current.
 
+## Plugins
+
+Plugins add usage sources (quota and balance reports) and agent providers. The built-in ones are on by default. Turn them all off with `[plugins] enabled = false`, or one with `[plugins.<id>] enabled = false`. An external plugin is a program that calls `paseo_plugin::serve`:
+
+```toml
+[plugins.my-quota]
+command = "/opt/my-quota/bin/plugin"
+args = []
+env = { MY_QUOTA_REGION = "eu" }
+```
+
+```bash
+paseo call plugin.list
+paseo call plugin.disable '{"id":"my-quota"}'   # saved in the daemon's db, wins over config.toml
+paseo call plugin.reload                         # after editing [plugins]
+paseo call plugin.logs '{"id":"my-quota"}'       # its stderr, also in $PASEO_RS_HOME/logs/plugins/
+paseo call usage.list '{"force":true}'
+```
+
+The daemon starts an external plugin on first use and stops it after 10 idle minutes. One that crashes or hangs is restarted with a growing delay; `plugin.list` shows why it failed.
+
 ## MCP
 
 Agents reach the daemon at `/mcp` with their own token. The tools are the methods marked **mcp** in API.md, named with `_` for `.` (`agent_create`, `agent_get`, `agent_permissions`, `provider_list`, `agent_rename`, `agent_delete`, …); an agent sees only those its token may call. Every tool takes an optional `host` argument that routes the call to another cluster member; `host_list` lists them. `agent_wait` blocks at most 10 minutes per call.

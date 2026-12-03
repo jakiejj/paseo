@@ -165,10 +165,21 @@ impl MethodOpts {
     }
 }
 
-/// Per-connection handle for byte uploads (dictation audio, file uploads).
+/// Per-connection handle for byte uploads (dictation audio, file uploads), and for events on
+/// the call it was handed to.
 #[derive(Clone, Default)]
 pub struct ConnHandle {
     inner: Arc<Mutex<ConnUploads>>,
+    events: Option<CallEvents>,
+}
+
+/// Sends `{id, event, data}` frames for one call. The send waits for room in the connection's
+/// queue, so events land before the call's reply.
+pub type EventSink = Arc<dyn Fn(String, Value) -> BoxFuture<'static, ()> + Send + Sync>;
+
+#[derive(Clone)]
+struct CallEvents {
+    sink: EventSink,
 }
 
 #[derive(Default)]
@@ -178,6 +189,14 @@ struct ConnUploads {
 }
 
 impl ConnHandle {
+    /// This handle, for a call whose events go to `sink`.
+    pub fn for_call(&self, sink: EventSink) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            events: Some(CallEvents { sink }),
+        }
+    }
+
     /// Allocate an upload channel. The client sends binary frames on it and a
     /// frame with the END flag last; the receiver then closes. It also closes
     /// when the connection drops, and the uploader cannot finish on another
@@ -234,6 +253,16 @@ pub struct Req {
     pub caller: Caller,
     /// Present when the call arrived over a WebSocket connection on this host.
     pub conn: Option<ConnHandle>,
+}
+
+impl Req {
+    /// Send an event on this call (`{id, event, data}`) ahead of its reply. A no-op when the
+    /// call did not come over a connection on this host (internal calls, forwarded calls).
+    pub async fn emit(&self, event: &str, data: Value) {
+        if let Some(ev) = self.conn.as_ref().and_then(|c| c.events.as_ref()) {
+            (ev.sink)(event.to_string(), data).await;
+        }
+    }
 }
 
 /// Result for mutations with nothing better to return: `{ok: true}`.

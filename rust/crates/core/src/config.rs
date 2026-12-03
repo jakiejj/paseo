@@ -22,6 +22,7 @@ pub const SECTIONS: &[&str] = &[
     "dictation",
     "llm",
     "notify",
+    "plugins",
     "projects",
     "skills",
     "terminals",
