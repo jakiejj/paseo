@@ -147,15 +147,15 @@ The default is the agent's own provider, so summary seeds work for everyone with
 
 V3 adds host-local schedules and agent heartbeats. The other features in this table remain deferred.
 
-| ID   | Feature                                   | Note                                                                         |
-| ---- | ----------------------------------------- | ---------------------------------------------------------------------------- |
+| ID   | Feature                                   | Note                                                                                                                                    |
+| ---- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | 5.1  | Schedules (cron)                          | Daemon RPCs support cron and intervals, existing agents and new agents in an existing workspace, pause/resume, and bounded run history. |
-| 5.2  | Heartbeats                                | An agent can create and delete its own recurring check-ins through MCP. |
-| 5.3  | Service proxy and ports                   | the largest of the set; ET tunnels cover port access for one user            |
-| 3.8b | GitLab forge                              | V7's forge trait makes each forge ~1.5k                                      |
-| 3.8c | Gitea forge                               | same                                                                         |
-| 7.5  | Browser tools (MCP to the client browser) | needs the desktop app as the browser host                                    |
-| 7.6  | Usage reports                             | ACP adapters report token usage; a per-agent total is cheap, a report is not |
+| 5.2  | Heartbeats                                | An agent can create and delete its own recurring check-ins through MCP.                                                                 |
+| 5.3  | Service proxy and ports                   | the largest of the set; ET tunnels cover port access for one user                                                                       |
+| 3.8b | GitLab forge                              | V7's forge trait makes each forge ~1.5k                                                                                                 |
+| 3.8c | Gitea forge                               | same                                                                                                                                    |
+| 7.5  | Browser tools (MCP to the client browser) | needs the desktop app as the browser host                                                                                               |
+| 7.6  | Usage reports                             | ACP adapters report token usage; a per-agent total is cheap, a report is not                                                            |
 
 ## W12. Small items
 
