@@ -17,7 +17,9 @@ import type {
   AgentSnapshotPayload,
   CheckoutStatusResponse,
   MutableDaemonConfig,
+  PluginListItem,
   ProjectPlacementPayload,
+  UsageReportEntry,
   WorkspaceDescriptorPayload,
   WorkspaceProjectDescriptorPayload,
   WorkspaceSetupSnapshot,
@@ -31,11 +33,13 @@ import type {
   GitStatus,
   HostInfo,
   PermissionOption,
+  PluginInfo,
   Project,
   ProviderInfo,
   SetupState,
   Terminal,
   TimelineItem,
+  UsageReportWire,
   Workspace,
   WorkspaceSetup,
 } from "./wire";
@@ -1015,12 +1019,15 @@ export function toCheckoutStatus(
  * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry
  * (the Rust daemon has no per-provider switch, so each is enabled); the rest describe what the
  * Rust daemon does: MCP tools always go to agents; there is no relay, browser tools, plugins,
- * usage, terminal agent hooks or auto-archive; and workspace names come from Groq
+ * usage (unless the host advertises the `usage` capability), terminal agent hooks or auto-archive; and workspace names come from Groq
  * (`workspace.autoname`), not from agent providers, so `metadataGeneration` lists none. Keys the
  * Rust daemon keeps in `config.toml` without reporting them (`resume_on_startup`,
  * `idle_stop_secs`) are left out, so the app shows its defaults.
  */
-export function toDaemonConfig(providers: ProviderInfo[]): MutableDaemonConfig {
+export function toDaemonConfig(
+  providers: ProviderInfo[],
+  host: { usage: boolean } = { usage: false },
+): MutableDaemonConfig {
   // Without `terminalProfiles` the app offers every built-in profile, installed or not. Offer
   // the ones whose provider this host reports available (ids match: claude, codex, opencode, pi).
   const available = new Set(providers.filter((p) => p.available).map((p) => p.id));
@@ -1034,7 +1041,7 @@ export function toDaemonConfig(providers: ProviderInfo[]): MutableDaemonConfig {
     })),
     relay: { enabled: false },
     mcp: { enabled: true, injectIntoAgents: true },
-    usage: { enabled: false },
+    usage: { enabled: host.usage },
     browserTools: { enabled: false },
     providers: Object.fromEntries(providers.map((p) => [p.id, { enabled: true }])),
     metadataGeneration: { providers: [] },
@@ -1042,5 +1049,44 @@ export function toDaemonConfig(providers: ProviderInfo[]): MutableDaemonConfig {
     enableTerminalAgentHooks: false,
     appendSystemPrompt: "",
     pluginsEnabled: false,
+  };
+}
+
+/** Rename every object key from snake_case to camelCase, nested ones too; values stay. */
+function deepCamelKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(deepCamelKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, inner]) => [
+      key.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase()),
+      deepCamelKeys(inner),
+    ]),
+  );
+}
+
+/**
+ * A `usage.list` / `usage.report` entry as the old `UsageReportEntry`. The wire entry has the
+ * same fields in snake_case (PLUGINS-SPEC.md), and no field holds keys of its own, so renaming
+ * every key maps it one to one.
+ */
+export function toUsageReportEntry(entry: UsageReportWire): UsageReportEntry {
+  return deepCamelKeys(entry) as UsageReportEntry;
+}
+
+/**
+ * A `plugin.list` entry as the old Settings → Plugins row. Rust plugins have no install path,
+ * source or media, so `path` is empty; `stopped` (or disabled) reads as `disabled`.
+ */
+export function toPluginListItem(plugin: PluginInfo): PluginListItem {
+  let status: PluginListItem["status"] = "running";
+  if (!plugin.enabled || plugin.status === "stopped") status = "disabled";
+  else if (plugin.status === "failed") status = "failed";
+  return {
+    id: plugin.id,
+    name: plugin.name,
+    path: "",
+    enabled: plugin.enabled,
+    status,
+    ...(plugin.error !== undefined ? { error: plugin.error } : {}),
   };
 }

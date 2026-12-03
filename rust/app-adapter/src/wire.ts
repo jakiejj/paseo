@@ -37,6 +37,9 @@ export interface ServerMsg {
   channel?: number;
   resync?: boolean;
   closed?: ApiErrorBody;
+  /** An event streamed on the call `id` before its answer, with its value in `data`. */
+  event?: string;
+  data?: unknown;
 }
 
 export type CollectionDelta<T> = { op: "upsert"; item: T } | { op: "remove"; id: string };
@@ -430,4 +433,27 @@ export interface ProjectTrust {
   trusted: boolean;
   hash: string | null;
   sections: string[];
+}
+
+/** `plugin.list` entry. `contributes` lists the plugin's contribution kinds. */
+export interface PluginInfo {
+  id: string;
+  name: string;
+  builtin: boolean;
+  enabled: boolean;
+  status: "ok" | "failed" | "stopped";
+  error?: string;
+  contributes?: unknown;
+}
+
+/**
+ * `usage.list` / `usage.report` entry: the TS `UsageReportEntry` with every key in snake_case,
+ * nested ones too (`report.plan_label`, `windows[].used_pct`, `problem.expires_at`, ...).
+ */
+export interface UsageReportWire {
+  id: string;
+  source_id: string;
+  source_label: string;
+  fetched_at: string;
+  [key: string]: unknown;
 }

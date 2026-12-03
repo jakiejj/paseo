@@ -20,9 +20,11 @@ import type {
   FileWriteResult,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
+  PluginListItem,
   ProjectPlacementPayload,
   ServerInfoStatusPayload,
   SessionOutboundMessage,
+  UsageReportEntry,
   WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import { Connection, type ConnectionState } from "./connection";
@@ -48,6 +50,7 @@ import {
   toHostDirectory,
   toParsedDiffFile,
   toPlacement,
+  toPluginListItem,
   toPermissionRequest,
   pickPermissionOption,
   questionAnswers,
@@ -55,6 +58,7 @@ import {
   diffParams,
   toSetupSnapshot,
   toTerminalInfo,
+  toUsageReportEntry,
   toWorkspaceDescriptor,
   workspaceBucket,
 } from "./map";
@@ -100,9 +104,11 @@ import type {
   GitStatus,
   HostInfo,
   HostInfoResult,
+  PluginInfo,
   Project,
   SetupSummary,
   Terminal,
+  UsageReportWire,
   Welcome,
   Workspace,
   WorkspaceSetup,
@@ -346,7 +352,7 @@ function exactRefSuggestions(b: GitBranches, options: { query?: string; limit?: 
   };
 }
 
-/** `features?.usageSources` gates usage reports; the Rust daemon has none. */
+/** `features?.usageSources` gates usage reports; set while the host advertises `usage`. */
 export function supportsUsageReports(features: ServerInfoStatusPayload["features"]): boolean {
   return features?.usageSources === true || features?.providerUsageList === true;
 }
@@ -846,6 +852,8 @@ class AdapterDaemonClient {
         // workspace.setups / workspace.setup / workspace.setup.run; see observeWorkspaceSetup.
         workspaceSetupObservation: true,
         workspaceSetupRun: true,
+        // usage.list; see listUsageReports.
+        ...(this.hostHasUsage() ? { usageSources: true } : {}),
       },
     } as ServerInfoStatusPayload;
     this.dispatch({ type: "status", payload: this.serverInfo });
@@ -3032,7 +3040,10 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const providers = await this.loadProviders();
-    return { requestId: this.requestId(requestId), config: toDaemonConfig(providers) };
+    return {
+      requestId: this.requestId(requestId),
+      config: toDaemonConfig(providers, { usage: this.hostHasUsage() }),
+    };
   }
 
   /**
@@ -3047,6 +3058,50 @@ class AdapterDaemonClient {
     const keys = Object.keys(patch);
     if (keys.some((k) => k !== "mcp")) throw notSupported("Changing these host settings");
     return this.getDaemonConfig(requestId);
+  }
+
+  /** Whether the host serves `usage.list`: it advertises the `usage` capability. */
+  private hostHasUsage(): boolean {
+    return this.hostInfo?.capabilities.includes("usage") === true;
+  }
+
+  /**
+   * `usage.list`. The daemon streams each report as a `usage.report` event on the call, handed
+   * to `onReport` as it arrives (the old `usage.list_reports.update`), then answers with every
+   * report, which the call returns.
+   */
+  async listUsageReports(
+    options?: {
+      agentId?: string;
+      requestId?: string;
+      forceRefresh?: boolean;
+      reportIds?: string[];
+    },
+    onReport?: (report: UsageReportEntry) => void,
+  ): Promise<{ requestId: string; reports: UsageReportEntry[] }> {
+    if (!this.hostHasUsage()) throw new Error("Update the host to see usage.");
+    if (options?.agentId !== undefined && options.reportIds !== undefined)
+      throw new Error("agentId and reportIds cannot be combined");
+    const params: { force?: boolean; ids?: string[]; agent_id?: string } = {};
+    if (options?.forceRefresh) params.force = true;
+    if (options?.reportIds) params.ids = options.reportIds;
+    if (options?.agentId !== undefined) params.agent_id = options.agentId;
+    const result = await this.conn.call<{ reports: UsageReportWire[] }>("usage.list", params, {
+      host: this.host,
+      onEvent: (event, data) => {
+        if (event === "usage.report") onReport?.(toUsageReportEntry(data as UsageReportWire));
+      },
+    });
+    return {
+      requestId: this.requestId(options?.requestId),
+      reports: result.reports.map(toUsageReportEntry),
+    };
+  }
+
+  /** Settings → Plugins rows from `plugin.list`; see toPluginListItem. */
+  async listPlugins(): Promise<PluginListItem[]> {
+    const { plugins } = await this.call<{ plugins: PluginInfo[] }>("plugin.list", {});
+    return plugins.map(toPluginListItem);
   }
 
   // Project trust. A repo's `.paseo/config.toml` setup/teardown/scripts/mcp sections run only

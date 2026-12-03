@@ -97,11 +97,18 @@ Paths are relative to `packages/app/src`.
 | `getGroqKeyStatus`, `setGroqKey` (`rust-host/daemon-section.tsx`); `setGroqKey` re-reads `host.info` and re-sends server_info                                       | `groq.key.status`, `groq.key.set`                                                                                                                                                                                    |
 | `getProjectTrustStatus`, `trustProject(path, {hash})`, `observeUntrustedProjects` (`rust-host/project-trust-callout-source.tsx`, gated on `features.projectTrust`)  | `project.trust.status`, `project.trust` with the reviewed `hash` (required); a trusted status clears leftover `project_untrusted`; `project_untrusted` items from the `attention` collection                         |
 | `readProjectConfig`, `writeProjectConfig` (`project-settings-screen.tsx`, `worktree-setup-callout-source.tsx`)                                                      | `.paseo/config.toml` through `file.read` / `file.write`                                                                                                                                                              |
-| `getDaemonConfig` (`new-workspace-screen.tsx`, `workspace-header-menu.tsx`, `settings/host-page.tsx`, provider settings)                                            | `provider.list` (cached): each listed provider enabled, MCP on, everything else off; see README                                                                                                                      |
+| `getDaemonConfig` (`new-workspace-screen.tsx`, `workspace-header-menu.tsx`, `settings/host-page.tsx`, provider settings)                                            | `provider.list` (cached): each listed provider enabled, MCP on, usage on with the `usage` capability, the rest off                                                                                                   |
 | `patchDaemonConfig` (`mcp.injectIntoAgents` only, onboarding)                                                                                                       | none: a no-op, agents always get the MCP tools                                                                                                                                                                       |
 | `getDirectorySuggestions`                                                                                                                                           | `file.search` with a `cwd`, `fs.suggest` without                                                                                                                                                                     |
 | `listWorkspaceScripts`, `startWorkspaceScript(WithStatus)`, `stopWorkspaceScript`; `script_status_update`                                                           | `script.list`, `script.start`, `script.stop`; status from the `terminals` topic                                                                                                                                      |
 | `observeWorkspaceSetup`, `fetchWorkspaceSetupStatus`, `runWorkspaceSetup` (`panels/setup-panel.tsx`); a workspace's `setupStatus`                                   | `workspace.setup` topic, `workspace.setup.status`, `workspace.setup.run`; `setupStatus` from the `workspace.setups` topic                                                                                            |
+
+## Plugins and usage
+
+| What                                                                                            | Where                                                                                         | Adapter                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `listUsageReports(options, onReport)`; `features.usageSources` and the config's `usage.enabled` | `usage/queries.ts:96`, `usage/setting.ts`                                                     | `usage.list {force?, ids?, agent_id?}`. Each `usage.report` event on the call (`{id, event, data}`) goes to `onReport`, then the answer's `reports` are returned; snake_case keys become camelCase. Both flags only while `host.info` lists the `usage` capability |
+| `listPlugins`                                                                                   | `plugins/plugin-list.ts` (gated on `features.pluginManagement`, which the adapter leaves off) | `plugin.list`; `path` is empty, `ok` reads as `running`, `stopped` or disabled as `disabled`                                                                                                                                                                       |
 
 ## Dictation
 
@@ -113,8 +120,8 @@ Paths are relative to `packages/app/src`.
 
 The old client has 254 public members (`src/old-methods.ts`). Left-out features the app reads
 without a feature gate get empty answers from `src/absent.ts`: schedules, slash commands, forge PR
-status (`no_remote`, so no sign-in prompt), worktree and stash lists, provider controls, plugins
-and usage. Members the adapter does not port are installed by `src/unsupported.ts`:
+status (`no_remote`, so no sign-in prompt), worktree and stash lists, provider controls, the plugin
+catalog and the legacy `listProviderUsage`. Members the adapter does not port are installed by `src/unsupported.ts`:
 
 - `supports*` probes return `false`.
 - `observe*` returns a subscription whose `ready` rejects.

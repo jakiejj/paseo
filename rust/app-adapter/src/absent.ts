@@ -65,8 +65,9 @@ const ABSENT: AbsentTable = {
     owned.snapshot({ requestId: rid() });
     return owned.subscription as ReturnType<OldDaemonClient["registerBrowserHost"]>;
   },
-  listPlugins: async () => [],
+  // Plugin client bundles: Rust plugins have no app UI in v1 (PLUGINS-SPEC.md).
   getPluginCatalog: async () => [],
+  // The pre-usage.list provider usage call; the app reads usage through listUsageReports.
   listProviderUsage: async (options) => ({
     requestId: rid(options?.requestId),
     fetchedAt: now(),

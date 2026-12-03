@@ -85,6 +85,11 @@ export interface CallOptions {
   op?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * Events the daemon streams on this call before it answers (`{id, event, data}`), e.g.
+   * `usage.list`'s `usage.report`. Events after the answer are dropped.
+   */
+  onEvent?(event: string, data: unknown): void;
 }
 
 export interface SubHandlers {
@@ -136,6 +141,7 @@ interface Waiter {
 interface PendingCall {
   resolve(value: unknown): void;
   reject(error: unknown): void;
+  event?(event: string, data: unknown): void;
 }
 
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
@@ -803,6 +809,7 @@ export class Connection {
           cleanup();
           reject(e);
         },
+        event: opts.onEvent,
       });
       const host = this.routeHost(opts.host);
       try {
@@ -945,8 +952,7 @@ export class Connection {
     if (msg.id !== undefined) {
       const call = this.calls.get(msg.id);
       if (call) {
-        if (msg.err) call.reject(rpcError(msg.err));
-        else call.resolve(msg.ok ?? null);
+        this.answerCall(call, msg);
         return;
       }
       const sub = this.subsByWireId.get(msg.id);
@@ -987,6 +993,13 @@ export class Connection {
       if (msg.seq !== undefined) sub.lastSeq = msg.seq;
       sub.handlers.delta?.(msg.delta);
     }
+  }
+
+  /** An event streamed on the call, or its answer. */
+  private answerCall(call: PendingCall, msg: ServerMsg): void {
+    if (msg.event !== undefined) call.event?.(msg.event, msg.data);
+    else if (msg.err) call.reject(rpcError(msg.err));
+    else call.resolve(msg.ok ?? null);
   }
 
   private dropSub(sub: SubRecord): void {

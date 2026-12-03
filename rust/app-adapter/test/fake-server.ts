@@ -57,7 +57,11 @@ export class FakeDaemon {
   private readonly deflaters = new WeakMap<WebSocket, DeflateSender>();
   received: Json[] = [];
   uploads: Upload[] = [];
-  readonly methods = new Map<string, (params: Json, msg: Json) => unknown>();
+  /** `emit` streams an event on the call before its answer (`{id, event, data}`). */
+  readonly methods = new Map<
+    string,
+    (params: Json, msg: Json, emit: (event: string, data: unknown) => void) => unknown
+  >();
   readonly topics = new Map<string, Topic>();
   private readonly subs = new Set<Sub>();
 
@@ -232,7 +236,11 @@ export class FakeDaemon {
         return;
       }
       Promise.resolve()
-        .then(() => fn((msg.params as Json) ?? {}, msg))
+        .then(() =>
+          fn((msg.params as Json) ?? {}, msg, (event, data) =>
+            this.sendJson(ws, { id, event, data }),
+          ),
+        )
         .then(
           (ok) => this.sendJson(ws, { id, ok: ok ?? null }),
           (e) =>

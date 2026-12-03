@@ -2378,7 +2378,6 @@ describe("v1 mappings", () => {
         DaemonClient["listProviderControls"]
       >[0]),
     ).toMatchObject({ provider: "claude", controls: [], options: {}, error: null });
-    expect(await c.listPlugins()).toEqual([]);
     expect(await c.getPluginCatalog()).toEqual([]);
     expect(await c.listProviderUsage()).toMatchObject({ providers: [] });
     // The desktop app registers its browser; the registration settles and no request follows.
@@ -2392,6 +2391,176 @@ describe("v1 mappings", () => {
     expect(
       daemon.received.filter((m) => typeof m.call === "string" && m.call !== "host.info"),
     ).toEqual([]);
+  });
+});
+
+describe("plugins and usage", () => {
+  const wireReport = {
+    id: "claude-usage:me@example.com",
+    source_id: "claude-usage",
+    source_label: "Claude",
+    icon: "claude",
+    account: { label: "me@example.com" },
+    fetched_at: "2026-12-03T10:00:00.000Z",
+    successful_at: "2026-12-03T10:00:00.000Z",
+    default_enabled: true,
+    report: {
+      status: "available",
+      plan_label: "Max",
+      observed_at: "2026-12-03T09:59:00.000Z",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5 hours",
+          short_label: "5h",
+          used_pct: 40,
+          resets_at: "2026-12-03T12:00:00.000Z",
+          duration_seconds: 18000,
+        },
+      ],
+      balances: [{ id: "extra", label: "Extra usage", used: 1, unit: "usd", resets_at: null }],
+    },
+  };
+  const report = {
+    id: "claude-usage:me@example.com",
+    sourceId: "claude-usage",
+    sourceLabel: "Claude",
+    icon: "claude",
+    account: { label: "me@example.com" },
+    fetchedAt: "2026-12-03T10:00:00.000Z",
+    successfulAt: "2026-12-03T10:00:00.000Z",
+    defaultEnabled: true,
+    report: {
+      status: "available",
+      planLabel: "Max",
+      observedAt: "2026-12-03T09:59:00.000Z",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5 hours",
+          shortLabel: "5h",
+          usedPct: 40,
+          resetsAt: "2026-12-03T12:00:00.000Z",
+          durationSeconds: 18000,
+        },
+      ],
+      balances: [{ id: "extra", label: "Extra usage", used: 1, unit: "usd", resetsAt: null }],
+    },
+  };
+  const expired = {
+    id: "codex-usage:default",
+    source_id: "codex-usage",
+    source_label: "Codex",
+    account: {},
+    fetched_at: "2026-12-03T10:00:01.000Z",
+    report: {
+      status: "unavailable",
+      problem: { kind: "expired", expires_at: "2026-12-01T00:00:00.000Z", refreshed_by: "codex" },
+    },
+    login_errors: [{ harness: "pi", report: { status: "error", error: "no auth" } }],
+  };
+
+  function usageHost(): void {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["usage"],
+    }));
+  }
+
+  it("leaves usage off until the host advertises the usage capability", async () => {
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.usageSources).toBeUndefined();
+    expect((await c.getDaemonConfig()).config.usage).toEqual({ enabled: false });
+    await expect(c.listUsageReports()).rejects.toThrow("Update the host to see usage.");
+    expect(calls("usage.list")).toEqual([]);
+  });
+
+  it("turns usage on for a host with the usage capability", async () => {
+    usageHost();
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.usageSources).toBe(true);
+    expect((await c.getDaemonConfig()).config.usage).toEqual({ enabled: true });
+  });
+
+  it("streams usage.list's usage.report events as reports, then returns the list", async () => {
+    usageHost();
+    daemon.methods.set("usage.list", async (_params, _msg, emit) => {
+      emit("usage.report", wireReport);
+      emit("usage.report", expired);
+      return { reports: [wireReport, expired] };
+    });
+    const c = client();
+    await c.connect();
+    const streamed: unknown[] = [];
+    const result = await c.listUsageReports({ forceRefresh: true, requestId: "r1" }, (r) =>
+      streamed.push(r),
+    );
+    const codex = {
+      id: "codex-usage:default",
+      sourceId: "codex-usage",
+      sourceLabel: "Codex",
+      account: {},
+      fetchedAt: "2026-12-03T10:00:01.000Z",
+      report: {
+        status: "unavailable",
+        problem: { kind: "expired", expiresAt: "2026-12-01T00:00:00.000Z", refreshedBy: "codex" },
+      },
+      loginErrors: [{ harness: "pi", report: { status: "error", error: "no auth" } }],
+    };
+    expect(streamed).toEqual([report, codex]);
+    expect(result).toEqual({ requestId: "r1", reports: [report, codex] });
+    expect(calls("usage.list")[0].params).toEqual({ force: true });
+
+    await c.listUsageReports({ agentId: "a1" });
+    expect(calls("usage.list")[1].params).toEqual({ agent_id: "a1" });
+    await c.listUsageReports({ reportIds: ["codex-usage:default"] });
+    expect(calls("usage.list")[2].params).toEqual({ ids: ["codex-usage:default"] });
+  });
+
+  it("maps plugin.list onto the Settings → Plugins rows", async () => {
+    daemon.methods.set("plugin.list", () => ({
+      plugins: [
+        {
+          id: "claude-usage",
+          name: "Claude usage",
+          builtin: true,
+          enabled: true,
+          status: "ok",
+          contributes: {},
+        },
+        {
+          id: "tunnel",
+          name: "Tunnel",
+          builtin: false,
+          enabled: true,
+          status: "failed",
+          error: "exit 1",
+          contributes: {},
+        },
+        {
+          id: "codex-usage",
+          name: "Codex usage",
+          builtin: true,
+          enabled: false,
+          status: "stopped",
+          contributes: {},
+        },
+      ],
+    }));
+    const c = client();
+    await c.connect();
+    expect(await c.listPlugins()).toEqual([
+      { id: "claude-usage", name: "Claude usage", path: "", enabled: true, status: "running" },
+      { id: "tunnel", name: "Tunnel", path: "", enabled: true, status: "failed", error: "exit 1" },
+      { id: "codex-usage", name: "Codex usage", path: "", enabled: false, status: "disabled" },
+    ]);
   });
 });
 
