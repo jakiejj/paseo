@@ -343,6 +343,70 @@ async fn terminals_survive_a_daemon_restart() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A held terminal's agent hook token outlives the daemon: the next daemon
+/// accepts the report the terminal's `paseo hooks` sends.
+#[tokio::test]
+async fn agent_hooks_report_after_a_daemon_restart() -> anyhow::Result<()> {
+    use paseo_terminals::agent_hooks;
+    let dir = tempfile::tempdir()?;
+    let ctx = daemon(dir.path(), "v1").await?;
+    let t = call(
+        &ctx,
+        "terminal.create",
+        json!({"workspace_id": "wks_1", "command": "sh", "args": ["-c",
+            "echo \"token=$PASEO_ACTIVITY_TOKEN\"; echo end; exec cat"]}),
+    )
+    .await?;
+    let id = id_of(&t);
+    let token = eventually("env printed", || async {
+        let cap = call(&ctx, "terminal.capture", json!({"id": id})).await?;
+        let text = cap["text"].as_str().unwrap_or_default().to_string();
+        Ok(text.contains("end").then(|| {
+            text.lines()
+                .find_map(|l| l.trim().strip_prefix("token="))
+                .unwrap_or_default()
+                .to_string()
+        }))
+    })
+    .await?;
+    assert_eq!(token.len(), 64, "token {token:?}");
+    stop(ctx);
+
+    let ctx = daemon(dir.path(), "v1").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let url = eventually("listening", || async {
+        Ok(ctx.loopback_url(agent_hooks::ACTIVITY_PATH))
+    })
+    .await?;
+    let report = |token: String| {
+        let (id, url) = (id.clone(), url.clone());
+        tokio::task::spawn_blocking(move || {
+            let env = move |k: &str| match k {
+                agent_hooks::ENV_TERMINAL_ID => Some(id.clone()),
+                agent_hooks::ENV_TOKEN => Some(token.clone()),
+                agent_hooks::ENV_URL => Some(url.clone()),
+                _ => None,
+            };
+            agent_hooks::run_hook(env, "claude", "UserPromptSubmit", &mut None::<String>)
+        })
+    };
+    assert_eq!(report("wrong".into()).await?, Some(403));
+    assert_eq!(report(token).await?, Some(204));
+    let list = call(&ctx, "terminal.list", json!({})).await?;
+    assert_eq!(list[0]["activity"], "running", "{list}");
+    // Input still reaches the program.
+    let mut sub = ctx
+        .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
+        .await?;
+    call(&ctx, "terminal.input", json!({"id": id, "data": "again\r"})).await?;
+    read_until(&mut sub, "again\r\nagain").await?;
+
+    call(&ctx, "terminal.remove", json!({"id": id})).await?;
+    stop(ctx);
+    Ok(())
+}
+
 /// After an upgrade the old holder keeps its terminals, new ones go to the
 /// new holder, and the old one exits once its last terminal is gone.
 #[tokio::test]

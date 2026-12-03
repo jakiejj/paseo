@@ -14,6 +14,9 @@ pub static MIGRATIONS: Migrations = Migrations {
     steps: &[
         // 1: the v3.0 baseline.
         baseline,
+        // 2: the agent hooks' token (`PASEO_ACTIVITY_TOKEN`), so a restarted
+        // daemon still accepts a held terminal's reports.
+        activity_token,
     ],
 };
 
@@ -40,10 +43,17 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn activity_token(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE terminals ADD COLUMN activity_token TEXT;")?;
+    Ok(())
+}
+
 pub struct Row {
     pub info: Terminal,
     pub holder: String,
     pub auto_title: Option<String>,
+    /// NULL for a row saved before step 2.
+    pub activity_token: Option<String>,
 }
 
 fn save_with(
@@ -51,11 +61,12 @@ fn save_with(
     info: &Terminal,
     holder: &str,
     auto_title: Option<&str>,
+    activity_token: &str,
 ) -> rusqlite::Result<()> {
     let json = serde_json::to_string(info).unwrap_or_default();
     c.execute(
-        "INSERT INTO terminals (id, workspace_id, holder, json, auto_title, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO terminals (id, workspace_id, holder, json, auto_title, created_at, activity_token)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET json = excluded.json, auto_title = excluded.auto_title",
         params![
             info.id,
@@ -63,7 +74,8 @@ fn save_with(
             holder,
             json,
             auto_title,
-            info.created_at
+            info.created_at,
+            activity_token
         ],
     )?;
     Ok(())
@@ -75,9 +87,18 @@ pub async fn save(
     info: Terminal,
     holder: String,
     auto_title: Option<String>,
+    activity_token: String,
 ) -> anyhow::Result<()> {
     ctx.db
-        .call(move |c| Ok(save_with(c, &info, &holder, auto_title.as_deref())?))
+        .call(move |c| {
+            Ok(save_with(
+                c,
+                &info,
+                &holder,
+                auto_title.as_deref(),
+                &activity_token,
+            )?)
+        })
         .await
 }
 
@@ -95,7 +116,8 @@ pub async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Row>> {
     ctx.db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT id, holder, json, auto_title FROM terminals ORDER BY created_at, id",
+                "SELECT id, holder, json, auto_title, activity_token FROM terminals
+                 ORDER BY created_at, id",
             )?;
             let rows = st
                 .query_map([], |r| {
@@ -104,16 +126,18 @@ pub async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Row>> {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut out = vec![];
-            for (id, holder, json, auto_title) in rows {
+            for (id, holder, json, auto_title, activity_token) in rows {
                 match serde_json::from_str::<Terminal>(&json) {
                     Ok(info) => out.push(Row {
                         info,
                         holder,
                         auto_title,
+                        activity_token,
                     }),
                     Err(e) => {
                         tracing::warn!("terminal row {id}: {e}; dropping it");

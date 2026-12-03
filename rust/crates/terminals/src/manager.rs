@@ -781,8 +781,11 @@ impl Manager {
         let (exit_tx, _) = watch::channel(!info.running);
         let writes = Arc::new(WriteQueue::default());
         let tty = entry.tty.as_ref().map(PathBuf::from);
-        // The token is not kept: hooks of a terminal from the last run are refused.
-        let activity_token = paseo_core::ids::secret(32);
+        // A row from before tokens were kept gets a fresh one: that
+        // terminal's hooks are refused until it is recreated.
+        let activity_token = row
+            .activity_token
+            .unwrap_or_else(|| paseo_core::ids::secret(32));
         let term = Arc::new(Term {
             id: info.id.clone(),
             workspace_id: info.workspace_id.clone(),
@@ -1000,6 +1003,7 @@ impl Manager {
             info.clone(),
             holder.version.clone(),
             auto_base.clone(),
+            activity_token.clone(),
         )
         .await
         .map_err(internal)?;
@@ -1621,7 +1625,14 @@ async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
         return Ok(info);
     }
     let base = lock(&term.auto_title).as_ref().map(|a| a.base.clone());
-    if let Err(e) = store::save(ctx, info.clone(), term.holder.version.clone(), base).await {
+    let saved = store::save(
+        ctx,
+        info.clone(),
+        term.holder.version.clone(),
+        base,
+        term.activity_token.clone(),
+    );
+    if let Err(e) = saved.await {
         tracing::warn!(id = %term.id, "save terminal: {e:#}");
     }
     ctx.changes.upsert(TOPIC, &info).await.map_err(internal)?;
