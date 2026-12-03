@@ -1265,7 +1265,10 @@ test("incoming host approval is private, survives restart, and cannot dial", asy
 
   const offline = new ConnectedHosts(home, self);
   cleanup.push(() => offline.close());
-  expect((await offline.list()).hosts).toEqual([{ ...onlineHost, status: "offline" }]);
+  // Version, permissions and connectedAt describe the live link, so they go with it.
+  const { version, permissions, connectedAt, ...savedHost } = onlineHost;
+  expect([version, permissions, connectedAt].every((value) => value !== undefined)).toBe(true);
+  expect((await offline.list()).hosts).toEqual([{ ...savedHost, status: "offline" }]);
 });
 
 test("reverse offers only grant the access manager's permissions to a verified peer", async () => {

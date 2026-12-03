@@ -182,17 +182,19 @@ export function createHostTransportFactory(
       const socketPath = socketTarget.socketPath?.replace(/^~(?=\/)/, homedir());
       let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
+        // An ET tunnel is a local loopback port, so it never goes through a proxy agent.
+        let agent: Agent | false | undefined;
+        if (target.kind === "et") {
+          agent = false;
+        } else if (!socketPath) {
+          agent = options.webSocketAgent?.(url);
+        }
         const socket = new WebSocket(
           socketPath && url.startsWith("ws+unix:") ? `ws+unix://${socketPath}:/ws` : url,
           socketOptions?.protocols,
           {
             headers: socketOptions?.headers,
-            // An ET tunnel is a local loopback port, so it never goes through a proxy agent.
-            agent: socketPath
-              ? undefined
-              : target.kind === "et"
-                ? false
-                : options.webSocketAgent?.(url),
+            agent,
             ...(socketPath ? { socketPath } : {}),
             maxPayload: 100 * 1024 * 1024,
           },

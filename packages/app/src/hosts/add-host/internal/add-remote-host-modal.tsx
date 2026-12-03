@@ -306,7 +306,10 @@ export function AddRemoteHostModal({
         </View>
       </Field>
       {refusalPresentation ? (
-        <HostRefusalInlineAlert presentation={refusalPresentation} testID={`${testIdPrefix}-refusal`} />
+        <HostRefusalInlineAlert
+          presentation={refusalPresentation}
+          testID={`${testIdPrefix}-refusal`}
+        />
       ) : null}
       <View style={styles.actions}>
         <Button style={FLEX_ONE_STYLE} variant="secondary" onPress={handleCancel} disabled={busy}>

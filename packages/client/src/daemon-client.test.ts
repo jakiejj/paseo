@@ -11895,6 +11895,8 @@ describe("agent queue RPCs and observation", () => {
       }),
     );
   });
+});
+
 test("a reverse channel open requires the peer's bidirectional host capability", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

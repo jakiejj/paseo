@@ -107,21 +107,6 @@ describe("describeActiveConnection", () => {
     expect(formatConnectionEndpoint("127.0.0.1:6767")).toBe("127.0.0.1:6767");
   });
 
-  it("identifies Eternal Terminal both before and after connection", () => {
-    expect(
-      describeHostConnection({
-        id: "et:build-box:2022::6767",
-        type: "remoteEt",
-        host: "build-box",
-        etPort: 2022,
-        daemonPort: 6767,
-      }),
-    ).toEqual({ kind: "et", endpoint: "build-box" });
-    expect(
-      describeActiveConnection({ type: "remoteEt", endpoint: "build-box", display: "build-box" }),
-    ).toEqual({ kind: "et", endpoint: "build-box" });
-  });
-
   it("describes configured host connections before an active connection is online", () => {
     expect(
       describeHostConnection({
@@ -151,11 +136,9 @@ describe("describeActiveConnection", () => {
 
 describe("describeHostConnectionSources", () => {
   const saved = {
-    id: "et:bakery",
-    type: "remoteEt",
+    id: "ssh:bakery",
+    type: "remoteSsh",
     host: "bakery",
-    etPort: 2022,
-    daemonPort: 6767,
   } as const;
   const viaBakery = { id: "via:srv_bakery", type: "routed", originServerId: "srv_bakery" } as const;
   const viaMac = { id: "via:srv_mac", type: "routed", originServerId: "srv_mac" } as const;

@@ -522,6 +522,9 @@ export class ConnectedHosts {
             this.live.set(id, {
               client,
               accepted: true,
+              version: info.version ?? null,
+              permissions: info.permissions ? [...info.permissions] : undefined,
+              connectedAt: next.lastOnlineAt,
               stop: () => void connected.close().catch(() => {}),
             });
             Object.assign(row, next);

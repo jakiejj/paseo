@@ -164,7 +164,7 @@ export class DaemonLinkEndpoint {
       this.channels.delete(owner.id);
       flowControl?.close();
       socket?.close();
-        this.notifyChannelsChanged();
+      this.notifyChannelsChanged();
     });
     const id = owner.id;
     socket = new VirtualHostSocket(
@@ -206,7 +206,7 @@ export class DaemonLinkEndpoint {
       (code, reason) => {
         this.channels.delete(id);
         flowControl?.close();
-          this.notifyChannelsChanged();
+        this.notifyChannelsChanged();
         let failure = "host_offline";
         if (code === 1009) failure = "resource_limit";
         if (code === 1008) failure = "permission_denied";
@@ -224,8 +224,8 @@ export class DaemonLinkEndpoint {
       (data) => {
         if (reverse) return data;
         const hello = JSON.parse(data);
-          // WebSocketServer redeems the ticket under this channel's admitted ceiling.
-          if (WSTunnelHelloMessageSchema.safeParse(hello).success) return data;
+        // WebSocketServer redeems the ticket under this channel's admitted ceiling.
+        if (WSTunnelHelloMessageSchema.safeParse(hello).success) return data;
         if (hello.type !== "hello" || typeof hello.clientId !== "string")
           throw new Error("Expected hello");
         return JSON.stringify({
@@ -239,7 +239,7 @@ export class DaemonLinkEndpoint {
       },
     );
     this.channels.set(id, { scopeId: message.channelId, socket, flowControl });
-      this.notifyChannelsChanged();
+    this.notifyChannelsChanged();
     try {
       await admit(socket);
       if (this.closed || socket.readyState !== 1) {

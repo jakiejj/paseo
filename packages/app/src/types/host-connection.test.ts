@@ -338,7 +338,7 @@ describe("createRemoteEtHostConnection", () => {
       ...target,
       nativeIdentity: { sshKeyId: "identity-new", hostKey },
     });
-    const next = upsertHostConnectionInProfiles({
+    const { profiles: next } = upsertHostConnectionInProfiles({
       profiles: [existing],
       serverId: "srv_et",
       connection: replacement,
