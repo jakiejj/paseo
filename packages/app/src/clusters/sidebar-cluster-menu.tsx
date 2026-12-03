@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { Boxes, Pencil, Plus } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { HostStatusDotSlot } from "@/components/hosts/host-picker";
+import { HostStatusDot } from "@/components/host-status-dot";
 import { SidebarFooterMenuTrigger } from "@/components/sidebar/sidebar-footer-menu-trigger";
 import {
   DropdownMenu,
@@ -164,7 +164,11 @@ function ClusterRow({
             accessibilityLabel={t("rustHost.clusters.needsAttention")}
           />
         ) : null}
-        {entryHostId ? <HostStatusDotSlot serverId={entryHostId} /> : null}
+        {entryHostId ? (
+          <View style={styles.statusDotSlot}>
+            <HostStatusDot serverId={entryHostId} />
+          </View>
+        ) : null}
       </View>
     ),
     [attention, cluster.id, entryHostId, t],
@@ -204,6 +208,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  statusDotSlot: {
+    width: theme.iconSize.sm,
+    height: theme.iconSize.sm,
+    alignItems: "center",
+    justifyContent: "center",
   },
   attentionDot: {
     width: 8,

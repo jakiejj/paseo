@@ -544,6 +544,7 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       });
     // No et:// URI yet, so ET hosts get no browser proxy or local credential.
     case "remoteEt":
+    case "et":
     case "routed":
       return null;
   }

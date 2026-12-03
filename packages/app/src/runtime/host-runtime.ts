@@ -3575,7 +3575,6 @@ export class HostRuntimeStore {
     const owner = createStoreTimelineOwner({
       serverId,
       replaceDemandedAgentIds: (agentIds) => directory.setAgentRouteDemand(agentIds),
-      drainQueuedAgentMessage: (agentId) => this.drainQueuedAgentMessage(serverId, agentId),
     });
     if (!owner) return null;
     this.storeTimelineOwnerByServer.set(serverId, owner);

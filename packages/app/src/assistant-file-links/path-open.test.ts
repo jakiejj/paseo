@@ -71,21 +71,26 @@ it("opens an existing absolute folder outside the workspace without a trailing s
   const { classifyForResolution } = await import("./resolver");
   const { resolveInlinePathDestination } = await import("./path-open");
   const client = {
-    listDirectory: (cwd: string, requestedPath: string) => {
+    listDirectory: async (cwd: string, requestedPath: string) => {
       const absolute = path.resolve(cwd, requestedPath);
       if (path.relative(cwd, absolute).split(path.sep)[0] === "..") {
         throw new Error("Access outside of workspace is not allowed");
       }
-      return readdir(absolute);
+      await readdir(absolute);
+      return { path: requestedPath, entries: [] };
     },
-    getDirectorySuggestions: async () => ({ entries: [], error: null }),
   };
   const destination = async (href: string) => {
     const resolution = classifyForResolution({ href, text: "Open path" }, { workspaceRoot });
     if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
       throw new Error("Expected an explicit path link");
     }
-    return resolveInlinePathDestination({ target: resolution.value.target, workspaceRoot, client });
+    return resolveInlinePathDestination({
+      target: resolution.value.target,
+      workspaceRoot,
+      client,
+      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+    });
   };
 
   await expect(destination(file)).resolves.toMatchObject({

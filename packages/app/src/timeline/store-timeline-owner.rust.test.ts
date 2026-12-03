@@ -94,7 +94,6 @@ function createSource(pages: (params: Record<string, unknown>) => Page) {
 let serverCount = 0;
 let serverId = "";
 let owner: StoreTimelineOwner | null = null;
-let drain = vi.fn();
 
 function session() {
   const value = useSessionStore.getState().sessions[serverId];
@@ -135,7 +134,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   serverCount += 1;
   serverId = `owner-test-${serverCount}`;
-  drain = vi.fn();
   useSessionStore.getState().initializeSession(serverId, null as never);
   useSessionStore
     .getState()
@@ -146,7 +144,6 @@ beforeEach(() => {
   owner = createStoreTimelineOwner({
     serverId,
     replaceDemandedAgentIds: () => {},
-    drainQueuedAgentMessage: drain,
   });
 });
 
@@ -248,25 +245,6 @@ describe("store timeline owner", () => {
     ]);
     expect(ids(tail())).toEqual(["it_100", "it_199", "it_200", "it_299", "it_300", "it_301"]);
     expect(session().agentTimelineCursor.get("a1")).toMatchObject({ startSeq: 100 });
-  });
-
-  it("sends a queued message on the first live commit only", async () => {
-    const host = createSource(() => ({ items: [user(0)], has_more: false }));
-    subscriptions.setSource(serverId, host.source);
-    owner?.replaceVisibleAgentIds("pane", ["a1"]);
-    await vi.waitFor(() => expect(host.subs).toHaveLength(1));
-    frame();
-    // The page is in, the subscription is not live yet.
-    expect(drain).not.toHaveBeenCalled();
-
-    host.open().handlers.snapshot([], { resumed: false });
-    frame();
-    expect(drain).toHaveBeenCalledTimes(1);
-    expect(drain).toHaveBeenCalledWith("a1");
-
-    host.open().handlers.delta({ op: "upsert", item: assistant(1) });
-    frame();
-    expect(drain).toHaveBeenCalledTimes(1);
   });
 
   it("resumes after a reconnect from the last rev it holds", async () => {

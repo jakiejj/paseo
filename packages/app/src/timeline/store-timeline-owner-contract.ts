@@ -29,7 +29,6 @@ export interface StoreTimelineOwner extends ViewedTimelineOwner {
 export interface StoreTimelineOwnerInput {
   serverId: string;
   replaceDemandedAgentIds: (agentIds: string[]) => void;
-  drainQueuedAgentMessage: (agentId: string) => void;
 }
 
 export type CreateStoreTimelineOwner = (

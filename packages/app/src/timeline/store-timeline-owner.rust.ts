@@ -32,7 +32,10 @@ import {
 } from "@/view-models/timeline-index";
 import { TIMELINE_PAGE_MAX } from "@/subscriptions/timeline";
 import { wireTimelinePage } from "@/subscriptions/wire";
-import type { ViewedTimelineStatus } from "@/timeline/viewed-timeline-sync";
+import type {
+  TimelineResponseOutcome,
+  ViewedTimelineStatus,
+} from "@/timeline/viewed-timeline-sync";
 import type {
   AgentTimelinePromptIndexPayload,
   AgentTimelineSearchPayload,
@@ -337,7 +340,9 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
   }
 
   /** Stream events and pages of the TypeScript daemon do not reach this owner. */
-  applyTimelineResponse(): void {}
+  applyTimelineResponse(): TimelineResponseOutcome {
+    return "discarded";
+  }
 
   applyStreamEvent(): void {}
 
@@ -525,9 +530,8 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       return statusChanged;
     }
     const provider = (session.agents.get(agentId) ?? session.agentDetails.get(agentId))?.provider;
-    const wasSynchronized = held.synchronized;
     this.writeRows(agentId, held, value, synchronized, provider ?? "", currentTail, currentHead);
-    if (synchronized) this.settleInitialization(agentId, wasSynchronized);
+    if (synchronized) this.settleInitialization(agentId);
     return statusChanged;
   }
 
@@ -612,8 +616,8 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     return acknowledged;
   }
 
-  /** The first live commit ends the chat's initialization and sends a queued message. */
-  private settleInitialization(agentId: string, wasSynchronized: boolean): void {
+  /** The first live commit ends the chat's initialization. */
+  private settleInitialization(agentId: string): void {
     const { serverId } = this.input;
     const store = useSessionStore.getState();
     if (store.sessions[serverId]?.initializingAgents.get(agentId) === true) {
@@ -625,10 +629,6 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       });
     }
     resolveInitDeferred(getInitKey(serverId, agentId));
-    if (wasSynchronized) return;
-    const session = useSessionStore.getState().sessions[serverId];
-    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    if (agent && agent.turn.phase === "idle") this.input.drainQueuedAgentMessage(agentId);
   }
 
   private notify(): void {

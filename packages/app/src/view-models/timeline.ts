@@ -242,7 +242,7 @@ function reducedRows(
   event: AgentTimelineItem,
   provider: AgentProvider,
 ): StreamItem[] {
-  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index };
+  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index };
   const rows = reduceStreamUpdate(
     [],
     { type: "timeline", provider, item: event },
@@ -265,7 +265,7 @@ function notice(
     kind: "notification",
     sourceType: level === "error" ? "error" : "notification",
     id: item.id,
-    timelineCursor: { epoch: RUST_TIMELINE_EPOCH, seq: item.index },
+    timelineCursor: { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index },
     timestamp: new Date(item.created_at),
     level,
     message,
@@ -346,7 +346,7 @@ export function toStreamItems(
   provider: AgentProvider,
   options: TimelineRowOptions = {},
 ): StreamItem[] {
-  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index };
+  const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index };
   const timestamp = new Date(item.created_at);
   switch (item.kind) {
     case "user_message": {
