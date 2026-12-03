@@ -13,8 +13,8 @@ State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLi
 
 The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`, or else a pinned version through `npx`, so the host needs Node and the provider's own CLI login. On the first agent launch through the fallback, the daemon waits for the executable lookup so the long-lived adapter can run directly.
 
-Antigravity runs the installed `agy acp` CLI directly and reads its model catalog over ACP.
-Install `agy` on the daemon host and sign in there. If the daemon cannot find it on `PATH`,
+Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP.
+Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
 set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.providers.antigravity]`.
 
 Hosts in a cluster must run the same build. A link to a host on another build is refused, and the reason shows in `paseo hosts`.

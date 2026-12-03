@@ -352,7 +352,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.probe.unwrap_or(true) {
                     a.probe_catalogs(PROBE_WAIT).await;
                 }
-                ApiResult::<Vec<ProviderInfo>>::Ok(a.providers.list())
+                ApiResult::<Vec<ProviderInfo>>::Ok(a.providers.list().await)
             }
         },
     );

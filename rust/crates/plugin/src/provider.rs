@@ -1,12 +1,150 @@
 //! Provider plugins: ACP agents with per-provider launch, checks and event mapping. Built-in only
-//! in v1. Shape owned by the Antigravity port (`paseo-plugins/src/builtin/antigravity`).
+//! in v1: the hooks run on every tool call update, too often for a process hop.
+//!
+//! Every hook but [`ProviderPlugin::id`], [`ProviderPlugin::name`] and
+//! [`ProviderPlugin::launches`] has a default that leaves the daemon's generic ACP handling alone.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A command line that starts an ACP adapter on stdio.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderLaunch {
+    pub command: String,
+    pub args: Vec<String>,
+    /// For [`ProviderPlugin::launches`]: added to the daemon's environment. For
+    /// [`ProviderPlugin::status`]: the complete environment the adapter will run with.
+    pub env: BTreeMap<String, String>,
+}
+
+impl ProviderLaunch {
+    pub fn new(command: &str, args: &[&str]) -> Self {
+        Self {
+            command: command.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+/// Whether a provider can run, with a short report for the provider list. Multi-line; each line
+/// should stay short enough to read without wrapping.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderStatus {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
+}
+
+/// A tool call as the timeline holds it: the ACP `tool_call` and its `tool_call_update`s merged.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolCall<'a> {
+    pub id: &'a str,
+    /// The adapter's own tool name (the non-standard `name` field some adapters send).
+    pub name: Option<&'a str>,
+    /// ACP `ToolKind`: `read`, `edit`, `execute`, `other`, ...
+    pub kind: &'a str,
+    pub title: &'a str,
+    /// ACP status: `pending`, `in_progress`, `completed`, `failed`.
+    pub status: &'a str,
+    /// `rawInput`, `Value::Null` when absent.
+    pub input: &'a Value,
+    /// `rawOutput`, `Value::Null` when absent.
+    pub output: &'a Value,
+    /// `locations[].path`.
+    pub locations: &'a [String],
+}
+
+/// What a tool call hook may know about the session.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToolCallContext<'a> {
+    /// Names of the MCP servers the session was opened with (`paseo` included when sent).
+    pub mcp_servers: &'a [String],
+}
+
+/// Replaces parts of the daemon's own reading of a tool call.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolCallPatch {
+    /// The name the timeline shows (`tool_name`).
+    pub name: Option<String>,
+    /// The typed detail, in the timeline's snake_case `ToolCallDetail` shape:
+    /// `{type: "shell", command, output?, exit_code?}`, `{type: "read", file_path, offset?,
+    /// limit?}`, `{type: "write", file_path, content?}`, `{type: "search", query, tool_name}`,
+    /// `{type: "unknown", input, output}`, ...
+    pub detail: Option<Value>,
+}
+
+/// What a slash command the adapter advertises is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandKind {
+    /// Built into the agent.
+    Command,
+    /// A skill the user or project installed.
+    Skill,
+}
+
 /// An ACP provider contributed by a plugin.
+#[async_trait]
 pub trait ProviderPlugin: Send + Sync {
-    /// Provider id, e.g. "antigravity".
+    /// Provider id, e.g. "antigravity"; also the `[agents.providers.<id>]` key that overrides the
+    /// launch.
     fn id(&self) -> &str;
+
+    /// Display name.
+    fn name(&self) -> &str;
+
+    /// Commands to try in order; the first found on `PATH` runs. A config entry with the same id
+    /// replaces them, and the hooks below still apply.
+    fn launches(&self) -> Vec<ProviderLaunch>;
+
+    /// Whether the provider can run. `launch` is the command that would run, its `command`
+    /// resolved to a path, or `None` when nothing is installed. Called before every adapter start
+    /// and for the provider list, so cache anything slow.
+    async fn status(&self, launch: Option<&ProviderLaunch>) -> ProviderStatus {
+        ProviderStatus {
+            available: launch.is_some(),
+            diagnostic: None,
+        }
+    }
+
+    /// The adapter lists thinking levels for the selected model only, not one list for the
+    /// session. The daemon then gives the session's levels to the current model and keeps what it
+    /// learned earlier for the others.
+    fn thinking_per_model(&self) -> bool {
+        false
+    }
+
+    /// The kind of an advertised slash command; `None` leaves it to the daemon.
+    fn command_kind(&self, name: &str) -> Option<CommandKind> {
+        let _ = name;
+        None
+    }
+
+    /// Rewrites how a tool call shows. Runs on every update of the call; `None` keeps the
+    /// daemon's reading.
+    fn tool_call(&self, call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatch> {
+        let _ = (call, cx);
+        None
+    }
+
+    /// For adapters that end a prompt (`end_turn`) while tools still run in the background: an
+    /// open call for which this is true keeps the turn running until it ends and the adapter has
+    /// replied.
+    fn keeps_turn_open(&self, call: &ToolCall<'_>) -> bool {
+        let _ = call;
+        false
+    }
+}
+
+impl std::fmt::Debug for dyn ProviderPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ProviderPlugin").field(&self.id()).finish()
+    }
 }
 
 /// Provider plugins of enabled plugins. `paseo-plugins` stores it in `ctx.services` before

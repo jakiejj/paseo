@@ -12,7 +12,10 @@ mod serve;
 pub mod usage;
 
 pub use async_trait::async_trait;
-pub use provider::{ProviderPlugin, ProviderPlugins};
+pub use provider::{
+    CommandKind, ProviderLaunch, ProviderPlugin, ProviderPlugins, ProviderStatus, ToolCall,
+    ToolCallContext, ToolCallPatch,
+};
 pub use serve::serve;
 pub use usage::UsageSource;
 

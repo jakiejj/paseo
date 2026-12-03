@@ -123,6 +123,132 @@ async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A home whose `antigravity` provider runs the fake ACP agent, with `env` (TOML inline-table
+/// entries) added.
+fn antigravity_home(env: &str) -> anyhow::Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("repo"))?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\nenv = {{ {env} }}\n"
+        ),
+    )?;
+    Ok(dir)
+}
+
+#[tokio::test]
+async fn antigravity_older_than_1_5_1_is_unavailable() -> anyhow::Result<()> {
+    let dir = antigravity_home("FAKE_ACP_VERSION = \"1.5.0\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let list = call_as(&ctx, &phone(), "provider.list", json!({ "probe": false })).await?;
+    let entry = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["id"] == "antigravity")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Antigravity missing from provider.list"))?;
+    assert_eq!(entry["available"], false);
+    let diagnostic = entry["diagnostic"].as_str().unwrap_or_default();
+    assert!(
+        diagnostic.contains("1.5.0 is older than 1.5.1"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("SSH session:"), "{diagnostic}");
+
+    let created = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hello"}),
+    )
+    .await;
+    let failed = match created {
+        Err(e) => e.to_string().contains("older than 1.5.1"),
+        Ok(agent) => {
+            let done = call_as(&ctx, &phone(), "agent.wait", json!({"id": agent["id"]})).await?;
+            done["status"] == "error" || done.to_string().contains("older than 1.5.1")
+        }
+    };
+    assert!(failed, "an agy older than 1.5.1 must not start");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// agy over ACP v1 ends a prompt while a background `run_command` still runs; the turn stays
+/// open until the call completes and agy replies.
+#[tokio::test]
+async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()> {
+    let dir = antigravity_home("")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let run = |prompt: &'static str| {
+        let ctx = ctx.clone();
+        async move {
+            let agent = call_as(
+                &ctx,
+                &phone(),
+                "agent.create",
+                json!({"workspace_id": WS, "provider": "antigravity", "prompt": prompt}),
+            )
+            .await?;
+            let done = call_as(
+                &ctx,
+                &phone(),
+                "agent.wait",
+                json!({"id": agent["id"], "timeout_ms": 10_000}),
+            )
+            .await?;
+            assert_eq!(done["status"], "idle");
+            let items: Vec<TimelineItem> = serde_json::from_value(
+                call_as(
+                    &ctx,
+                    &phone(),
+                    "agent.timeline.get",
+                    json!({"id": agent["id"]}),
+                )
+                .await?,
+            )?;
+            anyhow::Ok(items)
+        }
+    };
+
+    let items = run("background build").await?;
+    let tool = items
+        .iter()
+        .find(|i| i.kind == TimelineKind::ToolCall)
+        .ok_or_else(|| anyhow::anyhow!("no tool call"))?;
+    assert_eq!(tool.data["detail"]["type"], "shell");
+    assert_eq!(tool.data["detail"]["command"], "sleep 1");
+    assert_eq!(tool.data["detail"]["output"], "built");
+    assert!(
+        items
+            .iter()
+            .any(|i| i.kind == TimelineKind::AssistantMessage
+                && i.data["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Build finished.")),
+        "the turn ended before agy's reply: {items:?}"
+    );
+
+    // A daemon (`IsDaemon`) runs on after the turn.
+    let started = std::time::Instant::now();
+    let items = run("background daemon").await?;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!items.iter().any(|i| {
+        i.data["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Build finished.")
+    }));
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn results_are_objects() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -150,6 +276,11 @@ async fn boot_watching(
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
+    // What `paseo_plugins::init` stores: the built-in Antigravity provider.
+    ctx.services
+        .put(Arc::new(paseo_plugin::ProviderPlugins(vec![
+            paseo_plugins::builtin::antigravity::provider(),
+        ])));
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);

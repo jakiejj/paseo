@@ -52,6 +52,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_GRACE: Duration = Duration::from_secs(2);
 /// How long `cancel` waits for a prompt being written before sending anyway.
 const CANCEL_GATE: Duration = Duration::from_secs(5);
+/// A turn kept open for background tools ends this long after the last
+/// update once they are done, when the adapter sends no `usage_update`.
+const DEFER_QUIET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Image {
@@ -214,6 +217,12 @@ struct State {
     options: store::Options,
     /// Set by `agent.delete`: nothing may write the agent's rows again.
     deleted: bool,
+    /// The prompt returned but background tools keep the turn open (see
+    /// [`AgentRt::settle_background_tools`]).
+    deferring: bool,
+    /// While `deferring`: the adapter sent `usage_update` with no tool call
+    /// keeping the turn open, its sign that the reply to them is complete.
+    deferred_reply_done: bool,
 }
 
 pub struct AgentRt {
@@ -236,6 +245,18 @@ pub struct AgentRt {
     /// turn holds the lock. Set from spawn (before the handshake) until it
     /// is killed or exits.
     proc: Mutex<Option<Arc<Conn>>>,
+    /// Notified on every session update and on cancel, for a turn waiting
+    /// on background tools.
+    wake: tokio::sync::Notify,
+}
+
+/// Wakes a turn waiting on background tools once the update is handled.
+struct WakeOnDrop<'a>(&'a tokio::sync::Notify);
+
+impl Drop for WakeOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
 }
 
 fn cancelled_outcome() -> Value {
@@ -275,7 +296,7 @@ impl AgentRt {
         next_index: u64,
         last_rev: u64,
     ) -> Arc<Self> {
-        let tl = Timeline::new(&agent.id, next_index);
+        let tl = Timeline::with_plugin(&agent.id, next_index, providers.plugin(&agent.provider));
         Arc::new_cyclic(|me| AgentRt {
             ctx,
             providers,
@@ -303,12 +324,15 @@ impl AgentRt {
                 config_options: Value::Null,
                 options: store::Options::new(),
                 deleted: false,
+                deferring: false,
+                deferred_reply_done: false,
             }),
             perms: Mutex::new(HashMap::new()),
             live_tx: broadcast::channel(256).0,
             send_gate: tokio::sync::Mutex::new(()),
             start_lock: tokio::sync::Mutex::new(()),
             proc: Mutex::new(None),
+            wake: tokio::sync::Notify::new(),
         })
     }
 
@@ -701,11 +725,59 @@ impl AgentRt {
             .map_err(internal)?;
         drop(gate);
         let res = reply.await.map_err(internal)?;
-        Ok(res
+        let reason = res
             .get("stopReason")
             .and_then(Value::as_str)
             .unwrap_or("end_turn")
-            .to_string())
+            .to_string();
+        if reason == "end_turn" && self.settle_background_tools(&live).await {
+            return Ok("cancelled".into());
+        }
+        Ok(reason)
+    }
+
+    /// Some adapters (agy over ACP v1) end the prompt while tools they
+    /// started keep running, and reply about them later. While an open tool
+    /// call keeps the turn open (`ProviderPlugin::keeps_turn_open`) the turn
+    /// goes on; once none does, it ends at the adapter's next `usage_update`
+    /// or after [`DEFER_QUIET`] without updates. True when the turn was
+    /// cancelled meanwhile.
+    async fn settle_background_tools(&self, live: &Live) -> bool {
+        let mut deferred = false;
+        let cancelled = loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut st = self.st.lock().await;
+                let open = st.tl.keeps_turn_open();
+                if !deferred {
+                    if !open {
+                        return false;
+                    }
+                    deferred = true;
+                    st.deferring = true;
+                    st.deferred_reply_done = false;
+                }
+                if st.cancelled {
+                    break true;
+                }
+                if live.conn.is_closed() || self.ctx.cancel.is_cancelled() {
+                    break false;
+                }
+                if !open && (st.deferred_reply_done || st.last_active.elapsed() >= DEFER_QUIET) {
+                    break false;
+                }
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        };
+        let mut st = self.st.lock().await;
+        st.deferring = false;
+        st.deferred_reply_done = false;
+        cancelled
     }
 
     /// Start the adapter and open (or resume) the session if it is not running.
@@ -818,6 +890,11 @@ impl AgentRt {
         let http = caps["mcpCapabilities"]["http"].as_bool() == Some(true);
         let images = caps["promptCapabilities"]["image"].as_bool() == Some(true);
         let mcp = mcp_servers(&self.ctx, pc, token, http);
+        let names = mcp
+            .iter()
+            .filter_map(|s| s["name"].as_str().map(String::from))
+            .collect();
+        self.st.lock().await.tl.set_mcp_servers(names);
         let new_params = json!({"cwd": ws.path, "mcpServers": mcp});
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
@@ -874,7 +951,7 @@ impl AgentRt {
             models,
             mut cur_model,
             model_cfg,
-        } = reported(&resp);
+        } = reported(&resp, self.per_model_thinking(&agent.provider));
         let mut opts = resp["configOptions"].clone();
         {
             let mut st = self.st.lock().await;
@@ -968,6 +1045,16 @@ impl AgentRt {
         {
             cur_model = Some(cur);
         }
+        if let Some(m) = &cur_model
+            && self.per_model_thinking(&agent.provider)
+        {
+            let levels = config_select(&opts, "thought_level")
+                .map(|(_, list, _)| list)
+                .unwrap_or_default();
+            self.providers
+                .remember_thinking(&self.ctx, &agent.provider, m, levels)
+                .await?;
+        }
         // A child runs in the mode it was created with or not at all: any
         // other could skip the permission prompts its parent runs under.
         if agent.parent.is_some()
@@ -1059,6 +1146,7 @@ impl AgentRt {
             st.cancelled_by = Some(by.to_string());
             self.cancel_permissions(&mut st, "cancelled", Some(by))
                 .await;
+            self.wake.notify_waiters();
             st.live.clone()
         };
         if let Some(live) = live {
@@ -1472,6 +1560,12 @@ impl AgentRt {
             .collect()
     }
 
+    fn per_model_thinking(&self, provider: &str) -> bool {
+        self.providers
+            .plugin(provider)
+            .is_some_and(|p| p.thinking_per_model())
+    }
+
     /// New `configOptions`: keep them and pick up the mode and model.
     async fn config_changed(&self, st: &mut State, opts: Value) {
         let cur = |cfg: &Option<String>| {
@@ -1483,6 +1577,23 @@ impl AgentRt {
         let (mode, model) = (cur(&st.mode_cfg), cur(&st.model_cfg));
         if let Err(e) = store::save_config_options(&self.ctx, &st.agent.id, &opts).await {
             tracing::warn!(agent = %st.agent.id, "saving config options: {e}");
+        }
+        // An adapter that lists thinking levels per model has just told us
+        // the current model's.
+        if let Some(m) = &model
+            && self.per_model_thinking(&st.agent.provider)
+        {
+            let levels = config_select(&opts, "thought_level")
+                .map(|(_, list, _)| list)
+                .unwrap_or_default();
+            let provider = st.agent.provider.clone();
+            if let Err(e) = self
+                .providers
+                .remember_thinking(&self.ctx, &provider, m, levels)
+                .await
+            {
+                tracing::warn!(agent = %st.agent.id, "saving thinking levels: {e}");
+            }
         }
         st.config_options = opts;
         if mode.is_some() || model.is_some() {
@@ -1522,12 +1633,19 @@ impl AgentRt {
             };
             (st.live.clone(), cfg)
         };
-        if let Some(live) = live {
-            set_value(&live.conn, &live.session_id, cfg.as_deref(), what, value)
+        let reply = match live {
+            Some(live) => set_value(&live.conn, &live.session_id, cfg.as_deref(), what, value)
                 .await
-                .map_err(internal)?;
-        }
+                .map_err(internal)?,
+            None => Value::Null,
+        };
         let mut st = self.st.lock().await;
+        // A `session/set_config_option` reply has every option as it is now
+        // (a model's thinking levels can differ from the last one's).
+        if reply["configOptions"].is_array() {
+            self.config_changed(&mut st, reply["configOptions"].clone())
+                .await;
+        }
         self.update(&mut st, |a| set(a, value.to_string())).await;
         Ok(st.agent.clone())
     }
@@ -1841,6 +1959,13 @@ impl Handler for AgentRt {
             return;
         }
         st.last_active = Instant::now();
+        let _wake = WakeOnDrop(&self.wake);
+        if update["sessionUpdate"] == "usage_update" {
+            if st.deferring && !st.tl.keeps_turn_open() {
+                st.deferred_reply_done = true;
+            }
+            return;
+        }
         if update["sessionUpdate"] == "current_mode_update" {
             if let Some(m) = update["currentModeId"].as_str().map(String::from) {
                 self.update(&mut st, |a| a.mode = Some(m)).await;
@@ -1944,13 +2069,16 @@ impl Agents {
         }
         // Resolve (a PATH search) before taking the lock.
         let started: Vec<String> = paseo_core::lock(&self.probes).keys().cloned().collect();
-        let todo: Vec<(String, Launch)> = self
-            .providers
-            .ids()
-            .into_iter()
-            .filter(|id| !started.contains(id) && self.providers.catalog(id) == Catalog::default())
-            .filter_map(|id| Some((id.clone(), self.providers.resolve(&id).ok()?)))
-            .collect();
+        // A provider its plugin reports unavailable (agy too old, say) is not started.
+        let mut todo: Vec<(String, Launch)> = Vec::new();
+        for id in self.providers.ids() {
+            if started.contains(&id) || self.providers.catalog(&id) != Catalog::default() {
+                continue;
+            }
+            if let Ok(launch) = self.providers.resolve_checked(&id).await {
+                todo.push((id, launch));
+            }
+        }
         let pending: Vec<_> = {
             let mut probes = paseo_core::lock(&self.probes);
             for (id, launch) in todo {
@@ -2547,7 +2675,10 @@ async fn probe(
             return;
         }
     };
-    let r = reported(&resp);
+    let per_model = providers
+        .plugin(&id)
+        .is_some_and(|p| p.thinking_per_model());
+    let r = reported(&resp, per_model);
     tracing::info!(
         "probed provider {id}: {} models, {} modes in {:?}",
         r.models.len(),
@@ -2824,7 +2955,10 @@ struct Reported {
     model_cfg: Option<String>,
 }
 
-fn reported(resp: &Value) -> Reported {
+/// `per_model`: the session's `thought_level` choices are the current
+/// model's only (see `ProviderPlugin::thinking_per_model`); other models get
+/// none here and keep what the cache learned.
+fn reported(resp: &Value, per_model: bool) -> Reported {
     let (mut modes, mut cur_mode) =
         choices(&resp["modes"], "availableModes", "id", "currentModeId");
     let (mut models, mut cur_model) = choices(
@@ -2850,7 +2984,12 @@ fn reported(resp: &Value) -> Reported {
     let meta = model_meta(resp);
     for m in &mut models {
         let own = meta.get(&m.id).unwrap_or(&Value::Null);
-        m.thinking_options = model_thinking(own, m.is_default, &session_thinking);
+        let session: &[Choice] = if per_model && !m.is_default {
+            &[]
+        } else {
+            &session_thinking
+        };
+        m.thinking_options = model_thinking(own, m.is_default, session);
         m.default_thinking_option_id = m
             .thinking_options
             .iter()
@@ -3163,7 +3302,7 @@ mod tests {
                 {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "medium",
                  "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}]}]
         });
-        let r = reported(&claude);
+        let r = reported(&claude, false);
         assert_eq!(r.modes[0].description.as_deref(), Some("Always ask"));
         assert!(r.modes[1].is_default && !r.modes[0].is_default);
         assert!(r.models[0].is_default);
@@ -3188,7 +3327,7 @@ mod tests {
             "configOptions": [{"id": "e", "category": "thought_level", "type": "select",
                 "currentValue": "x", "options": [{"value": "x", "name": "X"}]}]
         });
-        let r = reported(&own);
+        let r = reported(&own, false);
         assert_eq!(r.models[0].thinking_options.len(), 2);
         assert_eq!(
             r.models[0].default_thinking_option_id.as_deref(),

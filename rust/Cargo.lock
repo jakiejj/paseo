@@ -1283,6 +1283,8 @@ dependencies = [
  "dirs",
  "futures",
  "paseo-core",
+ "paseo-plugin",
+ "paseo-plugins",
  "paseo-protocol",
  "rusqlite",
  "schemars",

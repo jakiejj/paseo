@@ -15,6 +15,10 @@
 //! - contains "slow": streams for ~0.5s
 //! - contains "long": streams 300 chunks of 1000 bytes, one every 10ms (~3s)
 //! - contains "crash": exits with an error on stderr
+//! - contains "background": as agy does, an in-progress `run_command` tool
+//!   call (agy's own `name`), then `end_turn`; 300ms later the call
+//!   completes, "Build finished." and a `usage_update` follow. With "daemon"
+//!   the call has `IsDaemon: true` and nothing follows
 //! - anything else: thought, streamed echo, a tool call, a plan
 //!
 //! Every message received is appended to `$FAKE_ACP_LOG` when set; the
@@ -27,6 +31,8 @@
 //! handles `session/set_config_option` for both. `$FAKE_ACP_MODE_OPTION`
 //! adds the mode as a `mode` select too (like claude-agent-acp).
 //! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
+//! `--version` prints `$FAKE_ACP_VERSION` (default 1.5.18) and exits, as
+//! `agy --version` does.
 //!
 //! `crates/daemon/tests/e2e.rs` includes this file as a module and runs
 //! `main` when its own binary is launched as the agent, hence `pub`.
@@ -168,6 +174,16 @@ impl Fake {
         if text.contains("crash") {
             eprintln!("boom: simulated crash");
             std::process::exit(3);
+        }
+        if text.contains("background") {
+            let daemon = text.contains("daemon");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "bg-1", "name": "run_command",
+                       "title": "Background build", "kind": "execute", "status": "in_progress",
+                       "rawInput": {"CommandLine": "sleep 1", "IsDaemon": daemon}}),
+            );
+            return "end_turn";
         }
         if text.contains("hang") {
             while !self.cancelled {
@@ -420,6 +436,19 @@ impl Fake {
                         continue;
                     }
                     reply(&id, json!({"stopReason": reason}));
+                    if text.contains("background") && !text.contains("daemon") {
+                        std::thread::sleep(Duration::from_millis(300));
+                        update(
+                            &sid,
+                            json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg-1", "status": "completed",
+                                   "rawOutput": {"output": "built", "exit_code": 0}}),
+                        );
+                        chunk(&sid, "agent_message_chunk", "Build finished.");
+                        update(
+                            &sid,
+                            json!({"sessionUpdate": "usage_update", "used": 50, "size": 1000}),
+                        );
+                    }
                     if text.contains("late form") {
                         // A form after the turn ended (as codex-acp's async
                         // questions can come); its reply is not awaited.
@@ -484,6 +513,11 @@ impl Fake {
 }
 
 pub fn main() {
+    if std::env::args().any(|a| a == "--version") {
+        let v = std::env::var("FAKE_ACP_VERSION").unwrap_or_else(|_| "1.5.18".into());
+        println!("{v}");
+        return;
+    }
     let paseo: Vec<String> = std::env::vars()
         .map(|(k, _)| k)
         .filter(|k| k.starts_with("PASEO"))

@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 paseo-core.workspace = true
 paseo-protocol.workspace = true
+paseo-plugin.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
@@ -22,6 +23,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+paseo-plugins.workspace = true
 
 # Scripted ACP agent for the integration tests (not shipped).
 [[bin]]

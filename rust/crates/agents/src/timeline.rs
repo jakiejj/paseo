@@ -8,9 +8,11 @@
 //! of checkpoints, not with every 60ms of text. A crash loses at most a second.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paseo_core::ids::{new_id, now_ms};
+use paseo_plugin::{ProviderPlugin, ToolCall, ToolCallContext};
 use paseo_protocol::types::{TimelineItem, TimelineKind};
 use serde_json::{Map, Value, json};
 
@@ -53,17 +55,56 @@ pub struct Timeline {
     tools: HashMap<String, TimelineItem>,
     /// The current turn's plan item; ACP resends the whole plan each time.
     plan: Option<TimelineItem>,
+    /// The adapter's own name of each tool call in `tools` (its non-standard
+    /// `name` field), for the plugin.
+    names: HashMap<String, String>,
+    /// The provider's plugin: maps tool calls, decides which keep a turn open.
+    plugin: Option<Arc<dyn ProviderPlugin>>,
+    /// The session's MCP server names, for the plugin.
+    mcp_servers: Vec<String>,
 }
 
 impl Timeline {
+    #[cfg(test)]
     pub fn new(agent_id: &str, next_index: u64) -> Self {
+        Self::with_plugin(agent_id, next_index, None)
+    }
+
+    pub fn with_plugin(
+        agent_id: &str,
+        next_index: u64,
+        plugin: Option<Arc<dyn ProviderPlugin>>,
+    ) -> Self {
         Self {
             agent_id: agent_id.into(),
             next_index,
             open: None,
             tools: HashMap::new(),
             plan: None,
+            names: HashMap::new(),
+            plugin,
+            mcp_servers: vec![],
         }
+    }
+
+    /// The names of the MCP servers the session was opened with.
+    pub fn set_mcp_servers(&mut self, names: Vec<String>) {
+        self.mcp_servers = names;
+    }
+
+    /// An open tool call the plugin says keeps the turn running (see
+    /// `ProviderPlugin::keeps_turn_open`). Always false without a plugin.
+    pub fn keeps_turn_open(&self) -> bool {
+        let Some(plugin) = &self.plugin else {
+            return false;
+        };
+        self.tools.iter().any(|(id, t)| {
+            if t.done || t.kind != TimelineKind::ToolCall {
+                return false;
+            }
+            let locations = locations(&t.data);
+            plugin.keeps_turn_open(&call_view(id, self.names.get(id), &t.data, &locations))
+        })
     }
 
     fn new_item(&mut self, kind: TimelineKind, data: Value, done: bool) -> TimelineItem {
@@ -132,6 +173,7 @@ impl Timeline {
     /// Turn ended: close streaming text and any tool call left open.
     pub fn end_turn(&mut self) -> Vec<Effect> {
         let mut out = self.close_open();
+        self.names.clear();
         let mut tools: Vec<_> = self
             .tools
             .drain()
@@ -284,9 +326,27 @@ impl Timeline {
                 data.remove("error");
             }
         }
+        if let Some(name) = u.get("name").and_then(Value::as_str) {
+            self.names.insert(id.clone(), name.to_string());
+        }
         // Recomputed from the merged data on every update, so a call
         // announced before its input arrived gets its detail when it does.
-        let detail = tool_detail(&item.data);
+        let mut detail = tool_detail(&item.data);
+        if let Some(plugin) = &self.plugin {
+            let locations = locations(&item.data);
+            let call = call_view(&id, self.names.get(&id), &item.data, &locations);
+            let cx = ToolCallContext {
+                mcp_servers: &self.mcp_servers,
+            };
+            if let Some(patch) = plugin.tool_call(&call, &cx) {
+                if let Some(name) = patch.name {
+                    item.data["tool_name"] = json!(name);
+                }
+                if let Some(d) = patch.detail {
+                    detail = d;
+                }
+            }
+        }
         item.data["detail"] = detail;
         out.push(Effect::both(item.clone()));
         self.tools.insert(id, item);
@@ -682,6 +742,43 @@ pub fn tool_detail(data: &Value) -> Value {
             Some(t) => plain_text(title, "wrench", Some(t)),
             None => json!({"type": "unknown", "input": input, "output": output}),
         },
+    }
+}
+
+static NULL: Value = Value::Null;
+
+/// `locations[].path` of a tool call item's data.
+fn locations(data: &Value) -> Vec<String> {
+    data["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["path"].as_str().map(String::from))
+        .collect()
+}
+
+/// A tool call item's data as a plugin sees it.
+fn call_view<'a>(
+    id: &'a str,
+    name: Option<&'a String>,
+    data: &'a Value,
+    locations: &'a [String],
+) -> ToolCall<'a> {
+    ToolCall {
+        id,
+        name: name.map(String::as_str),
+        kind: data.get("kind").and_then(Value::as_str).unwrap_or("other"),
+        title: data
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        status: data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        input: data.get("input").unwrap_or(&NULL),
+        output: data.get("output").unwrap_or(&NULL),
+        locations,
     }
 }
 

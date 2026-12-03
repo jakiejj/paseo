@@ -1,11 +1,13 @@
-//! Provider catalog: the built-in ACP adapters plus `[agents.providers.<id>]`
-//! from the daemon config. Models and modes are whatever the adapter reported
+//! Provider catalog: the built-in ACP adapters (Claude Code and Codex here,
+//! the rest from provider plugins) plus `[agents.providers.<id>]` from the
+//! daemon config. Models and modes are whatever the adapter reported
 //! for its last session (or a probe, before any), cached in SQLite.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
+use paseo_plugin::{ProviderLaunch, ProviderPlugin, ProviderPlugins};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +86,10 @@ pub struct ProviderInfo {
     pub id: String,
     pub name: String,
     pub available: bool,
+    /// What the provider's plugin reports about it: why it cannot run, or
+    /// facts that help when it fails (several lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
 }
@@ -94,6 +100,9 @@ struct Provider {
     candidates: Vec<Launch>,
     /// Listed until the adapter reports its own (the probe takes seconds).
     fallback: Catalog,
+    /// The plugin that contributed it; kept when the config replaces the
+    /// launch.
+    plugin: Option<Arc<dyn ProviderPlugin>>,
 }
 
 /// What claude-agent-acp reports, minus the account-dependent models. Its
@@ -165,6 +174,7 @@ impl Providers {
                     launch("npx", &["-y", CLAUDE_ACP]),
                 ],
                 fallback: claude_fallback(),
+                plugin: None,
             },
         );
         list.insert(
@@ -173,22 +183,37 @@ impl Providers {
                 name: "Codex".into(),
                 candidates: vec![launch("codex-acp", &[]), launch("npx", &["-y", CODEX_ACP])],
                 fallback: Catalog::default(),
+                plugin: None,
             },
         );
-        list.insert(
-            "antigravity".into(),
-            Provider {
-                name: "Antigravity".into(),
-                candidates: vec![launch("agy", &["acp"])],
-                fallback: Catalog::default(),
-            },
-        );
+        let plugins = ctx.services.get::<ProviderPlugins>();
+        for plugin in plugins.iter().flat_map(|p| p.0.iter()) {
+            list.insert(
+                plugin.id().to_string(),
+                Provider {
+                    name: plugin.name().to_string(),
+                    candidates: plugin
+                        .launches()
+                        .into_iter()
+                        .map(|l| Launch {
+                            command: l.command,
+                            args: l.args,
+                            env: l.env,
+                        })
+                        .collect(),
+                    fallback: Catalog::default(),
+                    plugin: Some(plugin.clone()),
+                },
+            );
+        }
         for (id, p) in cfg.providers {
+            let builtin = list.get(&id);
             let name = p
                 .name
                 .clone()
-                .or_else(|| list.get(&id).map(|b| b.name.clone()))
+                .or_else(|| builtin.map(|b| b.name.clone()))
                 .unwrap_or_else(|| id.clone());
+            let plugin = builtin.and_then(|b| b.plugin.clone());
             list.insert(
                 id,
                 Provider {
@@ -199,6 +224,7 @@ impl Providers {
                         env: p.env,
                     }],
                     fallback: Catalog::default(),
+                    plugin,
                 },
             );
         }
@@ -242,13 +268,46 @@ impl Providers {
 
     /// The command to run for a provider, or `unavailable` when none is
     /// installed. A pinned npx package runs its installed bin directly once
-    /// that is known.
+    /// that is known. Skips the plugin's check; tests only.
+    #[cfg(test)]
     pub fn resolve(&self, id: &str) -> ApiResult<Launch> {
         self.candidate(id).map(|launch| self.bins.launch(launch))
     }
 
+    /// The command that starts a provider's adapter, or `unavailable` when
+    /// none is installed or its plugin reports it unavailable (too old, say),
+    /// with the plugin's report. A pinned npx package's bin is looked up if
+    /// not known yet.
     pub async fn resolve_agent(&self, id: &str) -> ApiResult<Launch> {
-        Ok(self.bins.launch_resolved(self.candidate(id)?).await)
+        let launch = self.candidate(id)?;
+        self.check(id, launch).await?;
+        Ok(self.bins.launch_resolved(launch).await)
+    }
+
+    /// [`Providers::resolve_agent`] without the npx bin lookup: an npx
+    /// package runs through npx until its bin is known.
+    pub async fn resolve_checked(&self, id: &str) -> ApiResult<Launch> {
+        let launch = self.candidate(id)?;
+        self.check(id, launch).await?;
+        Ok(self.bins.launch(launch))
+    }
+
+    async fn check(&self, id: &str, launch: &Launch) -> ApiResult<()> {
+        let Some(plugin) = self.plugin(id) else {
+            return Ok(());
+        };
+        let status = plugin.status(Some(&plugin_launch(launch))).await;
+        if status.available {
+            return Ok(());
+        }
+        Err(ApiError::unavailable(status.diagnostic.unwrap_or_else(
+            || format!("provider {id} is not available"),
+        )))
+    }
+
+    /// The plugin that contributed provider `id`.
+    pub fn plugin(&self, id: &str) -> Option<Arc<dyn ProviderPlugin>> {
+        self.list.get(id).and_then(|p| p.plugin.clone())
     }
 
     fn candidate(&self, id: &str) -> ApiResult<&Launch> {
@@ -278,10 +337,22 @@ impl Providers {
 
     /// Remember what an adapter reported. Empty lists keep the previous value
     /// (an adapter that omits models on `session/load` still has them).
+    ///
+    /// For a plugin whose adapter lists thinking levels for the selected model
+    /// only, the other models keep the levels learned while they were selected.
     pub async fn remember(&self, ctx: &Ctx, id: &str, mut cat: Catalog) -> ApiResult<()> {
+        let per_model = self.plugin(id).is_some_and(|p| p.thinking_per_model());
         let changed = {
             let mut cache = paseo_core::lock(&self.cache);
             let old = cache.get(id).cloned().unwrap_or_default();
+            if per_model {
+                for m in cat.models.iter_mut().filter(|m| !m.is_default) {
+                    if let Some(o) = old.models.iter().find(|o| o.id == m.id) {
+                        m.thinking_options = o.thinking_options.clone();
+                        m.default_thinking_option_id = o.default_thinking_option_id.clone();
+                    }
+                }
+            }
             if cat.models.is_empty() {
                 cat.models = old.models.clone();
             }
@@ -293,28 +364,71 @@ impl Providers {
             changed
         };
         if changed {
-            let (id, json) = (
-                id.to_string(),
-                serde_json::to_string(&cat).map_err(internal)?,
-            );
-            ctx.db
-                .call(move |c| {
-                    c.execute(
-                        "INSERT OR REPLACE INTO provider_cache (provider, json) VALUES (?1, ?2)",
-                        [id, json],
-                    )?;
-                    Ok(())
-                })
-                .await
-                .map_err(internal)?;
+            self.persist(ctx, id, &cat).await?;
         }
         Ok(())
     }
 
-    pub fn list(&self) -> Vec<ProviderInfo> {
-        self.list
-            .iter()
-            .map(|(id, p)| {
+    /// The thinking levels of `model` as its session reported them, for an
+    /// adapter that lists them for the selected model only.
+    pub async fn remember_thinking(
+        &self,
+        ctx: &Ctx,
+        id: &str,
+        model: &str,
+        levels: Vec<Choice>,
+    ) -> ApiResult<()> {
+        let mut cat = self.catalog(id);
+        let Some(m) = cat.models.iter_mut().find(|m| m.id == model) else {
+            return Ok(());
+        };
+        if m.thinking_options == levels {
+            return Ok(());
+        }
+        m.default_thinking_option_id = levels.iter().find(|c| c.is_default).map(|c| c.id.clone());
+        m.thinking_options = levels;
+        // Stored as is: `remember` would put back the cached levels of a model
+        // that is not the default.
+        paseo_core::lock(&self.cache).insert(id.to_string(), cat.clone());
+        self.persist(ctx, id, &cat).await
+    }
+
+    async fn persist(&self, ctx: &Ctx, id: &str, cat: &Catalog) -> ApiResult<()> {
+        let (id, json) = (
+            id.to_string(),
+            serde_json::to_string(cat).map_err(internal)?,
+        );
+        ctx.db
+            .call(move |c| {
+                c.execute(
+                    "INSERT OR REPLACE INTO provider_cache (provider, json) VALUES (?1, ?2)",
+                    [id, json],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)
+    }
+
+    /// Every provider. A plugin's status check runs for its provider (they
+    /// run concurrently; plugins cache what is slow).
+    pub async fn list(&self) -> Vec<ProviderInfo> {
+        let statuses = futures::future::join_all(self.list.iter().map(|(id, p)| async move {
+            let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
+            let status = match &p.plugin {
+                Some(plugin) => {
+                    let launch = installed.map(plugin_launch);
+                    let s = plugin.status(launch.as_ref()).await;
+                    (s.available, s.diagnostic)
+                }
+                None => (installed.is_some(), None),
+            };
+            (id, p, status)
+        }))
+        .await;
+        statuses
+            .into_iter()
+            .map(|(id, p, (available, diagnostic))| {
                 let mut cat = self.catalog(id);
                 if cat.models.is_empty() {
                     cat.models = p.fallback.models.clone();
@@ -325,12 +439,30 @@ impl Providers {
                 ProviderInfo {
                     id: id.clone(),
                     name: p.name.clone(),
-                    available: p.candidates.iter().any(|l| which(&l.command).is_some()),
+                    available,
+                    diagnostic,
                     models: cat.models,
                     modes: cat.modes,
                 }
             })
             .collect()
+    }
+}
+
+/// What a plugin's status check gets: `command` resolved to a path, and the
+/// complete environment the adapter runs with (the daemon's minus `PASEO_*`,
+/// see `Conn::spawn`, plus the provider's).
+fn plugin_launch(l: &Launch) -> ProviderLaunch {
+    let mut env: BTreeMap<String, String> = std::env::vars()
+        .filter(|(k, _)| !k.starts_with("PASEO_"))
+        .collect();
+    env.extend(l.env.clone());
+    ProviderLaunch {
+        command: which(&l.command)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| l.command.clone()),
+        args: l.args.clone(),
+        env,
     }
 }
 
