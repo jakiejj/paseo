@@ -29,11 +29,17 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Connection, type ConnectionState } from "./connection";
 import {
+  AgentProviderSwitchError,
+  createHelloRejectedError,
   type DaemonAuthFailureReason,
   DaemonAuthenticationError,
   DaemonConnectionError,
+  type DaemonHelloRejection,
+  DaemonHelloRejectedError,
   DaemonRpcError,
   getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
   notSupported,
 } from "./errors";
 import {
@@ -97,10 +103,16 @@ import type {
 } from "./wire";
 
 export {
+  AgentProviderSwitchError,
+  createHelloRejectedError,
   DaemonAuthenticationError,
   DaemonConnectionError,
+  type DaemonHelloRejection,
+  DaemonHelloRejectedError,
   DaemonRpcError,
   getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
   notSupported,
   type ConnectionState,
   type DaemonAuthFailureReason,
@@ -334,6 +346,12 @@ function exactRefSuggestions(b: GitBranches, options: { query?: string; limit?: 
 export function supportsUsageReports(features: ServerInfoStatusPayload["features"]): boolean {
   return features?.usageSources === true || features?.providerUsageList === true;
 }
+
+/**
+ * The old client sends `expectedProvider` so a host that switched the agent's provider meanwhile
+ * refuses the change. The Rust daemon has no provider switch, so the provider cannot have moved.
+ */
+type ProviderGuard = { expectedProvider?: string };
 
 // ---------------------------------------------------------------- routing
 
@@ -1067,10 +1085,12 @@ class AdapterDaemonClient {
   async refreshAgent(agentId: string, requestId?: string) {
     const agent = await this.call<Agent>("agent.get", { id: agentId });
     if (agent.archived) await this.call("agent.unarchive", { id: agentId });
+    // `agent.unarchive` keeps the transcript, so the history never diverges.
     return {
       status: "agent_refreshed" as const,
       agentId,
       requestId: this.requestId(requestId),
+      historyDiverged: false,
     };
   }
 
@@ -1143,13 +1163,17 @@ class AdapterDaemonClient {
     return { requestId: this.requestId(options?.requestId), entries, pageInfo: PAGE_INFO };
   }
 
-  async setAgentMode(agentId: string, modeId: string): Promise<null> {
+  async setAgentMode(agentId: string, modeId: string, _guard?: ProviderGuard): Promise<null> {
     await this.call("agent.set_mode", { id: agentId, mode: modeId });
     return null;
   }
 
   /** A model listed as `model[effort]` variants keeps the agent's effort when it has one. */
-  async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+  async setAgentModel(
+    agentId: string,
+    modelId: string | null,
+    _guard?: ProviderGuard,
+  ): Promise<void> {
     if (modelId === null) return;
     const agent = await this.agentById(agentId);
     const models = agent ? await this.providerModels(agent.provider) : [];
@@ -1169,7 +1193,11 @@ class AdapterDaemonClient {
   }
 
   /** Each key is an `agent.set_option`. ACP options have no reset, so `null` is unsupported. */
-  async setAgentOptions(agentId: string, patch: Record<string, unknown>): Promise<null> {
+  async setAgentOptions(
+    agentId: string,
+    patch: Record<string, unknown>,
+    _guard?: ProviderGuard,
+  ): Promise<null> {
     for (const [key, value] of Object.entries(patch)) {
       if (value === null) throw notSupported("Resetting an agent option");
       await this.call("agent.set_option", { id: agentId, key, value });
@@ -1178,7 +1206,11 @@ class AdapterDaemonClient {
   }
 
   /** The thinking level is the session option in the `thought_level` category. */
-  async setAgentThinkingOption(agentId: string, thinkingOptionId: string | null): Promise<null> {
+  async setAgentThinkingOption(
+    agentId: string,
+    thinkingOptionId: string | null,
+    _guard?: ProviderGuard,
+  ): Promise<null> {
     if (thinkingOptionId === null) throw notSupported("Resetting the thinking option");
     // codex-acp: the effort is part of the model id, `model[effort]`.
     const current = (await this.agentById(agentId))?.model;

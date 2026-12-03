@@ -26,8 +26,19 @@ export type {
   WorkspaceLabelListPayload,
 } from "../old-client-types/out/packages/client/src/daemon-client";
 export type {
+  CollectionState,
   PaseoAgentBackgroundWorkItem,
+  PaseoAgentQueueItem,
+  PaseoAgentQueueState,
   PaseoApi,
+  PaseoHostActions,
+  SyncCollectionDescriptor,
+  SyncOptimisticHandle,
+  SyncReducer,
+  SyncSnapshot,
+  SyncStatus,
+  SyncStore,
+  SyncStreamDescriptor,
 } from "../old-client-types/out/packages/client/src/index";
 export type {
   DiffCompare,

@@ -7,6 +7,7 @@ import { notSupported } from "./errors";
 import type { PaseoApi } from "./old-client";
 
 export {
+  AgentProviderSwitchError,
   DaemonAuthenticationError,
   DaemonClient,
   DaemonConnectionError,
@@ -28,12 +29,29 @@ export type { OwnedSubscription, SubscriptionObserver, SubscriptionSnapshot } fr
 export { defaultWebSocketFactory, nativeWebSocketFactory } from "./websocket-transport";
 
 export type {
+  CollectionState,
   DiffCompare,
   DiffEntry,
   DiffState,
   ResolvedShas,
   PaseoAgentBackgroundWorkItem,
+  PaseoAgentQueueItem,
+  PaseoAgentQueueState,
+  PaseoHostActions,
+  SyncCollectionDescriptor,
+  SyncOptimisticHandle,
+  SyncReducer,
+  SyncSnapshot,
+  SyncStatus,
+  SyncStore,
+  SyncStreamDescriptor,
 } from "./old-client";
+export type { HostDirectory, HostSummary } from "@getpaseo/protocol/hosts";
+/**
+ * The queue collection's descriptor. The Rust daemon has no `sync.*` RPCs; the app gates the
+ * daemon-owned queue on `server_info.features`, which the adapter does not advertise.
+ */
+export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 
 /**
  * The old typed SDK surface. At runtime every namespace call rejects as
