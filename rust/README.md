@@ -11,7 +11,7 @@ paseo daemon run                       # foreground; Ctrl-C, SIGTERM or `paseo d
 
 State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, worktrees and the CLI's cached token. The daemon listens on `127.0.0.1:7767` by default.
 
-The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`, or else a pinned version through `npx`, so the host needs Node and the provider's own CLI login.
+The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`, or else a pinned version through `npx`, so the host needs Node and the provider's own CLI login. On the first agent launch through the fallback, the daemon waits for the executable lookup so the long-lived adapter can run directly.
 
 Hosts in a cluster must run the same build. A link to a host on another build is refused, and the reason shows in `paseo hosts`.
 

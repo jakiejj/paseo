@@ -232,6 +232,14 @@ impl Providers {
     /// installed. A pinned npx package runs its installed bin directly once
     /// that is known.
     pub fn resolve(&self, id: &str) -> ApiResult<Launch> {
+        self.candidate(id).map(|launch| self.bins.launch(launch))
+    }
+
+    pub async fn resolve_agent(&self, id: &str) -> ApiResult<Launch> {
+        Ok(self.bins.launch_resolved(self.candidate(id)?).await)
+    }
+
+    fn candidate(&self, id: &str) -> ApiResult<&Launch> {
         let p = self
             .list
             .get(id)
@@ -239,7 +247,6 @@ impl Providers {
         p.candidates
             .iter()
             .find(|l| which(&l.command).is_some())
-            .map(|l| self.bins.launch(l))
             .ok_or_else(|| {
                 let cmds: Vec<_> = p.candidates.iter().map(|l| l.command.as_str()).collect();
                 ApiError::unavailable(format!(

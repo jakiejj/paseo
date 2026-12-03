@@ -630,7 +630,7 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
         let ctx = ctx2.clone();
         async move { ctx.call_local(phone(), m, p, None, None).await }
     };
-    // The session comes back by itself (session/load), without a new prompt.
+    // Recovery leaves the saved session idle until a prompt needs it.
     let back: Agent = serde_json::from_value(call("agent.wait", json!({"id": a.id})).await?)?;
     assert_eq!(back.status, AgentStatus::Idle);
     assert_eq!(back.session_id.as_deref(), session.as_str());
@@ -646,8 +646,6 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
             .filter(|m| m["method"] == "session/prompt")
             .count()
     };
-    until("session/load after restart", || loads().len() == 1).await?;
-    assert_eq!(loads()[0]["params"]["sessionId"], session);
     let items: Vec<TimelineItem> =
         serde_json::from_value(call("agent.timeline.get", json!({"id": a.id})).await?)?;
     let n = items.len();
@@ -660,6 +658,7 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     // No automatic reprompt (agents.resume_on_startup is off).
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(prompts(), 2);
+    assert!(loads().is_empty());
     // Nothing resumes the turn, so the agent asks for attention.
     assert!(
         attention(&ctx2)
@@ -679,11 +678,12 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     assert_eq!(errors, vec![json!(a.id)]);
     let before = items.len();
 
-    // The next prompt uses the resumed session: no second load.
+    // The next prompt loads the saved session once.
     call("agent.prompt", json!({"id": a.id, "text": "after restart"})).await?;
     let done: Agent = serde_json::from_value(call("agent.wait", json!({"id": a.id})).await?)?;
     assert_eq!(done.status, AgentStatus::Idle);
     assert_eq!(loads().len(), 1);
+    assert_eq!(loads()[0]["params"]["sessionId"], session);
     assert_eq!(prompts(), 3);
     // The replayed history was not duplicated into the timeline.
     let items: Vec<TimelineItem> =

@@ -715,7 +715,7 @@ impl AgentRt {
         if self.ctx.cancel.is_cancelled() {
             return Err(ApiError::unavailable("daemon is shutting down"));
         }
-        let (agent, token, epoch) = {
+        let (agent, epoch) = {
             let mut st = self.st.lock().await;
             if st.agent.archived {
                 return Err(ApiError::conflict("agent is archived"));
@@ -726,10 +726,22 @@ impl AgentRt {
                 return Ok(l.clone());
             }
             st.live = None;
-            (st.agent.clone(), st.token.take(), st.epoch)
+            (st.agent.clone(), st.epoch)
         };
         let ws = self.ctx.workspace(&agent.workspace_id).await?;
-        let launch = self.providers.resolve(&agent.provider)?;
+        let launch = tokio::select! {
+            launch = self.providers.resolve_agent(&agent.provider) => launch?,
+            _ = self.ctx.cancel.cancelled() => return Err(ApiError::unavailable("daemon is shutting down")),
+        };
+        let token = {
+            let mut st = self.st.lock().await;
+            if st.epoch != epoch || st.agent.archived {
+                return Err(ApiError::conflict(
+                    "agent changed while opening the provider",
+                ));
+            }
+            st.token.take()
+        };
         let token = match token {
             Some(t) => t,
             None => issue_token(&self.ctx, &agent).await?,
@@ -2140,7 +2152,9 @@ impl Agents {
                 sender: "daemon".into(),
                 source: None,
             });
-            tokio::spawn(rt.resume_session(reprompt));
+            if reprompt.is_some() {
+                tokio::spawn(rt.resume_session(reprompt));
+            }
         }
         let n = stale.len();
         if n > 0 && cfg.resume_on_startup {

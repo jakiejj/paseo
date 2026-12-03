@@ -50,8 +50,8 @@ pub async fn shutdown(ctx: &Ctx) {
 }
 
 /// Restart recovery and background upkeep: kills adapters a crashed daemon
-/// left running, then resumes the sessions of agents that were mid-turn
-/// (in the background; see [`Agents::recover`]), and starts catalog probes.
+/// left running, resumes interrupted turns when configured (see
+/// [`Agents::recover`]), and starts catalog probes.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let agents = ctx
         .services

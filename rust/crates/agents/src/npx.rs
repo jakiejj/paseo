@@ -1,11 +1,10 @@
 //! Direct launches for pinned npx adapters. `npx -y <pkg>@<version>` checks
 //! its cache (and often the registry) on every start, which costs 1-4s per
-//! adapter. The first start of a spec still goes through npx while its
-//! installed bin is looked up in the background; later starts run node on
-//! that bin directly. A bin that disappeared (npx cache cleaned) falls back to
-//! npx and is looked up again.
+//! adapter. Agent sessions wait for the executable lookup so a long-lived
+//! adapter can run without an npm parent. Short catalog probes can start
+//! immediately while the same lookup runs in the background.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant};
 use paseo_core::db::Db;
 use paseo_core::lock;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::acp::Launch;
 
@@ -81,7 +81,7 @@ fn bin_name(spec: &str) -> &str {
 pub struct NpxBins {
     db: Db,
     known: Mutex<HashMap<String, Direct>>,
-    resolving: Mutex<HashSet<String>>,
+    resolving: Mutex<HashMap<String, watch::Receiver<bool>>>,
 }
 
 impl NpxBins {
@@ -104,7 +104,7 @@ impl NpxBins {
         Ok(Self {
             db: db.clone(),
             known: Mutex::new(known),
-            resolving: Mutex::new(HashSet::new()),
+            resolving: Mutex::new(HashMap::new()),
         })
     }
 
@@ -115,26 +115,52 @@ impl NpxBins {
         let Some(spec) = spec(launch) else {
             return launch.clone();
         };
-        let known = lock(&self.known).get(spec).cloned();
-        match known {
-            Some(d) if d.present() => return d.launch(launch),
-            Some(d) => {
-                tracing::info!(spec, script = %d.script.display(), "npx bin is gone; using npx");
-                lock(&self.known).remove(spec);
-            }
-            None => {}
+        if let Some(direct) = self.cached(spec) {
+            return direct.launch(launch);
         }
         self.start_resolve(&launch.command, spec);
         launch.clone()
     }
 
-    fn start_resolve(self: &Arc<Self>, npx: &str, spec: &str) {
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            return;
+    /// Long-lived agents share an in-flight lookup with probes and other agents.
+    /// Keep the npx launch available for packages whose bin cannot be resolved.
+    pub async fn launch_resolved(self: &Arc<Self>, launch: &Launch) -> Launch {
+        let Some(spec) = spec(launch) else {
+            return launch.clone();
         };
-        if !lock(&self.resolving).insert(spec.to_string()) {
-            return;
+        if let Some(direct) = self.cached(spec) {
+            return direct.launch(launch);
         }
+        if let Some(mut done) = self.start_resolve(&launch.command, spec) {
+            let _ = done.wait_for(|done| *done).await;
+        }
+        self.cached(spec)
+            .map_or_else(|| launch.clone(), |direct| direct.launch(launch))
+    }
+
+    fn cached(&self, spec: &str) -> Option<Direct> {
+        let mut known = lock(&self.known);
+        let direct = known.get(spec)?;
+        if direct.present() {
+            return Some(direct.clone());
+        }
+        tracing::info!(spec, script = %direct.script.display(), "npx bin is gone");
+        known.remove(spec);
+        None
+    }
+
+    fn start_resolve(self: &Arc<Self>, npx: &str, spec: &str) -> Option<watch::Receiver<bool>> {
+        let rt = tokio::runtime::Handle::try_current().ok()?;
+        let mut resolving = lock(&self.resolving);
+        if let Some(done) = resolving.get(spec) {
+            return Some(done.clone());
+        }
+        // A lookup may have completed since the caller checked the cache.
+        if self.cached(spec).is_some() {
+            return None;
+        }
+        let (finished, done) = watch::channel(false);
+        resolving.insert(spec.to_string(), done.clone());
         let (me, npx, spec) = (self.clone(), npx.to_string(), spec.to_string());
         rt.spawn(async move {
             let started = Instant::now();
@@ -149,7 +175,9 @@ impl NpxBins {
                 Err(_) => tracing::warn!(spec, "resolving npx bin timed out"),
             }
             lock(&me.resolving).remove(&spec);
+            finished.send_replace(true);
         });
+        Some(done)
     }
 
     async fn remember(&self, spec: &str, d: Direct) {
@@ -302,8 +330,11 @@ mod tests {
         let via_npx = npx_launch(&npx, "fake-acp@1.0.0");
         // Cold: npx itself, while the bin is looked up.
         assert_eq!(bins.launch(&via_npx), via_npx);
-        bins.settle().await;
-        let direct = bins.launch(&via_npx);
+        let (direct, concurrent) = tokio::join!(
+            bins.launch_resolved(&via_npx),
+            bins.launch_resolved(&via_npx)
+        );
+        assert_eq!(concurrent, direct);
         let script = root.join("node_modules/fake-acp/dist/index.js");
         assert_eq!(direct.command, root.join("nodebin/node").to_string_lossy());
         assert_eq!(direct.args, vec![script.to_string_lossy().into_owned()]);
@@ -316,10 +347,9 @@ mod tests {
         // Remembered across restarts.
         let again = Arc::new(NpxBins::load(&db)?);
         assert_eq!(again.launch(&via_npx), direct);
-        // The bin went away (npx cache cleaned): npx again, and a new lookup.
+        // A cleaned cache triggers a new lookup and falls back if the bin stays missing.
         std::fs::remove_file(&script)?;
-        assert_eq!(again.launch(&via_npx), via_npx);
-        again.settle().await;
+        assert_eq!(again.launch_resolved(&via_npx).await, via_npx);
         let runs = std::fs::read_to_string(root.join("runs"))?;
         assert_eq!(runs.lines().count(), 2);
         // Other launches pass through.
