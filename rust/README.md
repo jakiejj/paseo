@@ -43,6 +43,7 @@ paseo agent permissions [<id>]         # requests waiting for an answer
 paseo agent respond <id> <request id> <option id>
 paseo agent sessions [--cwd DIR | --workspace ID] [--provider P] [--limit N]   # Claude Code / Codex sessions started outside Paseo
 paseo agent import <session id> [--provider claude] [--cwd DIR | --workspace ID]
+rust/scripts/import-from-ts.py --rs-bin PATH [--dry-run]   # import every Node Paseo agent (Claude Code, Codex) with its title; see the script header
 paseo project open [DIR]               # open a directory as a project; prints it and its Main workspace
 paseo project ls
 paseo project trust [DIR] [--status | --revoke]   # trust the repo's .paseo/config.toml commands as they are now (see "Trust")
