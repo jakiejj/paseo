@@ -175,8 +175,20 @@ impl Providers {
                 fallback: Catalog::default(),
             },
         );
+        list.insert(
+            "antigravity".into(),
+            Provider {
+                name: "Antigravity".into(),
+                candidates: vec![launch("agy", &["acp"])],
+                fallback: Catalog::default(),
+            },
+        );
         for (id, p) in cfg.providers {
-            let name = p.name.clone().unwrap_or_else(|| id.clone());
+            let name = p
+                .name
+                .clone()
+                .or_else(|| list.get(&id).map(|b| b.name.clone()))
+                .unwrap_or_else(|| id.clone());
             list.insert(
                 id,
                 Provider {

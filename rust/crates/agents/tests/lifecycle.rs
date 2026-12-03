@@ -80,6 +80,50 @@ fn write_config_with(home: &Path, extra_env: &str) -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    std::fs::create_dir(home.join("repo"))?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\n"
+        ),
+    )?;
+    let ctx = boot(home, Db::open_in_memory()?).await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { call_as(&ctx, &phone(), method, params).await }
+    };
+    let provider = |list: Value| -> anyhow::Result<Value> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["id"] == "antigravity")
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Antigravity missing from provider.list"))
+    };
+    let entry = provider(call("provider.list", json!({ "probe": false })).await?)?;
+    assert_eq!(entry["name"], "Antigravity");
+    assert_eq!(entry["available"], true);
+
+    let agent = call(
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hello"}),
+    )
+    .await?;
+    let done = call("agent.wait", json!({"id": agent["id"]})).await?;
+    assert_eq!(done["status"], "idle");
+    assert!(done["session_id"].is_string());
+    let entry = provider(call("provider.list", json!({ "probe": false })).await?)?;
+    assert_eq!(entry["models"][0]["id"], "m1");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn results_are_objects() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
