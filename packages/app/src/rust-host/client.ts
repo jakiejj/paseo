@@ -3,8 +3,9 @@ import type { DaemonServerInfo } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
 
 // Surfaces that only the Rust daemon has. The app reaches them through the Rust adapter
-// (rust/app-adapter), which stands in for @getpaseo/client in the `rust` app variant. The real
-// client does not have these methods, so the app finds them by name and parses what they return.
+// (rust/app-adapter), which stands in for @getpaseo/client in the `rust` app variant or when the
+// bundle is built with PASEO_RS_ADAPTER=1. The real client does not have these methods, so the
+// app finds them by name and parses what they return.
 
 export { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 

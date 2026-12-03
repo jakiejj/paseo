@@ -76,10 +76,10 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
   return defaultResolveRequest(context, moduleName, platform);
 }
 
-// The `rust` app variant swaps @getpaseo/client for the Rust daemon adapter (rust/app-adapter).
-// Other variants keep the TypeScript daemon client.
+// Opt-in: PASEO_RS_ADAPTER=1, or the `rust` app variant, swaps @getpaseo/client for the Rust
+// daemon adapter (rust/app-adapter). Unset, the TypeScript daemon client stays.
 const rustAdapterDir =
-  process.env.APP_VARIANT === "rust"
+  process.env.PASEO_RS_ADAPTER === "1" || process.env.APP_VARIANT === "rust"
     ? path.resolve(
         process.env.PASEO_RS_ADAPTER_DIR ?? path.resolve(projectRoot, "../../rust/app-adapter"),
       )
