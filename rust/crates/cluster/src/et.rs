@@ -588,9 +588,18 @@ mod transport {
 
     /// Fresh ET credentials and the ET port to dial: from the daemon's
     /// embedded ET server, else from a system `etterminal` on `et_port`.
+    /// A port written in the address wins over the one the daemon listens
+    /// on, for a host reached through a port mapping.
     fn et_register(sess: &ssh2::Session, et_port: u16) -> anyhow::Result<(String, [u8; 32], u16)> {
         match run(sess, ET_SESSION_COMMAND, b"").and_then(|out| parse_et_session(&out)) {
-            Ok(v) => return Ok(v),
+            Ok((id, key, listening)) => {
+                let port = if et_port == DEFAULT_ET_PORT {
+                    listening
+                } else {
+                    et_port
+                };
+                return Ok((id, key, port));
+            }
             Err(e) => tracing::debug!("no embedded ET server, trying etterminal: {e:#}"),
         }
         // COMPAT(etserver): added in v0.1.0, remove after 2027-06-01, once
