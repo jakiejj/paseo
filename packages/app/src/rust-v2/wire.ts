@@ -19,6 +19,8 @@ import type {
   PullRequest as GeneratedPullRequest,
   QueueResult,
   QueuedPrompt as GeneratedQueuedPrompt,
+  SideChat as GeneratedSideChat,
+  SideMessage as GeneratedSideMessage,
   Restored,
   SteerResult,
   Thread as GeneratedThread,
@@ -51,6 +53,21 @@ export const promoteResultSchema = z.object({
   queue: queueSchema,
 }) satisfies z.ZodType<PromoteResult>;
 export const queueResultSchema = z.object({ queue: queueSchema }) satisfies z.ZodType<QueueResult>;
+export const sideMessageSchema = z.object({
+  role: z.string(),
+  text: z.string(),
+  error: optionalString,
+}) satisfies z.ZodType<GeneratedSideMessage>;
+export const sideChatSchema = z.object({
+  id: z.string(),
+  agent_id: z.string(),
+  messages: z.array(sideMessageSchema),
+  busy: z.boolean(),
+  closed: z.boolean(),
+}) satisfies z.ZodType<GeneratedSideChat>;
+export type SideChat = z.infer<typeof sideChatSchema>;
+export type SideMessage = z.infer<typeof sideMessageSchema>;
+
 export const steerResultSchema = parses<SteerResult>()(z.object({ steered: z.boolean() }));
 
 export const threadMemberSchema = z.object({

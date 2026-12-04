@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod provider;
 mod serve;
+pub mod side;
 pub mod usage;
 
 pub use async_trait::async_trait;
@@ -17,6 +18,7 @@ pub use provider::{
     ToolCallContext, ToolCallPatch,
 };
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
+pub use side::{OnText, SideConversation, SideConversations, SideOpen};
 pub use usage::UsageSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

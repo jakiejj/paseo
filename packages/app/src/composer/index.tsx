@@ -1,4 +1,5 @@
 import { RustDaemonQueueTrack } from "@/rust-v2/queue-track";
+import { RustDaemonSideChat, useRustSideChat } from "@/rust-v2/side-chat";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -202,7 +203,12 @@ import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
-import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import {
+  resolveClientSlashCommand,
+  resolveSideChatQuestion,
+  SIDE_CHAT_SLASH_COMMAND,
+  type ClientSlashCommand,
+} from "@/client-slash-commands";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -227,6 +233,7 @@ type AttachmentListUpdater =
   | ((prev: UserComposerAttachment[]) => UserComposerAttachment[]);
 
 const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
+const NO_EXTRA_CLIENT_COMMANDS: readonly ClientSlashCommand[] = [];
 
 function noop() {}
 const noopCallback = () => {};
@@ -1603,6 +1610,27 @@ function ComposerContentImpl({
     ],
   );
 
+  const sideChat = useRustSideChat(serverId, agentId);
+  const extraClientSlashCommands = useMemo(
+    () => (sideChat.available ? [SIDE_CHAT_SLASH_COMMAND] : NO_EXTRA_CLIENT_COMMANDS),
+    [sideChat.available],
+  );
+  // `/btw <question>` goes to the agent's side chat, never to the agent.
+  const runSideChat = useCallback(
+    (text: string, hasAttachments: boolean): boolean => {
+      if (!sideChat.available) return false;
+      const question = resolveSideChatQuestion({ text, hasAttachments });
+      if (!question) return false;
+      clearDraft("sent");
+      replaceUserInput("");
+      resetSuppression();
+      setSendError(null);
+      sideChat.ask(question);
+      return true;
+    },
+    [clearDraft, replaceUserInput, resetSuppression, sideChat],
+  );
+
   const runPluginClientSlashCommand = useCallback(
     (
       resolved: { command: (typeof pluginClientSlashCommands)[number]; args: string },
@@ -1931,6 +1959,9 @@ function ComposerContentImpl({
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) {
         return;
       }
+      if (runSideChat(payload.text, outgoingAttachments.length > 0)) {
+        return;
+      }
       const pluginSlashCommand = resolvePluginClientSlashCommand({
         text: payload.text,
         commands: pluginClientSlashCommands,
@@ -1950,6 +1981,7 @@ function ComposerContentImpl({
       blurOnSubmit,
       buildOutgoingAttachments,
       runClientSlashCommand,
+      runSideChat,
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
       sendMessageWithContent,
@@ -2199,6 +2231,9 @@ function ComposerContentImpl({
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) {
         return;
       }
+      if (runSideChat(payload.text, outgoingAttachments.length > 0)) {
+        return;
+      }
       const pluginSlashCommand = resolvePluginClientSlashCommand({
         text: payload.text,
         commands: pluginClientSlashCommands,
@@ -2214,6 +2249,7 @@ function ComposerContentImpl({
       buildOutgoingAttachments,
       pluginClientSlashCommands,
       runClientSlashCommand,
+      runSideChat,
       runPluginClientSlashCommand,
       sendMessageWithContent,
     ],
@@ -2589,6 +2625,7 @@ function ComposerContentImpl({
       canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
       onClientSlashCommand: runClientSlashCommand,
       pluginClientSlashCommands,
+      extraClientSlashCommands,
     }),
     [
       replaceUserInput,
@@ -2599,6 +2636,7 @@ function ComposerContentImpl({
       attachments,
       runClientSlashCommand,
       pluginClientSlashCommands,
+      extraClientSlashCommands,
     ],
   );
 
@@ -2785,6 +2823,7 @@ function ComposerContentImpl({
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
             {isFullscreen ? null : <RustDaemonQueueTrack serverId={serverId} agentId={agentId} />}
+            {isFullscreen ? null : <RustDaemonSideChat serverId={serverId} agentId={agentId} />}
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>

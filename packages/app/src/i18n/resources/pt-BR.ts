@@ -239,6 +239,7 @@ export const ptBR: TranslationResources = {
     clientCommands: {
       archiveAgent: "Arquivar o agente atual",
       freshDraft: "Arquivar este agente e iniciar um novo rascunho",
+      sideChat: "Faça uma pergunta paralela sem interromper o agente",
     },
     github: {
       searching: "Buscando...",

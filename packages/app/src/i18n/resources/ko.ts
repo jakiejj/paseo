@@ -238,6 +238,7 @@ export const ko: TranslationResources = {
     clientCommands: {
       archiveAgent: "현재 에이전트 보관",
       freshDraft: "이 에이전트를 보관하고 새 초안을 시작합니다",
+      sideChat: "에이전트를 방해하지 않고 별도 질문하기",
     },
     github: {
       searching: "검색 중...",

@@ -45,6 +45,8 @@ interface UseAgentAutocompleteInput {
   onClientSlashCommand?: (command: ClientSlashCommand) => void;
   canExecuteClientSlashCommand?: boolean;
   pluginClientSlashCommands?: readonly PluginClientSlashCommand[];
+  /** Client commands this agent offers beyond the built-in ones, e.g. `/btw`. */
+  extraClientSlashCommands?: readonly ClientSlashCommand[];
 }
 
 interface AgentAutocompleteKeyPressEvent {
@@ -172,6 +174,7 @@ function mapDirectorySuggestionsToEntries(payload: {
 const CLIENT_COMMAND_ICONS = {
   "archive-agent": "archive",
   "replace-agent-with-draft": "new-draft",
+  "side-chat": "command",
 } as const satisfies Record<ClientSlashCommand["kind"], AutocompleteOption["icon"]>;
 
 interface CommandOptionContext {
@@ -231,6 +234,7 @@ interface BuildAutocompleteOptionsInput {
   mode: AutocompleteMode;
   commands: AgentSlashCommand[];
   pluginCommands: readonly PluginClientSlashCommand[];
+  extraClientCommands: readonly ClientSlashCommand[] | undefined;
   pluginNames: ReadonlyMap<string, string>;
   isDraftContext: boolean;
   commandFilterQuery: string;
@@ -247,7 +251,7 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
       command,
     }));
     const rootCommands: AvailableCommand[] = mergeSlashCommandSources({
-      builtIn: CLIENT_SLASH_COMMANDS,
+      builtIn: [...CLIENT_SLASH_COMMANDS, ...(input.extraClientCommands ?? [])],
       plugins: input.pluginCommands,
       provider: input.commands,
       onPluginCollision(command, winner) {
@@ -506,6 +510,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     onClientSlashCommand,
     canExecuteClientSlashCommand,
     pluginClientSlashCommands = [],
+    extraClientSlashCommands,
   } = input;
 
   const activeSlashCommand = useMemo(
@@ -640,6 +645,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         commandFilterQuery,
         commands: commandsQuery.commands,
         pluginCommands: pluginClientSlashCommands,
+        extraClientCommands: extraClientSlashCommands,
         pluginNames,
         activeSlashCommand,
         fileSuggestions: fileSuggestionsQuery.data ?? [],
@@ -681,6 +687,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     isVisible,
     mode,
     pluginClientSlashCommands,
+    extraClientSlashCommands,
     pluginNames,
     providerLabel,
     retryCommands,

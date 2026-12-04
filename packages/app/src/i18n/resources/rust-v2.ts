@@ -63,6 +63,14 @@ const en = {
       summaryAtRev: "Started from a summary of {{agent}}'s conversation at revision {{rev}}",
     },
   },
+  sideChat: {
+    title: "Side chat",
+    hint: "A fork of this conversation. Nothing here reaches the agent",
+    placeholder: "Ask a follow-up",
+    send: "Send",
+    close: "Close",
+    failed: "Could not reach the side chat: {{message}}",
+  },
   queue: {
     title: "Up next",
     steer: "Steer",
@@ -265,6 +273,14 @@ const es: RustV2Resources = {
         "Iniciado a partir de un resumen de la conversación de {{agent}} en la revisión {{rev}}",
     },
   },
+  sideChat: {
+    title: "Chat lateral",
+    hint: "Una bifurcación de esta conversación. Nada de aquí llega al agente",
+    placeholder: "Haz otra pregunta",
+    send: "Enviar",
+    close: "Cerrar",
+    failed: "No se pudo contactar con el chat lateral: {{message}}",
+  },
   queue: {
     title: "A continuación",
     steer: "Dirigir",
@@ -465,6 +481,14 @@ const fr: RustV2Resources = {
         "Démarré à partir d’un résumé de la conversation de {{agent}} à la révision {{rev}}",
     },
   },
+  sideChat: {
+    title: "Discussion annexe",
+    hint: "Une copie de cette conversation. Rien ici n'atteint l'agent",
+    placeholder: "Poser une autre question",
+    send: "Envoyer",
+    close: "Fermer",
+    failed: "Impossible de joindre la discussion annexe : {{message}}",
+  },
   queue: {
     title: "À suivre",
     steer: "Réorienter",
@@ -664,6 +688,14 @@ const ptBR: RustV2Resources = {
       summaryAtRev: "Iniciado a partir de um resumo da conversa de {{agent}} na revisão {{rev}}",
     },
   },
+  sideChat: {
+    title: "Conversa paralela",
+    hint: "Uma bifurcação desta conversa. Nada aqui chega ao agente",
+    placeholder: "Faça outra pergunta",
+    send: "Enviar",
+    close: "Fechar",
+    failed: "Não foi possível acessar a conversa paralela: {{message}}",
+  },
   queue: {
     title: "A seguir",
     steer: "Orientar",
@@ -860,6 +892,14 @@ const ja: RustV2Resources = {
       fullAtRev: "{{agent}} の会話（リビジョン {{rev}}）から開始",
       summaryAtRev: "{{agent}} の会話（リビジョン {{rev}}）の要約から開始",
     },
+  },
+  sideChat: {
+    title: "サイドチャット",
+    hint: "この会話のフォークです。ここでのやり取りはエージェントに届きません",
+    placeholder: "続けて質問する",
+    send: "送信",
+    close: "閉じる",
+    failed: "サイドチャットに接続できませんでした: {{message}}",
   },
   queue: {
     title: "次の予定",
@@ -1059,6 +1099,14 @@ const ko: RustV2Resources = {
       summaryAtRev: "{{agent}}의 대화(리비전 {{rev}}) 요약에서 시작됨",
     },
   },
+  sideChat: {
+    title: "사이드 채팅",
+    hint: "이 대화의 포크입니다. 여기 내용은 에이전트에게 전달되지 않습니다",
+    placeholder: "추가 질문하기",
+    send: "보내기",
+    close: "닫기",
+    failed: "사이드 채팅에 연결할 수 없습니다: {{message}}",
+  },
   queue: {
     title: "다음 차례",
     steer: "지시",
@@ -1256,6 +1304,14 @@ const zhCN: RustV2Resources = {
       summaryAtRev: "基于 {{agent}} 的对话（修订版 {{rev}}）摘要启动",
     },
   },
+  sideChat: {
+    title: "旁聊",
+    hint: "这是本对话的分支，这里的内容不会发送给代理",
+    placeholder: "继续提问",
+    send: "发送",
+    close: "关闭",
+    failed: "无法连接旁聊：{{message}}",
+  },
   queue: {
     title: "接下来",
     steer: "引导",
@@ -1449,6 +1505,14 @@ const ru: RustV2Resources = {
       fullAtRev: "Запущен на основе чата {{agent}} (ревизия {{rev}})",
       summaryAtRev: "Запущен на основе сводки чата {{agent}} (ревизия {{rev}})",
     },
+  },
+  sideChat: {
+    title: "Побочный чат",
+    hint: "Ответвление этого разговора. Ничего отсюда не попадает к агенту",
+    placeholder: "Задать ещё вопрос",
+    send: "Отправить",
+    close: "Закрыть",
+    failed: "Не удалось связаться с побочным чатом: {{message}}",
   },
   queue: {
     title: "Далее",
@@ -1645,6 +1709,14 @@ const ar: RustV2Resources = {
       fullAtRev: "بدأ من محادثة {{agent}} عند المراجعة {{rev}}",
       summaryAtRev: "بدأ من ملخص محادثة {{agent}} عند المراجعة {{rev}}",
     },
+  },
+  sideChat: {
+    title: "محادثة جانبية",
+    hint: "نسخة متفرعة من هذه المحادثة. لا يصل شيء من هنا إلى الوكيل",
+    placeholder: "اطرح سؤالًا آخر",
+    send: "إرسال",
+    close: "إغلاق",
+    failed: "تعذر الوصول إلى المحادثة الجانبية: {{message}}",
   },
   queue: {
     title: "التالي",

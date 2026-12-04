@@ -1,14 +1,17 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
-export type ClientSlashCommandKind = "archive-agent" | "replace-agent-with-draft";
+export type ClientSlashCommandKind = "archive-agent" | "replace-agent-with-draft" | "side-chat";
 export type ClientSlashCommandExecution = "immediate" | "insert";
 
 export interface ClientSlashCommand {
   name: string;
   aliases: readonly string[];
   description: string;
-  descriptionKey: "composer.clientCommands.archiveAgent" | "composer.clientCommands.freshDraft";
+  descriptionKey:
+    | "composer.clientCommands.archiveAgent"
+    | "composer.clientCommands.freshDraft"
+    | "composer.clientCommands.sideChat";
   argumentHint: string;
   kind: ClientSlashCommandKind;
   execution: ClientSlashCommandExecution;
@@ -34,6 +37,31 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
     execution: "immediate",
   },
 ];
+
+/**
+ * `/btw <question>`: ask in a side chat, a fork of the session that leaves the agent's history
+ * alone. Offered only where the agent has the `btw` capability, so it is not in the list above.
+ */
+export const SIDE_CHAT_SLASH_COMMAND: ClientSlashCommand = {
+  name: "btw",
+  aliases: [],
+  description: "Ask a side question without interrupting the agent",
+  descriptionKey: "composer.clientCommands.sideChat",
+  argumentHint: "<question>",
+  kind: "side-chat",
+  execution: "insert",
+};
+
+/** The question of a `/btw <question>` message, or null when the text is not one. */
+export function resolveSideChatQuestion(input: {
+  text: string;
+  hasAttachments: boolean;
+}): string | null {
+  if (input.hasAttachments) return null;
+  const match = /^\/btw\s+([\s\S]+)$/.exec(input.text.trim());
+  const question = match?.[1]?.trim();
+  return question ? question : null;
+}
 
 const COMMAND_BY_NAME = new Map<string, ClientSlashCommand>();
 for (const command of CLIENT_SLASH_COMMANDS) {

@@ -236,6 +236,7 @@ export const en = {
     clientCommands: {
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
+      sideChat: "Ask a side question without interrupting the agent",
     },
     github: {
       searching: "Searching...",

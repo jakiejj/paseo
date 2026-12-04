@@ -6,6 +6,7 @@
 
 mod acp;
 mod api;
+mod btw;
 mod codex;
 mod commands;
 mod elicitation;
@@ -50,6 +51,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     ctx.scopes
         .add(Arc::new(lineage::AgentScope { ctx: ctx.clone() }));
     seed::register(reg, agents.clone());
+    btw::register(reg, agents.clone());
     api::register(reg, agents);
     Ok(())
 }

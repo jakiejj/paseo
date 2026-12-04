@@ -8,7 +8,7 @@
 //! One app-server process serves one session (thread). The ACP session id
 //! is the Codex thread id, so `session/load` resumes the thread.
 
-mod items;
+pub(crate) mod items;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

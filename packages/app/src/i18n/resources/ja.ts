@@ -240,6 +240,7 @@ export const ja: TranslationResources = {
     clientCommands: {
       archiveAgent: "現在のエージェントをアーカイブ",
       freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
+      sideChat: "エージェントを中断せずに別の質問をする",
     },
     github: {
       searching: "検索中...",

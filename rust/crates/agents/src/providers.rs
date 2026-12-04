@@ -369,6 +369,16 @@ impl Providers {
         )))
     }
 
+    /// Side chats (`/btw`) on provider `id`'s sessions: Claude's and Codex's own, or its
+    /// plugin's.
+    pub fn side(&self, id: &str) -> Option<Arc<dyn paseo_plugin::SideConversations>> {
+        match id {
+            "claude" => Some(Arc::new(crate::btw::claude::Claude)),
+            "codex" => Some(Arc::new(crate::btw::codex::Codex)),
+            _ => self.plugin(id)?.side_conversations(),
+        }
+    }
+
     /// The plugin that contributed provider `id`.
     pub fn plugin(&self, id: &str) -> Option<Arc<dyn ProviderPlugin>> {
         self.list.get(id).and_then(|p| p.plugin.clone())
@@ -516,7 +526,7 @@ impl Providers {
 /// What a plugin's status check gets: `command` resolved to a path, and the
 /// complete environment the adapter runs with (the daemon's minus `PASEO_*`,
 /// see `Conn::spawn`, plus the provider's).
-fn plugin_launch(l: &Launch) -> ProviderLaunch {
+pub(crate) fn plugin_launch(l: &Launch) -> ProviderLaunch {
     let mut env: BTreeMap<String, String> = std::env::vars()
         .filter(|(k, _)| !k.starts_with("PASEO_"))
         .collect();

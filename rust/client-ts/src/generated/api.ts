@@ -10,6 +10,21 @@ export interface Methods {
     params: T.IdParams;
     result: T.Agent;
   };
+  /** Close a side chat and discard its fork */
+  "agent.btw.close": {
+    params: T.BtwParams;
+    result: T.Empty;
+  };
+  /** Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic */
+  "agent.btw.open": {
+    params: T.BtwOpenParams;
+    result: T.SideChat;
+  };
+  /** Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once */
+  "agent.btw.send": {
+    params: T.BtwSendParams;
+    result: T.SideChat;
+  };
   /** Cancel the running turn and drop queued prompts */
   "agent.cancel": {
     params: T.IdParams;
@@ -839,6 +854,12 @@ export interface Methods {
 
 /** Every topic: `client.subscribe(name, params, handlers)`; `snapshot` answers the subscribe, `delta` is each live event. */
 export interface Topics {
+  /** A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed */
+  "agent.btw": {
+    params: T.BtwParams;
+    snapshot: T.SideChat;
+    delta: T.SideChat;
+  };
   /** An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue */
   "agent.queue": {
     params: T.IdParams;
@@ -961,6 +982,9 @@ export interface MethodMeta {
 
 export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
+  "agent.btw.close": { perm: "client", mcp: false, doc: "Close a side chat and discard its fork" },
+  "agent.btw.open": { perm: "client", mcp: false, doc: "Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic" },
+  "agent.btw.send": { perm: "client", mcp: false, doc: "Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once" },
   "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and drop queued prompts" },
   "agent.commands.list": { perm: "client", mcp: false, doc: "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`" },
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
@@ -1129,6 +1153,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
 };
 
 export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
+  "agent.btw": { perm: "client", mcp: false, doc: "A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed" },
   "agent.queue": { perm: "client", mcp: false, doc: "An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue" },
   "agent.timeline": { perm: "client", mcp: false, doc: "An agent's timeline: snapshot then item upserts; watches the agent. With `since_rev`, the snapshot has only newer items" },
   "agents": { perm: "client", mcp: false, doc: "Agents: snapshot then upsert deltas" },

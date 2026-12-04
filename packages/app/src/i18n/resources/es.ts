@@ -240,6 +240,7 @@ export const es: TranslationResources = {
     clientCommands: {
       archiveAgent: "Archivar el agente actual",
       freshDraft: "Archive este agente y comience un nuevo borrador",
+      sideChat: "Haz una pregunta aparte sin interrumpir al agente",
     },
     github: {
       searching: "Búsqueda...",

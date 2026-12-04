@@ -242,6 +242,22 @@ export interface Branches {
   remote: string[];
 }
 
+export interface BtwOpenParams {
+  /** The agent whose session the side chat forks. */
+  id: string;
+  /** The first question; without one the side chat waits for `agent.btw.send`. */
+  text?: string | null;
+}
+
+export interface BtwParams {
+  side_id: string;
+}
+
+export interface BtwSendParams {
+  side_id: string;
+  text: string;
+}
+
 export type Cadence =
   | {
     every_ms: number;
@@ -410,8 +426,9 @@ export interface CloneTopicParams {
 
 export interface ClusterCreateParams {
   /**
-   * Address other members dial to reach this host (`host:port` or `ws://…`).
-   * Defaults to `[cluster] address`, then the listen address.
+   * Address other members dial to reach this host (`host:port` or `ws://…`),
+   * or `none` when they cannot. Defaults to `[cluster] address`, then the
+   * listen address.
    */
   address?: string | null;
   name: string;
@@ -1004,7 +1021,7 @@ export interface JoinParams {
   /** Member to join through; defaults to the address inside the code. */
   address?: string | null;
   code: string;
-  /** This host's own address for the others to dial. Defaults like `cluster.create`. */
+  /** This host's own address for the others to dial, or `none`. Defaults like `cluster.create`. */
   self_address?: string | null;
 }
 
@@ -1863,6 +1880,24 @@ export type SetupSummaryChange =
     id: string;
     op: "remove";
   };
+
+export interface SideChat {
+  agent_id: string;
+  /** Opening the fork or answering the last message. */
+  busy: boolean;
+  closed: boolean;
+  id: string;
+  messages: SideMessage[];
+}
+
+export interface SideMessage {
+  /** Why the answer failed; `text` has what came before. */
+  error?: string;
+  /** `user` or `assistant`. */
+  role: string;
+  /** For the assistant, the answer so far while `SideChat::busy`. */
+  text: string;
+}
 
 export interface SkillInfo {
   /** From `[skills] source` rather than the bundle. */

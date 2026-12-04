@@ -302,6 +302,8 @@ struct Live {
     /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
     instructions_sent: Arc<AtomicBool>,
+    /// The `mcpServers` the session runs with, for a side chat's fork (`/btw`).
+    mcp: Vec<Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -510,6 +512,44 @@ impl AgentRt {
 
     pub fn agent(&self) -> Agent {
         self.watch.borrow().clone()
+    }
+
+    /// The session a side chat (`/btw`) forks, as the adapter runs it: a fork with other MCP
+    /// servers or another model would miss the prompt cache. With no adapter running, the MCP
+    /// servers carry the token the next start uses.
+    pub(crate) async fn side_open(&self) -> ApiResult<paseo_plugin::SideOpen> {
+        let (agent, mcp, token) = {
+            let st = self.st.lock().await;
+            let mcp = st.live.as_ref().map(|l| l.mcp.clone());
+            (st.agent.clone(), mcp, st.token.clone())
+        };
+        let session_id = agent.session_id.clone().ok_or_else(|| {
+            ApiError::conflict("the agent has no session yet: send it a message first")
+        })?;
+        let ws = self.ctx.workspace(&agent.workspace_id).await?;
+        let launch = self.providers.resolve_agent(&agent.provider).await?;
+        let mcp = match mcp {
+            Some(mcp) => mcp,
+            None => {
+                let token = match token {
+                    Some(t) => t,
+                    None => {
+                        let t = issue_token(&self.ctx, &agent).await?;
+                        self.st.lock().await.token.get_or_insert(t).clone()
+                    }
+                };
+                let pc = self.ctx.project_config(&ws.id).await.unwrap_or_default();
+                mcp_servers(&self.ctx, &pc, &token, true)
+            }
+        };
+        Ok(paseo_plugin::SideOpen {
+            session_id,
+            cwd: ws.path.into(),
+            launch: crate::providers::plugin_launch(&launch),
+            model: agent.model,
+            mode: agent.mode,
+            mcp_servers: mcp,
+        })
     }
 
     /// The adapter process runs: writes to the session's transcript are its
@@ -1776,6 +1816,9 @@ impl AgentRt {
         if crate::acp::tasks_supported(&init) {
             capabilities.push("background_tasks".to_string());
         }
+        if self.providers.side(&agent.provider).is_some() {
+            capabilities.push("btw".to_string());
+        }
         let mut st = self.st.lock().await;
         // Stored by option id from now on; the last applied of two keys for
         // one option is the one the session has.
@@ -1809,6 +1852,7 @@ impl AgentRt {
             images,
             embedded,
             instructions_sent: Arc::new(AtomicBool::new(false)),
+            mcp,
         })
     }
 

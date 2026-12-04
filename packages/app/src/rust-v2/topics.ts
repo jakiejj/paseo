@@ -7,9 +7,11 @@ import {
   forgeStatusSchema,
   postSchema,
   queueSchema,
+  sideChatSchema,
   threadSchema,
   type ForgeStatus,
   type QueuedPrompt,
+  type SideChat,
 } from "./wire";
 
 /** `agent.queue {id}`: the queued prompts, next first. */
@@ -17,6 +19,8 @@ export const agentQueueTopic: TopicDefinition<QueuedPrompt[]> = valueTopic(
   "agent.queue",
   queueSchema,
 );
+/** `agent.btw {side_id}`: a side chat, whole on every change. */
+export const agentBtwTopic: TopicDefinition<SideChat> = valueTopic("agent.btw", sideChatSchema);
 /** `threads`: every thread on the host. */
 export const threadsTopic = collectionTopic("threads", threadSchema);
 /** `thread {id}`: one thread's posts, keyed by post id. */

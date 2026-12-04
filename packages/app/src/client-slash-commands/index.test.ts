@@ -3,6 +3,7 @@ import {
   CLIENT_SLASH_COMMANDS,
   buildDraftAgentSetup,
   resolveClientSlashCommand,
+  resolveSideChatQuestion,
 } from "@/client-slash-commands";
 import type { Agent } from "@/stores/session-store";
 
@@ -126,5 +127,18 @@ describe("buildDraftAgentSetup", () => {
       model: "runtime-model",
       thinkingOptionId: "runtime-thinking",
     });
+  });
+
+  it("reads the question of a /btw message", () => {
+    expect(resolveSideChatQuestion({ text: "/btw why is this slow?", hasAttachments: false })).toBe(
+      "why is this slow?",
+    );
+    expect(
+      resolveSideChatQuestion({ text: "  /btw  line one\nline two ", hasAttachments: false }),
+    ).toBe("line one\nline two");
+    expect(resolveSideChatQuestion({ text: "/btw", hasAttachments: false })).toBeNull();
+    expect(resolveSideChatQuestion({ text: "/btwx hi", hasAttachments: false })).toBeNull();
+    expect(resolveSideChatQuestion({ text: "ask /btw hi", hasAttachments: false })).toBeNull();
+    expect(resolveSideChatQuestion({ text: "/btw hi", hasAttachments: true })).toBeNull();
   });
 });

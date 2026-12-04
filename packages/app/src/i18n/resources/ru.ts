@@ -240,6 +240,7 @@ export const ru: TranslationResources = {
     clientCommands: {
       archiveAgent: "Архивировать текущего агента",
       freshDraft: "Архивировать этого агента и создать новый черновик",
+      sideChat: "Задать побочный вопрос, не прерывая агента",
     },
     github: {
       searching: "Идет поиск...",

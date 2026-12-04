@@ -238,6 +238,7 @@ export const zhCN: TranslationResources = {
     clientCommands: {
       archiveAgent: "归档当前 Agent",
       freshDraft: "归档此 Agent 并开始新的草稿",
+      sideChat: "在不打断代理的情况下提一个旁支问题",
     },
     github: {
       searching: "正在搜索...",

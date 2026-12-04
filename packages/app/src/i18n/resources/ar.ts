@@ -238,6 +238,7 @@ export const ar: TranslationResources = {
     clientCommands: {
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
+      sideChat: "اطرح سؤالًا جانبيًا دون مقاطعة الوكيل",
     },
     github: {
       searching: "جارٍ البحث...",

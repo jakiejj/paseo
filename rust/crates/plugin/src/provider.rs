@@ -139,6 +139,11 @@ pub trait ProviderPlugin: Send + Sync {
         let _ = call;
         false
     }
+
+    /// Side conversations (`/btw`) on this provider's sessions; none by default.
+    fn side_conversations(&self) -> Option<Arc<dyn crate::SideConversations>> {
+        None
+    }
 }
 
 impl std::fmt::Debug for dyn ProviderPlugin {
