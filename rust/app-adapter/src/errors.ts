@@ -123,13 +123,15 @@ export class DaemonHelloRejectedError extends Error {
 
 /** The Rust daemon refuses a password over HTTP auth, which the adapter reports as this. */
 export class DaemonAuthenticationError extends DaemonHelloRejectedError {
-  declare readonly reason: DaemonAuthFailureReason;
+  override readonly reason: DaemonAuthFailureReason;
+
   constructor(reason: DaemonAuthFailureReason, rejection?: DaemonHelloRejection) {
     super(
       rejection ?? normalizeHelloRejection({ reason, accepts: ["password"] }),
       reason === "password_required" ? "Password required" : "Incorrect password",
     );
     this.name = "DaemonAuthenticationError";
+    this.reason = reason;
   }
 }
 
