@@ -84,6 +84,17 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Quick deploys of snapshot builds: our crates build like dev (fast, incremental), dependencies
+# stay optimized (built once) so terminal parsing and crypto keep their speed. Releases use
+# `release`. Select it with `--profile deploy`, or PASEO_RS_CARGO_PROFILE=deploy for
+# scripts/build-desktop-rs.mjs.
+[profile.deploy]
+inherits = "dev"
+debug = false
+
+[profile.deploy.package."*"]
+opt-level = 3
+
 # Patched vt100: see vendor/vt100/Cargo.toml.
 [patch.crates-io]
 vt100 = { path = "vendor/vt100" }

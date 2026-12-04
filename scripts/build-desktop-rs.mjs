@@ -59,7 +59,9 @@ function cargoTargetDir(sdkDir) {
 const sdkDir = process.env.PASEO_ET_TUNNEL_SDK_DIR;
 const lockPath = path.join(rustDir, "Cargo.lock");
 const originalLock = sdkDir ? readFileSync(lockPath) : null;
-const cargoArgs = ["build", "--release", "-p", "paseo-daemon"];
+// PASEO_RS_CARGO_PROFILE=deploy builds a quick snapshot (see the profile in rust/Cargo.toml).
+const cargoProfile = process.env.PASEO_RS_CARGO_PROFILE || "release";
+const cargoArgs = ["build", "--profile", cargoProfile, "-p", "paseo-daemon"];
 if (sdkDir) {
   cargoArgs.push(
     "--config",
@@ -74,7 +76,9 @@ try {
 const exe = process.platform === "win32" ? "paseo.exe" : "paseo";
 const stagedBin = path.join(desktopDir, "build-rs", "bin", exe);
 mkdirSync(path.dirname(stagedBin), { recursive: true });
-copyFileSync(path.join(cargoTargetDir(sdkDir), "release", exe), stagedBin);
+// Cargo writes the dev profile to target/debug, others to target/<profile>.
+const profileDir = cargoProfile === "dev" ? "debug" : cargoProfile;
+copyFileSync(path.join(cargoTargetDir(sdkDir), profileDir, exe), stagedBin);
 chmodSync(stagedBin, 0o755);
 
 // 2. The renderer, with the Rust adapter in place of @getpaseo/client.
