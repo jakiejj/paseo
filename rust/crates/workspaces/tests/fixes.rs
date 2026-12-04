@@ -1045,10 +1045,12 @@ async fn worktrees_survive_a_wiped_database() -> anyhow::Result<()> {
     assert!(list.contains(&*kept_dir.to_string_lossy()), "{list}");
     assert!(git_ok(&kept_dir, &["status"]));
 
-    // Opened on its own, the old worktree is an ordinary project: archiving
-    // and removing it leave it on disk.
+    // Opened on its own, the old worktree joins its repository's project as
+    // a worktree nobody made here: archiving and removing it leave it on disk.
     let own = call("project.open", json!({"path": kept_dir})).await?;
-    assert_eq!(own["project"]["path"], json!(kept_dir.to_string_lossy()));
+    assert_eq!(own["project"]["path"], json!(e.repo.to_string_lossy()));
+    assert_eq!(own["workspace"]["path"], json!(kept_dir.to_string_lossy()));
+    assert_eq!(own["workspace"]["kind"], json!("worktree"));
     assert_ne!(own["workspace"]["created_by_daemon"], json!(true), "{own}");
     call("workspace.archive", json!({"id": own["workspace"]["id"]})).await?;
     call("project.remove", json!({"id": own["project"]["id"]})).await?;

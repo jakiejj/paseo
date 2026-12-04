@@ -121,7 +121,8 @@ pub struct CloneParams {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Opened {
     pub project: Project,
-    /// The project's Main workspace.
+    /// The opened folder's workspace: the project's Main one, or a
+    /// worktree workspace when the folder is a linked git worktree.
     pub workspace: Workspace,
 }
 
@@ -401,6 +402,18 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
                 .map_err(|e| ApiError::from_io(&e))?;
         }
     }
+    // A linked worktree belongs to its main checkout's project, as one of
+    // its workspaces; opened alone it would split the repository in two.
+    if is_git && let Some(main) = git::main_worktree_of(&canon).await {
+        let opened = open_top(ctx, &main, true).await?;
+        return open_worktree(ctx, opened.project, &canon).await;
+    }
+    open_top(ctx, &canon, is_git).await
+}
+
+/// Open `canon` (a canonical directory, the top level when git) as a project.
+async fn open_top(ctx: &Ctx, canon: &Path, is_git: bool) -> ApiResult<Opened> {
+    let canon = canon.to_path_buf();
     let key = canon.to_string_lossy().into_owned();
     let remote = if is_git {
         remote::normalized(&canon).await
@@ -424,6 +437,57 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
         store::insert_project(ctx, &key, &dir_name(&canon), is_git, branch, remote).await?;
     tracing::info!(project_id = %project.id, workspace_id = %workspace.id, path = %key, git = is_git, "project added");
     Ok(Opened { project, workspace })
+}
+
+/// The workspace for linked worktree `path` of `project`, added when new.
+async fn open_worktree(ctx: &Ctx, project: Project, path: &Path) -> ApiResult<Opened> {
+    let key = path.to_string_lossy().into_owned();
+    if let Some(w) = store::workspace_by_path(ctx, &key).await?
+        && w.project_id == project.id
+    {
+        let workspace = store::set_field(ctx, &w.id, store::WsField::Archived(false)).await?;
+        return Ok(Opened { project, workspace });
+    }
+    let branch = git::current_branch(path).await;
+    let w = Workspace {
+        id: paseo_core::ids::new_id("wks"),
+        project_id: project.id.clone(),
+        kind: WorkspaceKind::Worktree,
+        path: key.clone(),
+        title: branch.clone().unwrap_or_else(|| dir_name(path)),
+        branch,
+        archived: false,
+        created_by_daemon: false,
+        base: None,
+        created_at: now_ms(),
+        auto_archive_on_merge: false,
+    };
+    store::insert_workspace(ctx, &w, store::Insert::default()).await?;
+    tracing::info!(project_id = %project.id, workspace_id = %w.id, path = %key, "worktree opened into its project");
+    Ok(Opened {
+        project,
+        workspace: w,
+    })
+}
+
+/// Fold projects that are linked worktrees of another checkout into that
+/// checkout's project. Older builds opened such folders as projects.
+pub async fn merge_worktree_projects(ctx: &Ctx) -> ApiResult<()> {
+    for p in store::projects(ctx).await? {
+        if !p.git {
+            continue;
+        }
+        let Some(main) = git::main_worktree_of(Path::new(&p.path)).await else {
+            continue;
+        };
+        let into = open_top(ctx, &main, true).await?.project;
+        if into.id == p.id {
+            continue;
+        }
+        store::merge_project(ctx, &p.id, &into.id).await?;
+        tracing::info!(from = %p.id, into = %into.id, path = %p.path, "worktree project merged into its repository");
+    }
+    Ok(())
 }
 
 /// `project.create`: `<parent>/<name>` made fresh (never an existing path),
@@ -1097,6 +1161,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .put::<dyn WorkspaceService>(Arc::new(Service { ctx: ctx.clone() }));
     ctx.scopes.add(Arc::new(CreatedBy { ctx: ctx.clone() }));
     let watchers = Arc::new(watch::Watchers::default());
+    {
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = merge_worktree_projects(&ctx).await {
+                tracing::warn!("merging worktree projects failed: {}", e.message);
+            }
+        });
+    }
 
     // projects
     reg.method(

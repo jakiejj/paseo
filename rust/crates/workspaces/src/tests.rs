@@ -2289,3 +2289,38 @@ async fn checkout_emits_checkout_changed() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_linked_worktree_opens_as_a_workspace_of_its_repository() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.repo.parent().map(Path::to_path_buf).unwrap_or_default();
+    sh(&e.repo, &["worktree", "add", "-b", "feat", "../wt-feat"]);
+    sh(&e.repo, &["worktree", "add", "-b", "old", "../wt-old"]);
+    let main = e.call("project.open", json!({"path": e.repo})).await?;
+    let wt = e
+        .call("project.open", json!({"path": parent.join("wt-feat")}))
+        .await?;
+    assert_eq!(wt["project"]["id"], main["project"]["id"]);
+    assert_eq!(wt["workspace"]["kind"], json!("worktree"));
+    assert_eq!(wt["workspace"]["branch"], json!("feat"));
+    let again = e
+        .call("project.open", json!({"path": parent.join("wt-feat/")}))
+        .await?;
+    assert_eq!(again["workspace"]["id"], wt["workspace"]["id"]);
+
+    // An older build opened a worktree as its own project: startup folds it in.
+    let old = parent.join("wt-old").canonicalize()?;
+    let (stale, stale_ws) =
+        store::insert_project(&e.ctx, &old.to_string_lossy(), "wt-old", true, None, None).await?;
+    merge_worktree_projects(&e.ctx).await?;
+    let projects = store::projects(&e.ctx).await?;
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert!(projects.iter().all(|p| p.id != stale.id));
+    let moved = store::workspace(&e.ctx, &stale_ws.id).await?;
+    assert_eq!(
+        Some(moved.project_id.as_str()),
+        main["project"]["id"].as_str()
+    );
+    assert_eq!(moved.kind, WorkspaceKind::Worktree);
+    Ok(())
+}

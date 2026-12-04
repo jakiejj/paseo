@@ -269,6 +269,45 @@ pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
     }
 }
 
+/// Fold project `from` into `into`: its workspaces move over as worktrees
+/// (ids kept, so agents stay attached) and `from` is forgotten. Repairs
+/// worktree folders that were once opened as projects of their own.
+pub async fn merge_project(ctx: &Ctx, from: &str, into: &str) -> ApiResult<Vec<Workspace>> {
+    let (from, into) = (from.to_string(), into.to_string());
+    ctx.changes
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE workspaces SET project_id=?2, kind='worktree' WHERE project_id=?1",
+                params![from, into],
+            )?;
+            let q =
+                format!("SELECT {WS_COLS} FROM workspaces WHERE project_id=?1 ORDER BY created_at");
+            let all = tx
+                .prepare(&q)?
+                .query_map([&into], ws_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            for w in &all {
+                tx.upsert(WORKSPACES, w)?;
+            }
+            if tx.execute("DELETE FROM projects WHERE id=?1", [&from])? > 0 {
+                tx.remove(PROJECTS, &from)?;
+            }
+            Ok(all)
+        })
+        .await
+        .map_err(internal)
+}
+
+/// The workspace at `path`, archived or not.
+pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Workspace>> {
+    let path = path.to_string();
+    let q = format!("SELECT {WS_COLS} FROM workspaces WHERE path=?1 ORDER BY created_at LIMIT 1");
+    ctx.db
+        .call(move |c| Ok(c.query_row(&q, [&path], ws_row).optional()?))
+        .await
+        .map_err(internal)
+}
+
 // ---------------------------------------------------------------- workspaces
 
 /// Stored columns a `Workspace` does not carry.

@@ -1227,6 +1227,18 @@ pub async fn worktrees(dir: &Path) -> ApiResult<Vec<WorktreeEntry>> {
     }
 }
 
+/// The main worktree of the repository whose linked worktree is `top` (a
+/// canonical top level), `None` when `top` is the main one or the main is
+/// bare or gone. TS groups a repository's worktrees under its main checkout.
+pub async fn main_worktree_of(top: &Path) -> Option<std::path::PathBuf> {
+    let first = worktrees(top).await.ok()?.into_iter().next()?;
+    if !first.usable() {
+        return None;
+    }
+    let main = tokio::fs::canonicalize(&first.path).await.ok()?;
+    (main != top).then_some(main)
+}
+
 /// Parse `git worktree list --porcelain`, NUL-separated when `z`. Paseo's
 /// `parseWorktreeEntriesTokens`: paths are kept byte for byte (no trimming),
 /// `locked` and `detached` lines are ignored, records without a path dropped.
