@@ -100,6 +100,35 @@ pub struct Prompt {
     /// Set when another agent sent it: the adapter gets it inside a
     /// `<paseo-system>` envelope (spec 2.3) instead of as user input.
     pub source: Option<Source>,
+    /// Move the agent to this provider before sending (`agent.provider.switch`
+    /// while a turn runs): the switch waits in the queue with the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<ProviderSwitch>,
+}
+
+/// Where `agent.provider.switch` moves an agent.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct ProviderSwitch {
+    pub provider: String,
+    /// Default the provider's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Session config options (by id or category, e.g. `thought_level`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: store::Options,
+}
+
+/// `agent.provider.switch`'s result.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchResult {
+    /// The agent after the switch; unchanged while the switch waits in the queue.
+    pub agent: Agent,
+    /// The prompt sent with the switch. `queued` when a turn was running:
+    /// the switch happens when the prompt's turn comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptResult>,
 }
 
 /// The agent a prompt came from.
@@ -182,6 +211,9 @@ pub struct QueuedPrompt {
     /// Number of attached images.
     #[serde(default)]
     pub images: usize,
+    /// The provider the agent moves to before this prompt is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_to: Option<String>,
     pub created_at: i64,
     /// 1-based; position 1 runs next.
     pub position: usize,
@@ -212,6 +244,7 @@ fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
                 sender: q.p.sender.clone(),
                 from_agent: q.p.source.as_ref().map(|s| agent_ref(&s.host, &s.agent_id)),
                 images: q.p.images.len(),
+                switch_to: q.p.switch.as_ref().map(|s| s.provider.clone()),
                 created_at: q.created_at,
                 position: i + 1,
             }
@@ -688,15 +721,252 @@ impl AgentRt {
             return Ok(result);
         }
         st.busy = true;
-        self.begin_turn(&mut st, &p).await;
-        drop(st);
-        let me = self.clone();
-        tokio::spawn(async move { me.turn_loop(p).await });
+        self.start_turn(&mut st, p).await;
         Ok(PromptResult {
             prompt: id,
             queued: false,
             position: 0,
         })
+    }
+
+    /// Start `p` with `busy` held: its turn, or first its provider switch.
+    async fn start_turn(self: &Arc<Self>, st: &mut State, p: Prompt) {
+        if p.switch.is_some() {
+            tokio::spawn(self.clone().switch_then_turn(p));
+            return;
+        }
+        self.begin_turn(st, &p).await;
+        let me = self.clone();
+        tokio::spawn(async move { me.turn_loop(p).await });
+    }
+
+    /// `agent.provider.switch`: move the agent to another provider (or, on
+    /// the same provider, another model, mode or options), then send
+    /// `prompt`. While a turn runs the switch waits in the queue with the
+    /// prompt and happens when its turn comes; with no prompt it is refused.
+    pub async fn switch_provider(
+        self: &Arc<Self>,
+        sw: ProviderSwitch,
+        prompt: Option<Prompt>,
+        op: Option<&str>,
+    ) -> ApiResult<SwitchResult> {
+        if !self.providers.exists(&sw.provider) {
+            return Err(ApiError::bad_request(format!(
+                "unknown provider {}",
+                sw.provider
+            )));
+        }
+        let mut st = self.st.lock().await;
+        if st.agent.archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        if st.busy {
+            let Some(mut p) = prompt else {
+                return Err(ApiError::conflict(
+                    "the agent is running; send a prompt with the switch to queue it",
+                ));
+            };
+            p.switch = Some(sw);
+            let id = new_id("prm");
+            let mut queue = st.queue.clone();
+            queue.push_back(Arc::new(Queued {
+                id: id.clone(),
+                created_at: now_ms(),
+                p,
+            }));
+            let result = PromptResult {
+                prompt: id,
+                queued: true,
+                position: queue.len(),
+            };
+            self.replace_queue(&mut st, queue, op.map(|op| (op, &result)))
+                .await?;
+            return Ok(SwitchResult {
+                agent: st.agent.clone(),
+                prompt: Some(result),
+            });
+        }
+        st.busy = true;
+        drop(st);
+        let switched = self.apply_switch(&sw).await;
+        let mut st = self.st.lock().await;
+        let started = match (&switched, prompt) {
+            (Ok(()), Some(mut p)) if !st.agent.archived => {
+                let id = new_id("prm");
+                p.switch = None;
+                self.begin_turn(&mut st, &p).await;
+                let me = self.clone();
+                tokio::spawn(async move { me.turn_loop(p).await });
+                Some(PromptResult {
+                    prompt: id,
+                    queued: false,
+                    position: 0,
+                })
+            }
+            _ => {
+                // Prompts sent while the switch ran waited behind it.
+                self.run_next_or_idle(&mut st).await;
+                None
+            }
+        };
+        switched?;
+        Ok(SwitchResult {
+            agent: st.agent.clone(),
+            prompt: started,
+        })
+    }
+
+    /// With `busy` held and no turn running: start the next queued prompt,
+    /// or go idle.
+    async fn run_next_or_idle(self: &Arc<Self>, st: &mut State) {
+        if !st.agent.archived
+            && let Some(next) = self.pop_queue(st).await
+        {
+            self.start_turn(st, next).await;
+            return;
+        }
+        st.busy = false;
+    }
+
+    /// A queued prompt's provider switch, then its turn. A failed switch
+    /// keeps the prompt (with its switch) at the front of the queue and
+    /// leaves the agent idle: the next turn's end tries it again, and
+    /// `agent.queue.remove` drops it.
+    fn switch_then_turn(self: Arc<Self>, p: Prompt) -> BoxFuture<'static, ()> {
+        async move {
+            let Some(sw) = p.switch.clone() else { return };
+            let switched = self.apply_switch(&sw).await;
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                st.busy = false;
+                return;
+            }
+            match switched {
+                Ok(()) => {
+                    let mut p = p;
+                    p.switch = None;
+                    self.begin_turn(&mut st, &p).await;
+                    drop(st);
+                    self.turn_loop(p).await;
+                }
+                Err(e) => {
+                    tracing::warn!(agent = %st.agent.id, to = %sw.provider, "provider switch failed: {e}");
+                    self.push(
+                        &mut st,
+                        TimelineKind::Error,
+                        json!({"message": format!("Could not switch to {}: {}", sw.provider, e.message), "code": e.code}),
+                    )
+                    .await;
+                    let mut queue = st.queue.clone();
+                    queue.push_front(Arc::new(Queued {
+                        id: new_id("prm"),
+                        created_at: now_ms(),
+                        p,
+                    }));
+                    if let Err(e) = self.replace_queue(&mut st, queue, None).await {
+                        tracing::error!(agent = %st.agent.id, "could not keep the prompt of a failed switch: {e}");
+                    }
+                    st.busy = false;
+                    st.last_active = Instant::now();
+                    self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+                }
+            }
+        }
+        .boxed()
+    }
+
+    /// Move the idle agent (its caller holds `busy`) to `sw`. Another
+    /// provider drops the provider session: the adapter stops, the session
+    /// id and the session's config are forgotten, and the agent's own
+    /// timeline is kept as a transcript for the next prompt (seed.rs), so
+    /// the new provider's session starts with the conversation so far. A
+    /// `system` item with `provider_switch` marks the switch.
+    async fn apply_switch(self: &Arc<Self>, sw: &ProviderSwitch) -> ApiResult<()> {
+        let (agent_id, from) = {
+            let st = self.st.lock().await;
+            (st.agent.id.clone(), st.agent.provider.clone())
+        };
+        if sw.provider == from {
+            if let Some(m) = &sw.model {
+                self.set_model(m).await?;
+            }
+            if let Some(m) = &sw.mode {
+                self.set_mode(m).await?;
+            }
+            for (k, v) in &sw.options {
+                self.set_option(k, v).await?;
+            }
+            return Ok(());
+        }
+        // Not installed or not runnable: refuse before dropping the session.
+        self.providers.resolve_checked(&sw.provider).await?;
+        let _start = self.start_lock.lock().await;
+        let seed = crate::seed::build_for_switch(&self.ctx, &agent_id, &from).await?;
+        let mut st = self.st.lock().await;
+        if st.agent.archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        if let Some(live) = st.live.take() {
+            self.kill_conn(&live.conn).await;
+        }
+        st.model_cfg = None;
+        st.mode_cfg = None;
+        st.config_options = Value::Null;
+        store::save_config_options(&self.ctx, &agent_id, &Value::Null).await?;
+        st.options = sw.options.clone();
+        store::save_options(&self.ctx, &agent_id, &st.options).await?;
+        st.tl.set_plugin(self.providers.plugin(&sw.provider));
+        if let Some(s) = &seed {
+            crate::seed::store_pending(&self.ctx, &agent_id, &s.seed).await?;
+        }
+        let (from_model, from_session) = (st.agent.model.clone(), st.agent.session_id.clone());
+        self.update(&mut st, |a| {
+            a.provider = sw.provider.clone();
+            a.model = sw.model.clone();
+            a.mode = sw.mode.clone();
+            a.session_id = None;
+            a.capabilities = vec!["rewind".into()];
+        })
+        .await;
+        let label = |p: &str, m: &Option<String>| match m {
+            Some(m) => format!("{p} ({m})"),
+            None => p.to_string(),
+        };
+        let mut context = json!({
+            "included_items": seed.as_ref().map_or(0, |s| s.included_items),
+            "truncated": seed.as_ref().is_some_and(|s| s.truncated),
+            "char_count": seed.as_ref().map_or(0, |s| s.seed.markdown.len()),
+        });
+        if let Some(s) = &seed {
+            context["budget_chars"] = json!(s.budget_chars);
+        }
+        let mut marker = json!({
+            "from_provider": from,
+            "to_provider": sw.provider,
+            "context": context,
+        });
+        if let Some(m) = &from_model {
+            marker["from_model"] = json!(m);
+        }
+        if let Some(m) = &sw.model {
+            marker["to_model"] = json!(m);
+        }
+        if let Some(s) = &from_session {
+            marker["from_session_id"] = json!(s);
+        }
+        let text = format!(
+            "Switched from {} to {}.",
+            label(&from, &from_model),
+            label(&sw.provider, &sw.model)
+        );
+        self.push(
+            &mut st,
+            TimelineKind::System,
+            json!({"text": text, "provider_switch": marker}),
+        )
+        .await;
+        tracing::info!(agent = %agent_id, from = %from, to = %sw.provider, "provider switched");
+        Ok(())
     }
 
     /// Hand the current queue to `agent.queue` subscribers and `ctx.events`
@@ -790,10 +1060,9 @@ impl AgentRt {
                 return Err(ApiError::not_found("agent is gone"));
             };
             st.busy = true;
-            self.begin_turn(&mut st, &q.p).await;
+            me.start_turn(&mut st, q.p).await;
             let queue = queue_list(&st.queue);
             drop(st);
-            tokio::spawn(async move { me.turn_loop(q.p).await });
             return Ok(PromoteResult {
                 cancelled: false,
                 steered: false,
@@ -1010,6 +1279,11 @@ impl AgentRt {
                 json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason}),
             );
             if let Some(next) = self.pop_queue(&mut st).await {
+                if next.switch.is_some() {
+                    // Its provider switch first; that task runs its turn.
+                    tokio::spawn(self.clone().switch_then_turn(next));
+                    return;
+                }
                 self.begin_turn(&mut st, &next).await;
                 p = next;
                 continue;
@@ -2319,6 +2593,10 @@ impl AgentRt {
             None
         };
         match next {
+            Some(p) if p.switch.is_some() => {
+                drop(st);
+                self.switch_then_turn(p).await;
+            }
             Some(p) => {
                 self.begin_turn(&mut st, &p).await;
                 drop(st);
@@ -2580,6 +2858,7 @@ impl Agents {
                 images: vec![],
                 sender: sender.to_string(),
                 source: None,
+                switch: None,
             })
             .await?;
         Ok(res.prompt)
@@ -2720,12 +2999,7 @@ impl Agents {
                 let agent = st.agent.clone();
                 // Prompts sent while the history replayed queued behind it.
                 match rt.pop_queue(&mut st).await {
-                    Some(next) => {
-                        rt.begin_turn(&mut st, &next).await;
-                        drop(st);
-                        let rt = rt.clone();
-                        tokio::spawn(async move { rt.turn_loop(next).await });
-                    }
+                    Some(next) => rt.start_turn(&mut st, next).await,
                     None => st.busy = false,
                 }
                 Ok(agent)
@@ -2778,6 +3052,7 @@ impl Agents {
                 images: vec![],
                 sender: "daemon".into(),
                 source: None,
+                switch: None,
             });
             if has_queued_work || reprompt.is_some() {
                 rt.start_recovery(reprompt).await;

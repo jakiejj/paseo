@@ -64,6 +64,9 @@ pub fn spawn(ctx: Ctx, agents: Arc<Agents>) {
 }
 
 struct Tracked {
+    /// The provider and session followed: another (`agent.provider.switch`)
+    /// means another transcript.
+    session: (String, String),
     path: PathBuf,
     dir: PathBuf,
     tx: mpsc::UnboundedSender<()>,
@@ -163,8 +166,10 @@ impl State {
             self.untrack(&a.id);
             return;
         };
-        if self.tracked.contains_key(&a.id) {
-            return;
+        match self.tracked.get(&a.id) {
+            Some(t) if t.session.0 == a.provider && t.session.1 == session_id => return,
+            Some(_) => self.untrack(&a.id),
+            None => {}
         }
         if self
             .missing
@@ -219,6 +224,7 @@ impl State {
         self.tracked.insert(
             a.id.clone(),
             Tracked {
+                session: (a.provider.clone(), session_id.to_string()),
                 path,
                 dir,
                 tx,

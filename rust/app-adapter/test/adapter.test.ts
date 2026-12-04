@@ -234,6 +234,51 @@ describe("host agent profiles", () => {
   });
 });
 
+describe("provider switching", () => {
+  it("switches through agent.provider.switch and reports a queued switch", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_switching"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    let queued = false;
+    daemon.methods.set("agent.provider.switch", (params) => ({
+      agent: { ...agent("a1"), provider: queued ? "claude" : params.provider },
+      prompt: { queued, op: "op-1" },
+    }));
+
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSwitching === true);
+    const switched = await c.switchAgentProvider("a1", {
+      provider: "codex",
+      modeId: "auto",
+      thinkingOptionId: "high",
+      providerOptions: { fast: true },
+      text: "carry on",
+      images: [{ data: "AAAA", mimeType: "image/png" }],
+    });
+    expect(calls("agent.provider.switch")[0].params).toMatchObject({
+      id: "a1",
+      provider: "codex",
+      mode: "auto",
+      options: { fast: "true", thought_level: "high" },
+      prompt: "carry on",
+      images: [{ mime: "image/png", base64: "AAAA" }],
+    });
+    expect(switched.agent?.provider).toBe("codex");
+    expect(switched.deliveryStatus).toBeUndefined();
+
+    queued = true;
+    const later = await c.switchAgentProvider("a1", { provider: "codex", text: "next" });
+    expect(later.deliveryStatus).toBe("queued");
+    expect(later.agent?.provider).toBe("claude");
+  });
+});
+
 describe("calls", () => {
   it("maps old requests onto API.md methods", async () => {
     daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));

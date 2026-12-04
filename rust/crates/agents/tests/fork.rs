@@ -44,10 +44,14 @@ async fn env_with(agents_extra: &str) -> anyhow::Result<Env> {
 }
 
 /// `provider_env` is appended inside the fake provider's `env` table (`, KEY = "v"`).
+/// In `agents_extra`, `{bin}` is the quoted fake agent and `{home}` the home dir.
 async fn env_full(agents_extra: &str, provider_env: &str) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let agents_extra = agents_extra
+        .replace("{bin}", &format!("{bin:?}"))
+        .replace("{home}", &home.to_string_lossy());
     std::fs::create_dir_all(home.join("repo"))?;
     std::fs::write(
         home.join("config.toml"),
@@ -414,5 +418,197 @@ async fn summary_seed_runs_on_the_agents_own_provider() -> anyhow::Result<()> {
         .find(|t| t.contains("Reply with only a JSON object"))
         .ok_or_else(|| anyhow::anyhow!("no summarizer prompt"))?;
     assert!(asked.contains("Echo: hello"), "{asked}");
+    Ok(())
+}
+
+/// A second fake provider, logging to `acp2.log`.
+const FAKE2: &str = "\n[agents.providers.fake2]\ncommand = {bin}\nname = \"Fake 2\"\nenv = { FAKE_ACP_LOG = \"{home}/acp2.log\" }\n";
+
+fn prompt_in(home: &Path, log: &str, text: &str) -> anyhow::Result<Vec<Value>> {
+    std::fs::read_to_string(home.join(log))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| {
+            m["params"]["prompt"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .find(|blocks| blocks.last().is_some_and(|b| b["text"] == text))
+        .ok_or_else(|| anyhow::anyhow!("no session/prompt with {text:?} in {log}"))
+}
+
+fn switch_markers(items: &[TimelineItem]) -> Vec<Value> {
+    items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::System)
+        .filter_map(|i| i.data.get("provider_switch").cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn provider_switch_carries_the_conversation_to_the_new_provider() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let home = e.dir.path().to_path_buf();
+    let a = e.create("first ask").await?;
+    let a = e.wait(&a.id).await?;
+    let sid1 = a.session_id.clone().expect("a session");
+
+    let r = e
+        .call(
+            "agent.provider.switch",
+            json!({"id": a.id, "provider": "fake2", "prompt": "after switch"}),
+        )
+        .await?;
+    assert_eq!(r["agent"]["provider"], "fake2", "{r}");
+    assert_eq!(r["prompt"]["queued"], false, "{r}");
+    let b = e.wait(&a.id).await?;
+    assert_eq!(b.provider, "fake2");
+    let sid2 = b.session_id.clone().expect("a new session");
+    assert_ne!(sid2, sid1);
+
+    // The new provider got the conversation so far ahead of the prompt.
+    let blocks = prompt_in(&home, "acp2.log", "after switch")?;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks[0]["type"], "resource");
+    let md = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(md.starts_with("# Transcript of this conversation"), "{md}");
+    assert!(md.contains("### User\n\nfirst ask"), "{md}");
+    assert!(md.contains("### Assistant\n\nEcho: first ask"), "{md}");
+
+    // The timeline marks the switch, then goes on with the new provider.
+    let items = e.items(&a.id).await?;
+    let markers = switch_markers(&items);
+    assert_eq!(markers.len(), 1, "{items:#?}");
+    let m = &markers[0];
+    assert_eq!(m["from_provider"], "fake");
+    assert_eq!(m["to_provider"], "fake2");
+    assert_eq!(m["from_session_id"], sid1.as_str());
+    assert!(
+        m["context"]["included_items"].as_u64().unwrap_or(0) > 0,
+        "{m}"
+    );
+    assert_eq!(m["context"]["truncated"], false);
+    let at = items
+        .iter()
+        .position(|i| i.data.get("provider_switch").is_some())
+        .unwrap_or_default();
+    assert_eq!(items[at + 1].kind, TimelineKind::UserMessage);
+    assert_eq!(items[at + 1].data["text"], "after switch");
+    assert!(
+        items[at..]
+            .iter()
+            .any(|i| i.kind == TimelineKind::AssistantMessage
+                && i.data["text"] == "Echo: after switch"),
+        "{items:#?}"
+    );
+
+    // The transcript goes out once.
+    e.prompt(&a.id, "plain").await?;
+    assert_eq!(prompt_in(&home, "acp2.log", "plain")?.len(), 1);
+
+    // Back to the first provider: a fresh session seeded with all of it.
+    e.call(
+        "agent.provider.switch",
+        json!({"id": a.id, "provider": "fake", "prompt": "back again"}),
+    )
+    .await?;
+    let c = e.wait(&a.id).await?;
+    assert_eq!(c.provider, "fake");
+    let sid3 = c.session_id.clone().expect("a session");
+    assert!(sid3 != sid1 && sid3 != sid2, "{sid1} {sid2} {sid3}");
+    let blocks = prompt_in(&home, "acp.log", "back again")?;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let md = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(md.contains("first ask"), "{md}");
+    assert!(md.contains("### Assistant\n\nEcho: plain"), "{md}");
+    assert!(md.contains("Switched from fake (m1) to fake2."), "{md}");
+    assert_eq!(switch_markers(&e.items(&a.id).await?).len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_switch_during_a_turn_waits_in_the_queue() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let home = e.dir.path().to_path_buf();
+    let a = e.create("slow start").await?;
+
+    // Running: without a prompt the switch is refused, with one it queues.
+    let err = e
+        .call(
+            "agent.provider.switch",
+            json!({"id": a.id, "provider": "fake2"}),
+        )
+        .await
+        .expect_err("busy");
+    assert_eq!(err.code, "conflict", "{err:?}");
+    let r = e
+        .call(
+            "agent.provider.switch",
+            json!({"id": a.id, "provider": "fake2", "prompt": "queued switch"}),
+        )
+        .await?;
+    assert_eq!(r["prompt"]["queued"], true, "{r}");
+    assert_eq!(r["agent"]["provider"], "fake", "{r}");
+    let queue = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(queue[0]["switch_to"], "fake2", "{queue}");
+
+    let b = e.wait(&a.id).await?;
+    assert_eq!(b.provider, "fake2");
+    let items = e.items(&a.id).await?;
+    let seen: Vec<(TimelineKind, String)> = items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.kind,
+                TimelineKind::UserMessage | TimelineKind::TurnEnd | TimelineKind::System
+            )
+        })
+        .map(|i| {
+            (
+                i.kind,
+                i.data["text"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (TimelineKind::UserMessage, "slow start".into()),
+            (TimelineKind::TurnEnd, String::new()),
+            (
+                TimelineKind::System,
+                "Switched from fake (m1) to fake2.".into()
+            ),
+            (TimelineKind::UserMessage, "queued switch".into()),
+            (TimelineKind::TurnEnd, String::new()),
+        ],
+        "{items:#?}"
+    );
+    let blocks = prompt_in(&home, "acp2.log", "queued switch")?;
+    let md = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(md.contains("slow start"), "{md}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_switch_to_an_unknown_provider_is_refused() -> anyhow::Result<()> {
+    let e = env_with("").await?;
+    let a = e.create("hello").await?;
+    let a = e.wait(&a.id).await?;
+    let err = e
+        .call(
+            "agent.provider.switch",
+            json!({"id": a.id, "provider": "nope", "prompt": "x"}),
+        )
+        .await
+        .expect_err("unknown provider");
+    assert_eq!(err.code, "bad_request", "{err:?}");
+    let same = e.wait(&a.id).await?;
+    assert_eq!(same.provider, "fake");
+    assert_eq!(same.session_id, a.session_id);
+    assert!(switch_markers(&e.items(&a.id).await?).is_empty());
     Ok(())
 }

@@ -523,6 +523,60 @@ pub async fn build(ctx: &Ctx, caller: &Caller, p: SeedParams) -> ApiResult<Seed>
     })
 }
 
+/// An agent's own transcript for the provider it moves to
+/// (`agent.provider.switch`), with what it holds for the switch marker.
+#[derive(Debug, Clone)]
+pub struct SwitchSeed {
+    pub seed: Seed,
+    /// Timeline items the transcript carries verbatim.
+    pub included_items: usize,
+    /// Older items were left out to fit `seed_max_chars`.
+    pub truncated: bool,
+    pub budget_chars: usize,
+}
+
+/// Render agent `agent_id`'s own timeline (with the agents it was seeded
+/// from) for the provider it moves to. `None` when there is nothing to
+/// carry. No summary: the switch should not wait on an LLM.
+pub async fn build_for_switch(
+    ctx: &Ctx,
+    agent_id: &str,
+    from: &str,
+) -> ApiResult<Option<SwitchSeed>> {
+    let source = agent_ref(&ctx.host_id, agent_id);
+    let max = max_chars(ctx);
+    let (items, unread, rev) =
+        read_with_ancestors(ctx, &Caller::Internal, &source, None, 2 * max).await?;
+    let budget = max - RESERVE;
+    let fitted = fit(&items, budget);
+    if fitted.recent.is_empty() {
+        return Ok(None);
+    }
+    let older_items = fitted.older_items + unread;
+    let mut doc = format!(
+        "# Transcript of this conversation\n\nThis conversation ran on another agent provider ({from}) until now, up to its timeline rev {rev}; you take it over from here. Continue the work from where it ends; the user's message follows.\n\n"
+    );
+    if older_items > 0 {
+        doc.push_str(&format!(
+            "_{older_items} earlier timeline item(s) were left out to fit the size limit._\n\n"
+        ));
+    }
+    doc.push_str("## Conversation\n\n");
+    doc.push_str(&fitted.recent);
+    doc.push('\n');
+    Ok(Some(SwitchSeed {
+        included_items: items.len() - fitted.older_items,
+        truncated: older_items > 0,
+        budget_chars: budget,
+        seed: Seed {
+            agent: source,
+            rev,
+            mode: SeedMode::Full,
+            markdown: doc,
+        },
+    }))
+}
+
 // ------------------------------------------------------ the pending seed
 
 pub fn init_schema(c: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -538,9 +592,19 @@ pub fn init_schema(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 /// Start the new agent's timeline with `seeded_from` and keep the transcript
 /// for its first prompt.
 pub async fn attach(ctx: &Ctx, rt: &AgentRt, seed: Seed) -> ApiResult<()> {
-    let agent_id = rt.agent().id;
+    store_pending(ctx, &rt.agent().id, &seed).await?;
+    rt.append(
+        TimelineKind::SeededFrom,
+        json!({"agent": seed.agent, "rev": seed.rev, "mode": seed.mode.as_str()}),
+    )
+    .await;
+    Ok(())
+}
+
+/// Keep `seed` for agent `agent_id`'s next prompt, replacing one still waiting.
+pub async fn store_pending(ctx: &Ctx, agent_id: &str, seed: &Seed) -> ApiResult<()> {
     let uri = format!("paseo://agent/{}/transcript?rev={}", seed.agent, seed.rev);
-    let (id, md) = (agent_id.clone(), seed.markdown);
+    let (id, md) = (agent_id.to_string(), seed.markdown.clone());
     ctx.db
         .call(move |c| {
             c.execute(
@@ -550,13 +614,7 @@ pub async fn attach(ctx: &Ctx, rt: &AgentRt, seed: Seed) -> ApiResult<()> {
             Ok(())
         })
         .await
-        .map_err(internal)?;
-    rt.append(
-        TimelineKind::SeededFrom,
-        json!({"agent": seed.agent, "rev": seed.rev, "mode": seed.mode.as_str()}),
-    )
-    .await;
-    Ok(())
+        .map_err(internal)
 }
 
 /// The prompt block carrying the agent's waiting transcript, if any: an

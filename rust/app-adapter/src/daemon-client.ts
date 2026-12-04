@@ -253,6 +253,22 @@ export interface AgentMessageReceipt {
   activeTurnBehavior?: string;
   guidance?: string;
 }
+export interface SwitchAgentProviderOptions {
+  provider: string;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  providerOptions?: Record<string, unknown>;
+  text: string;
+  messageId?: string;
+  images?: Array<{ data: string; mimeType: string }>;
+  attachments?: unknown[];
+  activeTurnBehavior?: "queue";
+}
+export interface SwitchAgentProviderResult {
+  agent?: AgentSnapshotPayload;
+  deliveryStatus?: "queued";
+}
 export interface SendMessageOptions {
   sourceAgentId?: string;
   messageId?: string;
@@ -857,6 +873,7 @@ class AdapterDaemonClient {
         // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
+        ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
         ...(info.capabilities.includes("provider_subagents")
           ? {
               providerSubagents: true,
@@ -1409,6 +1426,37 @@ class AdapterDaemonClient {
     }
     await this.call("agent.prompt", { id: agentId, text, images, ...(op ? { op } : {}) });
     return {};
+  }
+
+  /**
+   * Moves the agent to another provider and sends `text` on the new session. While a turn runs
+   * the host queues both and switches when their turn comes.
+   */
+  async switchAgentProvider(
+    agentId: string,
+    options: SwitchAgentProviderOptions,
+  ): Promise<SwitchAgentProviderResult> {
+    const modelParams = await this.agentModelParams(
+      options.provider,
+      options.model ?? undefined,
+      options.thinkingOptionId ?? undefined,
+    );
+    const res = await this.call<{ agent: Agent; prompt?: { queued: boolean } }>(
+      "agent.provider.switch",
+      {
+        id: agentId,
+        provider: options.provider,
+        ...(modelParams.model ? { model: modelParams.model } : {}),
+        ...(options.modeId ? { mode: options.modeId } : {}),
+        options: { ...stringOptions(options.providerOptions ?? {}), ...modelParams.options },
+        prompt: options.text,
+        images: (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data })),
+      },
+    );
+    const agent = toAgentSnapshot(res.agent, {
+      workspace: await this.workspaceById(res.agent.workspace_id),
+    });
+    return { agent, ...(res.prompt?.queued ? { deliveryStatus: "queued" as const } : {}) };
   }
 
   async sendMessage(

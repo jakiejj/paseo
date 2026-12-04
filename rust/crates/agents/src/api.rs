@@ -16,7 +16,7 @@ use crate::runtime::{
     AGENTS_TOPIC, AgentRt, Agents, ConfigOption, Image, NewAgent, PendingPermission, Prompt,
     Source, TIMELINE_TOPIC, merge_live,
 };
-use crate::runtime::{QUEUE_TOPIC, QueuedPrompt, SteerResult};
+use crate::runtime::{ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult};
 use crate::sessions::{self, ProviderSession};
 use crate::store::{self, Page};
 use crate::{profiles, search, subagents};
@@ -184,6 +184,27 @@ struct ApplyConfigParams {
     mode: Option<String>,
     #[serde(default)]
     options: store::Options,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SwitchParams {
+    id: String,
+    /// The provider to move to; the agent's own provider changes only
+    /// the model, mode and options.
+    provider: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    /// Session config options for the new session (by id or category).
+    #[serde(default)]
+    options: store::Options,
+    /// Sent once the switch is done. Required while a turn runs: the
+    /// switch then waits in the queue with it.
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    images: Vec<Image>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -786,6 +807,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         images: vec![],
                         sender: req.caller.name().to_string(),
                         source: source(&req.ctx, &a, &req.caller).await,
+                        switch: None,
                     })
                     .await?;
                 }
@@ -853,6 +875,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                             images: p.images,
                             sender: req.caller.name().to_string(),
                             source: source(&req.ctx, &a, &req.caller).await,
+                            switch: None,
                         },
                         op,
                     )
@@ -1027,6 +1050,38 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.provider.switch",
+        MethodOpts::client(
+            "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt",
+        ),
+        move |req, p: SwitchParams| {
+            let a = a.clone();
+            async move {
+                let lock = op_lock(&format!("config:{}", p.id));
+                let _guard = lock.lock().await;
+                let rt = a.get(&p.id).await?;
+                let text = p.prompt.unwrap_or_default();
+                let prompt = (!text.trim().is_empty() || !p.images.is_empty()).then(|| Prompt {
+                    text,
+                    images: p.images,
+                    sender: req.caller.name().to_string(),
+                    source: None,
+                    switch: None,
+                });
+                let sw = ProviderSwitch {
+                    provider: p.provider,
+                    model: p.model.filter(|m| !m.trim().is_empty()),
+                    mode: p.mode.filter(|m| !m.trim().is_empty()),
+                    options: p.options,
+                };
+                rt.switch_provider(sw, prompt, None).await
+            }
+        },
+    );
+    reg.capability("provider_switching");
 
     let a = agents.clone();
     reg.method(
@@ -1349,6 +1404,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         images: p.images,
                         sender: req.caller.name().to_string(),
                         source: source(&req.ctx, &a, &req.caller).await,
+                        switch: None,
                     })
                     .await?;
                 Ok(r)

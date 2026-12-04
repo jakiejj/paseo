@@ -248,7 +248,6 @@ export const OLD_CLIENT_METHODS = [
   "subscribeTerminal",
   "supportsBackgroundWorkspaces",
   "supportsDrain",
-  "switchAgentProvider",
   "undoWorkspaceArchive",
   "uninstallAgentSkills",
   "unregisterPushToken",

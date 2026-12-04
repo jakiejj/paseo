@@ -92,6 +92,11 @@ impl Timeline {
         self.mcp_servers = names;
     }
 
+    /// The agent moved to another provider (`agent.provider.switch`).
+    pub fn set_plugin(&mut self, plugin: Option<Arc<dyn ProviderPlugin>>) {
+        self.plugin = plugin;
+    }
+
     /// An open tool call the plugin says keeps the turn running (see
     /// `ProviderPlugin::keeps_turn_open`). Always false without a plugin.
     pub fn keeps_turn_open(&self) -> bool {

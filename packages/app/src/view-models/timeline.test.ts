@@ -93,6 +93,35 @@ describe("timeline view model", () => {
     });
   });
 
+  it("shows a provider switch marker as the provider switch row", () => {
+    const [row] = toStreamItems(
+      item(3, "system", {
+        text: "Switched from claude (opus) to codex.",
+        provider_switch: {
+          from_provider: "claude",
+          to_provider: "codex",
+          from_model: "opus",
+          from_session_id: "s1",
+          context: { included_items: 4, truncated: false, char_count: 120 },
+        },
+      }),
+      "codex",
+    );
+    expect(row).toMatchObject({
+      kind: "provider_switch",
+      id: "it_3",
+      timelineCursor: { epoch: RUST_TIMELINE_EPOCH, seq: 3 },
+      fromProvider: "claude",
+      toProvider: "codex",
+      fromModel: "opus",
+      toModel: null,
+      fromSessionId: "s1",
+      context: { includedItems: 4, truncated: false, charCount: 120, budgetChars: 120 },
+    });
+    const [plain] = toStreamItems(item(4, "system", { text: "hello" }), "codex");
+    expect(plain).toMatchObject({ kind: "notification", message: "hello" });
+  });
+
   it("attributes a prompt from another agent to that agent, and a thread post to no one", () => {
     const [fromAgent] = toStreamItems(
       item(0, "user_message", { text: "check this", sender: "agent", from_agent: "h2/ag_9" }),

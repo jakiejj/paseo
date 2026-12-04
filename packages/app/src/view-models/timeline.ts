@@ -18,6 +18,7 @@ import {
   reduceStreamUpdate,
   type AssistantMessageItem,
   type NotificationItem,
+  type ProviderSwitchItem,
   type SeededFrom,
   type StreamItem,
   type ThoughtItem,
@@ -272,6 +273,39 @@ function notice(
   };
 }
 
+/**
+ * `system {text, provider_switch: {from_provider, to_provider, from_model?, to_model?,
+ * from_session_id?, context}}` from `agent.provider.switch`: the provider switch row, which the
+ * composer's pending switch row reconciles against.
+ */
+function providerSwitchRow(item: WireTimelineItem): ProviderSwitchItem | null {
+  const data = item.data.provider_switch;
+  if (!data || typeof data !== "object") return null;
+  const sw = data as Table;
+  const from = str(sw.from_provider);
+  const to = str(sw.to_provider);
+  if (!from || !to) return null;
+  const ctx = (sw.context && typeof sw.context === "object" ? sw.context : {}) as Table;
+  const charCount = num(ctx.char_count) ?? 0;
+  return {
+    kind: "provider_switch",
+    id: item.id,
+    timelineCursor: { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index },
+    timestamp: new Date(item.created_at),
+    fromProvider: from,
+    toProvider: to,
+    fromModel: str(sw.from_model) ?? null,
+    toModel: str(sw.to_model) ?? null,
+    fromSessionId: str(sw.from_session_id) ?? null,
+    context: {
+      includedItems: num(ctx.included_items) ?? 0,
+      truncated: ctx.truncated === true,
+      charCount,
+      budgetChars: num(ctx.budget_chars) ?? charCount,
+    },
+  };
+}
+
 /** `seeded_from {agent: "<host>/<id>", rev, mode}`: the agent started from another's transcript. */
 export function seededFromData(data: Table): SeededFrom {
   const rev = num(data.rev);
@@ -392,8 +426,11 @@ export function toStreamItems(
       return reducedRows(item, toolCallEvent(item), provider);
     case "plan":
       return reducedRows(item, planEvent(item), provider);
-    case "system":
+    case "system": {
+      const switched = providerSwitchRow(item);
+      if (switched) return [switched];
       return [notice(item, "info", String(item.data.text ?? item.data.message ?? ""))];
+    }
     case "error":
       return [notice(item, "error", String(item.data.message ?? "error"))];
     case "seeded_from":

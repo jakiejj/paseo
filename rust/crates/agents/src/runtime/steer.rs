@@ -69,9 +69,14 @@ impl AgentRt {
                     .iter()
                     .position(|q| q.id == prompt)
                     .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
-                Some(Arc::unwrap_or_clone(
-                    self.remove_queue_at(&mut st, i).await?,
-                ))
+                // A provider switch cannot go into the running turn.
+                if st.queue[i].p.switch.is_some() {
+                    None
+                } else {
+                    Some(Arc::unwrap_or_clone(
+                        self.remove_queue_at(&mut st, i).await?,
+                    ))
+                }
             }
         };
         let Some(q) = q else {
@@ -127,10 +132,7 @@ impl AgentRt {
             });
         }
         st.busy = true;
-        self.begin_turn(&mut st, &q.p).await;
-        drop(st);
-        let me = self.clone();
-        tokio::spawn(async move { me.turn_loop(q.p).await });
+        self.start_turn(&mut st, q.p).await;
         Ok(PromptResult {
             prompt: id,
             queued: false,

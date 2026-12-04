@@ -1597,6 +1597,8 @@ export interface QueuedPrompt {
    * [`Agents::queue_prompt`] (e.g. `thread:<id>`).
    */
   sender: string;
+  /** The provider the agent moves to before this prompt is sent. */
+  switch_to?: string;
   /** The prompt's text, cut to its first 200 characters. */
   text: string;
 }
@@ -2006,6 +2008,36 @@ export interface Suggestion {
   name: string;
   /** Absolute path. */
   path: string;
+}
+
+export interface SwitchParams {
+  id: string;
+  images?: Image[];
+  mode?: string | null;
+  model?: string | null;
+  /** Session config options for the new session (by id or category). */
+  options?: Record<string, string>;
+  /**
+   * Sent once the switch is done. Required while a turn runs: the
+   * switch then waits in the queue with it.
+   */
+  prompt?: string | null;
+  /**
+   * The provider to move to; the agent's own provider changes only
+   * the model, mode and options.
+   */
+  provider: string;
+}
+
+/** `agent.provider.switch`'s result. */
+export interface SwitchResult {
+  /** The agent after the switch; unchanged while the switch waits in the queue. */
+  agent: Agent;
+  /**
+   * The prompt sent with the switch. `queued` when a turn was running:
+   * the switch happens when the prompt's turn comes.
+   */
+  prompt?: PromptResult;
 }
 
 export type Target =
