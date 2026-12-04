@@ -66,11 +66,14 @@ function workspaceKind(worktree: boolean, isGit: boolean): WorkspaceDescriptor["
   return isGit ? "local_checkout" : "directory";
 }
 
-/** A project row; the Rust project id is stable, so it is also the key. */
+/**
+ * A project row. `projectKey` groups one repository's projects across hosts in the sidebar: the
+ * daemon's cross-host `key` (set for a network remote), else the host-local project id.
+ */
 export function toProjectDescriptor(project: WireProject): ProjectDescriptor {
   return {
     projectId: project.id,
-    projectKey: project.id,
+    projectKey: project.key ?? project.id,
     projectDisplayName: project.name || baseName(project.path),
     projectCustomName: null,
     projectRootPath: project.path,

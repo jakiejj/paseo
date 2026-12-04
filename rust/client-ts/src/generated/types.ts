@@ -1357,6 +1357,14 @@ export interface Project {
   /** True when `path` is a git repository. */
   git: boolean;
   id: string;
+  /**
+   * Cross-host identity: the same key on two hosts means the same
+   * repository, so clients group them as one project. `remote:<remote>`
+   * (path lowercased on GitHub, which ignores its case) when `remote` is a
+   * network remote; absent with no remote or a local-path remote, which
+   * names a different repository on every host. Derived from `remote`.
+   */
+  key?: string;
   name: string;
   /** Absolute path of the main checkout or directory. */
   path: string;

@@ -8,7 +8,7 @@ import {
 } from "../src/websocket-transport";
 import { createHostChannelTransport } from "../src/hosts";
 import { createPaseoApi } from "../src/index";
-import { toAgentSnapshot } from "../src/map";
+import { toAgentSnapshot, toProjectDescriptor } from "../src/map";
 import {
   type Agent,
   FRAME_END,
@@ -1795,5 +1795,20 @@ describe("QA fixes", () => {
       query: "feat",
     } as never);
     expect(feat.branches).toEqual(["feat", "origin/feat-x"]);
+  });
+});
+
+describe("projects", () => {
+  it("keys a project by the daemon's cross-host key so hosts group, else by its id", () => {
+    const base = { path: "/repo", name: "repo", git: true, created_at: 1 };
+    expect(
+      toProjectDescriptor({
+        ...base,
+        id: "p1",
+        remote: "github.com/acme/repo",
+        key: "remote:github.com/acme/repo",
+      }).projectKey,
+    ).toBe("remote:github.com/acme/repo");
+    expect(toProjectDescriptor({ ...base, id: "p2", remote: "/srv/r.git" }).projectKey).toBe("p2");
   });
 });

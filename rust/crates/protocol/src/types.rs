@@ -23,6 +23,13 @@ pub struct Project {
     /// Two clones of one remote are two projects with the same `remote`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Cross-host identity: the same key on two hosts means the same
+    /// repository, so clients group them as one project. `remote:<remote>`
+    /// (path lowercased on GitHub, which ignores its case) when `remote` is a
+    /// network remote; absent with no remote or a local-path remote, which
+    /// names a different repository on every host. Derived from `remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

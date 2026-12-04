@@ -6,6 +6,7 @@ import type {
   WireTerminal,
   WireWorkspace,
 } from "@/subscriptions/wire";
+import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
 import { toWorkspaceDirectory, workspaceStatus } from "./workspace";
 
 const project: WireProject = {
@@ -126,5 +127,59 @@ describe("toWorkspaceDirectory", () => {
       projectKind: "directory",
       remote: null,
     });
+  });
+});
+
+describe("cross-host project grouping", () => {
+  function directoryFor(projects: WireProject[]) {
+    return toWorkspaceDirectory({
+      workspaces: projects.map((p) =>
+        workspace(`${p.id}-main`, { project_id: p.id, path: p.path }),
+      ),
+      projects,
+      agents: [],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+  }
+
+  it("groups one repository on two hosts as one project with a workspace per host", () => {
+    const bakery = directoryFor([
+      { ...project, id: "p-bakery", path: "/home/me/repo", key: "remote:github.com/acme/repo" },
+      { id: "p-notes", path: "/home/me/notes", name: "notes", git: false, created_at: 1 },
+    ]);
+    const m2max = directoryFor([
+      { ...project, id: "p-m2max", path: "/Users/me/repo", key: "remote:github.com/acme/repo" },
+      { id: "p-notes2", path: "/Users/me/notes", name: "notes", git: false, created_at: 1 },
+    ]);
+    expect(bakery.projects.get("p-bakery")?.projectKey).toBe("remote:github.com/acme/repo");
+    expect(bakery.projects.get("p-notes")?.projectKey).toBe("p-notes");
+
+    const grouped = buildWorkspaceStructureProjects({
+      sessions: [
+        {
+          serverId: "bakery",
+          projects: bakery.projects.values(),
+          workspaces: bakery.workspaces.values(),
+        },
+        {
+          serverId: "m2max",
+          projects: m2max.projects.values(),
+          workspaces: m2max.workspaces.values(),
+        },
+      ],
+    });
+    const repo = grouped.find((p) => p.projectKey === "remote:github.com/acme/repo");
+    expect(repo?.hosts.map((h) => [h.serverId, h.projectId])).toEqual([
+      ["bakery", "p-bakery"],
+      ["m2max", "p-m2max"],
+    ]);
+    expect(repo?.workspaceKeys.slice().sort()).toEqual([
+      "bakery:p-bakery-main",
+      "m2max:p-m2max-main",
+    ]);
+    // Projects without a cross-host key stay apart per host, even with the same name.
+    expect(grouped.filter((p) => p.projectName === "notes")).toHaveLength(2);
   });
 });

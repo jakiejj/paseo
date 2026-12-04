@@ -85,6 +85,46 @@ fn host_of(authority: &str) -> String {
     host.to_ascii_lowercase()
 }
 
+/// Hosts whose repository paths are case-insensitive (the TS daemon's
+/// GitHub `cloudHosts`).
+const CASE_INSENSITIVE_HOSTS: &[&str] = &["github.com", "ssh.github.com"];
+
+/// `Project.key`: the cross-host identity of a [`normalize`]d remote,
+/// `remote:<host>/<path>` (the TS daemon's `deriveProjectKey` form). `None`
+/// for a local path or `file://` URL: it names a different repository on
+/// every host. [`normalize`] keeps local paths verbatim, so they are told
+/// apart by shape: a network remote is `host/path` with a lowercased host,
+/// `/` separators and no `.git` suffix; a local one starts with `/`, `\`,
+/// `.`, `~`, a drive letter or `file:`, or keeps its `.git`. A relative path
+/// without any of those (`repos/r`) reads as a network remote.
+pub fn project_key(remote: &str) -> Option<String> {
+    let lower = remote.to_ascii_lowercase();
+    let local = lower.starts_with("file:")
+        || remote.starts_with(['/', '\\', '.', '~'])
+        || remote.contains('\\')
+        || is_drive_path(remote)
+        || lower.ends_with(".git");
+    if local {
+        return None;
+    }
+    let (host, path) = remote.split_once('/')?;
+    if host.is_empty() || path.is_empty() || host != host.to_ascii_lowercase() {
+        return None;
+    }
+    let path = if CASE_INSENSITIVE_HOSTS.contains(&host) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    };
+    Some(format!("remote:{host}/{path}"))
+}
+
+/// `C:\r` or `C:/r`.
+fn is_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 /// The remote a project is keyed by: `origin`, else the first remote. Raw
 /// URL (may carry credentials: never store or log it unredacted).
 pub async fn url(repo: &Path) -> Option<String> {
@@ -113,7 +153,52 @@ pub async fn normalized(repo: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize;
+    use super::{normalize, project_key};
+
+    #[test]
+    fn project_keys_name_network_remotes_only() {
+        let key = |url: &str| normalize(url).and_then(|r| project_key(&r));
+        // Every spelling of one GitHub repository, any path case, is one key.
+        for (url, want) in [
+            (
+                "git@github.com:Owner/Repo.git",
+                "remote:github.com/owner/repo",
+            ),
+            (
+                "https://github.com/owner/repo",
+                "remote:github.com/owner/repo",
+            ),
+            (
+                "ssh://git@ssh.github.com:443/Owner/Repo",
+                "remote:ssh.github.com/owner/repo",
+            ),
+        ] {
+            assert_eq!(key(url).as_deref(), Some(want), "{url}");
+        }
+        // Other forges keep path case.
+        assert_eq!(
+            key("https://gitlab.example.com/Group/Repo.git").as_deref(),
+            Some("remote:gitlab.example.com/Group/Repo")
+        );
+        assert_eq!(
+            key("ssh://git@[::1]:2222/o/r.git").as_deref(),
+            Some("remote:::1/o/r")
+        );
+        // A local path names a different repository on every host.
+        for url in [
+            "/tmp/x/origin.git",
+            "/srv/git/r",
+            "file:///srv/git/r.git",
+            "../r.git",
+            "./r",
+            "~/r",
+            r"C:\code\r.git",
+            "C:/code/r",
+            "/",
+        ] {
+            assert_eq!(key(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn normalizes_remote_urls() {

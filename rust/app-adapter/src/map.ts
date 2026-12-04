@@ -388,11 +388,19 @@ function setupStatus(state: SetupState): "running" | "completed" | "failed" {
   return "running";
 }
 
-/** A project row; the Rust project id is stable, so it is also the key. */
+/**
+ * The app groups projects with one `projectKey` across hosts. The daemon's cross-host `key` when
+ * it has one (a network remote), else the host-local project id.
+ */
+export function projectKey(project: Project): string {
+  return project.key ?? project.id;
+}
+
+/** A project row. */
 export function toProjectDescriptor(project: Project): WorkspaceProjectDescriptorPayload {
   return {
     projectId: project.id,
-    projectKey: project.id,
+    projectKey: projectKey(project),
     projectDisplayName: project.name || baseName(project.path),
     projectRootPath: project.path,
     projectKind: project.git ? "git" : "directory",

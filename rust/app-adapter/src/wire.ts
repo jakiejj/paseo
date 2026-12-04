@@ -65,6 +65,10 @@ export interface Project {
   name: string;
   git: boolean;
   created_at: number;
+  /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
+  remote?: string;
+  /** Cross-host identity: the same key on two hosts is the same repository. */
+  key?: string;
 }
 
 export interface Workspace {

@@ -268,6 +268,8 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
     let (pid, _) = e.open().await?;
     let p = e.call("project.list", json!({})).await?[0].clone();
     assert_eq!(p["remote"], json!("github.com/Owner/Repo"));
+    // The cross-host key: GitHub ignores path case.
+    assert_eq!(p["key"], json!("remote:github.com/owner/repo"));
     let found = e
         .call(
             "project.list",
@@ -290,6 +292,12 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
         .call("project.list", json!({"remote": "gitlab.com/o/r"}))
         .await?;
     assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+    assert_eq!(found[0]["key"], json!("remote:gitlab.com/o/r"));
+    // A local-path remote is no cross-host identity.
+    sh(&e.repo, &["remote", "set-url", "origin", "/srv/git/r.git"]);
+    let reopened = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(reopened["project"]["remote"], json!("/srv/git/r.git"));
+    assert!(reopened["project"].get("key").is_none(), "{reopened}");
     Ok(())
 }
 

@@ -81,13 +81,15 @@ const PROJECT_COLS: &str = "id, path, name, git, created_at, remote";
 const WS_COLS: &str = "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base, auto_archive_on_merge";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
+    let remote: Option<String> = r.get(5)?;
     Ok(Project {
         id: r.get(0)?,
         path: r.get(1)?,
         name: r.get(2)?,
         git: r.get(3)?,
         created_at: r.get(4)?,
-        remote: r.get(5)?,
+        key: remote.as_deref().and_then(crate::remote::project_key),
+        remote,
     })
 }
 
@@ -205,6 +207,7 @@ pub async fn insert_project(
         name: name.into(),
         git,
         created_at: now,
+        key: remote.as_deref().and_then(crate::remote::project_key),
         remote,
     };
     let w = Workspace {

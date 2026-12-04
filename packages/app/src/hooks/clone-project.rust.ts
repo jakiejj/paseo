@@ -86,7 +86,7 @@ export async function cloneProject(input: CloneProjectInput): Promise<CloneProje
     return {
       project: {
         projectId: project.id,
-        projectKey: project.id,
+        projectKey: project.key ?? project.id,
         projectDisplayName: project.name || repoName(project.path),
         projectRootPath: project.path,
         projectKind: project.git ? "git" : "directory",

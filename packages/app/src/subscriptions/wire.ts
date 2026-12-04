@@ -58,6 +58,8 @@ export const wireProject = z.object({
   created_at: z.number(),
   /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
   remote: z.string().optional(),
+  /** Cross-host identity: the same key on two hosts is the same repository. */
+  key: z.string().optional(),
 }) satisfies z.ZodType<Project>;
 export type WireProject = z.infer<typeof wireProject>;
 
