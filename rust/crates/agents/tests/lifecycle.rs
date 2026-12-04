@@ -1611,6 +1611,86 @@ async fn import_replays_history() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An import leaves the adapter running idle. Turns another daemon (or
+/// `claude --resume`) appends to the transcript after that still reach the
+/// timeline, and the stale adapter is stopped so the next prompt reloads.
+#[tokio::test]
+async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    let claude_dir = home.join("claude");
+    std::fs::create_dir_all(&repo)?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n\n[agents.providers.claude]\ncommand = {:?}\nenv = {{ FAKE_ACP_LOG = {:?}, CLAUDE_CONFIG_DIR = {:?} }}\n",
+            env!("CARGO_BIN_EXE_paseo-fake-acp"),
+            home.join("acp.log").to_string_lossy(),
+            claude_dir.to_string_lossy()
+        ),
+    )?;
+    let folder: String = std::fs::canonicalize(&repo)?
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcript = claude_dir.join("projects").join(folder).join("old-1.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap_or(home))?;
+    let cwd = std::fs::canonicalize(&repo)?;
+    let line = |text: &str| {
+        format!(
+            "{}\n",
+            json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                "message": {"role": "user", "content": text}})
+        )
+    };
+    std::fs::write(&transcript, line("earlier question"))?;
+    let e = Env {
+        ctx: boot(home, Db::open_in_memory()?).await?,
+        dir,
+    };
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider": "claude", "session_id": "old-1", "workspace_id": WS}),
+        )
+        .await?,
+    )?;
+    let loads = |e: &Env| {
+        e.log()
+            .iter()
+            .filter(|m| m["method"] == "session/load")
+            .count()
+    };
+    assert_eq!(loads(&e), 1);
+    // The watcher has taken the transcript as read before the outside turn.
+    // Past the runtime's OWN_WRITE_GRACE (3s).
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&transcript)?;
+    std::io::Write::write_all(&mut f, line("asked from another daemon").as_bytes())?;
+    drop(f);
+    let mut found = false;
+    for _ in 0..100 {
+        let items = e.items(&a.id).await?;
+        if items
+            .iter()
+            .any(|i| i.data["text"] == "asked from another daemon" && i.data["external"] == true)
+        {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(found, "outside turn missing: {:?}", e.items(&a.id).await?);
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    e.wait(&a.id).await?;
+    assert_eq!(loads(&e), 2, "the stale adapter was not replaced");
+    Ok(())
+}
+
 #[tokio::test]
 async fn modes_models_and_provider_list() -> anyhow::Result<()> {
     let e = env().await?;

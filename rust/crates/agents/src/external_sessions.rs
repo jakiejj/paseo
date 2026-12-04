@@ -6,8 +6,10 @@
 //! [`DEBOUNCE`] the lines appended since the last look become timeline items
 //! marked `external: true`, followed by a `turn_end`.
 //!
-//! The adapter Paseo runs writes the same file. Writes seen while the
-//! agent's adapter process runs are its own: they only move the read offset
+//! The adapter Paseo runs writes the same file. Writes seen while Paseo
+//! drives the session (a turn in flight, or the adapter active within
+//! `OWN_WRITE_GRACE`; an imported or finished agent's adapter may sit idle)
+//! are its own: they only move the read offset
 //! (kept per agent in `external_sessions`, so turns made while the daemon was
 //! down are imported at the next start). A transcript first seen is taken as
 //! read up to its end: its history came in through `session/load`.
@@ -242,8 +244,8 @@ impl State {
 }
 
 /// Whether the agent's own adapter is what writes the transcript now.
-async fn adapter_running(agents: &Agents, id: &str) -> bool {
-    agents.get(id).await.is_ok_and(|rt| rt.adapter_running())
+async fn driving(agents: &Agents, id: &str) -> bool {
+    agents.get(id).await.is_ok_and(|rt| rt.driving())
 }
 
 /// One agent's transcript: catch up, then read after each burst of writes.
@@ -256,7 +258,7 @@ async fn follow(
     mut rx: mpsc::UnboundedReceiver<()>,
     cancel: CancellationToken,
 ) {
-    let own = adapter_running(&agents, &id).await;
+    let own = driving(&agents, &id).await;
     sync_logged(&ctx, &agents, &id, &provider, &path, own).await;
     loop {
         tokio::select! {
@@ -265,7 +267,7 @@ async fn follow(
         }
         // Checked at each write, not only after the quiet time: the adapter
         // may have exited by then.
-        let mut own = adapter_running(&agents, &id).await;
+        let mut own = driving(&agents, &id).await;
         loop {
             tokio::select! {
                 () = cancel.cancelled() => return,
@@ -273,7 +275,7 @@ async fn follow(
                     if ev.is_none() {
                         return;
                     }
-                    own |= adapter_running(&agents, &id).await;
+                    own |= driving(&agents, &id).await;
                 }
                 () = tokio::time::sleep(DEBOUNCE) => break,
             }

@@ -52,6 +52,9 @@ pub const QUEUE_TOPIC: &str = "agent.queue";
 const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
 /// How long shutdown waits for an agent's state lock before giving up on it.
 const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
+/// An idle adapter's transcript writes count as its own for this long after
+/// its last activity; later writes come from a session continued outside.
+pub const OWN_WRITE_GRACE: Duration = Duration::from_secs(3);
 /// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
 const RESUME_PROMPT: &str = "Resume working.";
 /// A catalog probe that takes longer is abandoned.
@@ -479,16 +482,42 @@ impl AgentRt {
         self.proc_slot().is_some()
     }
 
+    /// Whether Paseo is driving the session: a turn or start in flight, or
+    /// an adapter active within [`OWN_WRITE_GRACE`]. An adapter left idle
+    /// after a turn or an import does not write, so writes then come from
+    /// outside (another daemon, `claude --resume`).
+    pub fn driving(&self) -> bool {
+        let Ok(st) = self.st.try_lock() else {
+            return true; // a turn holds the state
+        };
+        st.busy
+            || (self.adapter_running() && st.live.is_none())
+            || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
+    }
+
     /// Append the turns of a session continued outside Paseo, as complete
     /// items. Writes nothing and returns false while Paseo drives the
-    /// session (a turn or start in flight, or the adapter running).
+    /// session ([`Self::driving`]). An idle adapter that can reload the
+    /// session is stopped first: its in-memory conversation lacks these
+    /// turns, and the next prompt starts a fresh one from the transcript.
     pub async fn append_external(&self, items: Vec<(TimelineKind, Value)>) -> bool {
         let mut st = self.st.lock().await;
-        if st.deleted || st.busy || st.live.is_some() || self.adapter_running() {
+        if st.deleted
+            || st.busy
+            || (self.adapter_running() && st.live.is_none())
+            || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
+        {
             return false;
         }
         if items.is_empty() {
             return true;
+        }
+        if st.live.as_ref().is_some_and(|l| l.load_session)
+            && let Some(live) = st.live.take()
+        {
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, "idle adapter stopped: session continued outside Paseo");
+            self.kill_conn(&live.conn).await;
         }
         let mut effects = vec![];
         for (kind, data) in items {
