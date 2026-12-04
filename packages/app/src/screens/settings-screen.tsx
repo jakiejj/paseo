@@ -63,7 +63,12 @@ import {
   type HostProfile,
 } from "@/types/host-connection";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
-import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useHasWindowChromeObstruction,
+  WindowChromeRegion,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
+import { NavigationHistoryButtons } from "@/navigation/history/navigation-history-buttons";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
 import { PageLayout } from "@/components/page-layout";
@@ -1116,6 +1121,9 @@ function SettingsSidebar({
   );
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
+  // Back and Forward float in the window's top-left row when the window owns that corner.
+  // Otherwise each screen's header draws them, and here that header is this row.
+  const historyButtonsFloat = useHasWindowChromeObstruction("top-left");
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
@@ -1230,6 +1238,7 @@ function SettingsSidebar({
               label={t("settings.backToWorkspace")}
               onPress={onBackToWorkspace}
               testID="settings-back-to-workspace"
+              trailing={historyButtonsFloat ? undefined : SETTINGS_HISTORY_BUTTONS}
             />
           </View>
           <ScrollView
@@ -1247,6 +1256,19 @@ function SettingsSidebar({
     </View>
   );
 }
+
+const claimPress = () => true;
+
+/** Keeps a press on a disabled button from falling through to the row's Back to workspace. */
+function SettingsHistoryButtons() {
+  return (
+    <View onStartShouldSetResponder={claimPress}>
+      <NavigationHistoryButtons />
+    </View>
+  );
+}
+
+const SETTINGS_HISTORY_BUTTONS = <SettingsHistoryButtons />;
 
 interface SettingsBeforeLeaveGuard {
   isDirty: () => boolean;
