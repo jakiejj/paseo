@@ -4768,6 +4768,46 @@ async fn question_form_after_the_turn_does_not_block() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_new_message_dismisses_an_unanswered_async_question() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("late form")).await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let mut perm = None;
+    for _ in 0..200 {
+        let items = e.items(&a.id).await?;
+        if let Some(p) = of_kind(&items, TimelineKind::Permission).first() {
+            perm = Some((*p).clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let perm = perm.ok_or_else(|| anyhow::anyhow!("no question"))?;
+    e.call(
+        "agent.prompt",
+        json!({"id": a.id, "text": "something else"}),
+    )
+    .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    let same = items
+        .iter()
+        .find(|i| i.id == perm.id)
+        .ok_or_else(|| anyhow::anyhow!("question item gone"))?;
+    assert!(same.done);
+    assert_eq!(same.data["answer"], "dismiss");
+    assert_eq!(
+        e.call("agent.permissions", json!({"id": a.id})).await?,
+        json!([])
+    );
+    assert!(
+        !attention(&e.ctx)
+            .await?
+            .contains(&(AttentionKind::PermissionPending, a.id.clone()))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn permission_withdrawn_by_the_agent() -> anyhow::Result<()> {
     let e = env().await?;
     let (a, _) = ask(&e, "needs permission, then withdraw").await?;

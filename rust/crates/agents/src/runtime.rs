@@ -1115,6 +1115,9 @@ impl AgentRt {
             data["images"] = json!(p.images.len());
         }
         self.push(st, TimelineKind::UserMessage, data).await;
+        if p.source.is_none() {
+            self.dismiss_async_questions(st).await;
+        }
         let _ = self
             .clear_attention(
                 &st.agent.id,
@@ -2169,6 +2172,36 @@ impl AgentRt {
         Ok(reply
             .filter(|r| r.get("action").is_some())
             .unwrap_or(cancel))
+    }
+
+    /// The user sent a new message instead of answering the agent's async
+    /// questions (Codex keeps working while they wait): decline them, as
+    /// Dismiss would, so none stays open, holding the attention, forever.
+    async fn dismiss_async_questions(&self, st: &mut State) {
+        let mut ids: Vec<_> = st
+            .perm_items
+            .iter()
+            .filter(|(_, i)| i.data["async"] == true)
+            .map(|(id, i)| (i.index, id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort();
+        let mut effects = Vec::new();
+        for (_, id) in ids {
+            let Some(mut item) = st.perm_items.remove(&id) else {
+                continue;
+            };
+            if let Some((tx, _)) = paseo_core::lock(&self.perms).remove(&id) {
+                let _ = tx.send(json!({"action": "decline"}));
+            }
+            item.data["answer"] = json!(elicitation::DISMISS);
+            item.done = true;
+            effects.push(Effect::both(item));
+        }
+        self.apply(st, effects).await;
+        self.settle_permissions(st).await;
     }
 
     /// The agent withdrew a waiting request: answer its item `cancelled`.
