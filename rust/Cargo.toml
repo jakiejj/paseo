@@ -65,6 +65,12 @@ http = "1"
 # .github/workflows/ci.yml for how it builds without this dependency.
 et-tunnel = { git = "https://github.com/jakiejj/et-tunnel-sdk", rev = "165202181df64ee48c00fea35ae557564a10388d" }
 ssh2 = "0.9"
+# The embedded ET server (cluster `et_server`) speaks through the same
+# et-core/et-net the tunnel client uses, so the revs must match et-tunnel's.
+et-core = { git = "https://github.com/minpeter/et.rs", rev = "b5a8d4f8c3c33680c2f59f896246e972e5a239e6" }
+et-net = { git = "https://github.com/jakiejj/et-tunnel-sdk", rev = "165202181df64ee48c00fea35ae557564a10388d" }
+prost = "0.13"
+rustix = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

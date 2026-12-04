@@ -26,6 +26,10 @@ tracing.workspace = true
 # `et://` addresses (V5): SSH bootstrap, host-key pins, ET tunnel. Feature `et`.
 et-tunnel = { workspace = true, optional = true }
 ssh2 = { workspace = true, optional = true }
+et-core = { workspace = true, optional = true }
+et-net = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true, features = ["event"] }
 rand.workspace = true
 sha2.workspace = true
 
@@ -33,7 +37,7 @@ sha2.workspace = true
 default = ["et"]
 # Dial `et://` member addresses over Eternal Terminal. Off: those addresses
 # fail with a clear error, and the build needs no protoc, libsodium or OpenSSL.
-et = ["dep:et-tunnel", "dep:ssh2"]
+et = ["dep:et-tunnel", "dep:ssh2", "dep:et-core", "dep:et-net", "dep:prost", "dep:rustix"]
 
 [dev-dependencies]
 paseo-agents.workspace = true

@@ -424,6 +424,14 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             .with_state(c.clone()),
     );
 
+    reg.method(
+        "et.session.create",
+        MethodOpts::client(
+            "Credential for one Eternal Terminal session on this host's embedded ET server",
+        ),
+        |req, _: Empty| async move { et_session_create(&req.ctx) },
+    );
+
     let cl = c.clone();
     reg.method(
         "cluster.create",
@@ -842,4 +850,41 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             }
         },
     );
+}
+
+/// Result of `et.session.create`: what `et-tunnel` needs to open a stream to
+/// this daemon. Unused, it expires after a minute.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct EtSession {
+    pub id: String,
+    /// 32 alphanumeric characters; their ASCII bytes are the session key.
+    pub passkey: String,
+    /// The port the embedded ET server listens on.
+    pub port: u16,
+}
+
+#[cfg(all(feature = "et", unix))]
+fn et_session_create(ctx: &paseo_core::Ctx) -> ApiResult<EtSession> {
+    use crate::et_server::{CreateError, EtServer};
+    let server = ctx.services.get::<EtServer>().ok_or_else(|| {
+        ApiError::unavailable(
+            "the embedded ET server is off: `[server] et_listen` is `off`, or its port is taken",
+        )
+    })?;
+    match server.create_session() {
+        Ok(c) => Ok(EtSession {
+            id: c.id,
+            passkey: c.passkey,
+            port: server.port(),
+        }),
+        Err(e @ CreateError::TooManyPending) => Err(ApiError::limit_exceeded(e.to_string())),
+        Err(e @ CreateError::Stopped) => Err(ApiError::unavailable(e.to_string())),
+    }
+}
+
+#[cfg(not(all(feature = "et", unix)))]
+fn et_session_create(_: &paseo_core::Ctx) -> ApiResult<EtSession> {
+    Err(ApiError::unsupported(
+        "this daemon is built without the embedded ET server (feature `et`)",
+    ))
 }

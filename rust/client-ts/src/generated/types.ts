@@ -690,6 +690,18 @@ export interface Entry {
   size: number;
 }
 
+/**
+ * Result of `et.session.create`: what `et-tunnel` needs to open a stream to
+ * this daemon. Unused, it expires after a minute.
+ */
+export interface EtSession {
+  id: string;
+  /** 32 alphanumeric characters; their ASCII bytes are the session key. */
+  passkey: string;
+  /** The port the embedded ET server listens on. */
+  port: number;
+}
+
 export interface FileContent {
   base64?: string;
   binary: boolean;

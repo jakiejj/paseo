@@ -132,12 +132,25 @@ pub struct ServerConfig {
     /// How long a new connection has to send `hello` (default 15s; tests shorten it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello_timeout_ms: Option<u64>,
+    /// Where the embedded Eternal Terminal server listens for `et://` links
+    /// (feature `et`), default `0.0.0.0:2022`; `off` turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub et_listen: Option<String>,
 }
 
 impl ServerConfig {
     pub fn hello_timeout(&self) -> Duration {
         self.hello_timeout_ms
             .map_or(crate::server::HELLO_TIMEOUT, Duration::from_millis)
+    }
+
+    /// The ET listen address, `None` when turned off.
+    pub fn et_listen(&self) -> Option<&str> {
+        match self.et_listen.as_deref().map(str::trim) {
+            None => Some("0.0.0.0:2022"),
+            Some("" | "off") => None,
+            Some(a) => Some(a),
+        }
     }
 }
 
@@ -150,6 +163,7 @@ impl Default for ServerConfig {
             allowed_hosts: vec![],
             https: false,
             hello_timeout_ms: None,
+            et_listen: None,
         }
     }
 }
@@ -287,6 +301,18 @@ mod tests {
         assert_eq!(array.server.listen.to_string(), "127.0.0.1:1,127.0.0.1:2");
         assert!(parse("[server]\nlisten = []\n").is_err());
         assert_eq!(Config::default().server.listen.addrs(), ["127.0.0.1:7767"]);
+        Ok(())
+    }
+
+    #[test]
+    fn et_listen_defaults_on_and_turns_off() -> anyhow::Result<()> {
+        assert_eq!(Config::default().server.et_listen(), Some("0.0.0.0:2022"));
+        let set = parse("[server]\net_listen = \"127.0.0.1:2100\"\n")?;
+        assert_eq!(set.server.et_listen(), Some("127.0.0.1:2100"));
+        assert_eq!(
+            parse("[server]\net_listen = \"off\"\n")?.server.et_listen(),
+            None
+        );
         Ok(())
     }
 

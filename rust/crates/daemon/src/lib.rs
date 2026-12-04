@@ -203,6 +203,8 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
 /// most [`SHUTDOWN_TIMEOUT`] for the agents.
 pub async fn shutdown(ctx: &Ctx) {
     ctx.cancel.cancel();
+    #[cfg(feature = "cluster")]
+    paseo_cluster::shutdown(ctx).await;
     if let Some(m) = ctx.services.get::<paseo_terminals::Manager>() {
         m.detach();
     }

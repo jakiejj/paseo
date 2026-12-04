@@ -90,6 +90,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ClusterCmd,
     },
+    /// Eternal Terminal: the embedded ET server's sessions.
+    Et {
+        #[command(subcommand)]
+        cmd: EtCmd,
+    },
     /// Issue a client token and print the app's direct-connection link and a QR code.
     Pair {
         /// Token name, one per device.
@@ -246,6 +251,13 @@ enum DaemonCmd {
         #[arg(long)]
         print: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum EtCmd {
+    /// Credential for one session on this host's embedded ET server (what an
+    /// `et://` link fetches over SSH). Expires after a minute unused.
+    Session,
 }
 
 #[derive(Subcommand)]
@@ -781,6 +793,18 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             let r = api.call("token.revoke", json!({ "token": target })).await?;
             let n = r["revoked"].as_u64().unwrap_or(0);
             Output::Text(format!("revoked {target} ({n} token(s))"), r)
+        }
+        Cmd::Et {
+            cmd: EtCmd::Session,
+        } => {
+            let r = api.call("et.session.create", Value::Null).await?;
+            let text = format!(
+                "{}/{} port {}",
+                r["id"].as_str().unwrap_or_default(),
+                r["passkey"].as_str().unwrap_or_default(),
+                r["port"]
+            );
+            Output::Text(text, r)
         }
         Cmd::Call { method, params } => {
             api.show(View::Json, &method, parse_params(params)?).await?

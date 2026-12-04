@@ -132,6 +132,7 @@ web_root = "/path/to/web/dist"         # serve the web app at / (see "The existi
 allowed_origins = ["https://example.com"]  # extra Origin values besides same-host ones
 allowed_hosts = ["box.tail1234.ts.net"]    # extra Host names browsers may use (DNS-rebinding guard)
 https = false                          # true behind a TLS proxy: the login cookie is Secure
+et_listen = "0.0.0.0:2022"             # embedded Eternal Terminal server for et:// links; "off" turns it off
 
 [agents]
 resume_on_startup = false              # after a restart, prompt agents that were running
@@ -324,14 +325,15 @@ paseo --url et://me@workstation ls
 paseo --url et://me@workstation token issue --name phone   # runs `paseo token issue` on workstation over SSH
 ```
 
-The address is `et://[user@]host[:et_port][?ssh=PORT&port=DAEMON_PORT]`. `user` defaults to `$USER`, the ET port to 2022, the SSH port to 22, and the daemon port to 7767. The remote host needs `etserver` running and `paseo` on the `PATH` of a login shell, or in `~/.local/bin` or `~/.cargo/bin`.
+The address is `et://[user@]host[:et_port][?ssh=PORT&port=DAEMON_PORT]`. `user` defaults to `$USER`, the ET port to 2022, the SSH port to 22, and the daemon port to 7767. The remote host needs `paseo` on the `PATH` of a login shell, or in `~/.local/bin` or `~/.cargo/bin`. It needs no `etserver`: the daemon serves ET itself on `[server] et_listen` (default `0.0.0.0:2022`, `"off"` to turn it off). If that port is taken, for example by an `etserver` you keep for interactive `et`, the daemon logs a warning and serves no ET; set `et_listen` to another port, or dialing hosts fall back to that `etserver` on `et_port`.
 
 How a connection is made:
 
 - **SSH bootstrap.** Auth tries ssh-agent (`SSH_AUTH_SOCK`), then `$PASEO_SSH_IDENTITY`, then `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa` without a passphrase. `~/.ssh/config` is not read, so put the user and ports in the address.
 - **Host keys.** The first connection pins the host key in `$PASEO_RS_HOME/et_known_hosts`, which uses OpenSSH `known_hosts` syntax. A changed key is refused with `does not match`; delete the line to trust the new key.
-- **Tunnel.** The WebSocket runs through the ET tunnel to the remote `127.0.0.1:<port>`. The tunnel survives network changes: the CLI watches the local route and tells ET when the path changes.
-- **Token.** Without `--token`, the CLI runs `paseo token issue --json --name cli-<hostname>` on the host over SSH and caches the result in `$PASEO_RS_HOME/et-tokens.json` (`0600`), keyed by the canonical address. A cached token the daemon refuses is reissued once.
+- **Session.** Over SSH, the dialer runs `paseo et session --json` on the host, which asks the daemon for a one-session ET credential and its ET port (`{"id", "passkey", "port"}`). Unused, it expires after a minute. When that fails (an older daemon, ET off), the dialer registers one with the host's `etterminal` and uses `et_port`.
+- **Tunnel.** The WebSocket runs through the ET tunnel to the remote `127.0.0.1:<port>`. The daemon's ET server forwards only to its own listen ports on loopback and refuses any other destination. The tunnel survives network changes: the CLI watches the local route and tells ET when the path changes. When the daemon stops, it ends every ET stream, so the other end sees the connection close at once instead of after its 30 s recovery budget. A session whose client stays away longer than the client asked for (at most 5 minutes) is dropped.
+- **Token.** The ET session carries bytes only; the daemon still checks a token. Without `--token`, the CLI runs `paseo token issue --json --name cli-<hostname>` on the host over SSH and caches the result in `$PASEO_RS_HOME/et-tokens.json` (`0600`), keyed by the canonical address. A cached token the daemon refuses is reissued once.
 
 The app follows the same flow. Over SSH it runs `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name <name>'` and reads `{"token": …}` from the output, skipping any login-shell noise before the first `{`. It then opens the ET tunnel to `127.0.0.1:7767` and sends `hello` over it.
 
@@ -359,7 +361,7 @@ paseo pair --name phone --address 127.0.0.1:7767   # QR code and link for the ph
 On the phone:
 
 1. Install the APK: `npm run build:apk:rs` writes `artifacts/paseo-rs-arm64.apk`.
-2. In Termux, install OpenSSH (`pkg install openssh`) and Eternal Terminal, put your SSH key on the phone, then keep this running: `et --tunnel 7767:7767 jakie@136.117.111.85`. ET logs in over SSH (port 22), then talks to `etserver` on port 2022, so both ports must be open to the phone. Without ET, `ssh -N -L 7767:127.0.0.1:7767 jakie@136.117.111.85` gives the same forward but drops when the network changes.
+2. In Termux, install OpenSSH (`pkg install openssh`) and Eternal Terminal, put your SSH key on the phone, then keep this running: `et --tunnel 7767:7767 jakie@136.117.111.85`. ET logs in over SSH (port 22), then talks to `etserver` on port 2022, so both ports must be open to the phone. The stock `et` client needs a real `etserver` on the host; the daemon's embedded one serves only Paseo's own clients, so set `et_listen` on that host to a port other than 2022. Without ET, `ssh -N -L 7767:127.0.0.1:7767 jakie@136.117.111.85` gives the same forward but drops when the network changes.
 3. In Paseo RS, add a host with **Scan QR code** and scan the `pair` output, or use **Direct connection** with `127.0.0.1:7767` and the token from `pair` as the password.
 
 If the app cannot connect, check the forward from Termux with `curl http://127.0.0.1:7767/health`, which answers `ok`.

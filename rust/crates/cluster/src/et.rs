@@ -1,17 +1,18 @@
 //! `et://` addresses (V5): reach a daemon through Eternal Terminal without a
 //! manual `et -t` port forward.
 //!
-//! `et://[user@]host[:et_port][?ssh=PORT&port=PORT]`: `et_port` is the
-//! remote `etserver` (default 2022), `ssh` its SSH port (default 22), `port`
-//! the daemon's loopback listen port on that host (default 7767). The user
-//! defaults to `$USER`.
+//! `et://[user@]host[:et_port][?ssh=PORT&port=PORT]`: `et_port` is a
+//! system `etserver` (default 2022, used only by the fallback below), `ssh`
+//! the SSH port (default 22), `port` the daemon's loopback listen port on
+//! that host (default 7767). The user defaults to `$USER`.
 //!
 //! Dialing one: SSH to the host in process (`ssh2`), check its host key
 //! against `$PASEO_RS_HOME/et_known_hosts` (pinned on first use), log in with
 //! the ssh-agent or `~/.ssh/id_{ed25519,ecdsa,rsa}` (or `$PASEO_SSH_IDENTITY`
-//! first), register fresh ET credentials with `etterminal`, then open one ET
-//! tunnel (`et-tunnel-sdk`) to `127.0.0.1:<port>` on that host and speak the
-//! WebSocket protocol over it. One tunnel carries one connection; every dial
+//! first), get fresh ET credentials and a port from the daemon's embedded ET
+//! server (`paseo et session`, `et_server`), else from a system
+//! `etterminal`, then open one ET tunnel (`et-tunnel-sdk`) to
+//! `127.0.0.1:<port>` on that host and speak the WebSocket protocol over it. One tunnel carries one connection; every dial
 //! bootstraps a new one. The SDK recovers a tunnel across a network change
 //! (it detects a dead path after ~10s; a watcher here hints sooner when the
 //! local route to the ET server changes). `~/.ssh/config` is not read.
@@ -347,23 +348,52 @@ pub fn token_issue_command(name: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// Parse `paseo token issue --json` output.
+/// The first JSON value in `out`, skipping anything a login shell printed
+/// first (motd, profile noise).
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
-fn parse_token_output(out: &str) -> anyhow::Result<String> {
-    // Skip anything a login shell printed first (motd, profile noise).
+fn first_json(out: &str, what: &str) -> anyhow::Result<serde_json::Value> {
     let start = out
         .lines()
         .find(|l| l.trim_start().starts_with('{'))
         .map(|l| l.as_ptr() as usize - out.as_ptr() as usize)
-        .context("paseo token issue printed no JSON")?;
-    let v: serde_json::Value = serde_json::Deserializer::from_str(&out[start..])
+        .with_context(|| format!("{what} printed no JSON"))?;
+    Ok(serde_json::Deserializer::from_str(&out[start..])
         .into_iter()
         .next()
-        .context("paseo token issue printed no JSON")??;
-    v["token"]
+        .with_context(|| format!("{what} printed no JSON"))??)
+}
+
+/// Parse `paseo token issue --json` output.
+#[cfg_attr(not(feature = "et"), allow(dead_code))]
+fn parse_token_output(out: &str) -> anyhow::Result<String> {
+    first_json(out, "paseo token issue")?["token"]
         .as_str()
         .map(String::from)
         .context("paseo token issue printed no token")
+}
+
+/// Same PATH trick as [`token_issue_command`]: a non-interactive SSH shell
+/// often lacks `~/.local/bin`.
+#[cfg_attr(not(feature = "et"), allow(dead_code))]
+const ET_SESSION_COMMAND: &str =
+    "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" exec paseo et session --json'";
+
+/// Parse `paseo et session --json`: id, key, port.
+#[cfg_attr(not(feature = "et"), allow(dead_code))]
+fn parse_et_session(out: &str) -> anyhow::Result<(String, [u8; 32], u16)> {
+    let v = first_json(out, "paseo et session")?;
+    let line = format!(
+        "IDPASSKEY:{}/{}",
+        v["id"].as_str().unwrap_or_default(),
+        v["passkey"].as_str().unwrap_or_default()
+    );
+    let (id, key) = parse_idpasskey(&line).context("paseo et session gave no credentials")?;
+    let port = v["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p != 0)
+        .context("paseo et session gave no port")?;
+    Ok((id, key, port))
 }
 
 /// Split a raw HTTP/1.1 response into status and body (chunked or not).
@@ -556,16 +586,24 @@ mod transport {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// Register fresh ET credentials with the remote `etterminal`.
-    fn et_register(sess: &ssh2::Session) -> anyhow::Result<(String, [u8; 32])> {
+    /// Fresh ET credentials and the ET port to dial: from the daemon's
+    /// embedded ET server, else from a system `etterminal` on `et_port`.
+    fn et_register(sess: &ssh2::Session, et_port: u16) -> anyhow::Result<(String, [u8; 32], u16)> {
+        match run(sess, ET_SESSION_COMMAND, b"").and_then(|out| parse_et_session(&out)) {
+            Ok(v) => return Ok(v),
+            Err(e) => tracing::debug!("no embedded ET server, trying etterminal: {e:#}"),
+        }
+        // COMPAT(etserver): added in v0.1.0, remove after 2027-06-01, once
+        // every host's daemon has the embedded ET server.
         let (id, key) = gen_id_passkey();
         let out = run(
             sess,
             "etterminal",
             format!("XXX{}/{key}_xterm\n", &id[3..]).as_bytes(),
         )
-        .context("etterminal (is Eternal Terminal installed on the host?)")?;
-        parse_idpasskey(&out).context("etterminal gave no credentials")
+        .context("no embedded ET server (`paseo et session`) and no etterminal on the host")?;
+        let (id, key) = parse_idpasskey(&out).context("etterminal gave no credentials")?;
+        Ok((id, key, et_port))
     }
 
     fn open_tunnel(
@@ -573,9 +611,9 @@ mod transport {
         home: &Path,
     ) -> anyhow::Result<(et_tunnel::Tunnel, SocketAddr)> {
         let ssh = ssh_connect(addr, home)?;
-        let (id, key) = et_register(&ssh.sess)?;
+        let (id, key, et_port) = et_register(&ssh.sess, addr.et_port)?;
         drop(ssh.sess);
-        let endpoint = SocketAddr::new(ssh.peer.ip(), addr.et_port);
+        let endpoint = SocketAddr::new(ssh.peer.ip(), et_port);
         let config = et_tunnel::Config {
             endpoint,
             id,
@@ -901,6 +939,14 @@ mod tests {
             "pt_abc"
         );
         assert!(parse_token_output("no json").is_err());
+        let (id, key) = ("A".repeat(16), "b".repeat(32));
+        let ok = format!("motd\n{{\"id\":\"{id}\",\"passkey\":\"{key}\",\"port\":2022}}\n");
+        let (i, k, p) = parse_et_session(&ok)?;
+        assert_eq!((i.as_str(), &k[..], p), (id.as_str(), key.as_bytes(), 2022));
+        let short = format!("{{\"id\":\"{id}\",\"passkey\":\"short\",\"port\":1}}");
+        assert!(parse_et_session(&short).is_err());
+        let no_port = format!("{{\"id\":\"{id}\",\"passkey\":\"{key}\"}}");
+        assert!(parse_et_session(&no_port).is_err());
         Ok(())
     }
 

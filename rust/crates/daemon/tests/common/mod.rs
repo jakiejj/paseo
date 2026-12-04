@@ -65,7 +65,7 @@ pub fn write_config(home: &Path, listen: &str, extra: &str) -> anyhow::Result<()
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[server]\nlisten = {listen:?}\n\n[skills]\ntargets = [{:?}]\n\n{extra}",
+            "[server]\nlisten = {listen:?}\net_listen = \"off\"\n\n[skills]\ntargets = [{:?}]\n\n{extra}",
             home.join("skills-target").to_string_lossy()
         ),
     )?;

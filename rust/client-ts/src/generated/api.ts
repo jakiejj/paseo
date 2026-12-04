@@ -270,6 +270,11 @@ export interface Methods {
     params: T.StartParams;
     result: T.StartResult;
   };
+  /** Credential for one Eternal Terminal session on this host's embedded ET server */
+  "et.session.create": {
+    params: T.Empty;
+    result: T.EtSession;
+  };
   /** Read a chunk of a file as base64 (max 4 MiB per call) */
   "file.download": {
     params: T.DownloadParams;
@@ -1008,6 +1013,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "dictation.cancel": { perm: "client", mcp: false, doc: "Drop a dictation clip" },
   "dictation.finish": { perm: "client", mcp: false, doc: "Wait for the uploaded clip and transcribe it" },
   "dictation.start": { perm: "client", mcp: false, doc: "Start a dictation clip; stream audio on the returned channel" },
+  "et.session.create": { perm: "client", mcp: false, doc: "Credential for one Eternal Terminal session on this host's embedded ET server" },
   "file.download": { perm: "client", mcp: false, doc: "Read a chunk of a file as base64 (max 4 MiB per call)" },
   "file.download_token": { perm: "client", mcp: false, doc: "Single-use token (5 min) to GET a workspace file over HTTP at /api/files/download?token=…" },
   "file.list": { perm: "agent", mcp: false, doc: "List a directory in a workspace" },

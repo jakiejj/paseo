@@ -42,6 +42,8 @@
 pub mod api;
 pub mod code;
 pub mod et;
+#[cfg(all(feature = "et", unix))]
+pub mod et_server;
 pub mod log;
 pub mod runtime;
 pub mod state;
@@ -67,5 +69,53 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         c.sweep_link_tokens().await?;
         c.start();
     }
+    #[cfg(all(feature = "et", unix))]
+    start_et(ctx);
     Ok(())
+}
+
+/// Start the embedded ET server on `[server] et_listen`. A bind failure (an
+/// `etserver` holding the port) only warns: `et.session.create` then fails
+/// and dialing hosts fall back to `etterminal`.
+#[cfg(all(feature = "et", unix))]
+fn start_et(ctx: &Ctx) {
+    let Some(addr) = ctx.config.server.et_listen() else {
+        return;
+    };
+    let ports: Vec<u16> = ctx
+        .config
+        .server
+        .listen
+        .addrs()
+        .iter()
+        .filter_map(|a| a.rsplit_once(':')?.1.parse().ok())
+        .filter(|p| *p != 0)
+        .collect();
+    match et_server::EtServer::bind(addr, ports, et_server::Limits::default()) {
+        Ok(server) => {
+            tracing::info!("eternal terminal listening on {addr}");
+            let server = std::sync::Arc::new(server);
+            ctx.services.put(server.clone());
+            let cancel = ctx.cancel.clone();
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                let _ = tokio::task::spawn_blocking(move || server.shutdown(ET_SHUTDOWN)).await;
+            });
+        }
+        Err(e) => tracing::warn!("eternal terminal off: cannot listen on {addr}: {e}"),
+    }
+}
+
+#[cfg(all(feature = "et", unix))]
+const ET_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Daemon shutdown: end every ET session's stream so remote clients see EOF
+/// at once instead of after their recovery budget. Idempotent.
+pub async fn shutdown(ctx: &Ctx) {
+    #[cfg(all(feature = "et", unix))]
+    if let Some(server) = ctx.services.get::<et_server::EtServer>() {
+        let _ = tokio::task::spawn_blocking(move || server.shutdown(ET_SHUTDOWN)).await;
+    }
+    #[cfg(not(all(feature = "et", unix)))]
+    let _ = ctx;
 }
