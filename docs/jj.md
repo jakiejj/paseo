@@ -1,0 +1,433 @@
+# jj
+
+Paseo RS (the Rust daemon in `rust/` and the RS app in `packages/app/src/rust-v2`) runs on [Jujutsu](https://jj-vcs.github.io/jj/). This doc is the design: what the daemon does with jj, the API and app views that replace the git ones, how workspaces are created, what agents are told, and how the work splits. It is not built yet. The TS daemon is unaffected.
+
+RS is a new project, so nothing here keeps compatibility with the TS daemon or with RS's own git-era API.
+
+## Decisions
+
+| #   | Decision                                                                                                                                           | Why                                                                                                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 1   | jj is required. Opening a plain git repo colocates it (`jj git init --colocate`). Remotes and forges go through `jj git fetch` / `jj git push`.    | One model everywhere. Colocation keeps `.git`, so `gh`, editors and build scripts that read git still work.               |
+| 2   | Every Paseo workspace is a jj workspace (`jj workspace add`), populated by the cheapest copy method the filesystem offers.                         | Workspaces share one repo and op log; a new workspace costs a directory clone, not a fetch.                               |
+| 3   | History is jj-shaped: changes, change ids, descriptions, bookmarks, first-class conflicts, the operation log. Checkpoints are labelled operations. | No staging area, no branch switching, no stash; the app shows what jj has.                                                |
+| 4   | Agents are told to use jj, and a `jj` and `git` shim on their `PATH` serialize jj per working copy and refuse mutating git.                        | jj snapshots on every command; two unserialized jj commands in one working copy diverge (measured below).                 |
+| 5   | The daemon drives the `jj` CLI with `json()` templates. It does not link `jj-lib`.                                                                 | See [CLI, not jj-lib](#cli-not-jj-lib).                                                                                   |
+| 6   | VCS does not go behind a `paseo-plugin` trait.                                                                                                     | jj is the only implementation. A trait with one impl is a seam nobody uses; the forge stays its own crate as it is today. |
+
+Terms used below, and in the UI:
+
+| Term         | Meaning                                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Change       | A jj change, named by its change id (`kpqxywon`, shown as its shortest unique prefix). Survives rewrites; the commit id doesn't. |
+| Working copy | The change a workspace has checked out (`@`). Files on disk are always in it; there is no "uncommitted" state.                   |
+| Stack        | The mutable changes between trunk and `@`: `trunk()..@`.                                                                         |
+| Bookmark     | A jj bookmark. The thing that gets pushed and that a pull request points at. Replaces "branch".                                  |
+| Operation    | One entry in the repo's op log. Every jj command that changes anything, including a snapshot, makes one.                         |
+| Checkpoint   | An operation Paseo labelled, by hand or at the end of an agent turn.                                                             |
+
+## Architecture
+
+### Crates
+
+A new crate, `rust/crates/jj` (`paseo-jj`), owns every jj and git process the daemon runs. It replaces `workspaces/src/git.rs`, the raw git in `forge/src/lib.rs:513`, `agents/src/seed.rs:778` and `transfer.rs:266`. It keeps git.rs's lanes (high, normal, background, network), timeouts and spawn rate limit.
+
+- Every command runs as `jj --no-pager --color never --config ui.paginate=never ...` with the workspace root as `-R`.
+- Output is parsed from `json()` templates, never from human output. `json(self)` works for commits and operations; lists are built as `"[" ++ xs.map(|x| json(x.name())).join(",") ++ "]"`, because `json()` does not take a template list. Patches come from `jj diff --git`, which the existing diff parser in `git.rs:773` already reads.
+- The crate checks `jj --version` at startup against a tested range (minimum 0.48: op `workspace_name`, recorded workspace roots, colocated workspaces). A missing or too-old jj leaves the daemon running, and `project.open` answers `failed_precondition` with the install hint. `jj.doctor` reports it.
+- git stays for three daemon-internal jobs where jj has no equivalent: `git clone --progress` (for its progress lines, then `jj git init --colocate`), `git bundle` for `workspace.move`, and `git clone --depth 1` for `skill.add`, which downloads a skill and is not a project. All three run inside `paseo-jj`.
+
+`workspaces` keeps projects, workspaces, files, setup and the watcher, and calls `paseo-jj` for anything VCS. `forge`, `agents` (seeding) and `transfer` call `paseo-jj` too.
+
+### CLI, not jj-lib
+
+`jj-lib` is on crates.io and would save a process per call. Use the CLI anyway:
+
+- **API stability.** `jj-lib` is 0.x and breaks every monthly release: 14 releases from 0.36 (Dec 2025) to 0.48 (Dec 2026). 0.48 split it into `jj-core`, `jj-git-backend`, `jj-working-copy`, `jj-local-working-copy` and more. Linking it means a port every month.
+- **Version skew.** Agents run the `jj` on `PATH` against the same `.jj` store the daemon would open with its linked library. Two jj versions writing one op store and working-copy state risks format upgrades one side cannot read. With the CLI there is one jj on the host.
+- **Build cost.** 0.48 has 45 direct dependencies, including `gix`, `rayon` and `prost`, on top of a daemon that has none of them today.
+- **Concurrency comes for free.** The op log is lock-free (concurrent operations become sibling heads that the next command merges), and the CLI does that merge. A library caller has to load at the right op heads, take the working-copy lock and integrate operations itself, which is the code the CLI already has.
+- **The CLI is fast enough.** A read with `--ignore-working-copy` takes about 45 ms here. A snapshot of a 9,000-file tree with no changes takes 190–350 ms.
+
+Revisit if profiling shows jj process cost on a hot path. The likely candidate is the op-heads watcher reading many repos at once.
+
+### Repo and workspace model
+
+- A **project** is a jj repo, colocated with git. `Project.git` becomes `Project.jj: {colocated: bool}`; `remote` and `key` still come from the git remote URL (`jj git remote list`).
+- The **Main workspace** is the jj `default` workspace at the project root.
+- Every other Paseo workspace is a jj workspace named `paseo-<slug>` at `<worktree_root>/<project hash>/<slug>`, the same path rule as today (`workspaces/src/lib.rs:773`).
+- Secondary workspaces are colocated too (`jj workspace add --colocate`, a git worktree with a detached HEAD). That keeps `.gitignore`-aware tools working (ripgrep only reads `.gitignore` inside a git checkout), along with `gh` and build scripts that call `git rev-parse` (this repo's snapshot build does). Colocated workspaces need git ≥ 2.42 (`git worktree add --orphan`). On older git (bakery has 2.39.5), the daemon adds a non-colocated workspace and `jj.doctor` warns.
+- A workspace's **bookmark** (`Workspace.bookmark`, default: the workspace slug) is what push and pull requests use. It is created on first push, not at workspace creation, so an unpushed workspace has no bookmark. A workspace never "checks out" a bookmark; `@` sits on top of whatever change it started from.
+
+### Reads, writes and the working-copy lock
+
+jj snapshots the working copy at the start of every command. Two commands in one working copy at once break it. Measured with two loops of 15 `jj commit -m ... <own file>` each in one workspace:
+
+| Setup                         | Result                                                                                                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No lock                       | 24 divergent changes; 5 `Internal error: The repo was loaded at operation X, which seems to be a sibling of the working copy's operation Y`; one loop exited on `Failed to check out commit`. |
+| `flock .jj/paseo.lock jj ...` | 0 divergent changes, 30 clean commits with the right files, 5.3 s total (about 175 ms each).                                                                                                  |
+
+So:
+
+- **One lock per working copy**: `<workspace>/.jj/paseo.lock`, an advisory file lock (`File::lock` in std, `flock` on Unix, `LockFileEx` on Windows). jj ignores unknown files under `.jj`. Different workspaces of one repo don't need to share a lock; their concurrent operations merge in the op log, which is normal jj use.
+- **Every daemon write** (describe, new, commit, squash, rebase, restore, push, snapshot) takes the lock. Agents take it through the shim ([Agent integration](#agent-integration)).
+- **Every daemon read** runs with `--ignore-working-copy` and takes no lock. Reads never snapshot and never create operations, so status polling can't race an agent.
+- **Snapshots** are `jj util snapshot` under the lock. The daemon snapshots at the end of each agent turn (`agent.turn_finished`), before taking or restoring a checkpoint, before push and move, and when watched files change while a client is subscribed to the workspace's `jj.status` (debounced 300 ms, at most 2 s, like today's `git.status`). Nobody subscribed means no snapshot, and so no op log noise from the daemon.
+
+### Watching
+
+- **Operations.** Watch `<repo>/.jj/repo/op_heads/heads/` (one non-recursive watch per repo). A new file there is a new operation from anyone: an agent, the user's terminal or the daemon. On change, read the new op heads (`jj op log -n <k> --ignore-working-copy -T 'json(self)'`), append them to the `jj.ops` topic, and refresh `jj.status` for every workspace of the repo. One op can move other workspaces' stacks (rebasing a shared ancestor, moving a bookmark), and refreshing all of them is cheap. `op.workspace_name` says which workspace an op came from.
+- **Files.** Keep `watch.rs`'s `notify` tree, minus the `.git` index and refs watches. A file change triggers the debounced snapshot above; if the snapshot recorded anything, the op-heads watch fires and does the refresh. A file change never computes status directly.
+- **Colocated git.** jj imports git refs at the start of each command in a colocated repo. A user who runs `git` outside Paseo gets picked up at the next snapshot, so watch `.git/HEAD` and `.git/refs` in the Main workspace and treat a change there like a file change.
+- **Stale workspaces.** When an operation from another workspace rewrites this workspace's `@` (for example, a rebase from the Main workspace), jj marks it stale. `jj.status` reports `stale: true`, and the daemon runs `jj workspace update-stale` under the lock on the next snapshot.
+
+## Workspace creation
+
+`jj workspace add` writes every tracked file from the store. That cost scales with the tree, and it doesn't bring the ignored build caches (`node_modules`, `target`) that make a fresh workspace slow to use. The design: create the workspace empty, fill it with a copy-on-write clone of an existing workspace when the filesystem supports it, then let jj adopt the files.
+
+### Steps
+
+1. **Add empty.** `jj workspace add --sparse-patterns empty --name paseo-<slug> -r <base> <dest>`. Writes nothing; 0.3 s here.
+2. **Populate** with the best method available (table below), cloning the **source workspace** (default: the Main workspace; for a fork: the source agent's workspace) into `<dest>`. Skip `.jj` and `.git`. Ignored files come along on copy-on-write methods; `[workspaces] populate_exclude` (glob list, default empty) leaves some out.
+3. **Adopt.** `jj sparse reset` (or `jj sparse set` to the requested patterns). jj keeps every file that already matches the target and skips the rest with a "conflicting changes" warning, which the daemon expects and drops. Measured: all 9,062 files kept (same inodes), and the workspace reported no changes.
+4. **Clean.** `jj restore` (`@` is the new empty change, so this restores it to its parent). Files that differed because the source had uncommitted work go back to `<base>`, and untracked, non-ignored files the source had are removed. Ignored files stay. A fork or a move skips this step on purpose, because the carried work is the point.
+5. Run `worktree.setup` as today. It runs faster when the caches came along.
+
+The workspace records what happened: `Workspace.populate = {method, ms}`. `workspace.create` returns it, and the workspace info sheet shows it ("Cloned with APFS clonefile in 0.4 s").
+
+### Methods, best first
+
+| Method      | Platforms                                                                         | How                                                                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clonefile` | macOS, APFS                                                                       | `clonefile(2)` on the source directory into a staging dir on the same volume, then move the entries (minus `.jj`, `.git`) into `<dest>`. One call for the whole tree. |
+| `ficlone`   | Linux: btrfs, XFS with `reflink=1`, bcachefs, OpenZFS ≥ 2.2 with block cloning on | Walk the tree, `ioctl(FICLONE)` per file, recreate symlinks and modes. ZFS reaches block cloning through `copy_file_range`; use that when `FICLONE` is refused.       |
+| `refs`      | Windows: ReFS, Dev Drive                                                          | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` per file (what `CopyFile2` does on Dev Drive on Windows 11 24H2).                                                                   |
+| `checkout`  | everything else: ext4, NTFS, tmpfs, cross-device                                  | Skip step 2 and let step 3 write the tracked files from the store. Ignored caches are not copied; `worktree.setup` rebuilds them.                                     |
+
+Use the `reflink-copy` crate for `ficlone` and `refs`, and `libc::clonefile` for the directory clone on macOS.
+
+**Detection.** Pick the method per pair of (source filesystem, `worktree_root` filesystem):
+
+- Different devices (`st_dev`) mean `checkout`, because no CoW method crosses filesystems.
+- Otherwise probe once per device: make two files under `<worktree_root>/.paseo-probe/`, try the platform's clone call, then cache the result by device id for the daemon's lifetime.
+- Don't trust filesystem names. XFS without `reflink=1`, ZFS with block cloning off and btrfs all mount fine and fail only at the call.
+- A clone call that fails mid-populate (`EXDEV`, `EOPNOTSUPP`, `ENOSPC`) falls back to `checkout` for that workspace. `Workspace.populate` reports what actually ran.
+
+**Rejected for filesystems without CoW:**
+
+- **Hardlinks.** A link farm of this repo takes 0.22 s against 1.0 s for a copy, but anything that writes in place writes into the source workspace too: shell `>` redirection, `vim` with `backupcopy=yes`, `cargo`'s incremental outputs, `npm` rewriting `package.json`. One agent's edit would silently land in another workspace.
+- **overlayfs.** Mounting needs root, or an unprivileged user namespace that the daemon's watcher, the user's editor and the agents' processes would not see. The mount also has to be re-created after every reboot and daemon restart. On top of that, the first write to a file copies the whole file up, and directory renames need `redirect_dir`.
+- **Sparse "materialize what's touched".** jj's sparse patterns are static path lists, not lazy. A workspace missing most of the tree looks broken to `grep`, the build and the agent. It stays available as an explicit option: `workspace.create {sparse: [paths]}` for narrow tasks in a large monorepo (adding one directory took 0.14 s here).
+
+**Disk.** `checkout` costs the full tracked size per workspace (141 MB for this repo). On bakery, `/` is 95% full, so set `worktree_root` on `/mnt/data` there. `jj.doctor` warns when a `worktree_root` has less free space than ten times the project's tracked size.
+
+## Checkpoints are operations
+
+Every jj command, and every snapshot, is already an operation that `jj op restore` can return to. Paseo adds labels:
+
+- **Table `jj_op_labels`**: `(op_id, project_id, workspace_id, wc_commit_id, label?, kind, agent_id?, turn_id?, created_at)`. `kind` is `manual` (a user or `jj.op.label` call) or `turn` (end of an agent turn). `wc_commit_id` is the workspace's `@` commit at that operation, so a restore never has to replay `--at-op`.
+- **Attribution.** The shim adds `--config operation.username=<agent id>` to every agent jj command. The op log then shows which agent did what (`json(self)` on an operation carries `username`, `workspace_name` and `attributes.args`). The daemon's own commands use `paseo`.
+- **Turn checkpoints.** At `agent.turn_finished` the daemon snapshots and labels the operation `kind: turn`. "Restore files to before this turn" then needs no extra state. `agent.rewind` gains `files?: bool`, which restores the workspace to the turn operation before the rewound message.
+- **Retention.** v1 keeps every operation. Snapshot operations are small, but they add up. See [open questions](#open-questions).
+
+### Restore scope
+
+`jj op restore` is repo-wide: it moves every workspace's `@` and every bookmark. In a project with several busy workspaces, that undoes other agents' work. So restore has two scopes:
+
+| Scope                 | What it does                                                                                                                                                                                                                    | When                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace` (default) | Snapshot, then `jj new` and `jj restore --from <wc_commit_id>`: a new change on top of `@` whose files equal the workspace's files at that operation. The stack and other workspaces are untouched. One operation, so undoable. | Always. This matches what checkpoint restore does today (files only).                                                                                                                          |
+| `repo`                | `jj op restore <op>`.                                                                                                                                                                                                           | Refused with `conflict` when another workspace's `@`, or a bookmark, changed after `<op>`. The error data lists them, and the app says which workspaces would rewind. `force: true` overrides. |
+
+Both scopes return `{op, before}`: `before` is the operation immediately before the restore, so restoring `before` undoes it. `jj.op.revert` (one operation) covers "undo that one agent command".
+
+Restoring a workspace's whole stack (not only its files) without touching other workspaces needs a transaction jj's CLI doesn't offer: set this workspace's `@` to an old commit and rebase its descendants. Leave it out of v1.
+
+## API changes
+
+RS method names are `noun.verb` dotted segments (`rust/API.md`, Conventions). The RS wire frame carries the direction, so the `.request`/`.response` suffix from [rpc-namespacing.md](rpc-namespacing.md) does not apply. Its other rules do: dots, domain first, verb last. Everything VCS lives under `jj.*`. **mcp** marks methods exposed to agents as MCP tools (dots become `_`).
+
+### Removed
+
+| Removed                                                                           | Replaced by                                                                             |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `git.status` (call and topic)                                                     | `jj.status` (call and topic)                                                            |
+| `git.diff`, `git.commit.diff`                                                     | `jj.diff`                                                                               |
+| `git.log`                                                                         | `jj.log`                                                                                |
+| `git.branches`, `git.branch.rename`, `git.checkout`                               | `jj.bookmarks`, `jj.bookmark.*`; a workspace never switches bookmarks                   |
+| `git.stage`, `git.unstage`                                                        | nothing; there is no index                                                              |
+| `git.commit`                                                                      | `jj.change.commit`, `jj.change.describe`                                                |
+| `git.discard`                                                                     | `jj.change.restore`                                                                     |
+| `git.stash.save`, `git.stash.pop`                                                 | nothing; `jj new` parks work in a change                                                |
+| `git.merge`                                                                       | `jj.change.rebase`, `jj.change.squash`, or a merge change via `jj.change.new {parents}` |
+| `git.push`, `git.pull`, `git.fetch`                                               | `jj.git.push`, `jj.git.fetch` (then `jj.change.rebase` onto trunk)                      |
+| `workspace.set_base`                                                              | nothing; the stack is `trunk()..@`, and `trunk()` follows the remote default bookmark   |
+| `workspace.checkpoint`, `.checkpoints`, `.checkpoint.delete`, `workspace.restore` | `jj.op.label`, `jj.op.log`, `jj.op.unlabel`, `jj.op.restore`                            |
+| event `git.pushed`                                                                | event `jj.pushed {workspace_id, bookmark, commit_id}`                                   |
+| event `workspace.checkout_changed`, hook `checkout_changed`                       | event `jj.working_copy_changed {workspace_id, change_id}`, hook `working_copy_changed`  |
+
+### Types
+
+```text
+Change {
+  change_id, short_change_id,   // short = shortest unique prefix
+  commit_id, parents: [change_id],
+  description,                  // full text; "" when undescribed
+  author: {name, email, at},
+  empty, conflict, divergent, immutable,
+  conflicted_paths: [path],
+  bookmarks: [name],            // local bookmarks on this change
+  working_copies: [workspace_id], // Paseo workspaces whose @ this is
+  stats?: {files, additions, deletions}
+}
+Bookmark {
+  name, change_id?,             // absent when deleted locally, or conflicted
+  conflict,
+  remotes: [{remote, change_id?, tracked, synced}]
+}
+Operation {
+  id, short_id, parents: [id], description,
+  workspace_name, username,     // agent id, "paseo", or the user's name
+  agent_id?, at, is_snapshot,
+  label?, kind?                 // from jj_op_labels: "manual" | "turn"
+}
+WorkspaceJj {                   // jj.status result and topic snapshot
+  workspace_id, op_id,
+  working_copy: Change,
+  stack: [Change],              // trunk()..@-, newest first, capped at 100
+  trunk: Change,
+  files: [{path, old_path?, status: "added"|"modified"|"deleted"|"renamed"|"copied", conflict}],
+  conflicts: [{change_id, paths}],
+  stale, divergent,
+  bookmark?: Bookmark           // the workspace's own bookmark, once it exists
+}
+```
+
+`Workspace` drops `branch` and `base`, and gains `jj: {name, colocated}`, `bookmark?` and `populate?: {method, ms}`. `WorkspaceKind` becomes `main | added`. `Project.git` becomes `Project.jj: {colocated}`.
+
+### New methods and topics
+
+| Name                                        | Kind  | Perm   | Notes                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | ----- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jj.status`                                 | call  | agent  | `{workspace_id}` → `WorkspaceJj`. Reads only (`--ignore-working-copy`); the topic snapshots first. **mcp**                                                                                                                                                  |
+| `jj.status`                                 | topic | client | `{workspace_id}`: snapshot = `WorkspaceJj`; delta = full new value after each operation that touches the repo                                                                                                                                               |
+| `jj.log`                                    | call  | agent  | `{workspace_id, revset?, limit?=50}` → `[Change]`; default revset `trunk()..@ \| trunk()`; `bad_request` echoes jj's revset parse error **mcp**                                                                                                             |
+| `jj.diff`                                   | call  | agent  | `{workspace_id, change_id?=@, from?, to?, path?}` → `{files:[{path, old_path?, status, binary, additions, deletions, patch, conflict?: {sides:[{label, text}]}}]}`; `from`/`to` take change ids, commit ids or `op:<id>` (that op's `@` for this workspace) |
+| `jj.change.describe`                        | call  | agent  | `{workspace_id, change_id?=@, message}` → `Change`                                                                                                                                                                                                          |
+| `jj.change.new`                             | call  | agent  | `{workspace_id, parents?=[@], message?, insert_after?, insert_before?}` → the new working copy `Change`. Several parents make a merge change                                                                                                                |
+| `jj.change.commit`                          | call  | agent  | `{workspace_id, message, paths?}` → `{committed: Change, working_copy: Change}`; `paths` limits what goes into the committed change                                                                                                                         |
+| `jj.change.edit`                            | call  | client | `{workspace_id, change_id}` → makes it the working copy; `conflict` when another workspace has it as `@`                                                                                                                                                    |
+| `jj.change.squash`                          | call  | client | `{workspace_id, from?=@, into?=@-, paths?, message?}`                                                                                                                                                                                                       |
+| `jj.change.split`                           | call  | client | `{workspace_id, change_id?=@, paths, message}`: `paths` go into the first change                                                                                                                                                                            |
+| `jj.change.abandon`                         | call  | client | `{workspace_id, change_id}`                                                                                                                                                                                                                                 |
+| `jj.change.rebase`                          | call  | client | `{workspace_id, source? \| branch? \| revision?, onto}` mirrors `-s`/`-b`/`-r` and `-o`; default `{branch: @, onto: trunk()}`                                                                                                                               |
+| `jj.change.restore`                         | call  | client | `{workspace_id, change_id?=@, from?, paths?}`: discard (the old `git.discard`), or take files from another change                                                                                                                                           |
+| `jj.conflict.resolve`                       | call  | client | `{workspace_id, change_id, path, take: "ours" \| "theirs"}` via `jj resolve --tool :ours/:theirs`; more than two sides answers `bad_request`, and the app sends the user to the editor                                                                      |
+| `jj.bookmarks`                              | call  | agent  | `{workspace_id}` → `[Bookmark]` **mcp**                                                                                                                                                                                                                     |
+| `jj.bookmark.set`                           | call  | agent  | `{workspace_id, name, change_id?, allow_backwards?}` → `Bookmark`                                                                                                                                                                                           |
+| `jj.bookmark.rename` / `.delete` / `.track` | call  | client | `{workspace_id, name, to?}` / `{workspace_id, name}` / `{workspace_id, name, remote}`                                                                                                                                                                       |
+| `jj.git.fetch`                              | call  | client | `{workspace_id, remote?}` → `{output}`; Network lane                                                                                                                                                                                                        |
+| `jj.git.push`                               | call  | agent  | `{workspace_id, bookmark?}` → `{bookmark, commit_id, output}`; default: set the workspace bookmark on the top non-empty change of the stack, then `jj git push -b <it>` (`--allow-new` the first time); emits `jj.pushed` **mcp**                           |
+| `jj.op.log`                                 | call  | agent  | `{workspace_id, scope?: "workspace" \| "repo", limit?=100, before?}` → `[Operation]`, newest first **mcp**                                                                                                                                                  |
+| `jj.ops`                                    | topic | client | `{project_id}`: collection of `Operation`, newest 500; upserts as the op-heads watcher sees them                                                                                                                                                            |
+| `jj.op.label`                               | call  | agent  | `{workspace_id, label?}` → `Operation`: snapshot, then label the operation. Replaces `workspace.checkpoint` **mcp**                                                                                                                                         |
+| `jj.op.unlabel`                             | call  | client | `{op_id}`                                                                                                                                                                                                                                                   |
+| `jj.op.restore`                             | call  | client | `{workspace_id, op_id, scope?="workspace", force?}` → `{op, before}`. See [Restore scope](#restore-scope)                                                                                                                                                   |
+| `jj.op.revert`                              | call  | client | `{workspace_id, op_id}` → `{op}`: `jj op revert`                                                                                                                                                                                                            |
+| `jj.doctor`                                 | call  | client | `{}` → `{jj: {path, version, supported}, git: {path, version, colocated_workspaces}, worktree_roots: [{path, device, method, free_bytes}]}`                                                                                                                 |
+
+Changed methods:
+
+- `project.open` / `project.create` take `colocate?: bool`. A git repo without `.jj` answers `failed_precondition` with `data.needs_colocation: true` unless `colocate` is set. The app confirms once per project; the CLI and MCP pass `colocate: true`. `project.create` makes a new directory with `jj git init`.
+- `project.clone` runs `git clone --progress` into the staging dir as today, then `jj git init --colocate` before the rename. `jj git clone` doesn't print parseable progress.
+- `workspace.create {project_id, title?, on?: revset = "trunk()", bookmark?, sparse?: [path], from_workspace?}` → `Workspace` with `populate`. `on` replaces `branch`/`base`. Starting on an existing remote bookmark (`on: "feature@origin"`) also sets `bookmark` and tracks it. **mcp**, described as "Create a jj workspace".
+- `workspace.archive`: `jj workspace forget`, then delete the directory (daemon-made only, as today). The workspace's changes stay in the repo. The archive confirmation keys on `trunk()..@ ~ empty() ~ ::remote_bookmarks()` (work not on any remote), not on dirty files.
+- `workspace.autoname` renames the jj workspace (`jj workspace rename`) and the not-yet-pushed bookmark name. Nothing is renamed on disk.
+- `workspace.move` keeps the git bundle as the transport, because the backing store is git and jj writes change ids into git commit headers (`git.write-change-id-header = true` by default). The bundle carries `trunk()..@` exported to a temporary ref, `@` included. On the target: fetch into `refs/paseo/move/<id>`, `jj git import`, then `workspace.create {on: <@ commit>}` with step 4 skipped and `jj edit <@>`. The carried work arrives as the same changes with the same change ids, and `carry_uncommitted` goes away (everything is in `@`).
+- `agent.fork {worktree: true}` snapshots the source workspace and creates the new one with `on: <source @ commit>` and `from_workspace: <source>`. The fork starts with the source's work as its parent change, and populate clones the source's tree.
+- `forge.status` / `forge.pr.create` / `forge.pr.merge` key on `Workspace.bookmark` instead of the current branch. Create runs `jj.git.push`, then `gh pr create --head <bookmark> --base <trunk bookmark>`. The PR body input is `jj log -r trunk()..<bookmark>` descriptions plus `jj diff --stat --from trunk() --to <bookmark>`. Auto-archive compares `headRefOid` with the bookmark's commit id. `ForgeStatus.branch` becomes `bookmark`.
+
+`server_info` capabilities gain `jj: {version, method}` for the host's default `worktree_root`. The RS app requires it and shows `jj.doctor`'s hint when jj is missing.
+
+## App views
+
+These replace, in RS builds, the shared git views the adapter reaches today: the diff panel's staged/unstaged comparison, the actions split button, the commits section, the branch switcher, the base-branch picker and the new-workspace ref picker. Each gets a `.rust.tsx` seam or a `rust-v2/jj/` component. The adapter's `checkout*` → `git.*` mappings go. Follow [design.md](design.md) throughout. "Workspace" stays the user-facing word; "Change", "Bookmark", "Operation" and "Checkpoint" are the jj words. "Branch", "stage" and "stash" don't appear.
+
+### Changes panel
+
+Replaces the diff panel and the commits section, in the same right-panel slot. It reads `jj.status` and has two sections, as `<SettingsSection>`-style structural labels:
+
+- **Working copy.** File rows (`<PressHighlight>` rows, file-change icons in the status tokens) for `files`. A row opens the file's diff in the existing diff viewer. The row kebab has "Restore" (`jj.change.restore {paths}`, behind `confirmDialog`). The section's trailing slot holds the surface's one accent button, **Commit**. It opens an `<AdaptiveModalSheet>` with a message field (prefilled from `@`'s description) and the file list with checkboxes, then calls `jj.change.commit {paths}`. With nothing changed, the section shows the muted line "No changes".
+- **Stack.** One row per change, newest first, ending with the trunk change in `foregroundMuted`. A row reads:
+  - leading: `@` for the working copy, or a dot for other changes;
+  - the short change id in the code font, unique prefix in `foreground` and the rest in `foregroundMuted`, as jj prints it;
+  - the description's first line, or "No description" in `foregroundMuted`;
+  - trailing: bookmark chips, `<StatusBadge>` "Conflict" (`statusDanger`) or "Divergent" (`statusWarning`), the diff stat, and the kebab.
+  - The row expands in place (`SettingsCollapsibleRow` behaviour) to its files.
+  - Kebab: Describe…, New change on top, Edit (make it the working copy), Squash into parent, Split…, Rebase onto trunk, Set bookmark…, Push, Abandon (`confirmDialog`).
+  - Another workspace's working copy shows that workspace's name in `foregroundMuted` on the row.
+
+Header line above both sections: the workspace bookmark (or "Not pushed"), and "3 changes". With the remote ahead, it reads "trunk moved" plus an outline **Rebase** button. Changing state must not move the layout: reserve the badge and stat slots.
+
+### Conflicts
+
+- A stack or working copy with conflicts gets one `<Alert variant="warning">` at the top of the panel, for example "2 changes have conflicts", with an outline **Show** button that scrolls to the first one.
+- A conflicted file row opens the conflict view instead of a diff. It shows one block per side, labelled with jj's side labels ("left (rebase destination)", "right (rebased change)"), and each block has a **Take this side** button (`jj.conflict.resolve`).
+- For anything else, **Resolve in working copy** runs `jj.change.new {parents: [conflicted]}` so the agent or the user edits the markers. Once the conflict is gone, **Squash resolution** appears.
+- Conflicts never block other actions; jj records them in the change.
+
+### History sheet
+
+Replaces the Checkpoints sheet, from the same workspace menu row, now called "History". It reads `jj.op.log {scope: "workspace"}`, with a "Show all workspaces" toggle for `repo`.
+
+- **Rows**, newest first. Primary line: the label, or the humanized operation ("Commit · Fix flaky test", "Rebase 3 changes", "Push feature-x"). Secondary line: who (agent name from `agent_id`, "Paseo", or the user) and when.
+- **Grouping.** Consecutive snapshot operations collapse into one expandable row, "5 snapshots".
+- **Turn checkpoints** show the agent's name and the turn's first prompt line.
+- **Kebab**:
+  - "Restore files to here" (`scope: workspace`, `confirmDialog`)
+  - "Undo this operation" (`jj.op.revert`)
+  - "Restore project to here" (`scope: repo`; its confirm lists the other workspaces that would rewind, from the `conflict` error data)
+  - "Show changes" (`jj.diff {from: op:<id>}`)
+- The sheet's one primary action is **Add checkpoint** (`jj.op.label`, optional label).
+
+### Elsewhere
+
+- **New workspace form.** The ref picker becomes "Start from": `trunk()` (shown as the trunk bookmark's name) by default, then bookmarks, remote bookmarks and recent changes. An optional bookmark name field defaults to the slug. Under the advanced disclosure there's a "Sparse paths" field.
+- **Workspace header and hover card.** The bookmark or short change id replaces the branch. Diff stat for `@`, conflict dot when `conflicts` is non-empty.
+- **Workspace info.** The populate method and time, and the jj workspace name.
+- **Pull request sheet.** Head is the bookmark; "No branch" becomes "Not pushed", with a **Push** button.
+- **Move sheet.** The "Carry uncommitted changes" toggle goes away.
+- **Fork sheet.** The worktree toggle reads "New workspace".
+
+## Agent integration
+
+### Shims
+
+For agents in jj projects, the daemon puts `$PASEO_RS_HOME/shims` first on the adapter's `PATH` (`agents/src/acp.rs:184`). The directory holds `jj` and `git`, both links to the daemon binary, which dispatches on `argv[0]`. The launch env also carries `PASEO_JJ_AGENT=<agent id>` and `PASEO_JJ_REAL=<path to jj>`. The real jj and git paths are resolved at daemon start from `PATH` with the shim directory removed.
+
+The `jj` shim:
+
+1. Find the workspace root (nearest `.jj`).
+2. Take `.jj/paseo.lock`. If it waits more than 2 s, print "Waiting for another jj command in this workspace..." to stderr. Give up at 5 minutes.
+3. Run the real jj with `--config operation.username=<agent id> --config git.executable-path=<real git>` ahead of the agent's args. Without the second option, jj's own fetch and push would hit the git shim.
+4. Refuse, with a message saying to ask the user, these commands that Paseo owns: `jj op restore`, `jj op abandon`, `jj util gc`, `jj workspace add|forget|rename|update-stale`, `jj git init|clone`. Allow `jj undo` only when the newest operation's `username` is this agent.
+5. In a shared working copy (below), also refuse the commands that move or swallow `@` for everyone: `jj new`, `jj edit`, `jj next`/`prev`, `jj abandon` of `@`, `jj rebase` of `@`, and `jj commit`, `jj squash` or `jj split` without paths.
+
+The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through.
+
+The shims are guidance, not a sandbox: an agent can call `/usr/bin/git`. They exist so the easy path is the right one, and so jj commands in one working copy never overlap.
+
+### Shared working copies
+
+One agent per jj workspace is the default, because jj's working copy has no per-author state. Two agents in one working copy share `@`: whatever one commits without paths takes the other's half-done edits. Paseo can't prevent the Main workspace from hosting several agents, so it detects that case:
+
+- The daemon writes `.jj/paseo-agents` (the ids of live agents with this workspace as cwd) whenever an agent starts or stops there. More than one id means shared.
+- Shared mode turns on the shim's refusals (step 5) and sends the shared addendum below to each agent on its next prompt.
+- The app's agent composer, when starting a second agent in a workspace that already has a running one, offers "New workspace" first. Forking into a workspace is now a clone, not a checkout.
+
+### Instructions
+
+Sent as a `<paseo-system kind="agent-instructions">` block on the first prompt of each adapter connection, next to the profile's system prompt (`agents/src/runtime.rs:1376`), for agents whose workspace is in a jj project. `<bookmark>` is the workspace's bookmark name.
+
+```text
+This project uses Jujutsu (jj) instead of git. Your working directory is a jj workspace.
+
+How jj differs: there is no staging area. Every file you change is already part of the
+working-copy change (@); jj records it the next time any jj command runs. Changes have a
+change id (like kpqxywon) that stays the same when the change is rewritten. Use change ids
+rather than commit hashes.
+
+- See state: `jj st`, `jj log`, `jj diff`, `jj show <change>`.
+- Describe what you are doing: `jj describe -m "<message>"`.
+- Finish a piece of work: `jj commit -m "<message>" <paths>`. Name the files you changed.
+  The rest stays in @.
+- Start the next piece: `jj new`.
+- Undo your last jj command: `jj undo`.
+- Get the latest trunk: `jj git fetch`, then `jj rebase -o 'trunk()'`.
+- Publish: `jj bookmark set <bookmark> -r @-`, then `jj git push -b <bookmark>`. Or use the
+  Paseo `jj_git_push` tool, which picks the change for you.
+- Conflicts do not stop you. `jj st` lists conflicted changes. To resolve one, run
+  `jj new <change>`, fix the conflict markers in the files, then `jj squash`.
+- Never run git commands that change anything (commit, add, checkout, switch, reset, stash,
+  rebase, merge, pull, push, branch, tag). Read-only git is fine.
+- Do not run `jj op restore`, `jj op abandon`, `jj util gc` or `jj workspace ...`; Paseo
+  manages those. Ask the user instead.
+```
+
+Shared addendum, sent while `.jj/paseo-agents` lists more than one agent:
+
+```text
+Another agent is working in this same directory. Its edits are in the working copy too.
+- Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
+- Do not run `jj new`, `jj edit`, `jj abandon @` or `jj rebase` on @; they move the working
+  copy for both of you. The jj command refuses them while you share.
+- Your jj commands wait for the other agent's to finish; that is expected.
+```
+
+The bundled `paseo` skill (`rust/crates/skills/bundle/paseo/SKILL.md`) documents the `jj_*` tools instead of `workspace_checkpoint*`.
+
+## Migration
+
+RS users today have projects in RS's `paseo.db`, with daemon-made git worktrees and `refs/paseo/checkpoints/*`. On the first start of a jj-native daemon:
+
+1. **Projects** stay in the store, flagged `needs_colocation` until the user confirms colocation in the app, or the CLI runs `paseo project open --colocate <path>`. Agents can't start in a project that is waiting.
+2. **Colocation** runs `jj git init --colocate` in the project root (1.5 s for this repo). git branches become bookmarks, and `origin/*` becomes tracked remote bookmarks. The first jj command that moves `@` detaches git `HEAD` in the main checkout. Anything else watching that checkout's branch, including a TS daemon during the [TS→RS cutover](../rust/README.md), sees a detached HEAD from then on. Colocate the dogfood repo on bakery only after that session moves to RS.
+3. **Worktree workspaces** are converted one at a time. For each daemon-made git worktree on branch `B`:
+   1. Run `workspace.create {on: B, bookmark: B, from_workspace: <old worktree path>}`, skipping populate step 4 so the old worktree's uncommitted files land in the new `@`.
+   2. Re-point the workspace row at the new path and jj name, keeping its id, title, agents and terminals.
+   3. `git worktree remove` the old directory. Agents in it stop first, and resume in the new path afterwards (the cwd changes, so the adapter restarts).
+
+   User-made worktrees are left alone and appear as plain directories until the user adds them again.
+
+4. **Checkpoints.** `refs/paseo/checkpoints/*` and the `checkpoints` table are dropped. Pre-jj checkpoints aren't carried over; the refs are deleted with `git update-ref -d`, and jj never imported them. To keep them, keep a copy of `.git` before upgrading.
+5. **Forge state.** `forge_pr_state` rows stay; `ForgeStatus` reads the bookmark that colocation made from the branch.
+
+## Work breakdown
+
+The chunks below can run in parallel once chunk 1's types and the API tables above are agreed. Each chunk updates `rust/API.md` and `rust/README.md` for what it changes, and adds tests to the crate's existing suites. Tests use a real `jj` in temp repos (see [testing.md](testing.md): real dependencies over mocks). CI installs a pinned jj release binary (chunk 10).
+
+| #   | Chunk                                 | Files                                                                                                                                                                                                                                                                            | Tests                                                                                                                                                                                                                                  | Depends on                             |
+| --- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 1   | `paseo-jj` crate                      | new `rust/crates/jj/` (runner with lanes and rate limit from `git.rs:111-300`, version check, working-copy lock, templates and parsers for `Change`/`Bookmark`/`Operation`, `jj diff --git` via the moved diff parser, `jj.doctor`); `rust/Cargo.toml`                           | Parse fixtures from real jj output; lock serializes two writers with no divergence (the measurement above as a test); version gate; `--ignore-working-copy` reads create no operation                                                  | —                                      |
+| 2   | Populate (CoW)                        | new `rust/crates/workspaces/src/populate.rs`; `Cargo.toml` (`reflink-copy`, `libc`)                                                                                                                                                                                              | Probe and fallback on tmpfs/ext4 (`checkout`); adopt keeps inodes and leaves no changes; step 4 reverts a dirty source; `EXDEV` falls back. CI: macOS runner for `clonefile`, and a loop-mounted XFS (`reflink=1`) image for `ficlone` | 1                                      |
+| 3   | Projects and workspaces on jj         | `workspaces/src/{lib.rs,store.rs,clone.rs,remote.rs}`, `protocol/src/types.rs`; delete the worktree half of `git.rs`                                                                                                                                                             | `project.open` colocation gate; clone then colocate; `workspace.create` with `on`, `bookmark`, `sparse`; archive forgets the workspace and keeps changes; autoname renames the jj workspace                                            | 1; 2 (use `checkout` until it lands)   |
+| 4   | Status, log, diff, changes, bookmarks | `workspaces/src/lib.rs` (register `jj.status`/`log`/`diff`/`change.*`/`bookmark*`/`git.*`), `watch.rs` (op-heads watch, snapshot debounce, stale handling); delete the rest of `git.rs`                                                                                          | Topic delta after an external `jj describe`; snapshot only while subscribed; stale workspace after a rebase from Main; conflict sides in `jj.diff`; push to a local bare remote                                                        | 1                                      |
+| 5   | Operations and checkpoints            | replace `workspaces/src/checkpoints.rs` with `ops.rs` (`jj_op_labels` migration, `jj.op.*`, `jj.ops` topic); `agents/src/seed.rs` (`agent.rewind {files}`); turn labelling on `agent.turn_finished`                                                                              | Label at turn end; workspace-scope restore leaves another workspace alone; repo-scope refusal lists the moved workspaces; revert of one op; `before` undoes the restore                                                                | 1; 4 for topic refresh                 |
+| 6   | Agent integration                     | `agents/src/acp.rs` (shim `PATH`, env), new `daemon/src/shim.rs` (argv0 dispatch), `agents/src/runtime.rs` (instruction blocks), `agents/src/seed.rs` (fork base), `skills/bundle/paseo/SKILL.md`                                                                                | Shim lock and attribution show up in `jj op log`; refusals list; shared-mode refusals switch on and off with `.jj/paseo-agents`; jj's own push still reaches the real git; instructions sent once per connection                       | 1                                      |
+| 7   | Forge on bookmarks                    | `forge/src/{lib.rs,model.rs,gh.rs}`                                                                                                                                                                                                                                              | PR create pushes the bookmark and passes `--head`; body from change descriptions; auto-archive on `headRefOid` == bookmark commit (fake `gh` as in `forge/src/tests.rs`)                                                               | 1, 3                                   |
+| 8   | Move and fork across hosts            | `workspaces/src/transfer.rs`, `agents/src/seed.rs`                                                                                                                                                                                                                               | Move keeps change ids and `@` content between two in-process daemons ([ad-hoc-daemon-testing.md](ad-hoc-daemon-testing.md)); thin bundle fallback still works; fork carries the source's `@`                                           | 1, 3                                   |
+| 9   | App data layer                        | `rust/client-ts` codegen, `rust-v2/{wire.ts,topics.ts,hooks.ts,model.ts}`, `rust/app-adapter/src/{daemon-client.ts,map.ts,absent.ts}` (remove `checkout*` → `git.*`), `.rust.ts` seams for status/diff hooks                                                                     | Schema tests against fixtures from chunk 1; `model.test.ts` for change/op humanizing and the archive-warning revset                                                                                                                    | API tables above (mock until 4/5 land) |
+| 10  | App views                             | new `rust-v2/jj/{changes-panel,stack-row,commit-sheet,conflict-view,history-sheet}.tsx`; `.rust.tsx` seams in `panels/diff-panel`, `git/workspace-actions`, `screens/new-workspace/form`; `rust-v2/{workspace-menu,pull-request-sheet,move-workspace-sheet,agent-branching}.tsx` | Component tests for row states (conflict, divergent, empty, other workspace's `@`); screenshots per [qa.md](qa.md) on phone and desktop                                                                                                | 9                                      |
+| 11  | Migration, CI and docs                | `workspaces/src/migrate_jj.rs`, `.github/workflows` (install pinned jj), Docker agent image ([docker.md](docker.md)), `rust/API.md`, `rust/README.md`, glossary                                                                                                                  | Convert a git worktree with dirty files and keep them; checkpoint refs removed; dry run on a copy of bakery's RS store                                                                                                                 | 3, 5                                   |
+
+Chunks 1, 9 and the protocol types in 3 go first. Everything else can run at once after that.
+
+## Measurements
+
+Bakery (Debian 12, ext4, `jj` 0.48.0 release binary, git 2.39.5). The repo was this one: 9,066 tracked files, 141 MB tracked.
+
+| What                                                           | Time                                                                |
+| -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `jj git init --colocate` on the existing clone                 | 1.5 s                                                               |
+| `jj workspace add` (full checkout)                             | 2.3 s                                                               |
+| `jj workspace add --sparse-patterns empty`                     | 0.3 s                                                               |
+| `jj sparse set --add rust/crates/forge` in that workspace      | 0.14 s                                                              |
+| `jj workspace add --colocate`                                  | fails: needs git ≥ 2.42                                             |
+| Snapshot with no changes (`jj st`)                             | 0.19–0.35 s                                                         |
+| Read with `--ignore-working-copy`                              | 0.04 s                                                              |
+| `cp -a` of the tracked tree / `cp -al` / `cp --reflink=always` | 1.0 s / 0.22 s / `Operation not supported`                          |
+| Copy into an empty workspace, then `jj sparse reset`           | 0.8 s + 0.9 s; inodes kept, no changes                              |
+| 2 × 15 concurrent `jj commit <path>`                           | unlocked: 24 divergent changes, 5 internal errors; locked: 0, 5.3 s |
+
+APFS `clonefile` on m2max has not been measured yet; chunk 2 measures it.
+
+## Open questions
+
+1. **Colocation consent.** The design confirms once per project in the app before running `jj git init --colocate`. Do you want it silent instead?
+2. **git on bakery.** Colocated secondary workspaces need git ≥ 2.42; bakery has 2.39.5. Should we install a newer git there (bookworm-backports), or accept non-colocated workspaces on bakery, where `rg` ignores `.gitignore` and `gh`/`git rev-parse` don't work?
+3. **One agent per workspace.** Should the app force a new workspace for a second agent, or keep the shared mode with its shim refusals as designed?
+4. **Op log retention.** Keep every operation forever, or have the daemon run `jj op abandon` on unlabelled snapshot operations older than N days?
+5. **Whole-stack restore for one workspace.** It's out of v1. Is "restore files" plus repo-wide restore enough?
+6. **Ignored files in populate.** CoW clones bring ignored files along, including `.env` and other secrets. That matches how most people want worktrees to behave. Keep it as the default, or default to an exclude list?
+7. **Pre-jj checkpoints.** The design drops them on migration. Is that acceptable for the RS dogfood store?
