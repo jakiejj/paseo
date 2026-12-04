@@ -1983,7 +1983,15 @@ impl AgentRt {
         item.data["answer"] = json!(option_id);
         item.data["answered_by"] = json!(by);
         item.done = true;
-        self.apply(&mut st, vec![Effect::both(item.clone())]).await;
+        let mut effects = vec![Effect::both(item.clone())];
+        // The asking tool call keeps the answers, so its history shows them.
+        if let (Some(answers), Some(call)) = (answers, item.data["tool_call_id"].as_str())
+            && item.data["answers"].is_object()
+        {
+            let list = elicitation::answer_list(&item.data, answers);
+            effects.extend(st.tl.record_answers(call, list));
+        }
+        self.apply(&mut st, effects).await;
         if let Some((tx, _)) = tx {
             let _ = tx.send(reply);
         }

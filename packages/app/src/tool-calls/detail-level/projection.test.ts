@@ -474,6 +474,24 @@ describe("tool call detail-level projection", () => {
   });
 });
 
+it("keeps an answered question visible outside grouped work", () => {
+  const before = toolCall("1", { type: "shell", command: "pwd" });
+  const question = toolCall(
+    "2",
+    {
+      type: "plain_text",
+      label: "Which one?",
+      text: "Which one?\n→ A",
+      questions: [{ question: "Which one?", options: [{ label: "A" }], answer: "A" }],
+    } as ToolCallDetail,
+    { name: "AskUserQuestion" },
+  );
+  const after = toolCall("3", { type: "shell", command: "ls" });
+  const result = project({ level: "overview", tail: [before, question, after] });
+  expect(result.tail.map((item) => item.id)).toEqual(["1", "2", "3"]);
+  expect(result.groupsByHostId.size).toBe(0);
+});
+
 it("keeps a heartbeat trigger visible outside grouped work", () => {
   const trigger = toolCall(
     "1",

@@ -4598,6 +4598,16 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
             "question_2_custom": "DuckDB",
         }})
     );
+    // The asking tool call shows what was answered.
+    let items = e.items(&a.id).await?;
+    let call = of_kind(&items, TimelineKind::ToolCall)
+        .into_iter()
+        .find(|i| i.data["tool_call_id"] == "q1")
+        .ok_or_else(|| anyhow::anyhow!("no q1 tool call"))?;
+    let shown = &call.data["detail"]["questions"];
+    assert_eq!(shown[0]["answer"], "Wide", "{shown}");
+    assert_eq!(shown[1]["answer"], "Rust, Zig, Haskell");
+    assert_eq!(shown[2]["answer"], "DuckDB");
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
     assert!(
         !attention(&e.ctx)

@@ -342,10 +342,19 @@ impl Timeline {
         }
         // Recomputed from the merged data on every update, so a call
         // announced before its input arrived gets its detail when it does.
+        self.set_detail(&id, &mut item);
+        out.push(Effect::both(item.clone()));
+        self.tools.insert(id, item);
+        out
+    }
+
+    /// Recompute the `detail` of tool call `id` from its merged data, as the
+    /// plugin maps it when it does.
+    fn set_detail(&self, id: &str, item: &mut TimelineItem) {
         let mut detail = tool_detail(&item.data);
         if let Some(plugin) = &self.plugin {
             let locations = locations(&item.data);
-            let call = call_view(&id, self.names.get(&id), &item.data, &locations);
+            let call = call_view(id, self.names.get(id), &item.data, &locations);
             let cx = ToolCallContext {
                 mcp_servers: &self.mcp_servers,
             };
@@ -359,9 +368,18 @@ impl Timeline {
             }
         }
         item.data["detail"] = detail;
-        out.push(Effect::both(item.clone()));
-        self.tools.insert(id, item);
-        out
+    }
+
+    /// The user answered the questions of tool call `id`: `answers` holds
+    /// one entry per question, in order (`None` when left blank). Kept on
+    /// the call (`data.answers`) so its history shows what was chosen.
+    /// `None` when the turn has no such call.
+    pub fn record_answers(&mut self, id: &str, answers: Vec<Option<String>>) -> Option<Effect> {
+        let mut item = self.tools.remove(id)?;
+        item.data["answers"] = json!(answers);
+        self.set_detail(id, &mut item);
+        self.tools.insert(id.to_string(), item.clone());
+        Some(Effect::both(item))
     }
 
     /// A context compaction, reported as a tool call: one `system` item,
@@ -587,11 +605,16 @@ fn questions(input: &Value) -> Option<Vec<Value>> {
 }
 
 /// The questions as text: each question, then one `- label: description`
-/// line per option.
+/// line per option, or `→ answer` once it has one.
 pub(crate) fn questions_text(list: &[Value]) -> String {
     let mut blocks = vec![];
     for q in list {
         let mut lines = vec![q["question"].as_str().unwrap_or_default().to_string()];
+        if let Some(answer) = q["answer"].as_str() {
+            lines.push(format!("→ {answer}"));
+            blocks.push(lines.join("\n"));
+            continue;
+        }
         for o in q["options"].as_array().into_iter().flatten() {
             let label = o["label"].as_str().unwrap_or_default();
             lines.push(match o["description"].as_str() {
@@ -658,7 +681,15 @@ pub fn tool_detail(data: &Value) -> Value {
             .or_else(|| read_str(output, keys).map(String::from))
     };
 
-    if let Some(list) = questions(input) {
+    if let Some(mut list) = questions(input) {
+        for (q, a) in list
+            .iter_mut()
+            .zip(data["answers"].as_array().into_iter().flatten())
+        {
+            if let Some(a) = a.as_str() {
+                q["answer"] = json!(a);
+            }
+        }
         let mut d = plain_text(title, "wrench", Some(questions_text(&list)));
         d["questions"] = Value::Array(list);
         return d;
@@ -1014,6 +1045,33 @@ mod tests {
             d["questions"][0]["options"][1],
             json!({"label": "Protocol fix"})
         );
+    }
+
+    #[test]
+    fn answered_question_shows_its_answer() {
+        let mut tl = Timeline::new("a", 0);
+        let ask = json!({
+            "toolCallId": "toolu_q", "sessionUpdate": "tool_call", "title": "AskUserQuestion",
+            "kind": "other", "status": "pending",
+            "rawInput": {"questions": [
+                {"question": "Which path?", "options": [{"label": "Narrow"}, {"label": "Wide"}]},
+                {"question": "Tests?", "options": [{"label": "Yes"}]},
+            ]},
+        });
+        tl.apply(&ask, Instant::now());
+        assert!(tl.record_answers("toolu_other", vec![None]).is_none());
+        let e = tl
+            .record_answers("toolu_q", vec![Some("Wide".into()), None])
+            .expect("the question's tool call");
+        let d = &e.item.data["detail"];
+        assert_eq!(d["text"], "Which path?\n→ Wide\n\nTests?\n- Yes");
+        assert_eq!(d["questions"][0]["answer"], "Wide");
+        assert!(d["questions"][1].get("answer").is_none());
+        // The call's own completion keeps the answer.
+        let done = json!({"toolCallId": "toolu_q", "sessionUpdate": "tool_call_update",
+            "status": "completed", "rawOutput": "Your questions have been answered"});
+        let item = tl.apply(&done, Instant::now()).pop().expect("update").item;
+        assert_eq!(item.data["detail"]["questions"][0]["answer"], "Wide");
     }
 
     #[test]

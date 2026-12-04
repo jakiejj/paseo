@@ -74,7 +74,16 @@ export function isGroupableToolCall(
     return false;
   }
   const descriptor = describeToolCall(item);
-  return descriptor.detail.type !== "plan" && descriptor.name.trim().toLowerCase() !== "speak";
+  return (
+    descriptor.detail.type !== "plan" &&
+    !isQuestion(descriptor.detail) &&
+    descriptor.name.trim().toLowerCase() !== "speak"
+  );
+}
+
+/** A question the agent asked (the daemon's detail carries `questions`); it and its answer stay in view. */
+function isQuestion(detail: object): boolean {
+  return Array.isArray((detail as { questions?: unknown }).questions);
 }
 
 function createRun(calls: readonly GroupableItem[], isSealed: boolean): ToolCallRun {

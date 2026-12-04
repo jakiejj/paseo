@@ -329,6 +329,36 @@ pub fn fields(questions: &[Question]) -> Vec<Value> {
         .collect()
 }
 
+/// The position of the question `key` names: its field name, question text
+/// or header, in that order of preference.
+fn question_index(questions: &[Value], fields: &[Value], key: &str) -> Option<usize> {
+    fields
+        .iter()
+        .position(|f| f["field"] == key)
+        .or_else(|| questions.iter().position(|q| q["question"] == key))
+        .or_else(|| questions.iter().position(|q| q["header"] == key))
+}
+
+/// The answers of a question item's `data`, one per question in order:
+/// the trimmed text answered (keyed as `accept_content` takes them), `None`
+/// when left blank.
+pub fn answer_list(data: &Value, answers: &BTreeMap<String, String>) -> Vec<Option<String>> {
+    let questions = data["detail"]["questions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let fields = data["fields"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut out = vec![None; questions.len()];
+    for (key, text) in answers {
+        let text = text.trim();
+        if let Some(slot) = question_index(questions, fields, key).and_then(|i| out.get_mut(i))
+            && !text.is_empty()
+        {
+            *slot = Some(text.to_string());
+        }
+    }
+    out
+}
+
 /// The `content` of an `accept` reply from a question item's `data` and the
 /// answers keyed by field name, question text or header (in that order of
 /// preference). A select answer that is not an option goes in the free-text
@@ -353,12 +383,8 @@ pub fn accept_content(data: &Value, answers: &BTreeMap<String, String>) -> Resul
         if text.len() > MAX_ANSWER {
             return Err(format!("the answer to {key:?} is too long"));
         }
-        let i = fields
-            .iter()
-            .position(|f| f["field"] == key.as_str())
-            .or_else(|| questions.iter().position(|q| q["question"] == key.as_str()))
-            .or_else(|| questions.iter().position(|q| q["header"] == key.as_str()))
-            .ok_or_else(|| format!("no question {key:?}"))?;
+        let i =
+            question_index(questions, fields, key).ok_or_else(|| format!("no question {key:?}"))?;
         if !seen.insert(i) {
             return Err(format!("question {key:?} answered twice"));
         }
@@ -511,6 +537,14 @@ mod tests {
         assert!(accept_content(&data, &unknown).is_err());
         let twice = answers(&[("question_0", "Wide"), ("Path", "Wide")]);
         assert!(accept_content(&data, &twice).is_err());
+        // In question order, whichever way each is keyed.
+        let mixed = answers(&[("Langs", " Rust, Go "), ("question_0", "Narrow")]);
+        assert_eq!(
+            answer_list(&data, &mixed),
+            vec![Some("Narrow".into()), Some("Rust, Go".into())]
+        );
+        let blank = answers(&[("Which path?", "  ")]);
+        assert_eq!(answer_list(&data, &blank), vec![None, None]);
         Ok(())
     }
 
