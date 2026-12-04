@@ -567,7 +567,7 @@ fn import_preview(text: &str) -> Option<String> {
 }
 
 /// The text between the first `<tag>` and the first `</tag>` after it.
-fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub(crate) fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = text.find(&open)? + open.len();
@@ -583,11 +583,19 @@ fn is_interrupt_placeholder(t: &str) -> bool {
 }
 
 /// Text Claude Code writes as a user message that the user did not type:
-/// interrupt placeholders, "No response requested." and command output echoes.
+/// interrupt placeholders, "No response requested.", command output echoes
+/// and background task notifications.
 fn is_transcript_noise(t: &str) -> bool {
     is_interrupt_placeholder(t)
         || t == "No response requested."
         || (t.starts_with("<local-command-stdout>") && t.ends_with("</local-command-stdout>"))
+        || is_task_notification(t)
+}
+
+/// A `<task-notification>` Claude Code delivers as a user message when a
+/// background task finishes. `t` is already stripped of reminders.
+pub(crate) fn is_task_notification(t: &str) -> bool {
+    t.starts_with("<task-notification>") && t.ends_with("</task-notification>")
 }
 
 const REMINDER_OPEN: &str = "<system-reminder>";
@@ -595,7 +603,7 @@ const REMINDER_CLOSE: &str = "</system-reminder>";
 
 /// `t` without the whole `<system-reminder>` blocks Claude Code puts before
 /// or after a prompt.
-fn strip_reminders(mut t: &str) -> &str {
+pub(crate) fn strip_reminders(mut t: &str) -> &str {
     loop {
         t = js_trim(t);
         if let Some(rest) = t.strip_prefix(REMINDER_OPEN)

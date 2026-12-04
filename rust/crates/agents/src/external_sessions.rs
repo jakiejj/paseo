@@ -447,7 +447,15 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
                 _ => {}
             }
             let joined = texts.join("\n\n");
-            if let Some(t) = sessions::typed_text(&joined).and_then(sessions::user_prompt_text) {
+            let bare = sessions::strip_reminders(&joined);
+            if sessions::is_task_notification(bare) {
+                out.push((
+                    TimelineKind::ToolCall,
+                    task_notification(bare, v["uuid"].as_str()),
+                ));
+            } else if let Some(t) =
+                sessions::typed_text(&joined).and_then(sessions::user_prompt_text)
+            {
                 out.push((TimelineKind::UserMessage, message(&t)));
             }
         }
@@ -483,6 +491,46 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
         }
         _ => {}
     }
+}
+
+/// A background task's `<task-notification>` as a compact tool call row:
+/// the summary as its label, never the raw XML.
+fn task_notification(text: &str, uuid: Option<&str>) -> Value {
+    let tag = |name: &str| {
+        sessions::tag_body(text, name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let status = tag("status").map(str::to_ascii_lowercase);
+    let status = match status.as_deref() {
+        Some("failed" | "error") => "failed",
+        Some("canceled" | "cancelled" | "stopped" | "killed") => "canceled",
+        _ => "completed",
+    };
+    let label = match (tag("summary"), status) {
+        (Some(s), _) => s.to_string(),
+        (None, "completed") => "Background task completed".to_string(),
+        (None, s) => format!("Background task {s}"),
+    };
+    let id = uuid.or_else(|| tag("task-id")).unwrap_or("background_task");
+    let mut detail = json!({"type": "plain_text", "label": label, "icon": "wrench"});
+    if let Some(f) = tag("output-file").or_else(|| tag("output_file")) {
+        detail["text"] = json!(format!("Output: {f}"));
+    }
+    let mut item = json!({
+        "tool_call_id": format!("task_notification_{id}"),
+        "title": label,
+        "kind": "other",
+        "status": status,
+        "input": {"task_id": tag("task-id"), "tool_use_id": tag("tool-use-id").or_else(|| tag("tool_use_id"))},
+        "tool_name": "task_notification",
+        "detail": detail,
+        "external": true,
+    });
+    if status == "failed" {
+        item["error"] = json!(label);
+    }
+    item
 }
 
 fn mark_failed(out: &mut [(TimelineKind, Value)], tool_use_id: Option<&str>) {
@@ -642,6 +690,42 @@ mod tests {
         assert_eq!(items[2].1["status"], "failed");
         assert_eq!(items[2].1["detail"]["type"], "shell");
         assert!(items.iter().all(|(_, d)| d["external"] == true));
+    }
+
+    #[test]
+    fn a_task_notification_is_a_compact_tool_call() {
+        let note = "<task-notification>\n<task-id>bx1</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n<output-file>/tmp/bx1.output</output-file>\n</task-notification>\n<system-reminder>ctx</system-reminder>";
+        let failed = "<system-reminder>r</system-reminder><task-notification><task-id>bx2</task-id><status>failed</status></task-notification>";
+        let lines = [note, failed]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                json!({"type": "user", "uuid": format!("u{i}"), "message": {"role": "user", "content": [{"type": "text", "text": t}]}})
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let items = parse("claude", lines.as_bytes());
+        assert_eq!(items.len(), 2);
+        let (kind, d) = &items[0];
+        assert_eq!(*kind, TimelineKind::ToolCall);
+        assert_eq!(d["tool_name"], "task_notification");
+        assert_eq!(d["tool_call_id"], "task_notification_u0");
+        assert_eq!(d["status"], "completed");
+        assert_eq!(d["external"], true);
+        assert_eq!(d["detail"]["type"], "plain_text");
+        assert_eq!(
+            d["detail"]["label"],
+            "Background command \"npm test\" completed (exit code 0)"
+        );
+        assert_eq!(d["detail"]["text"], "Output: /tmp/bx1.output");
+        assert!(!d.to_string().contains("<task-notification>"));
+        assert!(!d.to_string().contains("system-reminder"));
+        let (kind, d) = &items[1];
+        assert_eq!(*kind, TimelineKind::ToolCall);
+        assert_eq!(d["status"], "failed");
+        assert_eq!(d["detail"]["label"], "Background task failed");
+        assert!(d["detail"].get("text").is_none());
     }
 
     #[test]
