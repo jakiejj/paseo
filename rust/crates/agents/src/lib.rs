@@ -20,6 +20,7 @@ mod search;
 mod seed;
 mod sessions;
 mod store;
+mod subagents;
 mod timeline;
 
 use std::sync::Arc;

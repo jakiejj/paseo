@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
-use paseo_protocol::types::{Agent, TimelineItem};
+use paseo_protocol::types::{Agent, AgentStatus, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use crate::runtime::{
 use crate::runtime::{QUEUE_TOPIC, QueuedPrompt, SteerResult};
 use crate::sessions::{self, ProviderSession};
 use crate::store::{self, Page};
-use crate::{profiles, search};
+use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
 const PROBE_WAIT: Duration = Duration::from_secs(15);
@@ -517,6 +517,54 @@ struct TaskStopParams {
     /// The background task to stop; all of them when absent.
     #[serde(default)]
     task_id: Option<String>,
+}
+
+/// `agent.subagents` params.
+#[derive(Deserialize, JsonSchema)]
+struct SubagentListParams {
+    /// The agent.
+    id: String,
+}
+
+/// `agent.subagent.timeline` params: the newest `limit` items, or those
+/// right after `after` / right before `before` (item indexes).
+#[derive(Deserialize, JsonSchema)]
+struct SubagentTimelineParams {
+    /// The agent.
+    id: String,
+    /// The subagent's `id` from `agent.subagents`.
+    subagent: String,
+    #[serde(default)]
+    after: Option<u64>,
+    #[serde(default)]
+    before: Option<u64>,
+    /// Default 200, at most 1000.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// The provider session an agent's subagents are read from, when its
+/// provider keeps transcripts and it has a session yet.
+async fn subagent_session(
+    ctx: &Ctx,
+    agents: &Agents,
+    agent: &Agent,
+) -> ApiResult<Option<subagents::Session>> {
+    let Some(session_id) = agent.session_id.clone() else {
+        return Ok(None);
+    };
+    let env = agents.providers.env(&agent.provider);
+    let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
+    let Some(state_dir) = sessions::state_dir(&agent.provider, &lookup) else {
+        return Ok(None);
+    };
+    let cwd = ctx.workspace(&agent.workspace_id).await?.path;
+    Ok(Some(subagents::Session {
+        provider: agent.provider.clone(),
+        state_dir,
+        cwd: cwd.into(),
+        session_id,
+    }))
 }
 
 /// One `agent.timeline` delta (API.md "Streaming text goes out as appends").
@@ -1341,6 +1389,66 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+
+    // Provider subagents come from the provider's transcripts on each call;
+    // see `subagents` and rust/API.md.
+    let a = agents.clone();
+    reg.method(
+        "agent.subagents",
+        MethodOpts::client(
+            "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)",
+        ),
+        move |req, p: SubagentListParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let agent = rt.agent();
+                let subagents = match subagent_session(&req.ctx, &a, &agent).await? {
+                    Some(s) => tokio::task::spawn_blocking(move || subagents::list(&s))
+                        .await
+                        .map_err(internal)?,
+                    None => vec![],
+                };
+                let busy = matches!(
+                    agent.status,
+                    AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
+                );
+                let active = busy
+                    || subagents
+                        .iter()
+                        .any(|s| s.status == subagents::SubagentStatus::Running);
+                Ok(subagents::SubagentList { subagents, active })
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.subagent.timeline",
+        MethodOpts::client("A page of one provider subagent's timeline, read from its transcript"),
+        move |req, p: SubagentTimelineParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let agent = rt.agent();
+                let not_found = || ApiError::not_found(format!("subagent {}", p.subagent));
+                let s = subagent_session(&req.ctx, &a, &agent)
+                    .await?
+                    .ok_or_else(not_found)?;
+                let page = subagents::Page {
+                    after: p.after,
+                    before: p.before,
+                    limit: p.limit,
+                };
+                let (agent_id, sub) = (agent.id.clone(), p.subagent.clone());
+                tokio::task::spawn_blocking(move || subagents::timeline(&s, &agent_id, &sub, page))
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(not_found)
+            }
+        },
+    );
+    reg.capability("provider_subagents");
 
     reg.topic::<Empty, _, _>(
         AGENTS_TOPIC,

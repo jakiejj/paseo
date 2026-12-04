@@ -3769,6 +3769,153 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `agent.subagents` and `agent.subagent.timeline` read an imported
+/// session's subagents from the provider's transcripts: Claude Code's
+/// `<session>/subagents/agent-*.jsonl` files and Codex child rollouts.
+#[tokio::test]
+async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let home = dir.path().join("home");
+    let repo = std::fs::canonicalize(dir.path().join("repo"))?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let mut toml = std::fs::read_to_string(dir.path().join("config.toml"))?;
+    for id in ["claude", "codex"] {
+        toml.push_str(&format!(
+            "\n[agents.providers.{id}]\ncommand = {bin:?}\nenv = {{ HOME = {:?}, FAKE_ACP_LOG = {:?} }}\n",
+            home.to_string_lossy(),
+            dir.path().join("acp.log").to_string_lossy(),
+        ));
+    }
+    std::fs::write(dir.path().join("config.toml"), toml)?;
+    let cwd = repo.to_string_lossy().into_owned();
+    let lines = |v: &[Value]| -> String { v.iter().map(|l| format!("{l}\n")).collect() };
+
+    let project = home
+        .join(".claude/projects")
+        .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::create_dir_all(project.join("c-1/subagents"))?;
+    std::fs::write(
+        project.join("c-1.jsonl"),
+        lines(&[
+            json!({"type": "user", "sessionId": "c-1", "cwd": cwd, "timestamp": "2026-12-01T10:00:00Z",
+                   "message": {"role": "user", "content": "explore the repo"}}),
+            json!({"type": "assistant", "sessionId": "c-1", "cwd": cwd, "timestamp": "2026-12-01T10:00:01Z",
+                   "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Task",
+                     "input": {"subagent_type": "Explore", "description": "Map the crates", "prompt": "map"}}]}}),
+            json!({"type": "user", "sessionId": "c-1", "cwd": cwd, "timestamp": "2026-12-01T10:00:09Z",
+                   "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}}),
+        ]),
+    )?;
+    std::fs::write(
+        project.join("c-1/subagents/agent-a1.jsonl"),
+        lines(&[
+            json!({"type": "user", "isSidechain": true, "timestamp": "2026-12-01T10:00:02Z",
+                   "message": {"role": "user", "content": "map"}}),
+            json!({"type": "assistant", "isSidechain": true, "timestamp": "2026-12-01T10:00:05Z",
+                   "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "three crates"}]}}),
+        ]),
+    )?;
+    std::fs::write(
+        project.join("c-1/subagents/agent-a1.meta.json"),
+        json!({"agentType": "Explore", "toolUseId": "toolu_1", "finished": true}).to_string(),
+    )?;
+
+    let day = home.join(".codex/sessions/2026/12/01");
+    std::fs::create_dir_all(&day)?;
+    let (root, kid) = (
+        "01a219ef-f9dc-71b0-aaa4-5b582437e98b",
+        "01a219ff-b552-7e43-bf9c-0d703707b3ad",
+    );
+    std::fs::write(
+        day.join(format!("rollout-2026-12-01T10-00-00-{root}.jsonl")),
+        lines(&[
+            json!({"type": "session_meta", "payload": {"id": root, "cwd": cwd}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "split the work"}}),
+            json!({"type": "event_msg", "timestamp": "2026-12-01T10:00:01Z", "payload": {"type": "item_completed",
+                   "item": {"type": "SubAgentActivity", "kind": "started", "id": "call_1",
+                            "agent_thread_id": kid, "agent_path": "/root/worker"}}}),
+        ]),
+    )?;
+    std::fs::write(
+        day.join(format!("rollout-2026-12-01T10-00-01-{kid}.jsonl")),
+        lines(&[
+            json!({"type": "session_meta", "payload": {"id": kid, "cwd": cwd, "parent_thread_id": root,
+                   "agent_path": "/root/worker"}}),
+            json!({"type": "event_msg", "timestamp": "2026-12-01T10:00:02Z", "payload": {"type": "task_started"}}),
+            json!({"type": "event_msg", "payload": {"type": "item_completed",
+                   "item": {"type": "AgentMessage", "content": [{"type": "Text", "text": "working"}]}}}),
+        ]),
+    )?;
+
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let claude = e
+        .call(
+            "agent.import",
+            json!({"provider": "claude", "session_id": "c-1", "workspace_id": WS}),
+        )
+        .await?;
+    let list = e
+        .call("agent.subagents", json!({"id": claude["id"]}))
+        .await?;
+    assert_eq!(list["active"], false);
+    let subs = list["subagents"].as_array().cloned().unwrap_or_default();
+    assert_eq!(subs.len(), 1, "{list}");
+    assert_eq!(subs[0]["id"], "toolu_1");
+    assert_eq!(subs[0]["title"], "Explore");
+    assert_eq!(subs[0]["description"], "Map the crates");
+    assert_eq!(subs[0]["status"], "completed");
+    let tl = e
+        .call(
+            "agent.subagent.timeline",
+            json!({"id": claude["id"], "subagent": "toolu_1"}),
+        )
+        .await?;
+    let texts: Vec<_> = tl["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| (i["kind"].clone(), i["data"]["text"].clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (json!("user_message"), json!("map")),
+            (json!("assistant_message"), json!("three crates"))
+        ]
+    );
+    let missing = e
+        .call(
+            "agent.subagent.timeline",
+            json!({"id": claude["id"], "subagent": "toolu_x"}),
+        )
+        .await;
+    assert_eq!(missing.err().map(|e| e.code), Some("not_found".into()));
+
+    let codex = e
+        .call(
+            "agent.import",
+            json!({"provider": "codex", "session_id": root, "workspace_id": WS}),
+        )
+        .await?;
+    let list = e
+        .call("agent.subagents", json!({"id": codex["id"]}))
+        .await?;
+    assert_eq!(list["active"], true, "the child is still running");
+    assert_eq!(list["subagents"][0]["id"], kid);
+    assert_eq!(list["subagents"][0]["title"], "worker");
+    assert_eq!(list["subagents"][0]["tool_call_id"], "call_1");
+    let tl = e
+        .call(
+            "agent.subagent.timeline",
+            json!({"id": codex["id"], "subagent": kid}),
+        )
+        .await?;
+    assert_eq!(tl["items"][0]["data"]["text"], "working");
+    Ok(())
+}
+
 fn agent_caller(e: &Env, id: &str) -> Caller {
     Caller::Agent {
         name: "agent".into(),

@@ -130,6 +130,16 @@ export interface Methods {
     params: T.SteerParams;
     result: T.SteerResult;
   };
+  /** A page of one provider subagent's timeline, read from its transcript */
+  "agent.subagent.timeline": {
+    params: T.SubagentTimelineParams;
+    result: T.SubagentTimeline;
+  };
+  /** Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads) */
+  "agent.subagents": {
+    params: T.SubagentListParams;
+    result: T.SubagentList;
+  };
   /** Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability) */
   "agent.task.stop": {
     params: T.TaskStopParams;
@@ -960,6 +970,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.set_model": { perm: "client", mcp: false, doc: "Switch the agent's model" },
   "agent.set_option": { perm: "client", mcp: false, doc: "Set a session config option such as the thinking level: `key` is its id or category" },
   "agent.steer": { perm: "agent", mcp: true, doc: "Send text into the running turn (agents with the `steer` capability); with no turn running it is sent as the next prompt" },
+  "agent.subagent.timeline": { perm: "client", mcp: false, doc: "A page of one provider subagent's timeline, read from its transcript" },
+  "agent.subagents": { perm: "client", mcp: false, doc: "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)" },
   "agent.task.stop": { perm: "client", mcp: false, doc: "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)" },
   "agent.tasks": { perm: "client", mcp: false, doc: "Background tasks the agent left running (agents with the `background_tasks` capability)" },
   "agent.timeline.get": { perm: "agent", mcp: true, doc: "Timeline items of an agent, oldest first: the latest `limit`, or those after `after`" },

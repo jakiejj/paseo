@@ -220,7 +220,7 @@ fn mtime(m: &std::fs::Metadata) -> Option<Timestamp> {
 }
 
 /// `*.jsonl` files under `dir`, descending `depth` more directory levels.
-fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
+pub(crate) fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return vec![];
     };
@@ -273,7 +273,7 @@ fn hash_suffix(s: &str) -> String {
 
 /// Each JSON line of a transcript; unparsable lines and lines over
 /// [`MAX_LINE`] are skipped.
-fn records(path: &Path) -> impl Iterator<Item = Value> {
+pub(crate) fn records(path: &Path) -> impl Iterator<Item = Value> {
     let reader = std::fs::File::open(path).ok().map(BufReader::new);
     reader.into_iter().flat_map(|mut r| {
         std::iter::from_fn(move || {

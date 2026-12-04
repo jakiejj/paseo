@@ -1940,3 +1940,120 @@ describe("projects", () => {
     expect(toProjectDescriptor({ ...base, id: "p2", remote: "/srv/r.git" }).projectKey).toBe("p2");
   });
 });
+
+// ---- provider subagents
+describe("provider subagents", () => {
+  const sub = {
+    id: "t1",
+    title: "Explore",
+    description: "Find the parser",
+    status: "running",
+    tool_call_id: "toolu_1",
+    subtitle: "sonnet · high",
+    created_at: 1000,
+    updated_at: 2000,
+  };
+  const items = [
+    { id: "t1:0", index: 0, kind: "user_message", data: { text: "go" }, created_at: 1000 },
+    { id: "t1:1", index: 1, kind: "thought", data: { text: "hmm" }, created_at: 1100 },
+    { id: "t1:2", index: 2, kind: "assistant_message", data: { text: "done" }, created_at: 1200 },
+  ];
+
+  function serve(list: { subagents: unknown[]; active: boolean }): void {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_subagents"],
+    }));
+    daemon.methods.set("agent.subagents", () => list);
+    daemon.methods.set("agent.subagent.timeline", (p) => {
+      const after = typeof p.after === "number" ? p.after : -1;
+      const before = typeof p.before === "number" ? p.before : Number.POSITIVE_INFINITY;
+      const inRange = items.filter((i) => i.index > after && i.index < before);
+      const limit = typeof p.limit === "number" ? p.limit : 200;
+      const page = typeof p.after === "number" ? inRange.slice(0, limit) : inRange.slice(-limit);
+      return {
+        items: page,
+        has_older: (page[0]?.index ?? 0) > 0,
+        has_newer: (page.at(-1)?.index ?? -1) < items.length - 1,
+      };
+    });
+    agents.upsert(agent("a1", "running"), { skipSend: true });
+  }
+
+  it("turns on the subagent features and maps the list", async () => {
+    serve({ subagents: [sub], active: false });
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSubagents === true);
+    expect(c.getLastServerInfoMessage()!.features).toMatchObject({
+      projectedSubagentTimeline: true,
+      providerSubagentNesting: true,
+    });
+    const listed = await c.listProviderSubagents("a1");
+    expect(calls("agent.subagents")[0].params).toMatchObject({ id: "a1" });
+    expect(listed.subagents).toEqual([
+      {
+        id: "t1",
+        parentAgentId: "a1",
+        parentSubagentId: null,
+        provider: "claude",
+        title: "Explore",
+        description: "Find the parser",
+        status: "running",
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(2000).toISOString(),
+        toolCallId: "toolu_1",
+        cwd: "/repo",
+        subtitle: "sonnet · high",
+      },
+    ]);
+  });
+
+  it("pages a subagent timeline by seq cursors", async () => {
+    serve({ subagents: [sub], active: false });
+    const c = client();
+    await c.connect();
+    const tail = await c.fetchProviderSubagentTimeline("a1", "t1", { direction: "tail", limit: 2 });
+    expect(tail.rows.map((r) => [r.seq, r.item.type])).toEqual([
+      [2, "reasoning"],
+      [3, "assistant_message"],
+    ]);
+    expect(tail).toMatchObject({
+      epoch: "rs-transcript",
+      hasOlder: true,
+      hasNewer: false,
+      startCursor: { seq: 2 },
+      endCursor: { seq: 3 },
+    });
+    await c.fetchProviderSubagentTimeline("a1", "t1", {
+      direction: "before",
+      cursor: tail.startCursor!,
+    });
+    expect(calls("agent.subagent.timeline")[1].params).toMatchObject({ before: 1 });
+    const foreign = await c.fetchProviderSubagentTimeline("a1", "t1", {
+      direction: "after",
+      cursor: { epoch: "other", seq: 2 },
+    });
+    expect(foreign).toMatchObject({ staleCursor: true, reset: true, direction: "tail" });
+    expect(foreign.rows).toHaveLength(3);
+    expect(foreign.rows[0].item).toEqual({ type: "user_message", text: "go", messageId: "t1:0" });
+  });
+
+  it("polls an active parent and pushes changed subagents", async () => {
+    const list = { subagents: [sub] as unknown[], active: true };
+    serve(list);
+    const c = client();
+    const updates: unknown[] = [];
+    c.on("agent.provider_subagents.update", (m) => updates.push(m));
+    await c.connect();
+    await c.listProviderSubagents("a1");
+    list.subagents = [{ ...sub, status: "completed", updated_at: 3000 }];
+    await until(() => updates.length > 0, 5000);
+    expect(updates[0]).toMatchObject({
+      payload: { kind: "upsert", subagent: { id: "t1", status: "completed" } },
+    });
+  });
+});

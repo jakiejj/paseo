@@ -383,7 +383,7 @@ pub fn parse(provider: &str, bytes: &[u8]) -> Vec<(TimelineKind, Value)> {
             continue;
         };
         match provider {
-            "claude" => claude_record(&v, &mut out),
+            "claude" if v["isSidechain"] != true => claude_record(&v, &mut out),
             "codex" => codex_record(&v, &mut out),
             _ => {}
         }
@@ -411,14 +411,13 @@ fn tool_item(id: &str, name: &str, title: String, kind: &str, input: Value) -> V
     data
 }
 
-fn message(text: &str) -> Value {
+pub(crate) fn message(text: &str) -> Value {
     json!({"text": text, "external": true})
 }
 
-fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
-    if v["isSidechain"] == true {
-        return;
-    }
+/// One Claude Code record's items. [`parse`] skips sidechain records (a
+/// subagent's); `crate::subagents` reads them from the subagent's own file.
+pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     let content = &v["message"]["content"];
     match v["type"].as_str() {
         Some("user") => {
@@ -517,7 +516,7 @@ fn claude_tool(name: &str, input: &Value) -> (String, &'static str) {
     }
 }
 
-fn codex_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
+pub(crate) fn codex_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     let p = &v["payload"];
     match (v["type"].as_str(), p["type"].as_str()) {
         (Some("event_msg"), Some("user_message")) => {

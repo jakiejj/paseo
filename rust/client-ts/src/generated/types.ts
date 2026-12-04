@@ -1192,7 +1192,10 @@ export interface OpenParams {
 
 export interface Opened {
   project: Project;
-  /** The project's Main workspace. */
+  /**
+   * The opened folder's workspace: the project's Main one, or a
+   * worktree workspace when the folder is a linked git worktree.
+   */
   workspace: Workspace;
 }
 
@@ -1916,6 +1919,66 @@ export interface SteerResult {
   prompt?: PromptResult;
   /** True when the text went into the running turn. */
   steered: boolean;
+}
+
+/** One subagent of an agent's provider session. */
+export interface Subagent {
+  created_at: number;
+  /** Claude: the task description. Codex sends none. */
+  description?: string;
+  /** Claude: the launching tool call's id. Codex: the child thread id. */
+  id: string;
+  /** The subagent that launched this one, when it is nested. */
+  parent_subagent_id?: string;
+  status: SubagentStatus;
+  /** `title · model · effort · tokens`, the parts the transcript has. */
+  subtitle?: string;
+  /** Claude: the subagent type. Codex: the agent path's last segment. */
+  title?: string;
+  /** The parent's tool call that launched it. */
+  tool_call_id?: string;
+  updated_at: number;
+}
+
+/** `agent.subagents` result. */
+export interface SubagentList {
+  /** The agent is running or a subagent is: the list may still change. */
+  active: boolean;
+  subagents: Subagent[];
+}
+
+/** `agent.subagents` params. */
+export interface SubagentListParams {
+  /** The agent. */
+  id: string;
+}
+
+export type SubagentStatus = "running" | "completed" | "failed" | "canceled";
+
+/** `agent.subagent.timeline` result: items in index order. */
+export interface SubagentTimeline {
+  has_newer: boolean;
+  has_older: boolean;
+  /**
+   * `id` is `<subagent>:<index>`, `agent_id` the parent agent, `index`
+   * dense from 0 within the subagent; all are `done`.
+   */
+  items: TimelineItem[];
+}
+
+/**
+ * `agent.subagent.timeline` params: the newest `limit` items, or those
+ * right after `after` / right before `before` (item indexes).
+ */
+export interface SubagentTimelineParams {
+  after?: number | null;
+  before?: number | null;
+  /** The agent. */
+  id: string;
+  /** Default 200, at most 1000. */
+  limit?: number | null;
+  /** The subagent's `id` from `agent.subagents`. */
+  subagent: string;
 }
 
 export interface SubscribeUrl {

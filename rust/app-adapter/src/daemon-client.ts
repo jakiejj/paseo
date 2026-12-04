@@ -73,6 +73,14 @@ import type {
 } from "./old-client";
 import { installAbsent } from "./absent";
 import { installUnsupported } from "./unsupported";
+import {
+  SUBAGENT_EPOCH,
+  subagentSeq,
+  toSubagentDescriptor,
+  toSubagentTimelineItem,
+  type WireSubagentList,
+  type WireSubagentTimeline,
+} from "./subagents";
 import { createWebSocketTransportFactory, defaultWebSocketFactory } from "./websocket-transport";
 import type {
   Agent,
@@ -372,6 +380,35 @@ export const ROUTE = Symbol.for("paseo.app-adapter.route");
 interface Message {
   type: string;
   payload?: unknown;
+}
+
+// Provider subagents; see the "provider subagents" section of DaemonClient.
+type ProviderSubagentListPayload = Awaited<ReturnType<OldDaemonClient["listProviderSubagents"]>>;
+type ProviderSubagentTimelinePayload = Awaited<
+  ReturnType<OldDaemonClient["fetchProviderSubagentTimeline"]>
+>;
+type FetchProviderSubagentTimelineOptions = NonNullable<
+  Parameters<OldDaemonClient["fetchProviderSubagentTimeline"]>[2]
+>;
+const SUBAGENT_POLL_ACTIVE_MS = 2_500;
+const SUBAGENT_POLL_IDLE_MS = 15_000;
+const SUBAGENT_WATCH_MS = 30 * 60_000;
+/** Pages of 1000 rows one poll pushes per subagent; the panel refetches past that. */
+const SUBAGENT_PUSH_PAGES = 5;
+
+interface SubagentWatch {
+  parentAgentId: string;
+  provider: string | null;
+  cwd: string | null;
+  /** Each listed subagent's descriptor as last sent, by id. */
+  known: Map<string, string>;
+  /** Index of the last item sent per subagent whose timeline the app fetched; -1 for none. */
+  timelines: Map<string, number>;
+  active: boolean;
+  /** When the app last listed or fetched; polling stops SUBAGENT_WATCH_MS later. */
+  askedAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+  stop: () => void;
 }
 
 function finishStatus(status: string): WaitForFinishResult["status"] {
@@ -819,6 +856,14 @@ class AdapterDaemonClient {
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
         // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
+        // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
+        ...(info.capabilities.includes("provider_subagents")
+          ? {
+              providerSubagents: true,
+              projectedSubagentTimeline: true,
+              providerSubagentNesting: true,
+            }
+          : {}),
       },
     } as ServerInfoStatusPayload;
     this.dispatch({ type: "status", payload: this.serverInfo });
@@ -914,6 +959,203 @@ class AdapterDaemonClient {
         };
       default:
         return null;
+    }
+  }
+
+  // ---------------------------------------------------------------- provider subagents
+  //
+  // The daemon reads subagents from the provider's transcripts on each call and pushes
+  // nothing, so a parent the app listed is polled: every SUBAGENT_POLL_ACTIVE_MS while its
+  // list is `active`, every SUBAGENT_POLL_IDLE_MS otherwise, until SUBAGENT_WATCH_MS after
+  // the app last asked. Changes go out as `agent.provider_subagents.update`, and timelines
+  // the app fetched get their new rows.
+
+  private readonly subagentWatches = new Map<string, SubagentWatch>();
+
+  async listProviderSubagents(
+    parentAgentId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<ProviderSubagentListPayload> {
+    const watch = this.subagentWatch(parentAgentId);
+    const { subagents } = await this.readSubagents(watch);
+    watch.known = new Map(subagents.map((s) => [s.id, JSON.stringify(s)]));
+    return { requestId: this.requestId(options.requestId), parentAgentId, subagents, error: null };
+  }
+
+  async fetchProviderSubagentTimeline(
+    parentAgentId: string,
+    subagentId: string,
+    options: FetchProviderSubagentTimelineOptions = {},
+  ): Promise<ProviderSubagentTimelinePayload> {
+    const watch = this.subagentWatch(parentAgentId);
+    const direction = options.direction ?? "tail";
+    // A cursor from another epoch is from another source: answer the tail and say so.
+    const stale = options.cursor !== undefined && options.cursor.epoch !== SUBAGENT_EPOCH;
+    const seq = stale ? undefined : options.cursor?.seq;
+    const params: Record<string, unknown> = { id: parentAgentId, subagent: subagentId };
+    if (typeof options.limit === "number") params.limit = options.limit;
+    if (seq !== undefined && direction === "after") params.after = seq - 1;
+    if (seq !== undefined && direction === "before") params.before = seq - 1;
+    const page = await this.call<WireSubagentTimeline>(
+      "agent.subagent.timeline",
+      params,
+      options.timeout,
+    );
+    const first = page.items[0];
+    const last = page.items.at(-1);
+    if (!page.has_newer) {
+      const seen = watch.timelines.get(subagentId) ?? -1;
+      watch.timelines.set(subagentId, Math.max(seen, last?.index ?? -1));
+    }
+    const rows = page.items.flatMap((item) => {
+      const mapped = toSubagentTimelineItem(item);
+      return mapped
+        ? [{ item: mapped, timestamp: iso(item.created_at), seq: subagentSeq(item) }]
+        : [];
+    });
+    const maxSeq = last ? subagentSeq(last) : 0;
+    return {
+      requestId: this.requestId(options.requestId),
+      parentAgentId,
+      subagentId,
+      provider: watch.provider,
+      direction: stale ? "tail" : direction,
+      epoch: SUBAGENT_EPOCH,
+      projection: "projected",
+      startCursor: first ? { epoch: SUBAGENT_EPOCH, seq: subagentSeq(first) } : null,
+      endCursor: last ? { epoch: SUBAGENT_EPOCH, seq: maxSeq } : null,
+      reset: stale,
+      staleCursor: stale,
+      gap: false,
+      window: { minSeq: first ? 1 : 0, maxSeq, nextSeq: maxSeq + 1 },
+      hasOlder: page.has_older,
+      hasNewer: page.has_newer,
+      rows,
+      error: null,
+    };
+  }
+
+  private subagentWatch(parentAgentId: string): SubagentWatch {
+    let watch = this.subagentWatches.get(parentAgentId);
+    if (!watch) {
+      const stop = () => {
+        clearTimeout(this.subagentWatches.get(parentAgentId)?.timer);
+        this.subagentWatches.delete(parentAgentId);
+        this.live.delete(stop);
+      };
+      watch = {
+        parentAgentId,
+        provider: null,
+        cwd: null,
+        known: new Map(),
+        timelines: new Map(),
+        active: false,
+        askedAt: 0,
+        stop,
+      };
+      this.subagentWatches.set(parentAgentId, watch);
+      this.live.add(stop);
+    }
+    watch.askedAt = Date.now();
+    return watch;
+  }
+
+  private async readSubagents(
+    watch: SubagentWatch,
+  ): Promise<{ subagents: ProviderSubagentListPayload["subagents"] }> {
+    const id = watch.parentAgentId;
+    const [list, agent] = await Promise.all([
+      this.call<WireSubagentList>("agent.subagents", { id }),
+      watch.provider ? Promise.resolve(null) : this.agentById(id),
+    ]);
+    if (agent) {
+      watch.provider = agent.provider;
+      watch.cwd = (await this.workspaceById(agent.workspace_id))?.path ?? null;
+    }
+    watch.active = list.active;
+    this.scheduleSubagentPoll(watch);
+    const provider = watch.provider ?? "unknown";
+    return {
+      subagents: list.subagents.map((s) => toSubagentDescriptor(s, id, provider, watch.cwd)),
+    };
+  }
+
+  private scheduleSubagentPoll(watch: SubagentWatch): void {
+    if (this.disposed || watch.timer !== undefined) return;
+    if (Date.now() - watch.askedAt > SUBAGENT_WATCH_MS) {
+      watch.stop();
+      return;
+    }
+    const delay = watch.active ? SUBAGENT_POLL_ACTIVE_MS : SUBAGENT_POLL_IDLE_MS;
+    watch.timer = setTimeout(() => {
+      watch.timer = undefined;
+      void this.pollSubagents(watch).catch((err: unknown) => {
+        this.logger.debug({ err }, "agent.subagents poll failed");
+        this.scheduleSubagentPoll(watch);
+      });
+    }, delay);
+  }
+
+  private async pollSubagents(watch: SubagentWatch): Promise<void> {
+    if (this.disposed || this.subagentWatches.get(watch.parentAgentId) !== watch) return;
+    const { subagents } = await this.readSubagents(watch);
+    const next = new Map<string, string>();
+    for (const subagent of subagents) {
+      const key = JSON.stringify(subagent);
+      next.set(subagent.id, key);
+      if (watch.known.get(subagent.id) === key) continue;
+      this.dispatch({
+        type: "agent.provider_subagents.update",
+        payload: { kind: "upsert", subagent },
+      });
+      await this.pushSubagentRows(watch, subagent.id);
+    }
+    for (const id of watch.known.keys()) {
+      if (next.has(id)) continue;
+      watch.timelines.delete(id);
+      this.dispatch({
+        type: "agent.provider_subagents.update",
+        payload: { kind: "remove", parentAgentId: watch.parentAgentId, subagentId: id },
+      });
+    }
+    watch.known = next;
+  }
+
+  /** Rows after the last one a fetched timeline holds, as `timeline` updates. */
+  private async pushSubagentRows(watch: SubagentWatch, subagentId: string): Promise<void> {
+    const last = watch.timelines.get(subagentId);
+    if (last === undefined) return;
+    let after: number = last;
+    for (let pages = 0; pages < SUBAGENT_PUSH_PAGES; pages++) {
+      const page: WireSubagentTimeline = await this.call<WireSubagentTimeline>(
+        "agent.subagent.timeline",
+        {
+          id: watch.parentAgentId,
+          subagent: subagentId,
+          after: after < 0 ? undefined : after,
+          limit: 1000,
+        },
+      );
+      for (const raw of page.items) {
+        after = raw.index;
+        const item = toSubagentTimelineItem(raw);
+        if (!item) continue;
+        this.dispatch({
+          type: "agent.provider_subagents.update",
+          payload: {
+            kind: "timeline",
+            parentAgentId: watch.parentAgentId,
+            subagentId,
+            provider: watch.provider ?? "unknown",
+            item,
+            timestamp: iso(raw.created_at),
+            seq: subagentSeq(raw),
+            epoch: SUBAGENT_EPOCH,
+          },
+        });
+      }
+      watch.timelines.set(subagentId, after);
+      if (!page.has_newer) return;
     }
   }
 
