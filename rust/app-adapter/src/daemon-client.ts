@@ -76,6 +76,7 @@ import { createWebSocketTransportFactory, defaultWebSocketFactory } from "./webs
 import type {
   Agent,
   Attention,
+  CollectionDelta,
   AttentionKind,
   GroqKeyStatus,
   NotifyConfig,
@@ -471,6 +472,14 @@ class AdapterDaemonClient {
   /** Cluster member this client talks to through the origin; undefined for the origin itself. */
   private readonly host: string | undefined;
   private readonly ownsConnection: boolean;
+  /**
+   * Routed only: whether the origin can reach `host`, from the origin's `hosts` topic. `null`
+   * until the first snapshot. The origin's socket staying up says nothing about the member
+   * behind it, so a routed client reports itself disconnected while this is false.
+   */
+  private routeReachable: boolean | null = null;
+  private readonly routeListeners = new Set<(s: ConnectionState) => void>();
+  private routeWaiters: (() => void)[] = [];
   private serverInfo: ServerInfoStatusPayload | null = null;
   private hostInfo: HostInfoResult | null = null;
   private serverInfoLoad: Promise<void> | null = null;
@@ -511,6 +520,7 @@ class AdapterDaemonClient {
       this.conn = route.origin.conn;
       this.host = route.host;
       this.ownsConnection = false;
+      this.watchRoute(route.host);
     } else {
       this.conn = new Connection({
         url: config.url,
@@ -549,6 +559,9 @@ class AdapterDaemonClient {
 
   async connect(): Promise<void> {
     await this.conn.connect();
+    await this.routeKnown();
+    const unreachable = this.unreachable();
+    if (unreachable) throw new DaemonConnectionError(unreachable);
     // A routed client joins an origin that is already welcomed, so no welcome event arrives.
     if (!this.serverInfoLoad && this.conn.welcome)
       this.serverInfoLoad = this.refreshServerInfo(this.conn.welcome);
@@ -567,29 +580,104 @@ class AdapterDaemonClient {
     this.conn.ensureConnected();
   }
 
+  /** Follow the origin's `hosts` topic for whether `host` is reachable through it. */
+  private watchRoute(host: string): void {
+    const reachable = new Map<string, boolean>();
+    const settle = () => {
+      const next = reachable.get(host) ?? false;
+      if (next === this.routeReachable) return;
+      this.routeReachable = next;
+      const waiters = this.routeWaiters;
+      this.routeWaiters = [];
+      for (const w of waiters) w();
+      const state = this.getConnectionState();
+      for (const l of this.routeListeners) l(state);
+    };
+    const sub = this.conn.subscribe(
+      "hosts",
+      {},
+      {
+        snapshot: (value) => {
+          reachable.clear();
+          for (const h of (Array.isArray(value) ? value : []) as HostInfo[])
+            reachable.set(h.id, h.reachable);
+          settle();
+        },
+        delta: (value) => {
+          const d = value as CollectionDelta<HostInfo>;
+          if (d.op === "upsert") reachable.set(d.item.id, d.item.reachable);
+          else reachable.delete(d.id);
+          settle();
+        },
+        // A host outside a cluster refuses the topic: nothing to wait for.
+        closed: () => {
+          const waiters = this.routeWaiters;
+          this.routeWaiters = [];
+          for (const w of waiters) w();
+        },
+      },
+    );
+    this.detach.push(() => {
+      sub.close();
+      for (const w of this.routeWaiters) w();
+      this.routeWaiters = [];
+    });
+  }
+
+  /** Routed: wait (briefly) for the first word on whether the origin reaches the host. */
+  private routeKnown(timeoutMs = 5_000): Promise<void> {
+    if (this.host === undefined || this.routeReachable !== null) return Promise.resolve();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const known = new Promise<void>((resolve) => this.routeWaiters.push(resolve));
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    return Promise.race([known, late]).finally(() => clearTimeout(timer));
+  }
+
+  private unreachable(): string | null {
+    return this.host !== undefined && this.routeReachable === false
+      ? `Host ${this.host} is not reachable from the host this app is connected to`
+      : null;
+  }
+
   setReconnectEnabled(enabled: boolean): void {
     if (this.ownsConnection) this.conn.setReconnect(enabled);
   }
 
   getConnectionState(): ConnectionState {
-    return this.conn.getState();
+    return this.routed(this.conn.getState());
+  }
+
+  /** A routed client is connected only while its origin is and reaches the host. */
+  private routed(state: ConnectionState): ConnectionState {
+    const unreachable = this.unreachable();
+    return state.status === "connected" && unreachable
+      ? { status: "disconnected", reason: unreachable }
+      : state;
   }
 
   subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void {
-    listener(this.conn.getState());
-    return this.conn.onState(listener);
+    listener(this.getConnectionState());
+    const off = this.conn.onState((s) => listener(this.routed(s)));
+    if (this.host === undefined) return off;
+    this.routeListeners.add(listener);
+    return () => {
+      off();
+      this.routeListeners.delete(listener);
+    };
   }
 
   get isConnected(): boolean {
-    return this.conn.getState().status === "connected";
+    return this.getConnectionState().status === "connected";
   }
 
   get isConnecting(): boolean {
-    return this.conn.getState().status === "connecting";
+    return this.getConnectionState().status === "connecting";
   }
 
   get lastError(): string | null {
-    return this.conn.lastError;
+    return this.unreachable() ?? this.conn.lastError;
   }
 
   get authFailureReason(): DaemonAuthFailureReason | null {
@@ -605,6 +693,8 @@ class AdapterDaemonClient {
   }
 
   measureLatency(params?: { timeoutMs?: number }): Promise<number> {
+    const unreachable = this.unreachable();
+    if (unreachable) return Promise.reject(new DaemonConnectionError(unreachable));
     return this.conn.measure(params?.timeoutMs ?? 5_000);
   }
 

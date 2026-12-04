@@ -789,6 +789,47 @@ describe("cluster", () => {
   });
 });
 
+describe("cluster member reachability", () => {
+  it("reports a routed member disconnected while the origin cannot reach it", async () => {
+    const hosts = new Map<string, Json>([
+      ["host-a", { id: "host-a", name: "laptop", reachable: true }],
+      ["host-b", { id: "host-b", name: "desktop", reachable: true }],
+    ]);
+    daemon.topics.set("hosts", { snapshot: () => [...hosts.values()] });
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    const seen: string[] = [];
+    routed.subscribeConnectionStatus((s) => seen.push(s.status));
+    await routed.connect();
+    expect(routed.isConnected).toBe(true);
+
+    const down = { id: "host-b", name: "desktop", reachable: false };
+    hosts.set("host-b", down);
+    daemon.publish("hosts", {}, { op: "upsert", item: down });
+    await until(() => routed.getConnectionState().status === "disconnected");
+    expect(seen.at(-1)).toBe("disconnected");
+    expect(routed.lastError).toContain("host-b");
+    expect(origin.isConnected).toBe(true);
+    await expect(routed.measureLatency()).rejects.toThrow("not reachable");
+
+    // A fresh routed client (a probe) refuses to connect while the member is down.
+    const probe = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "probe", null),
+    });
+    await expect(probe.connect()).rejects.toThrow("not reachable");
+    await probe.close();
+
+    hosts.set("host-b", { ...down, reachable: true });
+    daemon.publish("hosts", {}, { op: "upsert", item: hosts.get("host-b") });
+    await until(() => routed.isConnected);
+    expect(seen.at(-1)).toBe("connected");
+    await routed.close();
+  });
+});
+
 describe("connection liveness", () => {
   it("reports a timed-out call with DAEMON_REQUEST_TIMEOUT", async () => {
     const c = client();
