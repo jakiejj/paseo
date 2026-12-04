@@ -1250,6 +1250,68 @@ async fn restart_cancels_pending_permission_in_history() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An idle agent's async question is not a restart candidate, but its
+/// request died with the old provider connection: restart closes it and
+/// clears its attention item.
+#[tokio::test]
+async fn restart_closes_an_idle_agents_async_question() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let agent: Agent = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "late form"}),
+        )
+        .await?,
+    )?;
+    let idle: Agent = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.wait", json!({"id": agent.id})).await?,
+    )?;
+    assert_eq!(idle.status, AgentStatus::Idle);
+    let mut raised = false;
+    for _ in 0..200 {
+        if attention(&ctx)
+            .await?
+            .contains(&(AttentionKind::PermissionPending, agent.id.clone()))
+        {
+            raised = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(raised, "no async question");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.timeline.get",
+            json!({"id": agent.id}),
+        )
+        .await?,
+    )?;
+    let permissions = of_kind(&items, TimelineKind::Permission);
+    assert_eq!(permissions.len(), 1);
+    assert!(permissions[0].done);
+    assert_eq!(permissions[0].data["answer"], "cancelled");
+    assert!(
+        !attention(&ctx)
+            .await?
+            .contains(&(AttentionKind::PermissionPending, agent.id.clone()))
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn restart_reports_failed_resume_without_replacing_session() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

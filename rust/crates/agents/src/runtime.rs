@@ -2600,6 +2600,27 @@ impl AgentRt {
             .collect()
     }
 
+    /// After a daemon restart, for an agent that was not mid-turn: an async
+    /// question it left open belonged to the old provider connection. Close
+    /// it `cancelled` and clear its attention item.
+    async fn close_orphaned_permissions(&self) {
+        let mut st = self.st.lock().await;
+        if !st.perm_items.is_empty() {
+            return;
+        }
+        if let Ok(closed) = store::open_items_closed(&self.ctx, &st.agent.id).await {
+            let effects = closed
+                .into_iter()
+                .filter(|i| i.kind == TimelineKind::Permission)
+                .map(Effect::both)
+                .collect();
+            self.apply(&mut st, effects).await;
+        }
+        let _ = self
+            .clear_attention(&st.agent.id, &[AttentionKind::PermissionPending])
+            .await;
+    }
+
     /// After a daemon restart: the turn that was running is gone. Its open
     /// items are closed and it ends with `turn_end {reason: "interrupted"}`.
     /// With `notify` (the turn will not be resumed) the agent also raises
@@ -3169,6 +3190,16 @@ impl Agents {
             });
             if has_queued_work || reprompt.is_some() {
                 rt.start_recovery(reprompt).await;
+            }
+        }
+        // No request survives a restart, so a `permission_pending` item left
+        // on an agent that was not mid-turn (an unanswered async question)
+        // is stale.
+        for a in attention::list(&self.ctx).await? {
+            if a.kind == AttentionKind::PermissionPending
+                && let Ok(rt) = self.get(&a.target).await
+            {
+                rt.close_orphaned_permissions().await;
             }
         }
         if interrupted_count > 0 {
