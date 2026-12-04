@@ -1120,9 +1120,10 @@ function SettingsSidebar({
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
   // Settings has no Back row of its own: Back and Forward leave it like any other place.
-  // They float in the window's top-left row when the window owns that corner; otherwise
-  // this sidebar's header draws them, where each workspace header draws its own.
-  const historyButtonsFloat = useHasWindowChromeObstruction("top-left");
+  // Settings renders without the app chrome, so the window row that floats them over
+  // workspaces is absent here and this header draws them, after the traffic lights
+  // when the window owns the top-left corner.
+  const windowOwnsTopLeft = useHasWindowChromeObstruction("top-left");
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
@@ -1231,12 +1232,17 @@ function SettingsSidebar({
         <View style={innerContainerStyle}>
           <View style={sidebarStyles.sidebarDragArea}>
             <TitlebarDragRegion />
-            <WindowChromeSafeArea placement="below" />
-            {historyButtonsFloat ? null : (
-              <View style={sidebarStyles.historyHeader} testID="settings-sidebar-header">
-                <NavigationHistoryButtons />
-              </View>
-            )}
+            <WindowChromeSafeArea
+              placement="inline"
+              horizontalPadding={
+                windowOwnsTopLeft ? WINDOW_ROW_HORIZONTAL_PADDING : HEADER_HORIZONTAL_PADDING
+              }
+              pointerEvents="box-none"
+              style={sidebarStyles.historyHeader}
+              testID="settings-sidebar-header"
+            >
+              <NavigationHistoryButtons extraMutedIcons={windowOwnsTopLeft} />
+            </WindowChromeSafeArea>
           </View>
           <ScrollView
             style={sidebarStyles.scrollBody}
@@ -1253,6 +1259,10 @@ function SettingsSidebar({
     </View>
   );
 }
+
+/** Matches the floating window row that holds Back and Forward over workspaces. */
+const WINDOW_ROW_HORIZONTAL_PADDING = 12;
+const HEADER_HORIZONTAL_PADDING = 8;
 
 interface SettingsBeforeLeaveGuard {
   isDirty: () => boolean;
@@ -1910,7 +1920,6 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   historyHeader: {
     height: HEADER_INNER_HEIGHT,
-    paddingHorizontal: theme.spacing[2],
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
