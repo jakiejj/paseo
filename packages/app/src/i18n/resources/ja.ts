@@ -389,6 +389,7 @@ export const ja: TranslationResources = {
     },
     actions: {
       copyQuote: "引用をコピー",
+      quote: "引用",
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",

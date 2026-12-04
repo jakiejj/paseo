@@ -103,6 +103,8 @@ import {
 } from "./bottom-anchor-controller";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
+import { appendQuote } from "@/assistant-selection-copy/quote";
+import { agentComposer } from "@/composer/agent-composer";
 import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import {
@@ -408,6 +410,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
+    const quoteSelection = useCallback(
+      (markdown: string) => {
+        const composer = agentComposer(resolvedServerId, agentId);
+        const prompt = appendQuote(composer.getState().prompt, markdown);
+        composer.setPrompt(prompt);
+        // The composer may be mid-reveal; a quote that lands without focus is still in the draft.
+        composer
+          .focus({ selection: { start: prompt.length, end: prompt.length } })
+          .catch(() => undefined);
+      },
+      [agentId, resolvedServerId],
+    );
     const rustBranching = useRustAgentBranching({
       serverId: resolvedServerId,
       agentId,
@@ -1242,7 +1256,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       >
         <ToolCallSheetProvider>
           {rustBranching.sheet}
-          <AssistantSelectionCopySurface style={stylesheet.container}>
+          <AssistantSelectionCopySurface
+            style={stylesheet.container}
+            onQuote={readOnly ? undefined : quoteSelection}
+          >
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                 <UserMessageExpansionContext.Provider value={userMessageExpansion}>

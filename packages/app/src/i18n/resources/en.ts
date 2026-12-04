@@ -383,6 +383,7 @@ export const en = {
     },
     actions: {
       copyQuote: "Copy quote",
+      quote: "Quote",
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",

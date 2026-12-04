@@ -389,6 +389,7 @@ export const es: TranslationResources = {
     },
     actions: {
       copyQuote: "Copiar cita",
+      quote: "Citar",
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensaje",
