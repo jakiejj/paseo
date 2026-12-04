@@ -10,7 +10,7 @@ import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { openSettingsHostSection } from "./settings";
+import { clickSettingsBackToWorkspace, openSettingsHostSection } from "./settings";
 
 const MODEL_LABEL = "Select model (Example 1)";
 const WIDE = { width: 1400, height: 950 };
@@ -114,7 +114,7 @@ export async function verifyProviderSettings({
     });
     await expectProviderIcon(page.getByTestId(/^provider-row-/).filter({ has: opener }), iconPaths);
     await capture(page, testInfo, "provider-settings");
-    await page.getByTestId("settings-back-to-workspace").click();
+    await clickSettingsBackToWorkspace(page);
   });
 }
 

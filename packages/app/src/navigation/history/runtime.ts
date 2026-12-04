@@ -6,7 +6,13 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
-import type { NavigationDirection, NavigationPlace } from "./model";
+import { returnFromSettings } from "@/navigation/settings-navigation";
+import {
+  getCurrentNavigationPlace,
+  isSettingsNavigationPlace,
+  type NavigationDirection,
+  type NavigationPlace,
+} from "./model";
 import { navigationHistoryStore } from "./store";
 
 function isHostKnown(serverId: string): boolean {
@@ -60,10 +66,36 @@ function openNavigationPlace(place: NavigationPlace): void {
   }
 }
 
-/** Goes one place Back or Forward. Returns false when there is nowhere to go. */
-export function traverseNavigationHistoryNow(direction: NavigationDirection): boolean {
+/** Runs `leave` unless the current screen vetoes it, such as Settings with unsaved edits. */
+type NavigationLeaveGuard = (leave: () => void) => void;
+
+let leaveGuard: NavigationLeaveGuard | null = null;
+
+/** Lets the current screen confirm before Back or Forward leaves it. Returns the unregister. */
+export function setNavigationLeaveGuard(guard: NavigationLeaveGuard): () => void {
+  leaveGuard = guard;
+  return () => {
+    if (leaveGuard === guard) leaveGuard = null;
+  };
+}
+
+function traverse(direction: NavigationDirection): void {
   const target = navigationHistoryStore.traverse(direction, isNavigationPlaceAvailable);
-  if (!target) return false;
-  openNavigationPlace(target);
-  return true;
+  if (target) {
+    openNavigationPlace(target);
+    return;
+  }
+  const current = getCurrentNavigationPlace(navigationHistoryStore.store.getState().history);
+  if (direction === "back" && isSettingsNavigationPlace(current)) {
+    returnFromSettings({ kind: "root" });
+  }
+}
+
+/** Goes one place Back or Forward; does nothing when there is nowhere to go. */
+export function traverseNavigationHistoryNow(direction: NavigationDirection): void {
+  if (leaveGuard) {
+    leaveGuard(() => traverse(direction));
+    return;
+  }
+  traverse(direction);
 }

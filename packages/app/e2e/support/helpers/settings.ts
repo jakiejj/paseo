@@ -403,8 +403,15 @@ export async function expectSettingsBackButton(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Back", exact: true })).toBeVisible();
 }
 
+/** Steps Back through the history until it leaves Settings. */
 export async function clickSettingsBackToWorkspace(page: Page): Promise<void> {
-  await page.getByTestId("settings-back-to-workspace").click();
+  for (let step = 0; step < 10; step += 1) {
+    if (!new URL(page.url()).pathname.startsWith("/settings")) return;
+    const before = page.url();
+    await page.getByTestId("navigation-back-button").filter({ visible: true }).first().click();
+    await page.waitForURL((url) => url.href !== before, { timeout: 30_000 });
+  }
+  throw new Error(`Back did not leave Settings: ${page.url()}`);
 }
 
 export async function expectHostSettingsUrl(page: Page, serverId: string): Promise<void> {

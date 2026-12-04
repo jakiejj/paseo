@@ -92,6 +92,21 @@ export function replaceCurrentNavigationPlace(
   return { entries, index: state.index };
 }
 
+/**
+ * Settings is a place you step into from somewhere else, so Back always leaves it:
+ * with nothing earlier in the history it goes to the last workspace.
+ */
+export function isSettingsNavigationPlace(place: NavigationPlace | null): boolean {
+  return place?.kind === "screen" && place.pathname.startsWith("/settings");
+}
+
+export function canGoBackFromNavigationPlace(state: NavigationHistoryState): boolean {
+  return (
+    canTraverseNavigationHistory(state, "back") ||
+    isSettingsNavigationPlace(getCurrentNavigationPlace(state))
+  );
+}
+
 export function canTraverseNavigationHistory(
   state: NavigationHistoryState,
   direction: NavigationDirection,

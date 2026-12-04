@@ -1,3 +1,4 @@
+import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -3152,7 +3153,7 @@ async function readDiffTypographyGeometry(page: Page): Promise<{
 }
 
 async function returnToWorkspaceChanges(page: Page): Promise<void> {
-  await page.getByTestId("settings-back-to-workspace").click();
+  await clickSettingsBackToWorkspace(page);
   await waitForWorkspaceTabsVisible(page);
   await openChangesInVisibleExplorer(page);
   await expectExpandedMountedTabDiff(page);

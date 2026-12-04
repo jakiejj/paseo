@@ -14,7 +14,6 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Buffer } from "buffer";
 import {
-  ArrowLeft,
   Settings,
   Palette,
   Server,
@@ -39,7 +38,6 @@ import {
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
-import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -69,6 +67,7 @@ import {
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
 import { NavigationHistoryButtons } from "@/navigation/history/navigation-history-buttons";
+import { setNavigationLeaveGuard } from "@/navigation/history/runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
 import { PageLayout } from "@/components/page-layout";
@@ -130,6 +129,7 @@ import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
 import { ProviderDetailPage } from "@/provider-settings";
 import {
+  HEADER_INNER_HEIGHT,
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
   useIsCompactFormFactor,
@@ -1092,7 +1092,6 @@ interface SettingsSidebarProps {
   onSelectHostSection: (section: HostSectionSlug) => void;
   onSelectHost: (serverId: string) => void;
   onAddHost: () => void;
-  onBackToWorkspace: () => void;
   activeHostServerId: string | null;
   layout: "desktop" | "mobile";
 }
@@ -1103,7 +1102,6 @@ function SettingsSidebar({
   onSelectHostSection,
   onSelectHost,
   onAddHost,
-  onBackToWorkspace,
   activeHostServerId,
   layout,
 }: SettingsSidebarProps) {
@@ -1121,8 +1119,9 @@ function SettingsSidebar({
   );
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
-  // Back and Forward float in the window's top-left row when the window owns that corner.
-  // Otherwise each screen's header draws them, and here that header is this row.
+  // Settings has no Back row of its own: Back and Forward leave it like any other place.
+  // They float in the window's top-left row when the window owns that corner; otherwise
+  // this sidebar's header draws them, where each workspace header draws its own.
   const historyButtonsFloat = useHasWindowChromeObstruction("top-left");
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
   const outerContainerStyle = useMemo(
@@ -1233,13 +1232,11 @@ function SettingsSidebar({
           <View style={sidebarStyles.sidebarDragArea}>
             <TitlebarDragRegion />
             <WindowChromeSafeArea placement="below" />
-            <SidebarHeaderRow
-              icon={ArrowLeft}
-              label={t("settings.backToWorkspace")}
-              onPress={onBackToWorkspace}
-              testID="settings-back-to-workspace"
-              trailing={historyButtonsFloat ? undefined : SETTINGS_HISTORY_BUTTONS}
-            />
+            {historyButtonsFloat ? null : (
+              <View style={sidebarStyles.historyHeader} testID="settings-sidebar-header">
+                <NavigationHistoryButtons />
+              </View>
+            )}
           </View>
           <ScrollView
             style={sidebarStyles.scrollBody}
@@ -1256,19 +1253,6 @@ function SettingsSidebar({
     </View>
   );
 }
-
-const claimPress = () => true;
-
-/** Keeps a press on a disabled button from falling through to the row's Back to workspace. */
-function SettingsHistoryButtons() {
-  return (
-    <View onStartShouldSetResponder={claimPress}>
-      <NavigationHistoryButtons />
-    </View>
-  );
-}
-
-const SETTINGS_HISTORY_BUTTONS = <SettingsHistoryButtons />;
 
 interface SettingsBeforeLeaveGuard {
   isDirty: () => boolean;
@@ -1503,6 +1487,8 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  // Back and Forward leave Settings like its own links do, so unsaved edits get the same prompt.
+  useEffect(() => setNavigationLeaveGuard(guardNavigation), [guardNavigation]);
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1770,7 +1756,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
             onSelectHostSection={handleSelectHostSection}
             onSelectHost={handleSelectHost}
             onAddHost={handleAddHost}
-            onBackToWorkspace={handleBackToWorkspace}
             activeHostServerId={activeHostServerId}
             layout="mobile"
           />
@@ -1793,7 +1778,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
               onSelectHostSection={handleSelectHostSection}
               onSelectHost={handleSelectHost}
               onAddHost={handleAddHost}
-              onBackToWorkspace={handleBackToWorkspace}
               activeHostServerId={activeHostServerId}
               layout="desktop"
             />
@@ -1923,6 +1907,14 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   sidebarDragArea: {
     position: "relative",
+  },
+  historyHeader: {
+    height: HEADER_INNER_HEIGHT,
+    paddingHorizontal: theme.spacing[2],
+    flexDirection: "row",
+    alignItems: "center",
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
   },
   mobileContainer: {
     paddingVertical: theme.spacing[2],

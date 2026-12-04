@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canGoBackFromNavigationPlace,
   canTraverseNavigationHistory,
   EMPTY_NAVIGATION_HISTORY,
   getCurrentNavigationPlace,
@@ -231,5 +232,24 @@ describe("resolveNavigationPlace", () => {
     ]) {
       expect(resolveNavigationPlace({ pathname, focusedTabId: null, isCompact: false })).toBeNull();
     }
+  });
+});
+
+describe("Back from Settings", () => {
+  it("is available on Settings with nothing earlier in the history", () => {
+    const history = pushNavigationPlace(EMPTY_NAVIGATION_HISTORY, screen("/settings/general"));
+    expect(canTraverseNavigationHistory(history, "back")).toBe(false);
+    expect(canGoBackFromNavigationPlace(history)).toBe(true);
+  });
+
+  it("is unavailable on the first workspace visited", () => {
+    const history = pushNavigationPlace(EMPTY_NAVIGATION_HISTORY, workspace("a"));
+    expect(canGoBackFromNavigationPlace(history)).toBe(false);
+  });
+
+  it("follows the history when there is somewhere earlier", () => {
+    let history = pushNavigationPlace(EMPTY_NAVIGATION_HISTORY, workspace("a"));
+    history = pushNavigationPlace(history, screen("/sessions"));
+    expect(canGoBackFromNavigationPlace(history)).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   attachFileFromMenu,
@@ -224,7 +225,7 @@ async function openAppWideNewWorkspace(page: Page): Promise<void> {
 async function openSettingsThenBackToWorkspace(page: Page): Promise<void> {
   await page.getByTestId("sidebar-settings").filter({ visible: true }).first().click();
   await expect(page).toHaveURL(/\/settings\/general$/, { timeout: 30_000 });
-  await page.getByTestId("settings-back-to-workspace").click();
+  await clickSettingsBackToWorkspace(page);
   await page.waitForURL((url) => url.pathname.includes("/workspace/"), { timeout: 30_000 });
 }
 

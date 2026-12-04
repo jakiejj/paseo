@@ -9,7 +9,11 @@ import {
 } from "@/stores/workspace-layout-store";
 import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { canTraverseNavigationHistory, resolveNavigationPlace } from "./model";
+import {
+  canGoBackFromNavigationPlace,
+  canTraverseNavigationHistory,
+  resolveNavigationPlace,
+} from "./model";
 import { navigationHistoryStore } from "./store";
 
 function useFocusedWorkspaceTabId(workspaceKey: string | null): string | null {
@@ -45,7 +49,7 @@ export function useNavigationHistoryRecorder(): void {
 
 export function useCanTraverseNavigationHistory(): { canGoBack: boolean; canGoForward: boolean } {
   const canGoBack = useStore(navigationHistoryStore.store, (state) =>
-    canTraverseNavigationHistory(state.history, "back"),
+    canGoBackFromNavigationPlace(state.history),
   );
   const canGoForward = useStore(navigationHistoryStore.store, (state) =>
     canTraverseNavigationHistory(state.history, "forward"),
