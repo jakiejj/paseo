@@ -151,6 +151,27 @@ struct RespondParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct CommandsParams {
+    /// The agent whose commands to list.
+    #[serde(default)]
+    id: Option<String>,
+    /// Without `id`: the draft's provider.
+    #[serde(default)]
+    provider: Option<String>,
+    /// Without `id`: the draft's directory.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CommandsList {
+    /// The session's last reported list; for a draft or an agent before its
+    /// first session, the one a session of the provider reported last (same
+    /// directory first). Empty when none has.
+    commands: Vec<crate::commands::SlashCommand>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RenameParams {
     id: String,
     title: String,
@@ -1092,6 +1113,36 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let options = a.get(&p.id).await?.options().await;
                 ApiResult::Ok(OptionsList { options })
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.commands.list",
+        MethodOpts::client(
+            "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`",
+        ),
+        move |req, p: CommandsParams| {
+            let a = a.clone();
+            async move {
+                let (provider, cwd) = match p.id {
+                    Some(id) => {
+                        let agent = scoped(&req.ctx, &a, &req.caller, &id).await?.agent();
+                        if let Some(list) = crate::commands::of_agent(&req.ctx, &id, &agent.provider).await? {
+                            return ApiResult::Ok(CommandsList { commands: list });
+                        }
+                        let ws = req.ctx.workspace(&agent.workspace_id).await?;
+                        (agent.provider, ws.path)
+                    }
+                    None => (
+                        p.provider
+                            .ok_or_else(|| ApiError::bad_request("give `id`, or `provider` and `cwd`"))?,
+                        p.cwd.unwrap_or_default(),
+                    ),
+                };
+                let commands = crate::commands::of_provider(&req.ctx, &provider, &cwd).await?;
+                ApiResult::Ok(CommandsList { commands })
             }
         },
     );

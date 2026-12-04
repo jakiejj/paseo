@@ -439,6 +439,24 @@ export interface ClusterUpdateResult {
   version: string;
 }
 
+export interface CommandsList {
+  /**
+   * The session's last reported list; for a draft or an agent before its
+   * first session, the one a session of the provider reported last (same
+   * directory first). Empty when none has.
+   */
+  commands: SlashCommand[];
+}
+
+export interface CommandsParams {
+  /** Without `id`: the draft's directory. */
+  cwd?: string | null;
+  /** The agent whose commands to list. */
+  id?: string | null;
+  /** Without `id`: the draft's provider. */
+  provider?: string | null;
+}
+
 export interface CommitDiffParams {
   sha: string;
   workspace_id: string;
@@ -1860,6 +1878,16 @@ export interface SkillsStatus {
   selection: Selection | null;
   skills: SkillInfo[];
   targets: string[];
+}
+
+export interface SlashCommand {
+  /** The adapter's hint for the text after the command, empty for none. */
+  argument_hint: string;
+  description: string;
+  /** `skill` for a skill, else `command`. */
+  kind: string;
+  /** Without the leading `/`. */
+  name: string;
 }
 
 export type Source =

@@ -32,6 +32,9 @@
 //! first line is `{method: "_env", params: {paseo: [names]}}`, the `PASEO*`
 //! variables it was started with.
 //! `$FAKE_ACP_INIT_DELAY_MS` delays the `initialize` reply.
+//! `$FAKE_ACP_COMMANDS` sends an `available_commands_update` (a command and
+//! a skill, as claude-agent-acp marks them) after `session/new` and
+//! `session/load`.
 //! `$FAKE_ACP_NO_HTTP_MCP` leaves `mcpCapabilities.http` out of `initialize`.
 //! `$FAKE_ACP_CONFIG_MODELS` reports models only as a `configOptions` select
 //! (like claude-agent-acp), adds a `thought_level` select `effort`, and
@@ -106,6 +109,20 @@ fn chunk(sid: &str, kind: &str, text: &str) {
     update(
         sid,
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+    );
+}
+
+fn commands(sid: &str) {
+    if std::env::var_os("FAKE_ACP_COMMANDS").is_none() {
+        return;
+    }
+    update(
+        sid,
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review a change", "input": {"hint": "<pr>"}},
+            {"name": "paseo", "description": "Paseo reference",
+             "_meta": {"jetbrains": {"air": {"skillPath": "/skills/paseo/SKILL.md"}}}},
+        ]}),
     );
 }
 
@@ -466,7 +483,9 @@ impl Fake {
                     let mut r = self.session();
                     r["sessionId"] =
                         json!(format!("sess-{}-{}", std::process::id(), self.sessions));
+                    let sid = r["sessionId"].as_str().unwrap_or_default().to_string();
                     reply(&id, r);
+                    commands(&sid);
                 }
                 "session/load" => {
                     if std::env::var_os("FAKE_ACP_FAIL_LOAD").is_some() {
@@ -477,6 +496,7 @@ impl Fake {
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
                     chunk(&sid, "user_message_chunk", "earlier question");
                     chunk(&sid, "agent_message_chunk", "earlier answer");
+                    commands(&sid);
                     reply(&id, self.session());
                 }
                 "session/prompt" => {

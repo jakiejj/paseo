@@ -406,6 +406,11 @@ export interface SkillList {
   errors?: string[];
 }
 
+/** `agent.commands.list`. */
+export interface CommandsList {
+  commands: { name: string; description: string; argument_hint: string; kind: string }[];
+}
+
 /** `notify.config.get` / `notify.config.set`. `unreached` lists cluster hosts that kept old settings. */
 export interface NotifyConfig {
   enabled: boolean;

@@ -1869,6 +1869,47 @@ async fn models_from_config_options() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The session's `available_commands_update` is served by
+/// `agent.commands.list`, and to drafts of the same provider.
+#[tokio::test]
+async fn slash_commands_from_the_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(dir.path(), ", FAKE_ACP_COMMANDS = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let draft = json!({"provider": "fake", "cwd": e.dir.path().join("repo")});
+    assert_eq!(
+        e.call("agent.commands.list", draft.clone()).await?,
+        json!({"commands": []})
+    );
+    let a = e.create(Some("hi")).await?;
+    e.wait(&a.id).await?;
+    let want = json!({"commands": [
+        {"name": "review", "description": "Review a change", "argument_hint": "<pr>", "kind": "command"},
+        {"name": "paseo", "description": "Paseo reference", "argument_hint": "", "kind": "skill"},
+    ]});
+    // The update follows the `session/new` reply, so it may land after the turn.
+    let mut listed = Value::Null;
+    for _ in 0..200 {
+        listed = e.call("agent.commands.list", json!({"id": a.id})).await?;
+        if listed == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(listed, want);
+    assert_eq!(e.call("agent.commands.list", draft).await?, want);
+    let other = json!({"provider": "fake", "cwd": "/elsewhere"});
+    assert_eq!(e.call("agent.commands.list", other).await?, want);
+    let none = json!({"provider": "claude", "cwd": "/elsewhere"});
+    assert_eq!(
+        e.call("agent.commands.list", none).await?,
+        json!({"commands": []})
+    );
+    assert!(e.call("agent.commands.list", json!({})).await.is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

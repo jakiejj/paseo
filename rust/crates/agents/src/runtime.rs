@@ -353,6 +353,8 @@ struct State {
     mode_cfg: Option<String>,
     /// The session's `configOptions` as last reported.
     config_options: Value,
+    /// The directory of the running session, where its slash commands come from.
+    session_cwd: Option<String>,
     /// Config options asked for (`agent.set_option`, `agent.create`), by
     /// option id or category; applied at every session start.
     options: store::Options,
@@ -471,6 +473,7 @@ impl AgentRt {
                 model_cfg: None,
                 mode_cfg: None,
                 config_options: Value::Null,
+                session_cwd: None,
                 options: store::Options::new(),
                 deleted: false,
                 deferring: false,
@@ -1564,7 +1567,11 @@ impl AgentRt {
             .iter()
             .filter_map(|s| s["name"].as_str().map(String::from))
             .collect();
-        self.st.lock().await.tl.set_mcp_servers(names);
+        {
+            let mut st = self.st.lock().await;
+            st.tl.set_mcp_servers(names);
+            st.session_cwd = Some(ws.path.clone());
+        }
         let new_params = json!({"cwd": ws.path, "mcpServers": mcp});
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
@@ -2275,6 +2282,20 @@ impl AgentRt {
             .is_some_and(|p| p.thinking_per_model())
     }
 
+    /// A new slash command list from the session: kept for `agent.commands.list`.
+    async fn commands_changed(&self, st: &State, available: &Value) {
+        if st.deleted {
+            return;
+        }
+        let list = crate::commands::parse(available);
+        let cwd = st.session_cwd.as_deref().unwrap_or_default();
+        if let Err(e) =
+            crate::commands::save(&self.ctx, &st.agent.id, &st.agent.provider, cwd, &list).await
+        {
+            tracing::warn!(agent = %st.agent.id, "saving slash commands: {e}");
+        }
+    }
+
     /// New `configOptions`: keep them and pick up the mode and model.
     async fn config_changed(&self, st: &mut State, opts: Value) {
         let cur = |cfg: &Option<String>| {
@@ -2685,6 +2706,13 @@ impl Handler for AgentRt {
         }
         let update = &params["update"];
         let mut st = self.st.lock().await;
+        // Also while a `session/load` replays: the list is the session's
+        // current one, not history.
+        if update["sessionUpdate"] == "available_commands_update" {
+            self.commands_changed(&st, &update["availableCommands"])
+                .await;
+            return;
+        }
         if st.drop_updates {
             return;
         }

@@ -96,6 +96,7 @@ import type {
   GitBranches,
   SkillList,
   SkillSelection,
+  CommandsList,
   DaemonStatus,
   ProviderInfo,
   ProviderProfile,
@@ -252,6 +253,24 @@ export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
   activeTurnBehavior?: string;
   guidance?: string;
+}
+interface ListCommandsDraft {
+  provider: string;
+  cwd: string;
+}
+interface ListCommandsInput {
+  agentId: string;
+  requestId?: string;
+  draftConfig?: ListCommandsDraft;
+}
+// The old client's two call shapes: an options object, or an agent id with a request id or options.
+function listCommandsInput(
+  input: string | ListCommandsInput,
+  legacy?: string | Omit<ListCommandsInput, "agentId">,
+): ListCommandsInput {
+  if (typeof input !== "string") return input;
+  if (typeof legacy === "string") return { agentId: input, requestId: legacy };
+  return { agentId: input, ...legacy };
 }
 export interface SwitchAgentProviderOptions {
   provider: string;
@@ -540,6 +559,7 @@ class AdapterDaemonClient {
   private serverInfo: ServerInfoStatusPayload | null = null;
   private hostInfo: HostInfoResult | null = null;
   private serverInfoLoad: Promise<void> | null = null;
+  private commandsRequests = 0;
   private disposed = false;
   /** The host's home directory, learned from `fs.suggest` for `~` paths; "" when unknown. */
   private readonly detach: (() => void)[] = [];
@@ -1426,6 +1446,38 @@ class AdapterDaemonClient {
     }
     await this.call("agent.prompt", { id: agentId, text, images, ...(op ? { op } : {}) });
     return {};
+  }
+
+  /**
+   * The slash commands the agent's session offers. A draft (`draftConfig`) gets the list a
+   * session of its provider last reported, in the same directory first.
+   */
+  async listCommands(
+    input: string | ListCommandsInput,
+    legacy?: string | Omit<ListCommandsInput, "agentId">,
+  ): Promise<{
+    agentId: string;
+    commands: Array<{ name: string; description: string; argumentHint: string; kind: string }>;
+    error: string | null;
+    requestId: string;
+  }> {
+    const options = listCommandsInput(input, legacy);
+    const draft = options.draftConfig;
+    const res = await this.call<CommandsList>(
+      "agent.commands.list",
+      draft ? { provider: draft.provider, cwd: draft.cwd } : { id: options.agentId },
+    );
+    return {
+      agentId: options.agentId,
+      commands: res.commands.map((c) => ({
+        name: c.name,
+        description: c.description,
+        argumentHint: c.argument_hint,
+        kind: c.kind,
+      })),
+      error: null,
+      requestId: options.requestId ?? `adapter-commands-${++this.commandsRequests}`,
+    };
   }
 
   /**

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// This crate's tables (W2): `agents`, `timeline_items`, `prompt_ops`,
 /// `timeline_fts`, `provider_profiles`, `external_sessions`, `agent_seeds`,
-/// `agent_processes`, `npx_bins`, `provider_cache`. Append steps; never edit
+/// `agent_processes`, `npx_bins`, `provider_cache`, `agent_commands`. Append steps; never edit
 /// a released one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "agents",
@@ -19,6 +19,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         baseline,
         durable_prompt_queue,
         agent_instructions,
+        agent_commands,
     ],
 };
 
@@ -84,6 +85,10 @@ fn durable_prompt_queue(c: &Connection) -> anyhow::Result<()> {
 fn agent_instructions(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN system_prompt TEXT;")?;
     Ok(())
+}
+
+fn agent_commands(c: &Connection) -> anyhow::Result<()> {
+    crate::commands::init_schema(c)
 }
 
 pub async fn save_queue(
@@ -330,6 +335,7 @@ pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
     c.execute("DELETE FROM prompt_ops WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM external_sessions WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM agent_seeds WHERE agent_id=?1", [id])?;
+    crate::commands::delete(c, id)?;
     c.execute("DELETE FROM agents WHERE id=?1", [id])?;
     Ok(())
 }

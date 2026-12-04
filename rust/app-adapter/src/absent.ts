@@ -12,26 +12,12 @@ function rid(requestId?: string): string {
   return requestId ?? `adapter-absent-${++nextId}`;
 }
 const now = () => new Date().toISOString();
-function legacyRequestId(legacy: unknown): string | undefined {
-  if (typeof legacy === "string") return legacy;
-  return (legacy as { requestId?: string } | undefined)?.requestId;
-}
 
 type AbsentTable = { [K in keyof OldDaemonClient]?: OldDaemonClient[K] };
 
 const ABSENT: AbsentTable = {
   // Schedules and heartbeats.
   scheduleList: async (requestId) => ({ requestId: rid(requestId), schedules: [], error: null }),
-  // Slash commands: the Rust daemon sends none.
-  listCommands: async (
-    input: string | { agentId: string; requestId?: string },
-    legacy?: unknown,
-  ) => ({
-    agentId: typeof input === "string" ? input : input.agentId,
-    commands: [],
-    error: null,
-    requestId: rid(typeof input === "string" ? legacyRequestId(legacy) : input.requestId),
-  }),
   // Forge (PRs, checks): the Rust daemon has no forge, so a checkout reports none.
   checkoutPrStatus: async (cwd, requestId) => ({
     cwd,

@@ -15,6 +15,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Agent;
   };
+  /** The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd` */
+  "agent.commands.list": {
+    params: T.CommandsParams;
+    result: T.CommandsList;
+  };
   /** Apply an agent's model, mode and session options together */
   "agent.config.apply": {
     params: T.ApplyConfigParams;
@@ -952,6 +957,7 @@ export interface MethodMeta {
 export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
   "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and drop queued prompts" },
+  "agent.commands.list": { perm: "client", mcp: false, doc: "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`" },
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
   "agent.delete": { perm: "agent", mcp: true, doc: "Delete an archived agent and its timeline" },

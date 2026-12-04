@@ -7,6 +7,7 @@
 mod acp;
 mod api;
 mod codex;
+mod commands;
 mod elicitation;
 mod external_sessions;
 mod lineage;

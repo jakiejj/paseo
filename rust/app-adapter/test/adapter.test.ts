@@ -279,6 +279,34 @@ describe("provider switching", () => {
   });
 });
 
+describe("slash commands", () => {
+  it("lists an agent's commands, and a draft's by provider and directory", async () => {
+    daemon.methods.set("agent.commands.list", () => ({
+      commands: [
+        { name: "compact", description: "Compact", argument_hint: "", kind: "command" },
+        { name: "paseo", description: "Paseo reference", argument_hint: "<what>", kind: "skill" },
+      ],
+    }));
+    const c = client();
+    await c.connect();
+    const listed = await c.listCommands({ agentId: "a1" });
+    expect(calls("agent.commands.list")[0].params).toEqual({ id: "a1" });
+    expect(listed).toMatchObject({
+      agentId: "a1",
+      error: null,
+      commands: [
+        { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
+        { name: "paseo", description: "Paseo reference", argumentHint: "<what>", kind: "skill" },
+      ],
+    });
+    await c.listCommands({
+      agentId: "__new_agent__",
+      draftConfig: { provider: "claude", cwd: "/repo" },
+    });
+    expect(calls("agent.commands.list")[1].params).toEqual({ provider: "claude", cwd: "/repo" });
+  });
+});
+
 describe("calls", () => {
   it("maps old requests onto API.md methods", async () => {
     daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
@@ -1703,7 +1731,6 @@ describe("v1 mappings", () => {
     const c = client();
     await c.connect();
     expect(await c.scheduleList()).toMatchObject({ schedules: [], error: null });
-    expect(await c.listCommands({ agentId: "a1" })).toMatchObject({ agentId: "a1", commands: [] });
     // No forge: no sign-in prompt.
     expect(await c.checkoutPrStatus("/repo")).toMatchObject({
       cwd: "/repo",
