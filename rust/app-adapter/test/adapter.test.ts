@@ -824,6 +824,27 @@ describe("deflate", () => {
 });
 
 describe("cluster", () => {
+  it("keeps a member's dictation on the origin host, where its upload channel lives", async () => {
+    daemon.methods.set("host.list", () => [
+      { id: "host-a", name: "laptop", reachable: true },
+      { id: "host-b", name: "desktop", reachable: true },
+    ]);
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    daemon.methods.set("dictation.finish", () => ({ text: "hi" }));
+    const origin = client();
+    await origin.connect();
+    await origin.listHosts();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    await routed.startDictationStream("x", "audio/webm");
+    expect(await routed.finishDictationStream("x", 0)).toEqual({ dictationId: "x", text: "hi" });
+    expect(calls("dictation.start")[0].host).toBeUndefined();
+    expect(calls("dictation.finish")[0].host).toBeUndefined();
+    await routed.close();
+  });
+
   it("routes a member's calls and subscriptions over the origin socket with host set", async () => {
     daemon.methods.set("host.list", () => [
       { id: "host-a", name: "laptop", reachable: true },

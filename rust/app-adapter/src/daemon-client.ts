@@ -1211,6 +1211,15 @@ class AdapterDaemonClient {
     });
   }
 
+  /**
+   * A call on the host this connection reaches, never routed on. Dictation needs it: the clip
+   * streams on an upload channel of this socket, which a routed call cannot see, and the entry
+   * host transcribes it itself or hands it to a cluster host with a key.
+   */
+  private callEntry<T>(method: string, params: unknown): Promise<T> {
+    return this.conn.call<T>(method, params, {});
+  }
+
   /** The workspace id for an old cwd-keyed request. */
   private async workspaceIdFor(cwd: string): Promise<string> {
     const want = normalizePath(cwd);
@@ -2976,7 +2985,7 @@ class AdapterDaemonClient {
   // ---------------------------------------------------------------- dictation
 
   async startDictationStream(dictationId: string, format: string): Promise<void> {
-    const started = this.call<{ session: string; channel: number }>("dictation.start", {
+    const started = this.callEntry<{ session: string; channel: number }>("dictation.start", {
       mime: format,
     });
     // Chunks are chained on this promise so uploads keep their order.
@@ -3008,7 +3017,9 @@ class AdapterDaemonClient {
     this.dictation.delete(dictationId);
     const started = await s.chain;
     this.conn.upload(started.channel, new Uint8Array(0), true);
-    const r = await this.call<{ text: string }>("dictation.finish", { session: started.session });
+    const r = await this.callEntry<{ text: string }>("dictation.finish", {
+      session: started.session,
+    });
     return { dictationId, text: r.text };
   }
 
@@ -3017,7 +3028,7 @@ class AdapterDaemonClient {
     if (!s) return;
     this.dictation.delete(dictationId);
     s.chain
-      .then((started) => this.call("dictation.cancel", { session: started.session }))
+      .then((started) => this.callEntry("dictation.cancel", { session: started.session }))
       .catch((error) => this.logger.warn({ err: error }, "dictation cancel failed"));
   }
 }
