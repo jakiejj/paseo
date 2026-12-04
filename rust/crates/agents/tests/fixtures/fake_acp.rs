@@ -240,6 +240,48 @@ impl Fake {
             eprintln!("boom: simulated crash");
             std::process::exit(3);
         }
+        // claude-agent-acp without the subagents capability: a subagent's
+        // updates reach the root session, each stamped with the Agent call it
+        // runs under (`_meta.claudeCode.parentToolUseId`), between the
+        // parent's own message chunks. A late update can lose the stamp.
+        if text.contains("subagent") {
+            let sub = json!({"claudeCode": {"parentToolUseId": "agent-1"}});
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "agent-1", "title": "Agent",
+                       "kind": "think", "status": "in_progress",
+                       "rawInput": {"description": "explore", "run_in_background": true},
+                       "_meta": {"claudeCode": {"toolName": "Agent"}}}),
+            );
+            chunk(sid, "agent_message_chunk", "Started the explorer. ");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "sub-1", "title": "ls",
+                       "kind": "execute", "status": "in_progress", "rawInput": {"command": "ls"},
+                       "_meta": sub}),
+            );
+            update(
+                sid,
+                json!({"sessionUpdate": "agent_message_chunk",
+                       "content": {"type": "text", "text": "subagent text"}, "_meta": sub}),
+            );
+            chunk(sid, "agent_message_chunk", "Meanwhile I keep ");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-1",
+                       "status": "completed", "_meta": sub}),
+            );
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "completed"}),
+            );
+            chunk(sid, "agent_message_chunk", "working.");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "agent-1", "status": "completed"}),
+            );
+            return "end_turn";
+        }
         if text.contains("background") {
             let daemon = text.contains("daemon");
             update(

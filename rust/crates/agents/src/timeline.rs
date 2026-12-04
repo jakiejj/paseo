@@ -7,7 +7,7 @@
 //! live-only (see `runtime::AgentRt::apply`), so the log grows with the number
 //! of checkpoints, not with every 60ms of text. A crash loses at most a second.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,9 @@ pub struct Timeline {
     plugin: Option<Arc<dyn ProviderPlugin>>,
     /// The session's MCP server names, for the plugin.
     mcp_servers: Vec<String>,
+    /// Tool calls a subagent made (see [`subagent_update`]). Kept across
+    /// turns: a background subagent outlives the turn that launched it.
+    subagent_tools: HashSet<String>,
 }
 
 impl Timeline {
@@ -84,6 +87,7 @@ impl Timeline {
             names: HashMap::new(),
             plugin,
             mcp_servers: vec![],
+            subagent_tools: HashSet::new(),
         }
     }
 
@@ -220,6 +224,9 @@ impl Timeline {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if self.subagent_update(kind, update) {
+            return vec![];
+        }
         match kind {
             "agent_message_chunk" => self.chunk(TimelineKind::AssistantMessage, update, now),
             "agent_thought_chunk" => self.chunk(TimelineKind::Thought, update, now),
@@ -227,6 +234,33 @@ impl Timeline {
             "tool_call" | "tool_call_update" => self.tool(update),
             "plan" => self.plan(update),
             _ => vec![],
+        }
+    }
+
+    /// Whether `update` is a subagent's, which stays out of this timeline.
+    /// claude-agent-acp sends a subagent's messages and tool calls to the
+    /// root session when the client has no subagent sessions, each stamped
+    /// with the Agent call it runs under (`_meta.claudeCode.parentToolUseId`).
+    /// Shown here they would split the parent's reply; the subagent's own
+    /// timeline (`agent.subagent.timeline`) shows them. A later update of a
+    /// subagent's tool call can lose the stamp, so its id is remembered.
+    /// Plans pass: the Task tools share one checklist between all agents.
+    fn subagent_update(&mut self, kind: &str, update: &Value) -> bool {
+        let stamped = update["_meta"]["claudeCode"]["parentToolUseId"]
+            .as_str()
+            .is_some_and(|p| !p.is_empty());
+        match kind {
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => stamped,
+            "tool_call" | "tool_call_update" => {
+                let Some(id) = update["toolCallId"].as_str() else {
+                    return stamped;
+                };
+                if stamped && !self.tools.contains_key(id) {
+                    self.subagent_tools.insert(id.to_string());
+                }
+                self.subagent_tools.contains(id)
+            }
+            _ => false,
         }
     }
 

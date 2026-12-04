@@ -5091,3 +5091,33 @@ async fn create_applies_a_provider_profile_under_explicit_params() -> anyhow::Re
     );
     Ok(())
 }
+
+/// A Claude subagent's updates reach the root session stamped with
+/// `_meta.claudeCode.parentToolUseId`. They belong to the subagent's own
+/// timeline, so the parent's reply streams as one message and only the
+/// parent's own Agent call shows.
+#[tokio::test]
+async fn subagent_updates_stay_out_of_the_parent_timeline() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("run a subagent")).await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TimelineKind::UserMessage,
+            TimelineKind::ToolCall,
+            TimelineKind::AssistantMessage,
+            TimelineKind::TurnEnd,
+        ],
+        "{items:?}"
+    );
+    assert_eq!(items[1].data["tool_call_id"], "agent-1");
+    assert_eq!(items[1].data["status"], "completed");
+    assert_eq!(
+        items[2].data["text"],
+        "Started the explorer. Meanwhile I keep working."
+    );
+    Ok(())
+}
