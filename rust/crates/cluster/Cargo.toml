@@ -9,6 +9,7 @@ publish.workspace = true
 paseo-core.workspace = true
 paseo-protocol.workspace = true
 anyhow.workspace = true
+bytes.workspace = true
 axum.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true

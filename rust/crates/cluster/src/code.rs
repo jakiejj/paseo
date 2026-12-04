@@ -29,6 +29,21 @@ impl JoinCode {
 
 /// Normalize a member address to the WebSocket URL a link dials:
 /// `host:port`, `ws://host:port` and `ws://host:port/ws` all become the last.
+/// The address a host advertises when it cannot be dialed (behind NAT, say):
+/// `[cluster] address = "none"` or `--self-address none`. Members then never
+/// dial it; it dials them, and they use that connection both ways.
+pub const NO_ADDRESS: &str = "none";
+
+/// The address to advertise: `given` (as [`ws_url`], or nothing for
+/// [`NO_ADDRESS`]), else `default`.
+pub fn advertised(given: Option<&str>, default: Option<String>) -> Option<String> {
+    match given.map(str::trim) {
+        Some(a) if a.eq_ignore_ascii_case(NO_ADDRESS) => None,
+        Some(a) => Some(ws_url(a)),
+        None => default,
+    }
+}
+
 pub fn ws_url(address: &str) -> String {
     // `et://` addresses are dialed as they are (see [`crate::et`]).
     if crate::et::is_et(address) {

@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use paseo_core::auth::{LINK_TOKEN_PREFIX, hash};
 use paseo_core::client::{Client, ClientEvent, SubHandle};
 use paseo_core::ids::{now_ms, secret};
 use paseo_core::{
-    ApiError, ApiResult, Caller, Ctx, Router, SubEvent, Subscription, internal, lock,
+    ApiError, ApiResult, Caller, ConnHandle, Ctx, Router, SubEvent, Subscription, internal, lock,
 };
 use paseo_protocol::types::HostInfo;
 use paseo_protocol::{code, version_cmp};
@@ -20,12 +21,13 @@ use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{RemovedParams, RemovedResult};
-use crate::code::{removed_url, ws_url};
+use crate::code::{advertised, removed_url, ws_url};
 use crate::log::{ClusterLog, Flood, LwwLog};
 use crate::state::{ClusterCmd, ClusterState, Entry};
 
@@ -65,6 +67,16 @@ pub const INVITE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const REPORT_HORIZON_MS: i64 = 24 * 60 * 60 * 1000;
 /// `kv` key of the secret of this host's own `link:` token.
 const LINK_SECRET: &str = "cluster.link_secret";
+/// Capability of a host that takes a reverse half over a link it is dialed
+/// on (`cluster.reverse.open` and the `cluster.reverse` topic). A dialer
+/// offers one only to a peer that advertises it.
+pub const REVERSE_CAPABILITY: &str = "cluster_reverse";
+/// The URL a reverse half's handshake names; only its `Host` header is read.
+const REVERSE_URL: &str = "ws://reverse.link/ws";
+/// How long an offered reverse tunnel waits for its `cluster.reverse` subscription.
+const TUNNEL_CLAIM: Duration = Duration::from_secs(30);
+/// Bytes read at a time from either end of a reverse tunnel.
+const TUNNEL_CHUNK: usize = 64 << 10;
 
 /// One entry of `host.list` and the `hosts` topic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -99,10 +111,14 @@ pub struct LinkReport {
     pub version: Option<String>,
 }
 
-/// One link to a neighbour, kept up by [`Cluster::run_link`].
+/// One half of a link to a neighbour. The outbound half is this host's own
+/// dial, kept up by [`Cluster::run_link`]; the reverse half rides the
+/// peer's dial to this host ([`Cluster::accept_reverse`]).
 struct LinkSlot {
     peer: String,
+    /// The address dialed; empty for a reverse half.
     address: String,
+    reverse: bool,
     stop: CancellationToken,
     /// Ends the reconnect backoff early.
     wake: Notify,
@@ -129,12 +145,37 @@ impl LinkSlot {
     fn set_error(&self, e: Option<String>) {
         *lock(&self.error) = e;
     }
+    fn is_up(&self) -> bool {
+        self.up.load(Ordering::SeqCst)
+    }
+    fn half(&self) -> &'static str {
+        if self.reverse { "reverse" } else { "outbound" }
+    }
+}
+
+/// A reverse tunnel a peer offered with `cluster.reverse.open`, waiting for
+/// its `cluster.reverse` subscription.
+struct Tunnel {
+    peer: String,
+    /// The upload channel's bytes: what the peer's daemon sends this host.
+    rx: mpsc::Receiver<Bytes>,
+    at: Instant,
+}
+
+/// Result of `cluster.reverse.open`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ReverseOpen {
+    /// Name it in the `cluster.reverse` subscription.
+    pub tunnel: String,
+    /// Upload channel for the bytes the dialer's daemon sends.
+    pub channel: u16,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClusterConfig {
-    /// Address other members dial to reach this host, e.g. `ws://10.0.0.5:7767`.
+    /// Address other members dial to reach this host, e.g. `ws://10.0.0.5:7767`;
+    /// `none` when they cannot.
     address: Option<String>,
     /// Longest a link waits for a `cluster.sync` reply.
     sync_timeout_ms: Option<u64>,
@@ -159,7 +200,12 @@ pub struct Cluster {
     pub log: Arc<dyn ClusterLog>,
     /// This host's advertised address: `[cluster] address`, else the listen address.
     pub default_address: Option<String>,
+    /// Outbound halves, one per neighbour with an address.
     links: Mutex<HashMap<String, Arc<LinkSlot>>>,
+    /// Reverse halves, one per neighbour that dialed this host and offered one.
+    reverse: Mutex<HashMap<String, Arc<LinkSlot>>>,
+    /// Offered reverse tunnels not yet subscribed, by tunnel id.
+    tunnels: Mutex<HashMap<String, Tunnel>>,
     link_secret: Mutex<Option<String>>,
     hosts_dirty: Notify,
     flood_rx: Mutex<Option<mpsc::UnboundedReceiver<Flood>>>,
@@ -195,10 +241,8 @@ impl Cluster {
         let listen = ctx.config.server.listen.primary();
         let sync_timeout = timer(cfg.sync_timeout_ms, "sync_timeout_ms", SYNC_TIMEOUT)?;
         let anti_entropy = timer(cfg.anti_entropy_ms, "anti_entropy_ms", ANTI_ENTROPY)?;
-        let default_address = cfg
-            .address
-            .or_else(|| (!listen.ends_with(":0")).then(|| listen.to_string()))
-            .map(|a| ws_url(&a));
+        let listen = (!listen.ends_with(":0")).then(|| ws_url(listen));
+        let default_address = advertised(cfg.address.as_deref(), listen);
         ctx.db.migrate(&[&MIGRATIONS])?;
         let secret = ctx.db.kv_get_now(LINK_SECRET)?;
         let (log, flood_rx) = LwwLog::open(&ctx.db, &ctx.host_id)?;
@@ -207,6 +251,8 @@ impl Cluster {
             log: Arc::new(log),
             default_address,
             links: Mutex::new(HashMap::new()),
+            reverse: Mutex::new(HashMap::new()),
+            tunnels: Mutex::new(HashMap::new()),
             link_secret: Mutex::new(secret),
             hosts_dirty: Notify::new(),
             flood_rx: Mutex::new(Some(flood_rx)),
@@ -313,10 +359,15 @@ impl Cluster {
     pub async fn reset(&self) -> ApiResult<()> {
         // Secret first: without it reconcile starts no new links.
         *lock(&self.link_secret) = None;
-        for (_, slot) in lock(&self.links).drain() {
+        let halves: Vec<_> = lock(&self.links)
+            .drain()
+            .chain(lock(&self.reverse).drain())
+            .collect();
+        for (_, slot) in halves {
             slot.stop.cancel();
             slot.set_conn(None);
         }
+        lock(&self.tunnels).clear();
         self.revoke_link_tokens().await?;
         self.ctx.db.kv_delete(LINK_SECRET).await.map_err(internal)?;
         self.ctx
@@ -453,11 +504,19 @@ impl Cluster {
         Ok(())
     }
 
+    /// Both halves of every link, outbound first.
+    fn halves(&self) -> Vec<Arc<LinkSlot>> {
+        let mut all: Vec<_> = lock(&self.links).values().cloned().collect();
+        all.extend(lock(&self.reverse).values().cloned());
+        all
+    }
+
+    /// Neighbours with either half of the link up.
     fn connected(&self) -> HashSet<String> {
-        lock(&self.links)
-            .iter()
-            .filter(|(_, s)| s.up.load(Ordering::SeqCst))
-            .map(|(k, _)| k.clone())
+        self.halves()
+            .into_iter()
+            .filter(|s| s.is_up())
+            .map(|s| s.peer.clone())
             .collect()
     }
 
@@ -544,9 +603,10 @@ impl Cluster {
 
     /// Send reports to every up neighbour but `except`, without waiting.
     fn gossip(&self, reports: Vec<LinkReport>, except: Option<&str>) {
-        let conns: Vec<(String, Client)> = lock(&self.links)
-            .values()
-            .filter(|s| s.up.load(Ordering::SeqCst) && Some(s.peer.as_str()) != except)
+        let conns: Vec<(String, Client)> = self
+            .halves()
+            .iter()
+            .filter(|s| s.is_up() && Some(s.peer.as_str()) != except)
             .filter_map(|s| s.conn().map(|c| (s.peer.clone(), c)))
             .collect();
         let limit = self.sync_timeout;
@@ -591,10 +651,21 @@ impl Cluster {
         }
     }
 
+    /// The connection to send `peer` calls on: this host's own dial when it
+    /// is up, else the reverse half, else whichever is still connecting.
     fn conn(&self, peer: &str) -> ApiResult<Client> {
-        lock(&self.links)
-            .get(peer)
-            .and_then(|s| s.conn())
+        let halves: Vec<Arc<LinkSlot>> = [
+            lock(&self.links).get(peer).cloned(),
+            lock(&self.reverse).get(peer).cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        halves
+            .iter()
+            .filter(|s| s.is_up())
+            .chain(&halves)
+            .find_map(|s| s.conn())
             .ok_or_else(|| ApiError::unavailable(format!("no link to host {peer}")))
     }
 
@@ -694,6 +765,7 @@ impl Cluster {
             .collect();
         let routes = self.routes(&state);
         let slots = lock(&self.links).clone();
+        let reverse = lock(&self.reverse).clone();
         for m in state
             .members()
             .into_iter()
@@ -704,6 +776,7 @@ impl Cluster {
             // path reaches it, the error is beside the point.
             let error = slots
                 .get(&m.host_id)
+                .or_else(|| reverse.get(&m.host_id))
                 .filter(|_| route.is_none())
                 .and_then(|s| lock(&s.error).clone());
             let version = versions.get(&m.host_id).cloned();
@@ -759,20 +832,48 @@ impl Cluster {
         *last = now;
     }
 
-    /// Start or stop link tasks so there is one per live neighbour.
-    fn reconcile(self: &Arc<Self>, state: &ClusterState) {
-        let me = self.me().to_string();
-        let mut desired: HashMap<String, String> = HashMap::new();
-        if state.is_live_member(&me) && self.link_secret().is_some() {
-            for peer in state.neighbours(&me) {
-                if let Some(addr) = state.member(&peer).and_then(|m| m.address) {
-                    desired.insert(peer, ws_url(&addr));
-                }
-            }
+    /// The neighbours this host may hold links with: none unless it is a
+    /// live member with a link token.
+    fn linkable(&self, state: &ClusterState) -> HashSet<String> {
+        let me = self.me();
+        if state.is_live_member(me) && self.link_secret().is_some() {
+            state.neighbours(me).into_iter().collect()
+        } else {
+            HashSet::new()
         }
-        let mut links = lock(&self.links);
+    }
+
+    /// Start or stop link tasks so there is one outbound half per live
+    /// neighbour with an address, and drop reverse halves of former neighbours.
+    /// A neighbour without an address is never dialed: it dials in.
+    fn reconcile(self: &Arc<Self>, state: &ClusterState) {
+        let neighbours = self.linkable(state);
+        let desired: HashMap<String, String> = neighbours
+            .iter()
+            .filter_map(|peer| {
+                let addr = state.member(peer)?.address?;
+                Some((peer.clone(), ws_url(&addr)))
+            })
+            .collect();
         let entries: Vec<Entry> = state.entries().cloned().collect();
         let secret = self.link_secret();
+        lock(&self.reverse).retain(|peer, slot| {
+            let keep = neighbours.contains(peer);
+            if !keep {
+                let conn = lock(&slot.conn).take();
+                slot.stop.cancel();
+                tokio::spawn(farewell(
+                    peer.clone(),
+                    String::new(),
+                    conn,
+                    None,
+                    entries.clone(),
+                ));
+            }
+            keep
+        });
+        lock(&self.tunnels).retain(|_, t| neighbours.contains(&t.peer));
+        let mut links = lock(&self.links);
         links.retain(|peer, slot| {
             let keep = desired.get(peer) == Some(&slot.address);
             if !keep {
@@ -797,6 +898,7 @@ impl Cluster {
             let slot = Arc::new(LinkSlot {
                 peer: peer.clone(),
                 address,
+                reverse: false,
                 stop: self.ctx.cancel.child_token(),
                 wake: Notify::new(),
                 flood,
@@ -823,9 +925,8 @@ impl Cluster {
         Ok(client)
     }
 
-    /// Keep one connection to a neighbour, reconnecting with backoff. A link
-    /// counts as up only after a full anti-entropy exchange; when that, a
-    /// periodic one or a flood fails, the link is torn down and redialed.
+    /// Keep this host's own connection to a neighbour, reconnecting with
+    /// backoff.
     async fn run_link(
         self: Arc<Self>,
         slot: Arc<LinkSlot>,
@@ -837,47 +938,12 @@ impl Cluster {
         while !slot.stop.is_cancelled() {
             match self.connect_link(&slot).await {
                 Ok(conn) => {
-                    // Set before the exchange so floods committed meanwhile queue up.
-                    slot.set_conn(Some(conn.clone()));
-                    match self.push_full(&slot, &conn).await {
-                        Ok(()) => {
-                            let since = Instant::now();
-                            slot.set_error(None);
-                            slot.up.store(true, Ordering::SeqCst);
-                            self.refresh_own_report();
-                            let served = match self.exchange_reports(&slot, &conn).await {
-                                Ok(()) => {
-                                    self.hosts_dirty.notify_one();
-                                    tracing::info!(peer = slot.peer, "cluster link up");
-                                    self.serve_link(&slot, &conn, &mut flood).await
-                                }
-                                Err(_) if slot.stop.is_cancelled() => Ok(()),
-                                Err(e) => Err(e),
-                            };
-                            let why = match served {
-                                Ok(()) => "connection closed".to_string(),
-                                Err(e) => {
-                                    tracing::warn!(peer = slot.peer, "cluster sync failed: {e}");
-                                    e.message
-                                }
-                            };
-                            if !slot.stop.is_cancelled() {
-                                slot.set_error(Some(format!("link lost: {why}")));
-                            }
-                            tracing::info!(peer = slot.peer, "cluster link down");
-                            if since.elapsed() >= STABLE_UP {
-                                backoff = BACKOFF_MIN;
-                            }
-                            last_up = Some(Instant::now());
+                    if let Some(since) = self.session(&slot, conn, &mut flood).await {
+                        if since.elapsed() >= STABLE_UP {
+                            backoff = BACKOFF_MIN;
                         }
-                        Err(_) if slot.stop.is_cancelled() => {}
-                        Err(e) => {
-                            tracing::warn!(peer = slot.peer, "cluster sync failed: {e}");
-                            slot.set_error(Some(format!("sync: {e}")));
-                        }
+                        last_up = Some(Instant::now());
                     }
-                    slot.up.store(false, Ordering::SeqCst);
-                    slot.set_conn(None);
                 }
                 Err(e) => {
                     if e.code == code::UNAUTHORIZED && self.removed_while_away(&slot.address).await
@@ -913,6 +979,321 @@ impl Cluster {
         }
         slot.up.store(false, Ordering::SeqCst);
         slot.set_conn(None);
+    }
+
+    /// One connection's life on a half of a link. The half counts as up only
+    /// after a full anti-entropy exchange; when that, a periodic one or a
+    /// flood fails, the connection is dropped. On an outbound half to a peer
+    /// that takes one, this host also offers the peer a reverse half for as
+    /// long as the connection lasts. Returns when the half came up, if it did.
+    async fn session(
+        self: &Arc<Self>,
+        slot: &LinkSlot,
+        conn: Client,
+        flood: &mut mpsc::UnboundedReceiver<Vec<Entry>>,
+    ) -> Option<Instant> {
+        let half = slot.half();
+        // Set before the exchange so floods committed meanwhile queue up.
+        slot.set_conn(Some(conn.clone()));
+        let mut since = None;
+        match self.push_full(slot, &conn).await {
+            Ok(()) => {
+                since = Some(Instant::now());
+                slot.set_error(None);
+                slot.up.store(true, Ordering::SeqCst);
+                self.refresh_own_report();
+                let served = match self.exchange_reports(slot, &conn).await {
+                    Ok(()) => {
+                        self.hosts_dirty.notify_one();
+                        tracing::info!(peer = slot.peer, half, "cluster link up");
+                        let offer = (!slot.reverse
+                            && conn
+                                .welcome
+                                .capabilities
+                                .iter()
+                                .any(|c| c == REVERSE_CAPABILITY))
+                        .then(|| {
+                            tokio::spawn(self.clone().offer_reverse(
+                                slot.peer.clone(),
+                                conn.clone(),
+                                slot.stop.clone(),
+                            ))
+                        });
+                        let r = self.serve_link(slot, &conn, flood).await;
+                        if let Some(t) = offer {
+                            t.abort();
+                        }
+                        r
+                    }
+                    Err(_) if slot.stop.is_cancelled() => Ok(()),
+                    Err(e) => Err(e),
+                };
+                let why = match served {
+                    Ok(()) => "connection closed".to_string(),
+                    Err(e) => {
+                        tracing::warn!(peer = slot.peer, half, "cluster sync failed: {e}");
+                        e.message
+                    }
+                };
+                if !slot.stop.is_cancelled() {
+                    slot.set_error(Some(format!("link lost: {why}")));
+                }
+                tracing::info!(peer = slot.peer, half, "cluster link down");
+            }
+            Err(_) if slot.stop.is_cancelled() => {}
+            Err(e) => {
+                tracing::warn!(peer = slot.peer, half, "cluster sync failed: {e}");
+                slot.set_error(Some(format!("sync: {e}")));
+            }
+        }
+        slot.up.store(false, Ordering::SeqCst);
+        slot.set_conn(None);
+        since
+    }
+
+    /// Whether `peer` may hold a link with this host, so a reverse half from it is welcome.
+    fn may_link(&self, peer: &str) -> bool {
+        self.linkable(&self.log.state()).contains(peer)
+    }
+
+    /// `cluster.reverse.open`: `peer` offers its connection to this host
+    /// (`conn`) for this host's half of their link. Allocates the upload
+    /// channel the peer's daemon sends on; the `cluster.reverse`
+    /// subscription carries the other direction.
+    pub fn open_reverse(&self, peer: &str, conn: &ConnHandle) -> ApiResult<ReverseOpen> {
+        if !self.may_link(peer) {
+            return Err(ApiError::forbidden(format!("no link to host {peer}")));
+        }
+        let (channel, rx) = conn.open_upload();
+        let tunnel = format!("tun_{}", secret(16));
+        let mut tunnels = lock(&self.tunnels);
+        tunnels.retain(|_, t| t.at.elapsed() < TUNNEL_CLAIM);
+        tunnels.insert(
+            tunnel.clone(),
+            Tunnel {
+                peer: peer.into(),
+                rx,
+                at: Instant::now(),
+            },
+        );
+        Ok(ReverseOpen { tunnel, channel })
+    }
+
+    /// The `cluster.reverse` topic: start this host's reverse half to `peer`
+    /// over the tunnel it opened. The subscription carries what this host
+    /// sends the peer's daemon. A new tunnel from the same peer replaces
+    /// the reverse half it had.
+    pub fn accept_reverse(self: &Arc<Self>, peer: &str, tunnel: &str) -> ApiResult<Subscription> {
+        let t = lock(&self.tunnels)
+            .remove(tunnel)
+            .filter(|t| t.peer == peer)
+            .ok_or_else(|| ApiError::not_found(format!("no tunnel {tunnel} from {peer}")))?;
+        if !self.may_link(peer) {
+            return Err(ApiError::forbidden(format!("no link to host {peer}")));
+        }
+        let (near, far) = tokio::io::duplex(TUNNEL_CHUNK);
+        let (out_tx, out_rx) = mpsc::channel::<Bytes>(64);
+        let (mut far_rd, mut far_wr) = tokio::io::split(far);
+        let mut rx = t.rx;
+        tokio::spawn(async move {
+            while let Some(b) = rx.recv().await {
+                if far_wr.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+            let _ = far_wr.shutdown().await;
+        });
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; TUNNEL_CHUNK];
+            loop {
+                match far_rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out_tx
+                            .send(Bytes::copy_from_slice(&buf[..n]))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let (flood, flood_rx) = mpsc::unbounded_channel();
+        let slot = Arc::new(LinkSlot {
+            peer: peer.into(),
+            address: String::new(),
+            reverse: true,
+            stop: self.ctx.cancel.child_token(),
+            wake: Notify::new(),
+            flood,
+            conn: Mutex::new(None),
+            up: AtomicBool::new(false),
+            error: Mutex::new(None),
+        });
+        if let Some(old) = lock(&self.reverse).insert(peer.into(), slot.clone()) {
+            old.stop.cancel();
+        }
+        tokio::spawn(self.clone().run_reverse(slot, flood_rx, near));
+
+        let bytes = futures::stream::unfold(out_rx, |mut rx| async move {
+            rx.recv().await.map(|b| (SubEvent::Bytes(b), rx))
+        });
+        let end = futures::stream::once(async {
+            SubEvent::Closed(ApiError::unavailable("reverse link closed"))
+        });
+        Ok(Subscription {
+            snapshot: None,
+            seq: 0,
+            binary: true,
+            watch: None,
+            events: bytes.chain(end).boxed(),
+        })
+    }
+
+    /// Run a reverse half: speak the protocol to the peer's daemon over the
+    /// tunnel, as this host would over its own dial, until the tunnel closes.
+    async fn run_reverse(
+        self: Arc<Self>,
+        slot: Arc<LinkSlot>,
+        mut flood: mpsc::UnboundedReceiver<Vec<Entry>>,
+        io: tokio::io::DuplexStream,
+    ) {
+        let connected = async {
+            let secret = self
+                .link_secret()
+                .ok_or_else(|| ApiError::internal("this host has no link token"))?;
+            let connect = Client::connect_stream(REVERSE_URL, &secret, io, LINK_PING, LINK_IDLE);
+            let client = match tokio::time::timeout(self.sync_timeout, connect).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    let msg = format!("reverse link: {e}");
+                    return Err(if paseo_core::client::is_unauthorized(&e) {
+                        ApiError::new(code::UNAUTHORIZED, msg)
+                    } else {
+                        ApiError::unavailable(msg)
+                    });
+                }
+                Err(_) => return Err(ApiError::unavailable("reverse link: no welcome")),
+            };
+            if client.welcome.host != slot.peer {
+                client.close();
+                return Err(ApiError::conflict(format!(
+                    "the reverse link answers as host {}, expected {}",
+                    client.welcome.host, slot.peer
+                )));
+            }
+            Ok(client)
+        };
+        let conn = tokio::select! {
+            _ = slot.stop.cancelled() => None,
+            r = connected => match r {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::debug!(peer = slot.peer, "{e}");
+                    slot.set_error(Some(e.message));
+                    None
+                }
+            },
+        };
+        if let Some(conn) = conn {
+            self.session(&slot, conn, &mut flood).await;
+        }
+        slot.stop.cancel();
+        slot.up.store(false, Ordering::SeqCst);
+        slot.set_conn(None);
+        {
+            let mut reverse = lock(&self.reverse);
+            if reverse
+                .get(&slot.peer)
+                .is_some_and(|s| Arc::ptr_eq(s, &slot))
+            {
+                reverse.remove(&slot.peer);
+            }
+        }
+        self.hosts_dirty.notify_one();
+    }
+
+    /// On this host's own connection to `peer`, keep offering `peer` a
+    /// reverse half until the connection closes: `peer` may have no way to
+    /// dial this host.
+    async fn offer_reverse(self: Arc<Self>, peer: String, conn: Client, stop: CancellationToken) {
+        let mut backoff = BACKOFF_MIN;
+        loop {
+            let started = Instant::now();
+            if let Err(e) = self.carry_reverse(&conn).await {
+                tracing::debug!(peer, "reverse link: {e}");
+            }
+            if started.elapsed() >= STABLE_UP {
+                backoff = BACKOFF_MIN;
+            }
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = conn.closed() => break,
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(BACKOFF_RECENT_MAX);
+        }
+    }
+
+    /// One reverse tunnel over `conn`: pipe it to this daemon's own listener,
+    /// where the peer authenticates with its link token like any dial.
+    async fn carry_reverse(&self, conn: &Client) -> ApiResult<()> {
+        let addr = self
+            .ctx
+            .self_addr()
+            .ok_or_else(|| ApiError::unavailable("this host has no TCP listener"))?;
+        let tcp = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| ApiError::unavailable(format!("connect {addr}: {e}")))?;
+        let _ = tcp.set_nodelay(true);
+        let open = tokio::time::timeout(
+            self.sync_timeout,
+            conn.call("cluster.reverse.open", json!({}), None),
+        )
+        .await
+        .map_err(|_| ApiError::unavailable("cluster.reverse.open: no reply"))??;
+        let open: ReverseOpen = serde_json::from_value(open).map_err(internal)?;
+        let mut sub = conn
+            .subscribe(
+                "cluster.reverse",
+                json!({"tunnel": open.tunnel}),
+                None,
+                None,
+            )
+            .await?;
+        let (mut rd, mut wr) = tcp.into_split();
+        let up = async {
+            let mut buf = vec![0u8; TUNNEL_CHUNK];
+            loop {
+                match rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let b = Bytes::copy_from_slice(&buf[..n]);
+                        if conn.upload(open.channel, b, false).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        let down = async {
+            while let Some(ClientEvent::Bytes(b)) = sub.events.recv().await {
+                if wr.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _ = up => {}
+            _ = down => {}
+            _ = conn.closed() => {}
+        }
+        let _ = conn.upload(open.channel, Bytes::new(), true).await;
+        let _ = conn.unsubscribe(sub.id).await;
+        Ok(())
     }
 
     /// While a link is up, send flooded entries and repeat the full exchange
@@ -999,7 +1380,7 @@ impl Cluster {
                         _ = cancel.cancelled() => break,
                         f = rx.recv() => match f { Some(f) => f, None => break },
                     };
-                    for slot in lock(&this.links).values() {
+                    for slot in this.halves() {
                         if flood.from.as_deref() != Some(slot.peer.as_str())
                             && slot.conn().is_some()
                         {

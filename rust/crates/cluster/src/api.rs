@@ -16,8 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::code::{JoinCode, accept_url, ws_url};
-use crate::runtime::{Cluster, HostStatus, LinkReport, dial};
+use crate::code::{JoinCode, accept_url, advertised, ws_url};
+use crate::runtime::{Cluster, HostStatus, LinkReport, REVERSE_CAPABILITY, dial};
 use crate::state::{ClusterCmd, ClusterState, Entry, LinkInfo, MemberInfo, link_key};
 
 /// HTTP path of the join handshake. It is not a WebSocket method because the
@@ -42,8 +42,9 @@ pub struct RemovedResult {
 #[derive(Deserialize, JsonSchema)]
 struct CreateParams {
     name: String,
-    /// Address other members dial to reach this host (`host:port` or `ws://…`).
-    /// Defaults to `[cluster] address`, then the listen address.
+    /// Address other members dial to reach this host (`host:port` or `ws://…`),
+    /// or `none` when they cannot. Defaults to `[cluster] address`, then the
+    /// listen address.
     #[serde(default)]
     address: Option<String>,
 }
@@ -70,7 +71,7 @@ struct JoinParams {
     /// Member to join through; defaults to the address inside the code.
     #[serde(default)]
     address: Option<String>,
-    /// This host's own address for the others to dial. Defaults like `cluster.create`.
+    /// This host's own address for the others to dial, or `none`. Defaults like `cluster.create`.
     #[serde(default)]
     self_address: Option<String>,
 }
@@ -442,10 +443,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 if let Some(cur) = c.log.state().cluster() {
                     return Err(already_in_cluster(&cur.id));
                 }
-                let address = p
-                    .address
-                    .map(|a| ws_url(&a))
-                    .or_else(|| c.default_address.clone());
+                let address = advertised(p.address.as_deref(), c.default_address.clone());
                 // The link token before the record: a record committed
                 // without one would be stuck. A dangling token from an
                 // earlier failed attempt goes first.
@@ -508,10 +506,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     secret: code.secret.clone(),
                     host_id: c.me().into(),
                     name: c.ctx.host_name.clone(),
-                    address: p
-                        .self_address
-                        .map(|a| ws_url(&a))
-                        .or_else(|| c.default_address.clone()),
+                    address: advertised(p.self_address.as_deref(), c.default_address.clone()),
                     version: c.ctx.version.clone(),
                 };
                 let res = post_accept(&c.ctx.config.home, &address, &accept).await?;
@@ -850,6 +845,46 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             }
         },
     );
+
+    reg.capability(REVERSE_CAPABILITY);
+    let cl = c.clone();
+    reg.method(
+        "cluster.reverse.open",
+        MethodOpts::internal(
+            "Link plumbing: offer this connection for the callee's half of the link",
+        ),
+        move |req, _: Empty| {
+            let c = cl.clone();
+            async move {
+                let peer = link_peer(&c, &req.caller)?;
+                let conn = req.conn.as_ref().ok_or_else(|| {
+                    ApiError::bad_request("a reverse link needs a direct connection")
+                })?;
+                c.open_reverse(&peer, conn)
+            }
+        },
+    );
+
+    let cl = c.clone();
+    reg.topic::<ReverseParams, _, _>(
+        "cluster.reverse",
+        MethodOpts::internal("Link plumbing: the callee's bytes on a reverse half"),
+        move |req| {
+            let c = cl.clone();
+            async move {
+                let peer = link_peer(&c, &req.caller)?;
+                let p: ReverseParams = serde_json::from_value(req.params)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                c.accept_reverse(&peer, &p.tunnel)
+            }
+        },
+    );
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReverseParams {
+    /// The tunnel `cluster.reverse.open` returned.
+    tunnel: String,
 }
 
 /// Result of `et.session.create`: what `et-tunnel` needs to open a stream to

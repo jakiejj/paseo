@@ -163,7 +163,7 @@ output_buffer = 4194304                # bytes queued per subscriber (4 MiB); a 
 agent_hooks = false                    # install hooks so Claude Code, Codex and OpenCode report their state
 
 [cluster]
-address = "ws://10.0.0.5:7767"         # how other members reach this host; default [server] listen
+address = "ws://10.0.0.5:7767"         # how other members reach this host, or "none"; default [server] listen
 sync_timeout_ms = 30000                # how long a link waits for a sync reply (at least 100)
 anti_entropy_ms = 300000               # how often a live link repeats the full exchange (at least 100)
 
@@ -368,7 +368,7 @@ If the app cannot connect, check the forward from Termux with `curl http://127.0
 
 ## Clusters
 
-A cluster is a set of hosts that share client tokens and route calls to each other. Hosts do not need a direct link to every other host: calls go hop by hop along the shortest path (at most 8 hops). Every member must be able to reach the others' advertised addresses, so set `[cluster] address` on each host to an address its neighbours can dial.
+A cluster is a set of hosts that share client tokens and route calls to each other. Hosts do not need a direct link to every other host: calls go hop by hop along the shortest path (at most 8 hops). Set `[cluster] address` on each host to an address its neighbours can dial. A host they cannot dial, such as a laptop behind NAT, sets `address = "none"` or joins with `--self-address none`: it dials its neighbours, and they send their calls, subscriptions and record updates back over that connection. One end of every link needs an address.
 
 ```bash
 # on host A
@@ -385,7 +385,7 @@ paseo hosts                                  # members, reachability, hops, erro
 paseo --host B ls                            # any command, run on B
 ```
 
-Remove a member with `paseo cluster remove <host id>`. Removal is permanent, so the host cannot rejoin with its old id. Drop a single link with `paseo cluster unlink <host id> [--peer <host id>]`. `paseo cluster join --address` reaches the inviting host by another route, and `--self-address` sets the address the cluster dials for this host. `paseo cluster leave [--force]` asks a neighbour to remove this host, then forgets the cluster here; client tokens it already has keep working. The last member leaves without asking anyone, and `--force` leaves even when no member answers. A host that left is removed like any other, so it cannot rejoin that cluster with its old id.
+Remove a member with `paseo cluster remove <host id>`. Removal is permanent, so the host cannot rejoin with its old id. Drop a single link with `paseo cluster unlink <host id> [--peer <host id>]`. `paseo cluster join --address` reaches the inviting host by another route, and `--self-address` sets the address the cluster dials for this host (`none` for a host nobody can dial). `paseo cluster leave [--force]` asks a neighbour to remove this host, then forgets the cluster here; client tokens it already has keep working. The last member leaves without asking anyone, and `--force` leaves even when no member answers. A host that left is removed like any other, so it cannot rejoin that cluster with its old id.
 
 **Linking over ET.** Advertise an `et://` address and members dial it over Eternal Terminal, as the CLI does. Each host advertises the address its neighbours SSH to:
 

@@ -1754,3 +1754,150 @@ async fn archive_workspace_is_internal_only() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Chain A - B - C where C has no address (`--self-address none`, a host
+/// behind NAT): only C dials B, and B uses C's dial for its half of the link.
+async fn chain_behind_nat(c_db: Db) -> anyhow::Result<(Host, Host, Host)> {
+    let (a, b) = (host("alpha").await?, host("beta").await?);
+    create(&a).await?;
+    join(&b, &a).await?;
+    let c = host_db("gamma", c_db).await?;
+    let code = invite(&b).await?;
+    call(
+        &c,
+        "cluster.join",
+        json!({"code": code, "self_address": "none"}),
+    )
+    .await?;
+    for h in [&a, &b, &c] {
+        eventually("every host reaches the others", || all_reachable(h, 3)).await?;
+    }
+    Ok((a, b, c))
+}
+
+/// Can `from` run `host.info` on `to`?
+async fn reaches(from: &Host, to: &str) -> bool {
+    from.ctx
+        .call(&client(), Some(to), "host.info", Value::Null)
+        .await
+        .is_ok_and(|i| i["id"] == json!(to))
+}
+
+/// Wait for an `attention` delta on `sub` after raising one on `on`.
+async fn attention_crosses(sub: &mut paseo_core::Subscription, on: &Host) -> anyhow::Result<()> {
+    paseo_core::attention::raise(
+        &on.ctx,
+        paseo_protocol::types::AttentionKind::AgentFinished,
+        "agt_x",
+        "wks_x",
+        "hi",
+    )
+    .await?;
+    let ev = tokio::time::timeout(Duration::from_secs(10), sub.events.next()).await?;
+    anyhow::ensure!(
+        matches!(ev, Some(SubEvent::Delta { .. })),
+        "expected a delta"
+    );
+    Ok(())
+}
+
+/// A host nobody can dial still links both ways over its own dial: B's
+/// half rides C's connection, so calls, routed calls, subscriptions and the
+/// record flow from either side, and C stays linked across a restart.
+#[tokio::test]
+async fn undialable_host_links_over_its_own_dial() -> anyhow::Result<()> {
+    let c_db = Db::open_in_memory()?;
+    let (a, b, c) = chain_behind_nat(c_db.clone()).await?;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    let state = b.cluster()?.log.state();
+    assert_eq!(state.member(&c_id).and_then(|m| m.address), None);
+
+    // Calls both ways: B to C on the reverse half, A to C over B.
+    assert!(reaches(&b, &c_id).await);
+    assert!(reaches(&a, &c_id).await);
+    assert!(reaches(&c, &a_id).await);
+    assert_eq!(host_entry(&a, &c_id).await["hops"], json!(2));
+
+    // Subscriptions both ways.
+    let mut on_c = a
+        .ctx
+        .subscribe(&client(), Some(&c_id), "attention", Value::Null, None)
+        .await?;
+    attention_crosses(&mut on_c, &c).await?;
+    drop(on_c);
+    let mut on_a = c
+        .ctx
+        .subscribe(&client(), Some(&a_id), "attention", Value::Null, None)
+        .await?;
+    attention_crosses(&mut on_a, &a).await?;
+    drop(on_a);
+
+    // The record replicates both ways: tokens issued on A and on C.
+    for (from, to) in [(&a, &c), (&c, &a)] {
+        let issued = call(from, "token.issue", json!({"name": "phone"})).await?;
+        let token = issued["token"].as_str().unwrap_or_default().to_string();
+        eventually("token replicated", || async {
+            matches!(to.ctx.auth.verify(&token).await, Ok(Some(_)))
+        })
+        .await?;
+    }
+
+    // C restarts: it redials B and B gets its half back.
+    drop(c);
+    eventually("B sees C down", || async {
+        host_entry(&b, &c_id).await["reachable"] == json!(false)
+    })
+    .await?;
+    let c = host_db("gamma", c_db).await?;
+    for h in [&a, &b, &c] {
+        eventually("every host reaches the others again", || {
+            all_reachable(h, 3)
+        })
+        .await?;
+    }
+    assert!(reaches(&a, &c_id).await);
+    assert!(reaches(&c, &b_id).await);
+    Ok(())
+}
+
+/// Unlinking or removing a host that has no address drops B's reverse half
+/// too, and B refuses a new one while the link is gone.
+#[tokio::test]
+async fn undialable_host_unlink_and_removal() -> anyhow::Result<()> {
+    let (a, b, c) = chain_behind_nat(Db::open_in_memory()?).await?;
+    let (b_id, c_id) = (b.id(), c.id());
+
+    call(&a, "cluster.unlink", json!({"host": c_id, "peer": b_id})).await?;
+    for (h, other) in [(&a, &c_id), (&b, &c_id), (&c, &b_id)] {
+        eventually("the link is down at both ends", || async {
+            host_entry(h, other).await["reachable"] == json!(false)
+        })
+        .await?;
+    }
+    // It stays down: C no longer dials, and B refuses a reverse half.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!reaches(&b, &c_id).await);
+    assert!(!reaches(&c, &b_id).await);
+
+    // C relinks by dialing B, and B uses that connection again.
+    call(&c, "cluster.link", json!({"address": b.url})).await?;
+    for h in [&a, &b, &c] {
+        eventually("relinked", || all_reachable(h, 3)).await?;
+    }
+    assert!(reaches(&b, &c_id).await);
+
+    // Removal: C hears about it over its own dial and forgets the cluster.
+    call(&a, "cluster.remove_host", json!({"host": c_id})).await?;
+    eventually("C forgets the cluster", || async {
+        call(&c, "cluster.get", Value::Null)
+            .await
+            .err()
+            .is_some_and(|e| e.code == "not_found")
+    })
+    .await?;
+    for h in [&a, &b] {
+        eventually("C tombstoned", || gone(h, &c_id)).await?;
+    }
+    assert!(!reaches(&b, &c_id).await);
+    Ok(())
+}

@@ -395,8 +395,12 @@ impl Ctx {
     /// `::`) through `127.0.0.1` / `[::1]`. `None` before the server binds,
     /// or when it only listens on other interfaces.
     pub fn loopback_url(&self, path: &str) -> Option<String> {
+        Some(format!("http://{}{path}", self.loopback_addr()?))
+    }
+
+    fn loopback_addr(&self) -> Option<std::net::SocketAddr> {
         let addrs = crate::lock(&self.listening).clone();
-        let pick = addrs
+        addrs
             .iter()
             .find(|a| a.ip().is_loopback())
             .copied()
@@ -409,8 +413,15 @@ impl Ctx {
                     };
                     std::net::SocketAddr::new(ip, a.port())
                 })
-            })?;
-        Some(format!("http://{pick}{path}"))
+            })
+    }
+
+    /// An address this daemon's HTTP server answers on from the same
+    /// machine: [`Ctx::loopback_url`]'s, else the first one it listens on.
+    /// `None` before the server binds.
+    pub fn self_addr(&self) -> Option<std::net::SocketAddr> {
+        self.loopback_addr()
+            .or_else(|| crate::lock(&self.listening).first().copied())
     }
 
     /// True while some client has an open subscription watching `key` (an agent id).

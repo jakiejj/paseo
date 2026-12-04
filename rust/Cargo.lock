@@ -2037,6 +2037,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "et-core",
  "et-net",
  "et-tunnel",

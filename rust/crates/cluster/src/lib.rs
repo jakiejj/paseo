@@ -5,14 +5,23 @@
 //!   write wins; member and token removals are permanent tombstones, links can
 //!   be re-added) and changes flood over links. Replication sits behind
 //!   [`log::ClusterLog`] so Raft can replace it.
-//! - **Links**: each host keeps a [`paseo_core::client::Client`] connection to
-//!   every linked neighbour, authenticated with the cluster-replicated client
-//!   token `link:<its host id>` (core verifies it as `Caller::Peer`), and
-//!   reconnects with backoff, or at once when the neighbour's own half of the
-//!   link syncs with this host. A link is up only after a full anti-entropy
-//!   exchange, which repeats every 5 minutes; a failed exchange or flood
-//!   redials. A host on another version links too; its version travels in
-//!   its link report and `host.list` marks the ones behind `update_required`.
+//! - **Links**: a link has a half per direction, each a
+//!   [`paseo_core::client::Client`] session authenticated with the
+//!   cluster-replicated client token `link:<its host id>` (core verifies it as
+//!   `Caller::Peer`). A host's outbound half dials a neighbour that has an
+//!   address and reconnects with backoff, or at once when the neighbour's own
+//!   half syncs with this host. Its reverse half rides the neighbour's dial:
+//!   once that dial is up, the dialer opens a tunnel over it
+//!   (`cluster.reverse.open`, then the `cluster.reverse` topic) and pipes it
+//!   to its own listener, and this host runs its session through it. A half is
+//!   up only after a full anti-entropy exchange, which repeats every 5
+//!   minutes; a failed exchange or flood drops that half. The link is up while
+//!   either half is: calls and subscriptions take the outbound half when it is
+//!   up, else the reverse one, and floods and link reports go over both. A
+//!   dialer offers the tunnel only when the peer's welcome lists the
+//!   `cluster_reverse` capability, so an older peer gets outbound halves only.
+//!   A host on another version links too; its version travels in its link
+//!   report and `host.list` marks the ones behind `update_required`.
 //! - **Joining**: `cluster.invite` stores a hashed one-time invite secret on
 //!   this host (24h) and packs it with the cluster id and this host's address
 //!   into a join code. `cluster.join` on the new host posts it to
@@ -36,8 +45,10 @@
 //! appended) or `et://[user@]host[:et_port]` ([`et`], feature `et`): the link
 //! SSHes to the host, opens an Eternal Terminal tunnel to the daemon's
 //! loopback port there and speaks WebSocket over it, so the daemon can stay on
-//! loopback. Both ends of a link dial each other, so each must be able to
-//! reach the other's address (set `[cluster] address` per host).
+//! loopback. Each end of a link dials the other when it has an address. A
+//! host the others cannot reach (behind NAT) advertises none
+//! (`[cluster] address = "none"`, `--self-address none`): nobody dials it and
+//! its neighbours reach it over its own dials. Two such hosts cannot link.
 
 pub mod api;
 pub mod code;
