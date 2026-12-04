@@ -1,40 +1,58 @@
-// Side chats (`/btw`): a fork of the agent's session the user asks questions in without touching
-// the agent's history. The daemon owns the conversation (`agent.btw.*`, rust/API.md); the app keeps
-// only which side chat is open on which agent, and closes it when the user does.
+// Side chats (`/btw`): forks of the agent's session the user asks questions in without touching
+// the agent's history. The daemon owns the conversations (`agent.btw.*`, rust/API.md); the app
+// keeps their cards (side-chat-state.ts) and closes one when the user does.
 
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { z } from "zod";
 import { create } from "zustand";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { ICON_SIZE } from "@/styles/theme";
 import type { TopicSource } from "@/subscriptions/source";
 import { useRustAgentRecord } from "./hooks";
+import {
+  answeredSideChat,
+  closedSideChat,
+  EMPTY_SIDE_CHATS,
+  openedSideChat,
+  syncedSideChats,
+  toggledSideChat,
+  type AgentSideChats,
+} from "./side-chat-state";
 import { callRust, toRustCallError, useRustSource } from "./source";
 import { MutedSpinner } from "./spinner";
 import { agentBtwTopic } from "./topics";
-import { topicValue, useRustTopic } from "./use-topic";
-import { sideChatSchema, type SideMessage } from "./wire";
+import { useRustTopic } from "./use-topic";
+import { sideChatSchema, type SideChat, type SideMessage } from "./wire";
 
 export const SIDE_CHAT_CAPABILITY = "btw";
 
-interface OpenSideChats {
-  /** Side chat id by `serverId:agentId`. */
-  byAgent: Record<string, string>;
-  set: (key: string, sideId: string | null) => void;
+const ThemedChevron = withUnistyles(ChevronRight);
+
+interface SideChatCards {
+  /** Cards by `serverId:agentId`. */
+  byAgent: Record<string, AgentSideChats>;
+  update: (key: string, change: (state: AgentSideChats) => AgentSideChats) => void;
 }
 
-const useOpenSideChats = create<OpenSideChats>((set) => ({
+const useSideChatCards = create<SideChatCards>((set) => ({
   byAgent: {},
-  set: (key, sideId) =>
+  update: (key, change) =>
     set((state) => {
+      const next = change(state.byAgent[key] ?? EMPTY_SIDE_CHATS);
       const byAgent = { ...state.byAgent };
-      if (sideId) byAgent[key] = sideId;
+      if (next.ids.length > 0) byAgent[key] = next;
       else delete byAgent[key];
       return { byAgent };
     }),
@@ -47,7 +65,7 @@ function agentKey(serverId: string, agentId: string): string {
 export interface SideChatControls {
   /** The agent's provider can fork a side chat. */
   available: boolean;
-  /** Ask in the open side chat, or open one with this question. */
+  /** Open a new side chat with this question. */
   ask: (question: string) => void;
 }
 
@@ -58,33 +76,18 @@ export function useRustSideChat(serverId: string, agentId: string | null): SideC
   const source = useRustSource(serverId);
   const agent = useRustAgentRecord(serverId, source, agentId);
   const available = agent?.capabilities?.includes(SIDE_CHAT_CAPABILITY) ?? false;
-  const key = agentId ? agentKey(serverId, agentId) : null;
-  const openId = useOpenSideChats((state) => (key ? (state.byAgent[key] ?? null) : null));
-  const setOpen = useOpenSideChats((state) => state.set);
+  const update = useSideChatCards((state) => state.update);
   const ask = useCallback(
     (question: string) => {
-      if (!source || !agentId || !key) return;
-      const open = () =>
-        callRust(source, "agent.btw.open", { id: agentId, text: question }, sideChatSchema);
-      // The daemon drops a side chat left idle; asking again starts a new one.
-      const call = openId
-        ? callRust(
-            source,
-            "agent.btw.send",
-            { side_id: openId, text: question },
-            sideChatSchema,
-          ).catch((error: unknown) => {
-            if (toRustCallError(error).code === "not_found") return open();
-            throw error;
-          })
-        : open();
-      call
-        .then((chat) => setOpen(key, chat.id))
+      if (!source || !agentId) return;
+      const key = agentKey(serverId, agentId);
+      callRust(source, "agent.btw.open", { id: agentId, text: question }, sideChatSchema)
+        .then((chat) => update(key, (state) => openedSideChat(state, chat.id)))
         .catch((error: unknown) => {
           toast.error(t("rustV2.sideChat.failed", { message: toRustCallError(error).message }));
         });
     },
-    [agentId, key, openId, setOpen, source, t, toast],
+    [agentId, serverId, source, t, toast, update],
   );
   return useMemo(() => ({ available, ask }), [available, ask]);
 }
@@ -94,35 +97,163 @@ interface RustDaemonSideChatProps {
   agentId: string;
 }
 
-/** The agent's open side chat above the composer. Renders nothing when none is open. */
+/**
+ * The agent's side chats above the composer, one card each, oldest first. Renders nothing when
+ * none is open. Each time the host connects (a reload, a reconnect) it asks the daemon which side
+ * chats are still open, so they come back after the app forgot them.
+ */
 export function RustDaemonSideChat({ serverId, agentId }: RustDaemonSideChatProps) {
   const source = useRustSource(serverId);
+  const agent = useRustAgentRecord(serverId, source, agentId);
+  const available = agent?.capabilities?.includes(SIDE_CHAT_CAPABILITY) ?? false;
+  const connected = useHostRuntimeIsConnected(serverId);
   const key = agentKey(serverId, agentId);
-  const sideId = useOpenSideChats((state) => state.byAgent[key] ?? null);
-  if (!source || !sideId) return null;
-  return <SideChatPanel source={source} serverId={serverId} sideId={sideId} openKey={key} />;
+  const cards = useSideChatCards((state) => state.byAgent[key] ?? EMPTY_SIDE_CHATS);
+  const update = useSideChatCards((state) => state.update);
+  useEffect(() => {
+    if (!source || !available || !connected) return undefined;
+    let cancelled = false;
+    openSideChatIds(source, agentId)
+      .then((ids) => {
+        if (!cancelled) update(key, (state) => syncedSideChats(state, ids));
+        return ids;
+      })
+      // Nothing to recover from; the cards the app knows stay.
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, available, connected, key, source, update]);
+  if (!source || cards.ids.length === 0) return null;
+  return (
+    <View style={styles.stack} testID="rust-side-chats">
+      {cards.ids.map((sideId) => (
+        <SideChatCard
+          key={sideId}
+          source={source}
+          serverId={serverId}
+          sideId={sideId}
+          cardsKey={key}
+          expanded={cards.expanded === sideId}
+          unread={cards.unread.includes(sideId)}
+        />
+      ))}
+    </View>
+  );
 }
 
-interface SideChatPanelProps {
+async function openSideChatIds(source: TopicSource, agentId: string): Promise<string[]> {
+  const chats = await callRust(source, "agent.btw.list", { id: agentId }, z.array(sideChatSchema));
+  return chats.map((chat) => chat.id);
+}
+
+interface SideChatCardProps {
   source: TopicSource;
   serverId: string;
   sideId: string;
-  openKey: string;
+  cardsKey: string;
+  expanded: boolean;
+  unread: boolean;
 }
 
-function SideChatPanel({ source, serverId, sideId, openKey }: SideChatPanelProps) {
+function SideChatCard({ source, serverId, sideId, cardsKey, expanded, unread }: SideChatCardProps) {
   const { t } = useTranslation();
   const toast = useToast();
-  const setOpen = useOpenSideChats((state) => state.set);
-  const chat = topicValue(useRustTopic(serverId, source, agentBtwTopic, { side_id: sideId }));
-  const [text, setText] = useState("");
-  const [textKey, setTextKey] = useState(0);
+  const update = useSideChatCards((state) => state.update);
+  const topic = useRustTopic(serverId, source, agentBtwTopic, { side_id: sideId });
+  const chat = topic.status === "loading" ? null : topic.value;
+  const topicError = topic.status === "live" ? null : topic.error;
+  // The daemon closed it (idle for 30 minutes) or no longer knows it: the card goes.
+  const gone = chat?.closed === true || toRustCallError(topicError).code === "not_found";
+  useEffect(() => {
+    if (gone) update(cardsKey, (state) => closedSideChat(state, sideId));
+  }, [cardsKey, gone, sideId, update]);
+  const busy = chat?.busy ?? true;
+  // Only an answer seen finishing counts as unread, not one already done when the card mounted.
+  const answering = chat ? chat.busy : null;
+  const wasAnswering = useRef(answering);
+  useEffect(() => {
+    if (wasAnswering.current === true && answering === false) {
+      update(cardsKey, (state) => answeredSideChat(state, sideId));
+    }
+    wasAnswering.current = answering;
+  }, [answering, cardsKey, sideId, update]);
   const onError = useCallback(
     (error: unknown) => {
       toast.error(t("rustV2.sideChat.failed", { message: toRustCallError(error).message }));
     },
     [t, toast],
   );
+  const handleToggle = useCallback(() => {
+    update(cardsKey, (state) => toggledSideChat(state, sideId));
+  }, [cardsKey, sideId, update]);
+  const handleClose = useCallback(() => {
+    update(cardsKey, (state) => closedSideChat(state, sideId));
+    callRust(source, "agent.btw.close", { side_id: sideId }, z.unknown()).catch(onError);
+  }, [cardsKey, onError, sideId, source, update]);
+  const title = firstQuestion(chat) ?? t("rustV2.sideChat.title");
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
+  const webExpandedProps = isWeb ? ({ "aria-expanded": expanded } as const) : null;
+  return (
+    <View style={styles.card} testID="rust-side-chat">
+      <View style={styles.header}>
+        <PressHighlight
+          style={styles.toggle}
+          highlightStyle={styles.togglePressed}
+          onPress={handleToggle}
+          accessibilityRole="button"
+          accessibilityLabel={
+            expanded ? t("rustV2.sideChat.collapse") : t("rustV2.sideChat.expand")
+          }
+          accessibilityState={accessibilityState}
+          {...webExpandedProps}
+          testID="rust-side-chat-toggle"
+        >
+          <View style={expanded ? styles.chevronExpanded : null}>
+            <ThemedChevron size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
+          </View>
+          <Text style={styles.title} numberOfLines={1}>
+            {title}
+          </Text>
+          <View style={styles.status}>
+            {busy ? <MutedSpinner size="small" /> : null}
+            {!busy && unread ? (
+              <View
+                style={styles.unreadDot}
+                accessibilityLabel={t("rustV2.sideChat.unread")}
+                testID="rust-side-chat-unread"
+              />
+            ) : null}
+          </View>
+        </PressHighlight>
+        <Button size="sm" variant="ghost" onPress={handleClose} testID="rust-side-chat-close">
+          {t("rustV2.sideChat.close")}
+        </Button>
+      </View>
+      {expanded && chat ? (
+        <SideChatBody source={source} sideId={sideId} chat={chat} onError={onError} />
+      ) : null}
+    </View>
+  );
+}
+
+function firstQuestion(chat: SideChat | null): string | null {
+  const text = chat?.messages.find((message) => message.role === "user")?.text.trim();
+  return text ? text.replace(/\s+/g, " ") : null;
+}
+
+interface SideChatBodyProps {
+  source: TopicSource;
+  sideId: string;
+  chat: SideChat;
+  onError: (error: unknown) => void;
+}
+
+function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
+  const { t } = useTranslation();
+  const [text, setText] = useState("");
+  const [textKey, setTextKey] = useState(0);
   const send = useMutation({
     mutationFn: (question: string) =>
       callRust(source, "agent.btw.send", { side_id: sideId, text: question }, sideChatSchema),
@@ -132,40 +263,25 @@ function SideChatPanel({ source, serverId, sideId, openKey }: SideChatPanelProps
     },
     onError,
   });
-  const handleClose = useCallback(() => {
-    setOpen(openKey, null);
-    callRust(source, "agent.btw.close", { side_id: sideId }, z.unknown()).catch(onError);
-  }, [onError, openKey, setOpen, sideId, source]);
-  const busy = chat?.busy ?? true;
   const question = text.trim();
   const handleSend = useCallback(() => {
-    if (question && !busy && !send.isPending) send.mutate(question);
-  }, [busy, question, send]);
-  const closed = chat?.closed ?? false;
+    if (question && !chat.busy && !send.isPending) send.mutate(question);
+  }, [chat.busy, question, send]);
   return (
-    <View style={styles.panel} testID="rust-side-chat">
-      <View style={styles.header}>
-        <View style={styles.headerText}>
-          <Text style={styles.title}>{t("rustV2.sideChat.title")}</Text>
-          <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
-        </View>
-        <Button size="sm" variant="ghost" onPress={handleClose} testID="rust-side-chat-close">
-          {t("rustV2.sideChat.close")}
-        </Button>
-      </View>
+    <>
+      <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
       <ScrollView style={styles.messages} contentContainerStyle={styles.messagesContent}>
-        {(chat?.messages ?? []).map((message, index) => (
+        {chat.messages.map((message, index) => (
           <SideMessageView
             // Messages are append-only; the index is their identity.
             // eslint-disable-next-line react/no-array-index-key
             key={index}
             message={message}
-            streaming={busy && index === (chat?.messages.length ?? 0) - 1}
+            streaming={chat.busy && index === chat.messages.length - 1}
           />
         ))}
-        {busy ? <MutedSpinner /> : null}
       </ScrollView>
-      {closed ? null : (
+      {chat.closed ? null : (
         <View style={styles.inputRow}>
           <View style={styles.grow}>
             <FormTextInput
@@ -183,14 +299,14 @@ function SideChatPanel({ source, serverId, sideId, openKey }: SideChatPanelProps
             variant="outline"
             onPress={handleSend}
             loading={send.isPending}
-            disabled={busy || send.isPending || !question}
+            disabled={chat.busy || send.isPending || !question}
             testID="rust-side-chat-send"
           >
             {t("rustV2.sideChat.send")}
           </Button>
         </View>
       )}
-    </View>
+    </>
   );
 }
 
@@ -211,7 +327,10 @@ function SideMessageView({ message, streaming }: { message: SideMessage; streami
 }
 
 const styles = StyleSheet.create((theme) => ({
-  panel: {
+  stack: {
+    gap: theme.spacing[2],
+  },
+  card: {
     gap: theme.spacing[2],
     padding: theme.spacing[3],
     backgroundColor: theme.colors.surface1,
@@ -224,14 +343,36 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  headerText: {
+  toggle: {
     flex: 1,
-    gap: theme.spacing[1],
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
+  togglePressed: {
+    backgroundColor: theme.colors.surface2,
+  },
+  chevronExpanded: {
+    transform: [{ rotate: "90deg" }],
   },
   title: {
+    flex: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
+  },
+  // Holds the spinner or the unread dot in the same box, so the header does not shift.
+  status: {
+    width: ICON_SIZE.sm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  unreadDot: {
+    width: 6,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
   },
   hint: {
     color: theme.colors.foregroundMuted,

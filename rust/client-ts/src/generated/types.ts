@@ -242,6 +242,11 @@ export interface Branches {
   remote: string[];
 }
 
+export interface BtwListParams {
+  /** The agent whose side chats to list. */
+  id: string;
+}
+
 export interface BtwOpenParams {
   /** The agent whose session the side chat forks. */
   id: string;

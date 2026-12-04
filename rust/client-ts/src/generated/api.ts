@@ -15,6 +15,11 @@ export interface Methods {
     params: T.BtwParams;
     result: T.Empty;
   };
+  /** The agent's open side chats, oldest first: how a client finds them again after a reload */
+  "agent.btw.list": {
+    params: T.BtwListParams;
+    result: T.SideChat[];
+  };
   /** Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic */
   "agent.btw.open": {
     params: T.BtwOpenParams;
@@ -983,6 +988,7 @@ export interface MethodMeta {
 export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
   "agent.btw.close": { perm: "client", mcp: false, doc: "Close a side chat and discard its fork" },
+  "agent.btw.list": { perm: "client", mcp: false, doc: "The agent's open side chats, oldest first: how a client finds them again after a reload" },
   "agent.btw.open": { perm: "client", mcp: false, doc: "Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic" },
   "agent.btw.send": { perm: "client", mcp: false, doc: "Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once" },
   "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and drop queued prompts" },

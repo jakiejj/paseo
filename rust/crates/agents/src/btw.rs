@@ -10,6 +10,7 @@ pub mod claude;
 pub mod codex;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -54,11 +55,38 @@ struct Entry {
     /// Set once the fork is open; unset while opening, or after opening failed.
     conv: OnceLock<Arc<dyn SideConversation>>,
     used: Mutex<Instant>,
+    /// Opening order, for `agent.btw.list`.
+    seq: u64,
+}
+
+impl Entry {
+    fn new(id: &str, agent_id: &str, seq: u64) -> Self {
+        Self {
+            agent_id: agent_id.to_string(),
+            tx: watch::Sender::new(SideChat {
+                id: id.to_string(),
+                agent_id: agent_id.to_string(),
+                busy: true,
+                ..Default::default()
+            }),
+            conv: OnceLock::new(),
+            used: Mutex::new(Instant::now()),
+            seq,
+        }
+    }
+}
+
+/// The open side chats of `agent_id`, oldest first.
+fn open_of(chats: &HashMap<String, Arc<Entry>>, agent_id: &str) -> Vec<SideChat> {
+    let mut open: Vec<&Arc<Entry>> = chats.values().filter(|e| e.agent_id == agent_id).collect();
+    open.sort_by_key(|e| e.seq);
+    open.iter().map(|e| e.tx.borrow().clone()).collect()
 }
 
 pub struct Btw {
     agents: Arc<Agents>,
     chats: Mutex<HashMap<String, Arc<Entry>>>,
+    next: AtomicU64,
 }
 
 impl Btw {
@@ -66,6 +94,7 @@ impl Btw {
         let btw = Arc::new(Self {
             agents,
             chats: Mutex::default(),
+            next: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&btw);
         tokio::spawn(async move {
@@ -103,18 +132,8 @@ impl Btw {
         };
         let open = rt.side_open().await?;
         let id = paseo_core::ids::new_id("btw");
-        let chat = SideChat {
-            id: id.clone(),
-            agent_id: agent_id.to_string(),
-            busy: true,
-            ..Default::default()
-        };
-        let entry = Arc::new(Entry {
-            agent_id: agent_id.to_string(),
-            tx: watch::Sender::new(chat),
-            conv: OnceLock::new(),
-            used: Mutex::new(Instant::now()),
-        });
+        let seq = self.next.fetch_add(1, Ordering::Relaxed);
+        let entry = Arc::new(Entry::new(&id, agent_id, seq));
         paseo_core::lock(&self.chats).insert(id.clone(), entry.clone());
         if let Some(t) = &text {
             push_question(&entry, t);
@@ -147,6 +166,10 @@ impl Btw {
             }
         });
         Ok(snapshot)
+    }
+
+    fn list(&self, agent_id: &str) -> Vec<SideChat> {
+        open_of(&paseo_core::lock(&self.chats), agent_id)
     }
 
     async fn send(&self, id: &str, text: String) -> ApiResult<SideChat> {
@@ -245,6 +268,12 @@ struct BtwOpenParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct BtwListParams {
+    /// The agent whose side chats to list.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct BtwSendParams {
     side_id: String,
     text: String,
@@ -270,6 +299,21 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let text = p.text.filter(|t| !t.trim().is_empty());
                 b.open(&p.id, text).await
+            }
+        },
+    );
+
+    let (a, b) = (agents.clone(), btw.clone());
+    reg.method(
+        "agent.btw.list",
+        MethodOpts::client(
+            "The agent's open side chats, oldest first: how a client finds them again after a reload",
+        ),
+        move |req, p: BtwListParams| {
+            let (a, b) = (a.clone(), b.clone());
+            async move {
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                Ok(b.list(&p.id))
             }
         },
     );
@@ -343,4 +387,39 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
     reg.topic_events::<SideChat, SideChat>(TOPIC);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chats(entries: &[(&str, &str, u64)]) -> HashMap<String, Arc<Entry>> {
+        entries
+            .iter()
+            .map(|(id, agent, seq)| (id.to_string(), Arc::new(Entry::new(id, agent, *seq))))
+            .collect()
+    }
+
+    #[test]
+    fn open_of_lists_an_agents_side_chats_oldest_first() {
+        let chats = chats(&[
+            ("btw_c", "agt_1", 3),
+            ("btw_a", "agt_1", 1),
+            ("btw_b", "agt_2", 2),
+            ("btw_d", "agt_1", 4),
+        ]);
+        let ids: Vec<String> = open_of(&chats, "agt_1").into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["btw_a", "btw_c", "btw_d"]);
+        assert!(open_of(&chats, "agt_3").is_empty());
+    }
+
+    #[test]
+    fn open_of_returns_each_chats_current_state() {
+        let chats = chats(&[("btw_a", "agt_1", 1)]);
+        push_question(&chats["btw_a"], "why?");
+        let listed = open_of(&chats, "agt_1");
+        assert_eq!(listed[0].agent_id, "agt_1");
+        assert_eq!(listed[0].messages[0].text, "why?");
+        assert!(listed[0].busy);
+    }
 }

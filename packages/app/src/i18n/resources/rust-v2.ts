@@ -70,6 +70,9 @@ const en = {
     send: "Send",
     close: "Close",
     failed: "Could not reach the side chat: {{message}}",
+    expand: "Show side chat",
+    collapse: "Hide side chat",
+    unread: "New answer",
   },
   queue: {
     title: "Up next",
@@ -280,6 +283,9 @@ const es: RustV2Resources = {
     send: "Enviar",
     close: "Cerrar",
     failed: "No se pudo contactar con el chat lateral: {{message}}",
+    expand: "Mostrar chat lateral",
+    collapse: "Ocultar chat lateral",
+    unread: "Respuesta nueva",
   },
   queue: {
     title: "A continuación",
@@ -488,6 +494,9 @@ const fr: RustV2Resources = {
     send: "Envoyer",
     close: "Fermer",
     failed: "Impossible de joindre la discussion annexe : {{message}}",
+    expand: "Afficher la discussion annexe",
+    collapse: "Masquer la discussion annexe",
+    unread: "Nouvelle réponse",
   },
   queue: {
     title: "À suivre",
@@ -695,6 +704,9 @@ const ptBR: RustV2Resources = {
     send: "Enviar",
     close: "Fechar",
     failed: "Não foi possível acessar a conversa paralela: {{message}}",
+    expand: "Mostrar conversa paralela",
+    collapse: "Ocultar conversa paralela",
+    unread: "Nova resposta",
   },
   queue: {
     title: "A seguir",
@@ -900,6 +912,9 @@ const ja: RustV2Resources = {
     send: "送信",
     close: "閉じる",
     failed: "サイドチャットに接続できませんでした: {{message}}",
+    expand: "サイドチャットを表示",
+    collapse: "サイドチャットを隠す",
+    unread: "新しい回答",
   },
   queue: {
     title: "次の予定",
@@ -1106,6 +1121,9 @@ const ko: RustV2Resources = {
     send: "보내기",
     close: "닫기",
     failed: "사이드 채팅에 연결할 수 없습니다: {{message}}",
+    expand: "사이드 채팅 펼치기",
+    collapse: "사이드 채팅 접기",
+    unread: "새 답변",
   },
   queue: {
     title: "다음 차례",
@@ -1311,6 +1329,9 @@ const zhCN: RustV2Resources = {
     send: "发送",
     close: "关闭",
     failed: "无法连接旁聊：{{message}}",
+    expand: "展开旁聊",
+    collapse: "收起旁聊",
+    unread: "新回答",
   },
   queue: {
     title: "接下来",
@@ -1513,6 +1534,9 @@ const ru: RustV2Resources = {
     send: "Отправить",
     close: "Закрыть",
     failed: "Не удалось связаться с побочным чатом: {{message}}",
+    expand: "Показать побочный чат",
+    collapse: "Скрыть побочный чат",
+    unread: "Новый ответ",
   },
   queue: {
     title: "Далее",
@@ -1717,6 +1741,9 @@ const ar: RustV2Resources = {
     send: "إرسال",
     close: "إغلاق",
     failed: "تعذر الوصول إلى المحادثة الجانبية: {{message}}",
+    expand: "إظهار المحادثة الجانبية",
+    collapse: "إخفاء المحادثة الجانبية",
+    unread: "إجابة جديدة",
   },
   queue: {
     title: "التالي",
