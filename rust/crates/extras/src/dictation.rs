@@ -122,6 +122,8 @@ impl Dictation {
     }
 
     async fn post(&self, key: &str, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
+        let (audio, mime) = as_media_file(audio, mime);
+        let mime = mime.as_str();
         let part = reqwest::multipart::Part::bytes(audio)
             .file_name(format!("audio.{}", extension(mime)))
             .mime_str(mime)
@@ -177,6 +179,41 @@ async fn collect(
         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Err(INTERRUPTED.into()),
         _ => Ok(buf),
     }
+}
+
+/// Raw PCM (`audio/pcm;rate=16000;bits=16[;channels=1]`, what the app records) is not a media
+/// file the transcription API accepts: wrap it in a WAV header. Other formats pass through.
+fn as_media_file(audio: Vec<u8>, mime: &str) -> (Vec<u8>, String) {
+    let mut parts = mime.split(';').map(str::trim);
+    if parts.next() != Some("audio/pcm") {
+        return (audio, mime.to_string());
+    }
+    let (mut rate, mut bits, mut channels) = (16_000u32, 16u16, 1u16);
+    for p in parts {
+        match p.split_once('=') {
+            Some(("rate", v)) => rate = v.parse().unwrap_or(rate),
+            Some(("bits", v)) => bits = v.parse().unwrap_or(bits),
+            Some(("channels", v)) => channels = v.parse().unwrap_or(channels),
+            _ => {}
+        }
+    }
+    let block = channels * (bits / 8);
+    let len = u32::try_from(audio.len()).unwrap_or(u32::MAX);
+    let mut wav = Vec::with_capacity(44 + audio.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32.saturating_add(len)).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+    wav.extend_from_slice(&block.to_le_bytes());
+    wav.extend_from_slice(&bits.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&len.to_le_bytes());
+    wav.extend_from_slice(&audio);
+    (wav, "audio/wav".into())
 }
 
 fn extension(mime: &str) -> &'static str {
@@ -368,5 +405,27 @@ mod tests {
         assert_eq!(extension("audio/webm"), "webm");
         assert_eq!(extension("audio/mp4"), "m4a");
         assert_eq!(extension("weird"), "ogg");
+    }
+
+    #[test]
+    fn pcm_is_wrapped_in_a_wav_header() {
+        let (wav, mime) = as_media_file(vec![1, 2, 3, 4], "audio/pcm;rate=16000;bits=16");
+        assert_eq!(mime, "audio/wav");
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1); // channels
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            16_000
+        );
+        assert_eq!(
+            u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]),
+            32_000
+        );
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 4);
+        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+        let (same, mime) = as_media_file(vec![9], "audio/webm");
+        assert_eq!((same, mime.as_str()), (vec![9], "audio/webm"));
     }
 }
