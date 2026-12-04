@@ -1037,6 +1037,93 @@ describe("agent actions", () => {
   });
 });
 
+describe("background work", () => {
+  let tasks: Map<string, Json[]>;
+
+  beforeEach(() => {
+    tasks = new Map([["codex", [{ id: "bg1", kind: "shell", command: "npm run dev", pid: 7 }]]]);
+    agents.upsert({ ...agent("codex"), capabilities: ["background_tasks"] }, { skipSend: true });
+    agents.upsert(agent("claude"), { skipSend: true });
+    daemon.methods.set("agent.tasks", (p) => {
+      const list = tasks.get(String(p.id));
+      if (!list)
+        throw new FakeError("unsupported", "provider claude does not report background tasks");
+      return { tasks: list };
+    });
+    daemon.methods.set("agent.task.stop", stopTask);
+  });
+
+  function stopTask(p: Json): unknown {
+    const list = tasks.get(String(p.id)) ?? [];
+    const left = list.filter((t) => t.id !== p.task_id);
+    if (left.length === list.length) throw new FakeError("not_found", "no task");
+    tasks.set(String(p.id), left);
+    return { ok: true };
+  }
+
+  it("turns on the features and lists tasks as stoppable work, empty without the capability", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features).toMatchObject({
+      agentBackgroundWork: true,
+      agentBackgroundWorkStop: true,
+    });
+    const items = await c.listAgentBackgroundWork("codex");
+    expect(items).toEqual([
+      {
+        id: "bg1",
+        kind: "shell",
+        description: null,
+        command: "npm run dev",
+        startedAt: expect.any(String),
+        canStop: true,
+        stopToken: "bg1",
+      },
+    ]);
+    // The start time is when the adapter first saw the task, so it holds across lists.
+    expect((await c.listAgentBackgroundWork("codex"))[0].startedAt).toBe(items[0].startedAt);
+    expect(await c.listAgentBackgroundWork("claude")).toEqual([]);
+    await c.stopAgentBackgroundWork("codex", items[0]);
+    expect(calls("agent.task.stop")[0].params).toEqual({ id: "codex", task_id: "bg1" });
+    expect(await c.listAgentBackgroundWork("codex")).toEqual([]);
+  });
+
+  it("polls listed agents while observed and sends their lists when they change", async () => {
+    const c = client({ backgroundWorkPollMs: 20 });
+    await c.connect();
+    const sub = c.observeAgentBackgroundWork();
+    const updates: { agentId: string; items: { id: string }[] }[] = [];
+    let snapshots = 0;
+    sub.subscribe({
+      snapshot: () => snapshots++,
+      update: (m) => {
+        if (m.type === "agent.background_work.update") updates.push(m.payload);
+      },
+    });
+    expect(snapshots).toBe(1);
+    await c.listAgentBackgroundWork("codex");
+    await c.listAgentBackgroundWork("claude");
+
+    tasks.get("codex")!.push({ id: "bg2", kind: "shell" });
+    await until(() => updates.length === 1);
+    expect(updates[0].agentId).toBe("codex");
+    expect(updates[0].items.map((i) => i.id)).toEqual(["bg1", "bg2"]);
+
+    // Stopping re-lists right away instead of waiting for the poll.
+    await c.stopAgentBackgroundWork("codex", updates[0].items[0] as never);
+    expect(updates.at(-1)?.items.map((i) => i.id)).toEqual(["bg2"]);
+    // An agent without the capability is listed once, then never polled.
+    expect(calls("agent.tasks").filter((m) => (m.params as Json).id === "claude")).toHaveLength(1);
+
+    await sub.release();
+    const polled = calls("agent.tasks").length;
+    tasks.get("codex")!.push({ id: "bg3", kind: "shell" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(calls("agent.tasks")).toHaveLength(polled);
+    expect(updates).toHaveLength(2);
+  });
+});
+
 describe("git branches", () => {
   it("switches branches and merges local and remote branch suggestions", async () => {
     daemon.methods.set("git.checkout", () => ({ ok: true }));

@@ -131,6 +131,17 @@ export interface Agent {
   updated_at: number;
 }
 
+/** One of `agent.tasks`' tasks: what an agent's session left running outside its turn. */
+export interface BackgroundTask {
+  /** What `agent.task.stop` takes as `task_id`. */
+  id: string;
+  /** `shell` for a Codex background terminal. */
+  kind: string;
+  command?: string;
+  cwd?: string;
+  pid?: number;
+}
+
 export interface TimelineItem {
   id: string;
   agent_id: string;
