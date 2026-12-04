@@ -29,6 +29,9 @@ const env = {
       ? "-dirty"
       : ""),
 };
+// Snapshot builds show the short commit hash after the version.
+env.EXPO_PUBLIC_SNAPSHOT_REVISION = env.PASEO_DIAGNOSTIC_REVISION;
+env.PASEO_VERSION_NAME_SUFFIX = `-${env.PASEO_DIAGNOSTIC_REVISION}`;
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
   if (result.error) throw result.error;

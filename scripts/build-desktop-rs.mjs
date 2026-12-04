@@ -79,9 +79,17 @@ chmodSync(stagedBin, 0o755);
 
 // 2. The renderer, with the Rust adapter in place of @getpaseo/client.
 run("npm", ["run", "build:app-deps"], root);
+// Snapshot builds (not the release config) show the short commit hash after the version.
+const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG
+  ? ""
+  : spawnSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: root,
+      encoding: "utf8",
+    }).stdout.trim();
 run("npx", ["expo", "export", "--platform", "web"], appDir, {
   PASEO_WEB_PLATFORM: "electron",
   APP_VARIANT: "rust",
+  EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
 });
 
 // 3. The main process. tsc needs the server's declarations; the bundle inlines the helpers it uses.

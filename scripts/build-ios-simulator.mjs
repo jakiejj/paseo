@@ -1,7 +1,7 @@
 // Builds Paseo RS (the `rust` app variant, against the Rust daemon) for the iOS simulator and
 // installs it on the booted simulator. Run on a Mac with Xcode. Writes
 // artifacts/paseo-rs-simulator.app.zip for other Macs (`xcrun simctl install booted <app>`).
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -13,7 +13,16 @@ if (process.platform !== "darwin") {
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
 const ios = path.join(app, "ios");
-const env = { ...process.env, APP_VARIANT: "rust" };
+// Snapshot builds show the short commit hash after the version (in the app, not the bundle
+// version: iOS requires a numeric CFBundleShortVersionString).
+const env = {
+  ...process.env,
+  APP_VARIANT: "rust",
+  EXPO_PUBLIC_SNAPSHOT_REVISION: execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+  }).trim(),
+};
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });

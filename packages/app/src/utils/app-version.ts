@@ -14,6 +14,16 @@ function toVersionOrNull(value: unknown): string | null {
   return trimmed;
 }
 
+/**
+ * The version shown to people: snapshot builds (not releases) append the short commit hash the
+ * build scripts pass as EXPO_PUBLIC_SNAPSHOT_REVISION. Compare versions with resolveAppVersion.
+ */
+export function resolveAppVersionLabel(): string | null {
+  const version = resolveAppVersion();
+  const revision = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_REVISION);
+  return version && revision ? `${version}-${revision}` : version;
+}
+
 export function resolveAppVersion(): string | null {
   const packageVersion = toVersionOrNull(appPackage?.version);
   if (packageVersion) {

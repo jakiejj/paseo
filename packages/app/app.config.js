@@ -112,7 +112,8 @@ export default {
   expo: {
     name: variant.name,
     slug: "voice-mobile",
-    version: nativeReleaseVersion.appVersion,
+    // Snapshot APKs (scripts/build-apk.mjs) append the short commit hash to the versionName.
+    version: nativeReleaseVersion.appVersion + (process.env.PASEO_VERSION_NAME_SUFFIX ?? ""),
     orientation: "default",
     icon: "./assets/images/icon.png",
     scheme: variant.scheme ?? "paseo",
