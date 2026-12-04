@@ -740,6 +740,23 @@ describe("terminals and uploads", () => {
     ]);
     expect(calls("dictation.start")[0].params).toEqual({ mime: "audio/webm" });
   });
+
+  // The app waits for an ack per chunk before it finishes the clip.
+  it("acks each dictation chunk once it is uploaded", async () => {
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    const c = client();
+    await c.connect();
+    const acks: unknown[] = [];
+    c.on("dictation_stream_ack", (m) => acks.push(m.payload));
+    await c.startDictationStream("x", "audio/webm");
+    c.sendDictationStreamChunk("x", 0, Buffer.from("abc").toString("base64"), "audio/webm");
+    c.sendDictationStreamChunk("x", 1, Buffer.from("def").toString("base64"), "audio/webm");
+    await until(() => acks.length === 2);
+    expect(acks).toEqual([
+      { dictationId: "x", ackSeq: 0 },
+      { dictationId: "x", ackSeq: 1 },
+    ]);
+  });
 });
 
 describe("deflate", () => {

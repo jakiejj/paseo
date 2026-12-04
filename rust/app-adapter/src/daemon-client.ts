@@ -2994,16 +2994,13 @@ class AdapterDaemonClient {
     await started;
   }
 
-  sendDictationStreamChunk(
-    dictationId: string,
-    _seq: number,
-    audio: string,
-    _format: string,
-  ): void {
+  sendDictationStreamChunk(dictationId: string, seq: number, audio: string, _format: string): void {
     const s = this.dictation.get(dictationId);
     if (!s) throw new DaemonRpcError("not_found", `No dictation stream ${dictationId}`);
     s.chain = s.chain.then((started) => {
       this.conn.upload(started.channel, decodeBase64(audio), false);
+      // The app waits for an ack per chunk before it finishes the clip.
+      this.dispatch({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
       return started;
     });
   }
