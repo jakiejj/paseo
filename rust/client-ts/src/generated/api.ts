@@ -470,6 +470,31 @@ export interface Methods {
     params: T.Empty;
     result: T.TestResult;
   };
+  /** Turn a plugin off and stop its process (saved in the daemon's db) */
+  "plugin.disable": {
+    params: T.IdParams;
+    result: T.Done;
+  };
+  /** Turn a plugin on (saved in the daemon's db) */
+  "plugin.enable": {
+    params: T.IdParams;
+    result: T.Done;
+  };
+  /** Built-in and external plugins with their state and contributions */
+  "plugin.list": {
+    params: T.Empty;
+    result: T.PluginList;
+  };
+  /** The end of an external plugin's stderr log */
+  "plugin.logs": {
+    params: T.LogsParams;
+    result: T.LogLines;
+  };
+  /** Re-read [plugins] from config.toml and restart external plugins */
+  "plugin.reload": {
+    params: T.ReloadParams;
+    result: T.PluginList;
+  };
   /** List named launch profiles, including their delegation notes */
   "profiles.list": {
     params: T.ProfilesListParams;
@@ -705,6 +730,11 @@ export interface Methods {
     params: T.IssueParams;
     result: T.WebCodeResult;
   };
+  /** Usage reports. Each one is first sent as a call event {id, event:"usage.report", data} as soon as it is ready */
+  "usage.list": {
+    params: T.UsageListParams;
+    result: T.UsageList;
+  };
   /** Archive a workspace: runs teardown and removes the worktree if the daemon created it */
   "workspace.archive": {
     params: T.IdParams;
@@ -868,6 +898,12 @@ export interface Topics {
     snapshot: T.Thread[];
     delta: T.ThreadChange;
   };
+  /** Usage reports: snapshot = cached reports, delta = {op:"upsert", item: report} for every report usage.list produces */
+  "usage.report": {
+    params: T.Empty;
+    snapshot: unknown;
+    delta: unknown;
+  };
   /** A workspace's setup with output: snapshot (null before any run), delta = full status */
   "workspace.setup": {
     params: T.GitBranchesParams;
@@ -992,6 +1028,11 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
   "notify.subscribe_url": { perm: "client", mcp: false, doc: "ntfy subscribe URLs for this host's topic, for a QR code or link" },
   "notify.test": { perm: "client", mcp: false, doc: "Send a test notification; returns the ntfy topic to subscribe to" },
+  "plugin.disable": { perm: "client", mcp: false, doc: "Turn a plugin off and stop its process (saved in the daemon's db)" },
+  "plugin.enable": { perm: "client", mcp: false, doc: "Turn a plugin on (saved in the daemon's db)" },
+  "plugin.list": { perm: "client", mcp: false, doc: "Built-in and external plugins with their state and contributions" },
+  "plugin.logs": { perm: "client", mcp: false, doc: "The end of an external plugin's stderr log" },
+  "plugin.reload": { perm: "client", mcp: false, doc: "Re-read [plugins] from config.toml and restart external plugins" },
   "profiles.list": { perm: "agent", mcp: true, doc: "List named launch profiles, including their delegation notes" },
   "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
@@ -1039,6 +1080,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "token.list": { perm: "client", mcp: false, doc: "List tokens" },
   "token.revoke": { perm: "client", mcp: false, doc: "Revoke a token by id or name" },
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
+  "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
   "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown and removes the worktree if the daemon created it" },
   "workspace.checkpoint": { perm: "agent", mcp: true, doc: "Save the working tree (tracked and untracked files, not ignored ones) as a checkpoint; the index, stash and branch stay untouched" },
   "workspace.checkpoint.delete": { perm: "agent", mcp: false, doc: "Delete a checkpoint and its ref" },
@@ -1071,6 +1113,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "terminals": { perm: "client", mcp: false, doc: "Terminals: snapshot then upsert/remove deltas" },
   "thread": { perm: "client", mcp: false, doc: "One thread's posts: snapshot (after `after_seq`) then upsert deltas" },
   "threads": { perm: "client", mcp: false, doc: "Threads on this host: snapshot then upsert deltas" },
+  "usage.report": { perm: "client", mcp: false, doc: "Usage reports: snapshot = cached reports, delta = {op:\"upsert\", item: report} for every report usage.list produces" },
   "workspace.setup": { perm: "client", mcp: false, doc: "A workspace's setup with output: snapshot (null before any run), delta = full status" },
   "workspace.setups": { perm: "client", mcp: false, doc: "Setup status per workspace: snapshot then upsert/remove deltas" },
   "workspaces": { perm: "client", mcp: false, doc: "Workspaces: snapshot then upsert/remove deltas" },
