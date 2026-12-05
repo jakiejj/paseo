@@ -64,6 +64,10 @@ export const wireProject = parses<Project>()(
     key: z.string().optional(),
     /** The repository's first commit: shared by clones and forks with different remotes. */
     root_commit: z.string().optional(),
+    /** Every remote in `key` form, sorted. Absent from daemons that predate it (use `[key]`). */
+    remotes: z.array(z.string()).optional(),
+    /** True for a shallow clone, whose `root_commit` is absent until its history is complete. */
+    shallow: z.boolean().optional(),
   }),
 );
 export type WireProject = z.infer<typeof wireProject>;
