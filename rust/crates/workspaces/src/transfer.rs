@@ -1,20 +1,22 @@
-//! `workspace.move` (V2-SPEC V8): move a workspace's branch, and optionally
-//! its uncommitted changes, to another host in the cluster. No shared remote
-//! needs the branch: the commits travel as a `git bundle`.
+//! `workspace.move` (V2-SPEC V8, docs/jj.md): move a workspace's stack
+//! (`trunk()..@`, the working copy included) to another host in the cluster.
+//! No shared remote needs it: the commits travel as a `git bundle` of the
+//! repo's backing git store. jj writes each change id into its git commit
+//! (`change-id` header), so the target sees the same changes with the same
+//! change ids and commit ids.
 //!
-//! 1. The source snapshots the working tree (`snapshot_worktree`)
-//!    to `refs/paseo/move/<move id>` when asked to carry uncommitted work, and
-//!    writes a bundle of the branch (and that ref) relative to the project's
-//!    default branch.
+//! 1. The source snapshots the workspace (under its working-copy lock),
+//!    points `refs/paseo/move/<move id>` at its `@` commit and bundles that
+//!    ref without what `trunk()` already has (a thin bundle).
 //! 2. It calls `workspace.move.receive` on the target, which pulls the bundle
 //!    back over the cluster route through the binary topic
 //!    `workspace.move.bundle` (64 KiB frames; a broken-off transfer resumes
-//!    at the byte it reached). A target that lacks the default branch's
-//!    commits gets a full bundle instead.
+//!    at the byte it reached). A target that lacks trunk's commits gets a
+//!    full bundle instead.
 //! 3. The target finds the project by its normalized remote (cloning it when
-//!    it has none), fetches the bundle, adds a worktree on the branch and
-//!    lays the snapshot over it as uncommitted changes. Progress goes to the
-//!    `clone` topic under `clone_id`.
+//!    it has none), fetches the bundle into a temporary bookmark, adds a jj
+//!    workspace on the moved `@` and makes it the working copy (`jj edit`).
+//!    Progress goes to the `clone` topic under `clone_id`.
 //!
 //! Agents stay where they are, unless the move asks for `agents: "handoff"`
 //! (V3-SPEC W10): then a running agent in the workspace refuses the move up
@@ -31,6 +33,7 @@ use paseo_core::ids::new_id;
 use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, SubEvent, Subscription, internal, lock,
 };
+use paseo_jj::Jj;
 use paseo_protocol::types::{Agent, AgentStatus, Project, Workspace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,8 @@ use crate::{CloneParams, CreateParams, WorkspacesConfig, git, remote, store};
 const BUNDLE_TOPIC: &str = "workspace.move.bundle";
 const RECEIVE: &str = "workspace.move.receive";
 const MOVE_REF: &str = "refs/paseo/move";
+/// The target's temporary bookmark: `paseo-move-<move id>`.
+const MOVE_BOOKMARK: &str = "paseo-move-";
 const CHUNK: usize = 64 * 1024;
 /// Resubscribes after a broken-off transfer before giving up.
 const MAX_RESUMES: usize = 5;
@@ -53,9 +58,6 @@ pub struct MoveParams {
     pub workspace: String,
     /// Host id or name to move it to.
     pub to_host: String,
-    /// Carry uncommitted changes (tracked and untracked, not ignored).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carry_uncommitted: Option<bool>,
     /// Archive the source workspace once the target has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_source: Option<bool>,
@@ -105,7 +107,7 @@ pub struct Moved {
     pub workspace: Workspace,
     /// The target had no project with this remote and cloned one.
     pub cloned: bool,
-    /// Uncommitted changes were carried over.
+    /// The working copy (`@`) had changes, and they came along.
     pub carried: bool,
     pub source_archived: bool,
     /// With `agents: "handoff"`: each agent of the source workspace.
@@ -121,10 +123,16 @@ pub struct ReceiveParams {
     pub remote_url: String,
     /// Normalized remote, for finding the project.
     pub remote: String,
-    pub branch: String,
+    /// The source's `@` commit; the bundle's `refs/paseo/move/<move id>`.
+    pub commit: String,
+    /// The source workspace's bookmark name (`Workspace.bookmark`).
+    #[serde(default)]
+    pub bookmark: Option<String>,
+    /// Where that bookmark points on the source, when it exists there as a
+    /// local jj bookmark on `::@`; the target sets it too.
+    #[serde(default)]
+    pub bookmark_commit: Option<String>,
     pub title: String,
-    /// The bundle carries `refs/paseo/move/<move id>` with the working tree.
-    pub snapshot: bool,
     #[serde(default)]
     pub clone_id: Option<String>,
     #[serde(default)]
@@ -137,7 +145,6 @@ pub struct Received {
     pub project: Project,
     pub workspace: Workspace,
     pub cloned: bool,
-    pub carried: bool,
 }
 
 /// The `workspace.move.bundle` snapshot. The bundle follows as bytes on the
@@ -146,7 +153,7 @@ pub struct Received {
 pub struct BundleSnapshot {
     /// Bundle size in bytes.
     pub size: u64,
-    /// Whether it holds the whole branch history.
+    /// Whether it holds the whole history of `@`.
     pub full: bool,
 }
 
@@ -161,7 +168,7 @@ pub struct BundleDone {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BundleParams {
     pub move_id: String,
-    /// The whole branch history instead of only what the default branch lacks.
+    /// The whole history of `@` instead of only what `trunk()` lacks.
     #[serde(default)]
     pub full: bool,
     /// Byte to start at (resuming a broken-off transfer).
@@ -173,10 +180,11 @@ pub struct BundleParams {
 
 /// One move in flight on the source host.
 struct Outgoing {
-    repo: PathBuf,
-    branch: String,
-    snap_ref: Option<String>,
-    /// Excluded from a thin bundle (`^base`).
+    /// The repo's backing git dir (`jj git root`).
+    git_dir: PathBuf,
+    /// `refs/paseo/move/<move id>`, at the source's `@` commit.
+    at_ref: String,
+    /// `trunk()`'s commit, left out of a thin bundle (`^base`).
     base: Option<String>,
     dir: PathBuf,
     /// `full` -> (file, whether it really is full).
@@ -184,16 +192,14 @@ struct Outgoing {
 }
 
 impl Outgoing {
-    /// The bundle file, written on first use. A thin bundle that would be
-    /// empty (the branch is on the default branch) is a full one.
+    /// The bundle file, written on first use. A thin bundle git refuses (`@`
+    /// is on trunk, so it would be empty) is a full one.
     async fn bundle(&self, full: bool) -> ApiResult<(PathBuf, bool)> {
         let mut built = self.built.lock().await;
         if let Some(b) = built.get(&full) {
             return Ok(b.clone());
         }
-        let head = format!("refs/heads/{}", self.branch);
-        let mut refs = vec![head];
-        refs.extend(self.snap_ref.clone());
+        let refs = vec![self.at_ref.clone()];
         let res = match (&self.base, full) {
             (Some(base), false) => {
                 let thin = self.dir.join("thin.bundle");
@@ -226,8 +232,29 @@ impl Outgoing {
         let file_s = file.to_string_lossy().into_owned();
         let mut args = vec!["bundle", "create", file_s.as_str()];
         args.extend(revs.iter().map(String::as_str));
-        git::git(&self.repo).network().run(&args).await.map(drop)
+        in_git_dir(&self.git_dir)
+            .network()
+            .run(&args)
+            .await
+            .map(drop)
     }
+}
+
+/// git against a jj repo's backing store, colocated or not.
+fn in_git_dir(git_dir: &Path) -> git::Git<'_> {
+    git::git(git_dir).env("GIT_DIR", git_dir.as_os_str())
+}
+
+/// The backing git dir of the jj repo at `root` (`jj git root`).
+async fn git_root(jj: &Jj, root: &Path) -> ApiResult<PathBuf> {
+    let out = jj.read(root).run(&["git", "root"]).await?;
+    let dir = PathBuf::from(out.trim());
+    if dir.as_os_str().is_empty() {
+        return Err(ApiError::failed_precondition(
+            "the project's jj repo has no git backend; only git-backed repos can move",
+        ));
+    }
+    Ok(dir)
 }
 
 #[derive(Default)]
@@ -235,8 +262,8 @@ struct Moves {
     out: Mutex<HashMap<String, Arc<Outgoing>>>,
 }
 
-/// Removes a move's entry, its bundle files and its snapshot ref on drop
-/// (success, failure or a cancelled call).
+/// Removes a move's entry, its bundle files and its ref on drop (success,
+/// failure or a cancelled call).
 struct OutGuard {
     moves: Arc<Moves>,
     id: String,
@@ -246,62 +273,37 @@ struct OutGuard {
 impl Drop for OutGuard {
     fn drop(&mut self) {
         lock(&self.moves.out).remove(&self.id);
-        let (repo, snap, dir) = (
-            self.out.repo.clone(),
-            self.out.snap_ref.clone(),
+        let (git_dir, r, dir) = (
+            self.out.git_dir.clone(),
+            self.out.at_ref.clone(),
             self.out.dir.clone(),
         );
         std::thread::spawn(move || {
-            if let Some(r) = snap {
-                let _ = delete_ref(&repo, &r);
-            }
+            let _ = delete_ref(&git_dir, &r);
             let _ = std::fs::remove_dir_all(dir);
         });
     }
 }
 
 /// Blocking `git update-ref -d` for drop guards (which run on any thread).
-fn delete_ref(repo: &Path, r: &str) -> std::io::Result<std::process::Output> {
+fn delete_ref(git_dir: &Path, r: &str) -> std::io::Result<std::process::Output> {
     std::process::Command::new("git")
         .args(["update-ref", "-d", r])
-        .current_dir(repo)
+        .current_dir(git_dir)
+        .env("GIT_DIR", git_dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .output()
 }
 
-/// The ref a thin bundle leaves out: `origin/HEAD`, else `origin/main`,
-/// `origin/master`, `main`, `master`; `None` sends the whole history.
-async fn default_branch(repo: &Path) -> Option<String> {
-    if let Ok(s) = git::git(repo)
-        .ok_codes(&[0])
-        .run(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
-        .await
-        && !s.trim().is_empty()
-    {
-        return Some(s.trim().to_string());
-    }
-    for r in [
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-        "refs/heads/main",
-        "refs/heads/master",
-    ] {
-        if verify(repo, r).await.is_some() {
-            return Some(r.to_string());
-        }
-    }
-    None
+/// The one commit `revset` names in `ws`, if any.
+async fn one(ws: &paseo_jj::Workspace, revset: &str) -> ApiResult<Option<paseo_jj::Change>> {
+    Ok(ws.log(revset, 1, false).await?.into_iter().next())
 }
 
-/// The commit `rev` names, if any.
-async fn verify(repo: &Path, rev: &str) -> Option<String> {
-    git::git(repo)
-        .run(&["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")])
-        .await
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+/// jj's root commit: no git commit to bundle against.
+fn is_root(commit_id: &str) -> bool {
+    commit_id.bytes().all(|b| b == b'0')
 }
 
 async fn move_workspace(
@@ -333,17 +335,10 @@ async fn move_workspace(
         return Err(ApiError::bad_request("the workspace is archived"));
     }
     let project = store::project(ctx, &w.project_id).await?;
-    if project.jj.is_none() {
+    let Some(info) = w.jj.clone().filter(|_| project.jj.is_some()) else {
         return Err(ApiError::bad_request("only jj workspaces can move"));
-    }
+    };
     let repo = PathBuf::from(&project.path);
-    let dir = PathBuf::from(&w.path);
-    // The bookmark travels as the git branch it exports to. docs/jj.md
-    // chunk 8 moves `trunk()..@` instead.
-    let branch = w
-        .bookmark
-        .clone()
-        .ok_or_else(|| ApiError::bad_request("the workspace has no bookmark; set one first"))?;
     let jj = crate::vcs::host_jj().await?;
     let remote_url = remote::url(&jj, &repo).await.ok_or_else(|| {
         ApiError::bad_request(
@@ -359,28 +354,36 @@ async fn move_workspace(
         vec![]
     };
 
-    let move_id = new_id("mov");
-    let snap_ref = if p.carry_uncommitted.unwrap_or(false) {
-        let status = git::git(&dir)
-            .run(&["status", "--porcelain", "--untracked-files=all"])
-            .await?;
-        if status.trim().is_empty() {
-            None
-        } else {
-            let commit = snapshot_worktree(&dir, &format!("paseo move {move_id}")).await?;
-            let r = format!("{MOVE_REF}/{move_id}");
-            git::git(&repo).run(&["update-ref", &r, &commit]).await?;
-            Some(r)
-        }
-    } else {
-        None
+    // Everything on disk goes into `@` first, so `@` is the whole move.
+    let ws = paseo_jj::Workspace::new(jj.clone(), &w.path, info.name);
+    crate::vcs::status::snapshot(&ws).await?;
+    let at = one(&ws, "@")
+        .await?
+        .ok_or_else(|| ApiError::internal("jj log -r @ returned nothing"))?;
+    let base = one(&ws, "trunk()")
+        .await?
+        .map(|c| c.commit_id)
+        .filter(|c| !is_root(c));
+    let bookmark_commit = match w.bookmark.as_deref() {
+        Some(b) => one(&ws, &format!("bookmarks(exact:{b:?}) & ::@"))
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.commit_id),
+        None => None,
     };
+    let git_dir = git_root(&jj, &repo).await?;
+
+    let move_id = new_id("mov");
+    let at_ref = format!("{MOVE_REF}/{move_id}");
+    in_git_dir(&git_dir)
+        .run(&["update-ref", &at_ref, &at.commit_id])
+        .await?;
     let tmp = ctx.config.home.join("moves").join(format!("out-{move_id}"));
     let out = Arc::new(Outgoing {
-        repo: repo.clone(),
-        branch: branch.clone(),
-        snap_ref,
-        base: default_branch(&repo).await,
+        git_dir,
+        at_ref,
+        base,
         dir: tmp.clone(),
         built: Default::default(),
     });
@@ -396,15 +399,16 @@ async fn move_workspace(
     // Built before the target is involved, so a git failure here stops early.
     out.bundle(false).await?;
 
-    tracing::info!(workspace_id = %id, move_id = %move_id, to_host = %p.to_host, branch = %branch, carry = out.snap_ref.is_some(), "workspace move started");
+    tracing::info!(workspace_id = %id, move_id = %move_id, to_host = %p.to_host, change = %at.change_id, "workspace move started");
     let params = ReceiveParams {
         source_host: ctx.host_id.clone(),
         move_id: move_id.clone(),
         remote_url,
         remote: remote_key,
-        branch,
+        commit: at.commit_id.clone(),
+        bookmark: w.bookmark.clone(),
+        bookmark_commit,
         title: w.title.clone(),
-        snapshot: out.snap_ref.is_some(),
         clone_id: p.clone_id.clone(),
         dir: p.dir.clone(),
     };
@@ -444,7 +448,7 @@ async fn move_workspace(
         project: r.project,
         workspace: r.workspace,
         cloned: r.cloned,
-        carried: r.carried,
+        carried: !at.empty,
         source_archived,
         agents: handed,
     })
@@ -664,24 +668,34 @@ async fn pull(
     }
 }
 
-/// Deletes the target's temporary refs and bundle dir on drop.
+/// Drops the target's temporary bookmark (when the move failed before
+/// [`drop_bookmark`] ran) and the bundle dir.
 struct InGuard {
-    repo: Option<PathBuf>,
-    refs: Vec<String>,
+    /// (jj, repo root) while the temporary bookmark may exist.
+    repo: Option<(Jj, PathBuf)>,
+    bookmark: String,
     dir: PathBuf,
 }
 
 impl Drop for InGuard {
     fn drop(&mut self) {
-        let (repo, refs, dir) = (
+        let (repo, bookmark, dir) = (
             self.repo.take(),
-            std::mem::take(&mut self.refs),
+            std::mem::take(&mut self.bookmark),
             self.dir.clone(),
         );
         std::thread::spawn(move || {
-            if let Some(repo) = repo {
-                for r in refs {
-                    let _ = delete_ref(&repo, &r);
+            if let Some((jj, root)) = repo {
+                for args in [
+                    &["bookmark", "delete", bookmark.as_str()][..],
+                    &["git", "export"][..],
+                ] {
+                    let _ = std::process::Command::new(jj.bin())
+                        .args(["--ignore-working-copy", "-R"])
+                        .arg(&root)
+                        .args(args)
+                        .stdin(std::process::Stdio::null())
+                        .output();
                 }
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -689,38 +703,15 @@ impl Drop for InGuard {
     }
 }
 
-/// The branch the moved work lands on: `wanted` when it is free or
-/// fast-forwards to `sha`, else a new `wanted-N`. Creates or updates the
-/// branch ref.
-async fn land_branch(repo: &Path, wanted: &str, sha: &str) -> ApiResult<String> {
-    let head = format!("refs/heads/{wanted}");
-    if let Some(old) = verify(repo, &head).await {
-        if old == sha {
-            return Ok(wanted.into());
-        }
-        let ff = git::git(repo)
-            .ok_codes(&[0, 1])
-            .output(&["merge-base", "--is-ancestor", &old, sha])
-            .await?
-            .status
-            .success();
-        if ff {
-            git::git(repo)
-                .run(&["update-ref", &head, sha, &old])
-                .await?;
-            return Ok(wanted.into());
-        }
-        let out = git::git(repo)
-            .run(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"])
-            .await?;
-        let name = crate::slug::unique_branch(&out.lines().map(str::to_string).collect(), wanted);
-        git::git(repo)
-            .run(&["update-ref", &format!("refs/heads/{name}"), sha, ""])
-            .await?;
-        return Ok(name);
-    }
-    git::git(repo).run(&["update-ref", &head, sha, ""]).await?;
-    Ok(wanted.into())
+/// Delete the temporary bookmark through jj, git ref included (`jj git
+/// export` for a repo that isn't colocated). Never `git update-ref -d` it:
+/// jj's next import would see the ref vanish and abandon the commit it
+/// named, the moved `@`, giving the workspace a new empty one.
+async fn drop_bookmark(jj: &Jj, repo: &Path, bookmark: &str) -> ApiResult<()> {
+    jj.write(repo)
+        .run(&["bookmark", "delete", bookmark])
+        .await?;
+    jj.write(repo).run(&["git", "export"]).await.map(drop)
 }
 
 async fn receive(
@@ -735,7 +726,13 @@ async fn receive(
         ));
     }
     check_move_id(&p.move_id)?;
-    check_branch(&ctx.config.home, &p.branch).await?;
+    check_commit(&p.commit)?;
+    if let Some(c) = &p.bookmark_commit {
+        check_commit(c)?;
+    }
+    if let Some(b) = &p.bookmark {
+        crate::check_bookmark(b)?;
+    }
     let run = match p.clone_id.as_deref() {
         Some(id) => Some(clones.start(id)?),
         None => None,
@@ -754,7 +751,7 @@ async fn receive(
 }
 
 /// A move id as `new_id("mov")` makes it: it names a directory under
-/// `<home>/moves` and refs, so nothing else gets through.
+/// `<home>/moves`, a ref and a bookmark, so nothing else gets through.
 fn check_move_id(id: &str) -> ApiResult<()> {
     let ok = id.strip_prefix("mov_").is_some_and(|hex| {
         hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -766,22 +763,15 @@ fn check_move_id(id: &str) -> ApiResult<()> {
     }
 }
 
-/// A branch name git accepts (`git check-ref-format --branch`), taken
-/// verbatim: no `@{-N}` shorthand, and nothing a refspec would split on.
-async fn check_branch(home: &Path, branch: &str) -> ApiResult<()> {
-    let bad = || ApiError::bad_request(format!("bad branch name {branch:?}"));
-    if branch.is_empty() || branch.starts_with('-') || branch.contains(':') || branch.contains("@{")
-    {
-        return Err(bad());
-    }
-    let out = git::git(home)
-        .ok_codes(&[0, 1, 128])
-        .output(&["check-ref-format", "--branch", branch])
-        .await?;
-    if out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == branch {
+/// A full git commit id (SHA-1 or SHA-256), lower-case hex: it goes into a
+/// revset.
+fn check_commit(c: &str) -> ApiResult<()> {
+    let ok =
+        matches!(c.len(), 40 | 64) && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if ok {
         Ok(())
     } else {
-        Err(bad())
+        Err(ApiError::bad_request(format!("bad commit id {c:?}")))
     }
 }
 
@@ -810,16 +800,17 @@ async fn receive_inner(
         }
     };
     let repo = PathBuf::from(&project.path);
+    let jj = crate::vcs::host_jj().await?;
+    let git_dir = git_root(&jj, &repo).await?;
     let tmp = ctx
         .config
         .home
         .join("moves")
         .join(format!("in-{}", p.move_id));
-    let head_ref = format!("{MOVE_REF}/{}/head", p.move_id);
-    let snap_ref = format!("{MOVE_REF}/{}/snapshot", p.move_id);
-    let _guard = InGuard {
-        repo: Some(repo.clone()),
-        refs: vec![head_ref.clone(), snap_ref.clone()],
+    let temp_bookmark = format!("{MOVE_BOOKMARK}{}", p.move_id);
+    let mut guard = InGuard {
+        repo: Some((jj.clone(), repo.clone())),
+        bookmark: temp_bookmark.clone(),
         dir: tmp.clone(),
     };
     tokio::fs::create_dir_all(&tmp)
@@ -829,32 +820,39 @@ async fn receive_inner(
     let file_s = file.to_string_lossy().into_owned();
 
     let full = pull(ctx, p, false, &file, run).await?;
-    let verified = git::git(&repo).run(&["bundle", "verify", &file_s]).await;
+    let verified = in_git_dir(&git_dir)
+        .run(&["bundle", "verify", &file_s])
+        .await;
     if verified.is_err() && !full {
-        // This clone lacks default-branch commits the thin bundle left out.
-        tracing::info!(move_id = %p.move_id, "thin bundle needs commits this clone lacks; fetching the full one");
+        // This repo lacks trunk commits the thin bundle left out.
+        tracing::info!(move_id = %p.move_id, "thin bundle needs commits this repo lacks; fetching the full one");
         pull(ctx, p, true, &file, run).await?;
-        git::git(&repo).run(&["bundle", "verify", &file_s]).await?;
+        in_git_dir(&git_dir)
+            .run(&["bundle", "verify", &file_s])
+            .await?;
     } else {
         verified?;
     }
 
     progress(run, "Creating workspace", None, None);
-    let mut fetch = vec![
-        "fetch".to_string(),
-        "-q".into(),
-        "--no-tags".into(),
-        file_s.clone(),
-        format!("+refs/heads/{}:{head_ref}", p.branch),
-    ];
-    if p.snapshot {
-        fetch.push(format!("+{MOVE_REF}/{}:{snap_ref}", p.move_id));
-    }
-    git::git(&repo).run(&fetch).await?;
-    let sha = verify(&repo, &head_ref)
-        .await
-        .ok_or_else(|| ApiError::internal("the bundle has no branch head"))?;
-    let branch = land_branch(&repo, &p.branch, &sha).await?;
+    // Into a branch, so `jj git import` sees the commits (it imports
+    // branches and tags, not other refs).
+    in_git_dir(&git_dir)
+        .run(&[
+            "fetch",
+            "-q",
+            "--no-tags",
+            &file_s,
+            &format!("+{MOVE_REF}/{}:refs/heads/{temp_bookmark}", p.move_id),
+        ])
+        .await?;
+    jj.write(&repo).run(&["git", "import"]).await?;
+
+    // Without a bookmark on the source, create names one from the title.
+    let bookmark = match p.bookmark.as_deref() {
+        Some(wanted) => Some(crate::unique_bookmark(ctx, &jj, &project, wanted).await?),
+        None => None,
+    };
     let caller = Caller::Internal;
     let w = crate::create_workspace(
         ctx,
@@ -862,24 +860,39 @@ async fn receive_inner(
         &caller,
         CreateParams {
             project_id: project.id.clone(),
-            on: Some(sha),
-            bookmark: Some(branch),
+            on: Some(p.commit.clone()),
+            bookmark: bookmark.clone(),
             title: Some(p.title.clone()),
             ..CreateParams::default()
         },
     )
     .await?;
-    let mut carried = false;
-    if p.snapshot {
-        let dir = Path::new(&w.path);
-        // Index and files to the snapshot (files the snapshot lacks go),
-        // then the index back to HEAD: the work shows as uncommitted
-        // changes, new files as untracked.
-        git::git(dir)
-            .run(&["read-tree", "-u", "--reset", &snap_ref])
-            .await?;
-        git::git(dir).run(&["reset", "-q"]).await?;
-        carried = true;
+    let info =
+        w.jj.clone()
+            .ok_or_else(|| ApiError::internal("the new workspace is not a jj workspace"))?;
+    let ws = paseo_jj::Workspace::new(jj.clone(), &w.path, info.name);
+    // The new workspace's `@` is an empty change on the moved one; make the
+    // moved one the working copy (jj drops the empty change). Not when this
+    // repo already has it as another workspace's `@` (it moved here
+    // before): two workspaces on one `@` would edit each other's files.
+    let shared = one(&ws, &format!("{} & working_copies()", p.commit))
+        .await?
+        .is_some();
+    if !shared {
+        crate::vcs::status::write(&ws, &["edit", p.commit.as_str()]).await?;
+    }
+    if let (Some(at), Some(name)) = (&p.bookmark_commit, &bookmark)
+        && p.bookmark.as_ref() == Some(name)
+        && let Err(e) =
+            crate::vcs::status::write(&ws, &["bookmark", "set", name.as_str(), "-r", at.as_str()])
+                .await
+    {
+        tracing::warn!(bookmark = %name, "moved bookmark not set: {}", e.message);
+    }
+    // The workspace's `@` keeps the moved changes visible from here on.
+    guard.repo = None;
+    if let Err(e) = drop_bookmark(&jj, &repo, &temp_bookmark).await {
+        tracing::warn!(bookmark = %temp_bookmark, "temporary move bookmark not deleted: {}", e.message);
     }
     let workspace = store::workspace(ctx, &w.id).await?;
     let project = store::project(ctx, &project.id).await?;
@@ -888,7 +901,6 @@ async fn receive_inner(
         project,
         workspace,
         cloned,
-        carried,
     })
 }
 
@@ -908,7 +920,7 @@ pub(crate) fn register(
     reg.method(
         "workspace.move",
         MethodOpts::client(
-            "Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace",
+            "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace",
         ),
         move |req, p: MoveParams| {
             let m = m.clone();
@@ -917,7 +929,9 @@ pub(crate) fn register(
     );
     reg.method(
         RECEIVE,
-        MethodOpts::internal("Target half of workspace.move: pull the bundle and add the worktree"),
+        MethodOpts::internal(
+            "Target half of workspace.move: pull the bundle and add a jj workspace on the moved @",
+        ),
         move |req, p: ReceiveParams| {
             let (cfg, clones) = (cfg.clone(), clones.clone());
             async move { receive(&req.ctx, &cfg, &clones, p).await }
@@ -936,107 +950,4 @@ pub(crate) fn register(
         },
     );
     reg.topic_events::<BundleSnapshot, BundleDone>(BUNDLE_TOPIC);
-}
-
-// ---------------------------------------------------------------- git snapshot
-//
-// The move's carried work as a git commit, written through a temporary index.
-// Chunk 8 (docs/jj.md) replaces this with `trunk()..@` exported from jj.
-
-/// Removes the temporary index file (and a stale `.lock`) when dropped.
-struct TempIndex(PathBuf);
-
-impl TempIndex {
-    /// A fresh index path inside the worktree's git dir (same filesystem as
-    /// the real index), seeded with a copy of the real index so `git add -A`
-    /// reuses its stat data instead of hashing every file.
-    async fn new(dir: &Path, seed: bool) -> ApiResult<Self> {
-        let git_dir = git::git(dir)
-            .run(&["rev-parse", "--absolute-git-dir"])
-            .await?;
-        let git_dir = PathBuf::from(git_dir.trim());
-        let path = git_dir.join(format!("paseo-index-{}", new_id("tmp")));
-        let t = TempIndex(path);
-        if seed {
-            // Keep the real index's mtime on the copy. Git (built without
-            // USE_NSEC, as distributions ship it) compares stat data to the
-            // second, and treats an entry whose mtime is not older than the
-            // index file as racily clean and compares its content; a fresh
-            // mtime on the copy would make it trust stat data and miss a
-            // same-size edit made in the same second as the staged one.
-            // The mtime comes from the same open file as the bytes: git
-            // replaces the index by rename, and a stat of the path after
-            // the copy could pair an older index with a newer timestamp.
-            let real = git_dir.join("index");
-            let copy = t.0.clone();
-            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                let mut src = match std::fs::File::open(&real) {
-                    Ok(f) => f,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                    Err(e) => return Err(e),
-                };
-                let mtime = src.metadata()?.modified()?;
-                let mut dst = std::fs::File::create(&copy)?;
-                std::io::copy(&mut src, &mut dst)?;
-                dst.set_modified(mtime)
-            })
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(|e| ApiError::from_io(&e))?;
-        }
-        Ok(t)
-    }
-
-    fn git<'a>(&self, dir: &'a Path) -> git::Git<'a> {
-        git::git(dir).env("GIT_INDEX_FILE", self.0.as_os_str())
-    }
-}
-
-impl Drop for TempIndex {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        let mut lock = self.0.clone().into_os_string();
-        lock.push(".lock");
-        let _ = std::fs::remove_file(lock);
-    }
-}
-
-/// Write the working tree of `dir` (tracked and untracked files, honouring
-/// `.gitignore`) to a tree object; returns its id. Never touches the user's
-/// index. `git add -A` runs in the high lane.
-pub async fn snapshot_tree(dir: &Path) -> ApiResult<String> {
-    let idx = TempIndex::new(dir, true).await?;
-    idx.git(dir)
-        .lane(git::Lane::High)
-        .run(&["add", "-A"])
-        .await?;
-    Ok(idx.git(dir).run(&["write-tree"]).await?.trim().to_string())
-}
-
-/// Write the working tree of `dir` to a commit whose parent is HEAD (no
-/// parent on an unborn branch) and return the commit id. Tracked and
-/// untracked files are included, ignored ones are not. Creates no ref and
-/// never touches the user's index, stash or branch; the caller keeps the
-/// commit alive with a ref of its own.
-pub async fn snapshot_worktree(dir: &Path, message: &str) -> ApiResult<String> {
-    let tree = snapshot_tree(dir).await?;
-    let head = git::git(dir)
-        .ok_codes(&[0, 1, 128])
-        .run(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
-        .await?;
-    let head = head.trim();
-    let mut args = vec!["commit-tree", tree.as_str()];
-    if !head.is_empty() {
-        args.extend(["-p", head]);
-    }
-    args.extend(["-m", message]);
-    // A fixed identity: a checkpoint must not fail on an unconfigured user.
-    let out = git::git(dir)
-        .env("GIT_AUTHOR_NAME", "Paseo")
-        .env("GIT_AUTHOR_EMAIL", "paseo@localhost")
-        .env("GIT_COMMITTER_NAME", "Paseo")
-        .env("GIT_COMMITTER_EMAIL", "paseo@localhost")
-        .run(&args)
-        .await?;
-    Ok(out.trim().to_string())
 }

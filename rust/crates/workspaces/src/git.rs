@@ -22,9 +22,8 @@ pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct Git<'a> {
     cwd: &'a Path,
     timeout: Duration,
-    ok_codes: &'a [i32],
     lane: Lane,
-    /// Extra environment, e.g. `GIT_INDEX_FILE` for a temporary index.
+    /// Extra environment, e.g. `GIT_DIR` for a jj repo's backing store.
     env: Vec<(&'static str, std::ffi::OsString)>,
 }
 
@@ -32,7 +31,6 @@ pub fn git(cwd: &Path) -> Git<'_> {
     Git {
         cwd,
         timeout: LOCAL_TIMEOUT,
-        ok_codes: &[0],
         lane: Lane::Normal,
         env: Vec::new(),
     }
@@ -46,18 +44,8 @@ impl<'a> Git<'a> {
         self
     }
 
-    pub fn lane(mut self, lane: Lane) -> Self {
-        self.lane = lane;
-        self
-    }
-
     pub fn env(mut self, key: &'static str, value: impl Into<std::ffi::OsString>) -> Self {
         self.env.push((key, value.into()));
-        self
-    }
-
-    pub fn ok_codes(mut self, codes: &'a [i32]) -> Self {
-        self.ok_codes = codes;
         self
     }
 
@@ -72,7 +60,7 @@ impl<'a> Git<'a> {
             .map_err(|_| git_error(&args, None, "timed out"))?
             .map_err(|e| ApiError::unavailable(format!("cannot run git: {e}")))?;
         let status = out.status.code();
-        if status.is_some_and(|c| self.ok_codes.contains(&c)) {
+        if status == Some(0) {
             Ok(out)
         } else {
             Err(git_error(

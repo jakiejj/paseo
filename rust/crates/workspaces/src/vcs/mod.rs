@@ -7,7 +7,7 @@ mod bookmarks;
 mod changes;
 mod conflict;
 pub(crate) mod ops;
-mod status;
+pub(crate) mod status;
 mod watch;
 
 #[cfg(test)]

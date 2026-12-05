@@ -313,6 +313,62 @@ async fn archive_forgets_the_workspace_and_keeps_its_changes() -> anyhow::Result
     Ok(())
 }
 
+/// What `agent.fork {worktree: true}` asks for (docs/jj.md): a workspace on
+/// the source's `@` commit, populated from the source. The fork's `@` is a
+/// new change on the source's `@`, with the source's work in its files and
+/// nothing of its own.
+#[tokio::test]
+async fn a_fork_starts_on_the_source_working_copy() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    let src = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "src"}),
+        )
+        .await?;
+    let sdir = PathBuf::from(src["path"].as_str().unwrap_or_default());
+    write(&sdir.join("a.txt"), "one\nedited\n");
+    write(&sdir.join("new.txt"), "new\n");
+    jj(&sdir, &["util", "snapshot"]);
+    let at = |dir: &Path, rev: &str| {
+        jj(
+            dir,
+            &[
+                "log",
+                "--no-graph",
+                "--ignore-working-copy",
+                "-r",
+                rev,
+                "-T",
+                "change_id ++ \" \" ++ commit_id",
+            ],
+        )
+    };
+    let src_at = at(&sdir, "@");
+    let commit = src_at.split(' ').nth(1).unwrap_or_default().to_string();
+
+    let fork = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "on": commit, "from_workspace": src["id"]}),
+        )
+        .await?;
+    let fdir = PathBuf::from(fork["path"].as_str().unwrap_or_default());
+    assert_eq!(at(&fdir, "@-"), src_at);
+    assert_eq!(
+        std::fs::read_to_string(fdir.join("a.txt"))?,
+        "one\nedited\n"
+    );
+    assert_eq!(std::fs::read_to_string(fdir.join("new.txt"))?, "new\n");
+    jj(&fdir, &["util", "snapshot"]);
+    let empty = jj(&fdir, &["log", "--no-graph", "-r", "@", "-T", "empty"]);
+    assert_eq!(empty, "true", "the fork's @ carries nothing of its own");
+    // The source keeps its work.
+    assert_eq!(at(&sdir, "@"), src_at);
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Result<()> {
     let e = env().await?;

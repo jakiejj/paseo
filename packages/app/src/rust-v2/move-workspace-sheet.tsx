@@ -94,9 +94,6 @@ export function MoveWorkspaceSheet({
         {
           workspace: workspaceId,
           to_host: toHost,
-          // jj carries everything in `@` by itself; the git-era daemon still needs asking.
-          // COMPAT(jj-move): added 2026-12-04, remove once docs/jj.md chunk 8 lands.
-          carry_uncommitted: true,
           archive_source: archiveSource,
           clone_id: id,
           ...(handOffAgents ? { agents: "handoff" } : {}),

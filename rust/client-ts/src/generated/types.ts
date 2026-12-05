@@ -1349,8 +1349,6 @@ export interface MoveParams {
   agents?: MoveAgents | null;
   /** Archive the source workspace once the target has it. */
   archive_source?: boolean | null;
-  /** Carry uncommitted changes (tracked and untracked, not ignored). */
-  carry_uncommitted?: boolean | null;
   /** Progress on the target's `clone` topic under this id. */
   clone_id?: string | null;
   /**
@@ -1367,7 +1365,7 @@ export interface MoveParams {
 export interface Moved {
   /** With `agents: "handoff"`: each agent of the source workspace. */
   agents?: HandedOff[];
-  /** Uncommitted changes were carried over. */
+  /** The working copy (`@`) had changes, and they came along. */
   carried: boolean;
   /** The target had no project with this remote and cloned one. */
   cloned: boolean;

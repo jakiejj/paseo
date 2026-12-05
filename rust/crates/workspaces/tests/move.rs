@@ -1,5 +1,5 @@
 //! `workspace.move` between two in-process hosts in one cluster, with real
-//! git repositories in temp dirs.
+//! jj repositories (colocated with git) in temp dirs.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -94,6 +94,46 @@ fn sh(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// `jj` in `dir`, as a user with a name and email.
+fn jj(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("jj")
+        .args([
+            "--no-pager",
+            "--color",
+            "never",
+            "--config",
+            "user.name=Test",
+            "--config",
+            "user.email=t@example.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|e| panic!("jj {args:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "jj {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `change_id commit_id` of each change in `revset`, newest first.
+fn changes(dir: &Path, revset: &str) -> String {
+    jj(
+        dir,
+        &[
+            "log",
+            "--no-graph",
+            "--ignore-working-copy",
+            "-r",
+            revset,
+            "-T",
+            r#"change_id ++ " " ++ commit_id ++ "\n""#,
+        ],
+    )
+}
+
 fn write(path: &Path, text: &str) {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).ok();
@@ -170,16 +210,13 @@ fn states(seen: &Mutex<Vec<Value>>) -> Vec<Value> {
     seen.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-#[tokio::test]
-#[ignore = "moves a git branch; docs/jj.md chunk 8 moves trunk()..@ instead"]
-async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
-    let (a, b) = pair().await?;
-
-    // A shared remote with `main`; A clones it and branches off.
-    let remote = a.dir.path().join("remote.git");
+/// A bare remote with `main` (`a.txt`, `gone.txt`, `.gitignore`), cloned
+/// on `h` as a jj project; returns (remote path, project).
+async fn project_on(h: &Host) -> anyhow::Result<(String, Value)> {
+    let remote = h.dir.path().join("remote.git");
     std::fs::create_dir_all(&remote)?;
     sh(&remote, &["init", "-q", "--bare"]);
-    let seed = a.dir.path().join("seed");
+    let seed = h.dir.path().join("seed");
     std::fs::create_dir_all(&seed)?;
     sh(&seed, &["init", "-q"]);
     write(&seed.join("a.txt"), "one\n");
@@ -189,14 +226,22 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     sh(&seed, &["commit", "-q", "-m", "init"]);
     let remote_s = remote.to_string_lossy().into_owned();
     sh(&seed, &["push", "-q", &remote_s, "main"]);
-
-    let clone_a = a.dir.path().join("code").join("repo");
-    let opened = a
+    let opened = h
         .call(
             "project.clone",
-            json!({"url": remote_s, "dir": clone_a.to_string_lossy()}),
+            json!({"url": remote_s, "dir": h.dir.path().join("code/repo").to_string_lossy()}),
         )
         .await?;
+    Ok((remote_s, opened))
+}
+
+#[tokio::test]
+async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
+    let (a, b) = pair().await?;
+
+    // A clones the shared remote and starts a workspace on trunk.
+    let (remote_s, opened) = project_on(&a).await?;
+    let clone_a = PathBuf::from(opened["project"]["path"].as_str().unwrap_or_default());
     let pid = opened["project"]["id"]
         .as_str()
         .unwrap_or_default()
@@ -207,20 +252,19 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     let w = a
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat/move", "title": "Moving"}),
+            json!({"project_id": pid, "bookmark": "feat/move", "title": "Moving"}),
         )
         .await?;
     let wdir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-    // A commit only A has, then uncommitted work of every kind.
+    // A change only A has, then work in @ of every kind, which no jj
+    // command has seen yet (the move snapshots it).
     write(&wdir.join("committed.txt"), "local commit\n");
-    sh(&wdir, &["add", "-A"]);
-    sh(&wdir, &["commit", "-q", "-m", "local"]);
-    let head = sh(&wdir, &["rev-parse", "HEAD"]);
+    jj(&wdir, &["commit", "-m", "local"]);
+    jj(&wdir, &["bookmark", "set", "feat/move", "-r", "@-"]);
     write(&wdir.join("a.txt"), "one\nmodified\n");
     write(&wdir.join("new/untracked.txt"), "untracked\n");
     write(&wdir.join("ignored/secret.txt"), "stays\n");
     std::fs::remove_file(wdir.join("gone.txt"))?;
-    let status_before = sh(&wdir, &["status", "--porcelain"]);
 
     // Moving to oneself is refused, whether the host is named by id or name.
     for to in [a.id(), "alpha".to_string(), "local".to_string()] {
@@ -246,34 +290,52 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
             json!({
                 "workspace": w["id"],
                 "to_host": b.id(),
-                "carry_uncommitted": true,
                 "clone_id": "mv1",
             }),
         )
         .await?;
+    // The move snapshotted A's working copy; this is what travelled.
+    let stack = changes(&wdir, "trunk()..@");
+    assert_eq!(stack.lines().count(), 2, "{stack}");
+    let diff_a = jj(&wdir, &["diff", "--summary", "--ignore-working-copy"]);
     assert_eq!(moved["host"], json!(b.id()));
     assert_eq!(moved["cloned"], json!(true), "{moved}");
     assert_eq!(moved["carried"], json!(true));
     assert_eq!(moved["source_archived"], json!(false));
-    assert_eq!(moved["workspace"]["branch"], json!("feat/move"));
+    assert_eq!(moved["workspace"]["bookmark"], json!("feat/move"));
     assert_eq!(moved["workspace"]["title"], json!("Moving"));
     assert_eq!(moved["project"]["remote"], key);
 
+    // B has the same changes, same change ids and commits, with the moved
+    // `@` as its working copy and the bookmark where A had it.
     let bdir = PathBuf::from(moved["workspace"]["path"].as_str().unwrap_or_default());
-    assert!(bdir.starts_with(b.dir.path()), "{bdir:?}");
-    assert_eq!(sh(&bdir, &["rev-parse", "HEAD"]), head);
+    assert!(bdir.starts_with(b.dir.path().canonicalize()?), "{bdir:?}");
+    assert_eq!(changes(&bdir, "trunk()..@"), stack);
+    assert_eq!(changes(&bdir, "feat/move"), changes(&wdir, "@-"));
+    assert_eq!(
+        jj(&bdir, &["diff", "--summary", "--ignore-working-copy"]),
+        diff_a
+    );
     assert_eq!(read(&bdir.join("committed.txt")), "local commit\n");
     assert_eq!(read(&bdir.join("a.txt")), "one\nmodified\n");
     assert_eq!(read(&bdir.join("new/untracked.txt")), "untracked\n");
     assert!(!bdir.join("gone.txt").exists());
     assert!(!bdir.join("ignored").exists(), "ignored files stay behind");
-    assert_eq!(sh(&bdir, &["status", "--porcelain"]), status_before);
-    // The source keeps its work; temporary refs are gone on both sides.
+    // A snapshot on B finds nothing new: the files on disk are `@`.
+    jj(&bdir, &["util", "snapshot"]);
+    assert_eq!(changes(&bdir, "@"), changes(&wdir, "@"));
+    // The source keeps its work; temporary refs and bookmarks are gone on
+    // both sides.
     assert_eq!(read(&wdir.join("a.txt")), "one\nmodified\n");
     let bclone = PathBuf::from(moved["project"]["path"].as_str().unwrap_or_default());
     eventually("temporary refs removed", || async {
         sh(&clone_a, &["for-each-ref", "refs/paseo/move"]).is_empty()
-            && sh(&bclone, &["for-each-ref", "refs/paseo/move"]).is_empty()
+            && sh(
+                &bclone,
+                &["for-each-ref", "refs/paseo/move", "refs/heads/paseo-move-*"],
+            )
+            .is_empty()
+            && !jj(&bclone, &["bookmark", "list", "--ignore-working-copy"]).contains("paseo-move")
     })
     .await?;
 
@@ -304,14 +366,13 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     let w2 = a
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat/second"}),
+            json!({"project_id": pid, "bookmark": "feat/second"}),
         )
         .await?;
     let w2dir = PathBuf::from(w2["path"].as_str().unwrap_or_default());
     write(&w2dir.join("second.txt"), "2\n");
-    sh(&w2dir, &["add", "-A"]);
-    sh(&w2dir, &["commit", "-q", "-m", "second"]);
-    let head2 = sh(&w2dir, &["rev-parse", "HEAD"]);
+    jj(&w2dir, &["commit", "-m", "second"]);
+    let stack2 = changes(&w2dir, "trunk()..@");
     let qualified = format!("{}/{}", a.id(), w2["id"].as_str().unwrap_or_default());
     let moved2 = b
         .call(
@@ -319,18 +380,17 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
             json!({
                 "workspace": qualified,
                 "to_host": b.id(),
-                "carry_uncommitted": true,
                 "archive_source": true,
             }),
         )
         .await?;
     assert_eq!(moved2["cloned"], json!(false), "{moved2}");
-    assert_eq!(moved2["carried"], json!(false), "nothing uncommitted");
+    assert_eq!(moved2["carried"], json!(false), "@ was empty");
     assert_eq!(moved2["source_archived"], json!(true));
     assert_eq!(moved2["project"]["id"], moved["project"]["id"]);
     let b2dir = PathBuf::from(moved2["workspace"]["path"].as_str().unwrap_or_default());
-    assert_eq!(sh(&b2dir, &["rev-parse", "HEAD"]), head2);
-    assert_eq!(sh(&b2dir, &["status", "--porcelain"]), "");
+    assert_eq!(changes(&b2dir, "trunk()..@"), stack2);
+    assert_eq!(read(&b2dir.join("second.txt")), "2\n");
     let archived = a.call("workspace.list", json!({"archived": true})).await?;
     assert!(
         archived
@@ -339,8 +399,9 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
         "{archived}"
     );
 
-    // The first branch again, to B by name: B's copy is checked out, so it
-    // lands on a new name.
+    // The first workspace again, to B by name. B already has its `@` as the
+    // first moved workspace's working copy, so the new one starts on top of
+    // it instead of sharing it, under a new bookmark.
     let again = a
         .call(
             "workspace.move",
@@ -349,57 +410,116 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
         .await?;
     assert_eq!(again["host"], json!(b.id()));
     assert_eq!(
-        again["workspace"]["branch"],
+        again["workspace"]["bookmark"],
         json!("feat/move-1"),
         "{again}"
     );
+    let b3dir = PathBuf::from(again["workspace"]["path"].as_str().unwrap_or_default());
+    assert_eq!(changes(&b3dir, "@-"), changes(&wdir, "@"));
+    assert_eq!(changes(&bdir, "@"), changes(&wdir, "@"));
     Ok(())
 }
 
-/// `workspace.move.receive` takes the move id and branch from its peer:
-/// both are checked before they reach a path, a ref or a refspec.
+/// A target that lacks the commits trunk has on the source gets the full
+/// bundle: here trunk moved after the target cloned.
 #[tokio::test]
-async fn receive_rejects_a_bad_move_id_or_branch() -> anyhow::Result<()> {
+async fn a_thin_bundle_falls_back_to_the_full_history() -> anyhow::Result<()> {
+    let (a, b) = pair().await?;
+    let (remote_s, opened) = project_on(&a).await?;
+    let on_b = b
+        .call(
+            "project.clone",
+            json!({"url": remote_s, "dir": b.dir.path().join("code/repo").to_string_lossy()}),
+        )
+        .await?;
+    let clone_b = PathBuf::from(on_b["project"]["path"].as_str().unwrap_or_default());
+    let clone_a = PathBuf::from(opened["project"]["path"].as_str().unwrap_or_default());
+    write(&clone_a.join("new-trunk.txt"), "after B cloned\n");
+    jj(&clone_a, &["commit", "-m", "trunk moves"]);
+    jj(&clone_a, &["bookmark", "track", "main@origin"]);
+    jj(&clone_a, &["bookmark", "set", "main", "-r", "@-"]);
+    jj(&clone_a, &["git", "push", "-b", "main"]);
+    let trunk = changes(&clone_a, "trunk()");
+    let w = a
+        .call(
+            "workspace.create",
+            json!({"project_id": opened["project"]["id"], "bookmark": "feat/thin"}),
+        )
+        .await?;
+    let wdir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    write(&wdir.join("work.txt"), "wip\n");
+    assert_ne!(changes(&clone_b, "trunk()"), trunk, "B has the new trunk");
+
+    let moved = a
+        .call(
+            "workspace.move",
+            json!({"workspace": w["id"], "to_host": b.id()}),
+        )
+        .await?;
+    assert_eq!(moved["cloned"], json!(false), "{moved}");
+    let bdir = PathBuf::from(moved["workspace"]["path"].as_str().unwrap_or_default());
+    assert_eq!(changes(&bdir, "@"), changes(&wdir, "@"));
+    assert_eq!(changes(&bdir, "@-"), trunk);
+    assert_eq!(read(&bdir.join("new-trunk.txt")), "after B cloned\n");
+    assert_eq!(read(&bdir.join("work.txt")), "wip\n");
+    Ok(())
+}
+
+/// `workspace.move.receive` takes the move id, commit and bookmark from its
+/// peer: each is checked before it reaches a path, a ref, a revset or a
+/// refspec.
+#[tokio::test]
+async fn receive_rejects_a_bad_move_id_commit_or_bookmark() -> anyhow::Result<()> {
     let h = Host::new("target").await?;
     let missing = h.dir.path().join("no-such-repo");
-    let params = |move_id: &str, branch: &str| {
+    let good = "0123456789abcdef0123456789abcdef01234567";
+    let params = |move_id: &str, commit: &str, bookmark: &str| {
         json!({
             "source_host": "hst_0123456789abcdef",
             "move_id": move_id,
             "remote_url": missing.to_string_lossy(),
             "remote": "example.com/o/r",
-            "branch": branch,
+            "commit": commit,
+            "bookmark": bookmark,
+            "bookmark_commit": commit,
             "title": "t",
-            "snapshot": false,
         })
     };
     let bad = [
-        ("../../escape", "main"),
-        ("mov_0123456789abcdef/../x", "main"),
-        ("mov_0123", "main"),
-        ("mov_0123456789ABCDEF", "main"),
-        ("mov_0123456789abcdef", "a:b"),
-        ("mov_0123456789abcdef", "-x"),
-        ("mov_0123456789abcdef", "a..b"),
-        ("mov_0123456789abcdef", "@{-1}"),
-        ("mov_0123456789abcdef", "x:refs/heads/main"),
-        ("mov_0123456789abcdef", ""),
+        ("../../escape", good, "main"),
+        ("mov_0123456789abcdef/../x", good, "main"),
+        ("mov_0123", good, "main"),
+        ("mov_0123456789ABCDEF", good, "main"),
+        ("mov_0123456789abcdef", "HEAD", "main"),
+        ("mov_0123456789abcdef", "trunk()", "main"),
+        (
+            "mov_0123456789abcdef",
+            "0123456789ABCDEF0123456789abcdef01234567",
+            "main",
+        ),
+        ("mov_0123456789abcdef", "-x", "main"),
+        ("mov_0123456789abcdef", good, "a:b"),
+        ("mov_0123456789abcdef", good, "-x"),
+        ("mov_0123456789abcdef", good, "a..b"),
+        ("mov_0123456789abcdef", good, "a@origin"),
+        ("mov_0123456789abcdef", good, "x\")|all()|(\""),
+        ("mov_0123456789abcdef", good, ""),
     ];
-    for (move_id, branch) in bad {
+    for (move_id, commit, bookmark) in bad {
         let err = h
             .ctx
             .call_local(
                 Caller::Internal,
                 "workspace.move.receive",
-                params(move_id, branch),
+                params(move_id, commit, bookmark),
                 None,
                 None,
             )
             .await
-            .expect_err(&format!("{move_id:?} {branch:?} accepted"));
+            .expect_err(&format!("{move_id:?} {commit:?} {bookmark:?} accepted"));
         assert_eq!(
             err.code, "bad_request",
-            "{move_id:?} {branch:?}: {}",
+            "{move_id:?} {commit:?} {bookmark:?}: {}",
             err.message
         );
     }
@@ -410,7 +530,7 @@ async fn receive_rejects_a_bad_move_id_or_branch() -> anyhow::Result<()> {
         .call_local(
             Caller::Internal,
             "workspace.move.receive",
-            params("mov_0123456789abcdef", "feature/x"),
+            params("mov_0123456789abcdef", good, "feature/x"),
             None,
             None,
         )
@@ -474,7 +594,6 @@ fn register_fake_agents(reg: &mut Registry, fake: Arc<FakeAgents>) {
 }
 
 #[tokio::test]
-#[ignore = "moves a git branch; docs/jj.md chunk 8 moves trunk()..@ instead"]
 async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
     let fake = Arc::new(FakeAgents::default());
     let f = fake.clone();
@@ -484,27 +603,11 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
     )
     .await?;
 
-    let remote = a.dir.path().join("remote.git");
-    std::fs::create_dir_all(&remote)?;
-    sh(&remote, &["init", "-q", "--bare"]);
-    let seed = a.dir.path().join("seed");
-    std::fs::create_dir_all(&seed)?;
-    sh(&seed, &["init", "-q"]);
-    write(&seed.join("a.txt"), "one\n");
-    sh(&seed, &["add", "-A"]);
-    sh(&seed, &["commit", "-q", "-m", "init"]);
-    let remote_s = remote.to_string_lossy().into_owned();
-    sh(&seed, &["push", "-q", &remote_s, "main"]);
-    let opened = a
-        .call(
-            "project.clone",
-            json!({"url": remote_s, "dir": a.dir.path().join("code/repo").to_string_lossy()}),
-        )
-        .await?;
+    let (_, opened) = project_on(&a).await?;
     let w = a
         .call(
             "workspace.create",
-            json!({"project_id": opened["project"]["id"], "branch": "feat/agents"}),
+            json!({"project_id": opened["project"]["id"], "bookmark": "feat/agents"}),
         )
         .await?;
     let ws = w["id"].as_str().unwrap_or_default().to_string();
@@ -535,7 +638,7 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
         b.call("workspace.list", json!({}))
             .await?
             .as_array()
-            .is_some_and(|l| l.iter().all(|x| x["branch"] != json!("feat/agents"))),
+            .is_some_and(|l| l.iter().all(|x| x["bookmark"] != json!("feat/agents"))),
         "B got the workspace"
     );
 

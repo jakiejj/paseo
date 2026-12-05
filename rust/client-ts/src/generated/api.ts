@@ -850,7 +850,7 @@ export interface Methods {
     params: T.WorkspaceListParams;
     result: T.Workspace[];
   };
-  /** Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace */
+  /** Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace */
   "workspace.move": {
     params: T.MoveParams;
     result: T.Moved;
@@ -1192,7 +1192,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
-  "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
+  "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },

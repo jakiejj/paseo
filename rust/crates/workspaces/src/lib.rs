@@ -239,7 +239,7 @@ fn check_ref(r: &str) -> ApiResult<()> {
 /// A bookmark name jj takes as a plain symbol and git as a branch (colocated
 /// repos export bookmarks as `refs/heads/*`): git's ref rules, plus no `@`,
 /// which jj reads as `name@remote`.
-fn check_bookmark(b: &str) -> ApiResult<()> {
+pub(crate) fn check_bookmark(b: &str) -> ApiResult<()> {
     check_ref(b)?;
     // `HEAD` and `refs/...` would shadow git's own names in a colocated repo.
     let bad = b == "HEAD"
@@ -750,7 +750,7 @@ async fn generate_bookmark(
 
 /// `candidate`, made unique (`-N`) against the repo's bookmarks and the ones
 /// other workspaces will push (jj has those only once pushed).
-async fn unique_bookmark(
+pub(crate) async fn unique_bookmark(
     ctx: &Ctx,
     jj: &paseo_jj::Jj,
     project: &Project,
