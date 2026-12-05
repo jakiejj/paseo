@@ -87,7 +87,7 @@ LABEL=$("$STAGE/Contents/Resources/bin/paseo" --version | awk '{print $2}')
 OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "$LABEL")
 ATTEMPT=$(printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
 cp "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
-log "$C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
+log "$C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, trial of [upgrade] trial_secs)"
 # Detached from this shell's session, so an agent's adapter going away does not take it along.
 nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" --follow "$ATTEMPT" >/dev/null 2>>"$LOG" &
 echo "ATTEMPT $ATTEMPT $LABEL" >&3

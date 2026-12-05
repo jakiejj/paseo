@@ -68,7 +68,7 @@ fi
 LABEL=$("$TARGET/deploy/paseo" --version | awk '{print $2}')
 OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$LABEL")
 ATTEMPT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
-log "deploy $C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
+log "deploy $C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, trial of [upgrade] trial_secs)"
 # The follower runs in its own unit: pass this shell's PATH (node, cargo) explicitly.
 systemd-run --user --collect --unit="paseo-rs-deploy-$C-$(date +%s)" --setenv=PATH="$PATH" \
   "$(readlink -f "$0")" --follow "$ATTEMPT" "$WEB" "$C" >/dev/null

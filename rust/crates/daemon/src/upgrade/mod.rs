@@ -65,7 +65,7 @@ pub struct UpgradeConfig {
 impl Default for UpgradeConfig {
     fn default() -> Self {
         Self {
-            trial_secs: 300,
+            trial_secs: 60,
             drain_secs: 600,
             canary: true,
             canary_provider: "claude".into(),
