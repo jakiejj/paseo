@@ -368,6 +368,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         created_at: now_ms(),
         auto_archive_on_merge: false,
         favorite: false,
+        last_opened_at: None,
     };
     store::insert_workspace(ctx, &w, store::Insert::default()).await?;
     tracing::info!(project_id = %project.id, workspace_id = %w.id, path = %key, "jj workspace opened into its project");
@@ -681,6 +682,7 @@ async fn create_workspace(
         created_at: now_ms(),
         auto_archive_on_merge: false,
         favorite: false,
+        last_opened_at: None,
     };
     let insert = store::Insert {
         created_by: caller.agent_ref(),
@@ -1266,6 +1268,16 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 );
             }
             Ok(w)
+        },
+    );
+    reg.method(
+        "workspace.open",
+        MethodOpts::agent(
+            "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace.",
+        ),
+        |req, p: IdParams| async move {
+            ws_for(&req.ctx, &req.caller, &p.id).await?;
+            store::set_field(&req.ctx, &p.id, store::WsField::LastOpened(now_ms())).await
         },
     );
     reg.method(

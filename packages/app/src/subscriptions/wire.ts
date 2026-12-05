@@ -92,6 +92,8 @@ export const wireWorkspace = parses<Workspace>()(
     auto_archive_on_merge: z.boolean().optional(),
     /** Starred by the user (Favorites group); set with `workspace.update`. */
     favorite: z.boolean().optional(),
+    /** When a client last opened it, on any device (`workspace.open`); unix ms. */
+    last_opened_at: z.number().optional(),
   }),
 );
 export type WireWorkspace = z.infer<typeof wireWorkspace>;

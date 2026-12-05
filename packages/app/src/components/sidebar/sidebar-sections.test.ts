@@ -176,7 +176,7 @@ describe("splitSidebarSections", () => {
   describe("membership follows activity both ways", () => {
     const projects = [project("p1", [placement("w1", "p1"), placement("w2", "p1")])];
 
-    it("moves a workspace up when it is opened and back down once the window passes", () => {
+    it("moves a workspace up on a device stamp and back down once the window passes", () => {
       const entries = { "a:w1": entry({ statusEnteredAt: hoursAgo(72) }), "a:w2": entry() };
       expect(split(projects, entries).recent).toEqual([]);
 

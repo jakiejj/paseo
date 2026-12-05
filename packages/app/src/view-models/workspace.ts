@@ -121,7 +121,10 @@ export function toWorkspaceDescriptor(
   const projectPath = project?.path ?? workspace.path;
   const isGit = isVcsWorkspace(workspace, project);
   const worktree = isAddedWorkspace(workspace);
+  // Recent counts a workspace's last open (any device) and its newest turn, whichever is later.
   const turnAt = lastTurnAt(ctx.agents);
+  const openedAt = workspace.last_opened_at ?? null;
+  const activityAt = Math.max(turnAt ?? -Infinity, openedAt ?? -Infinity);
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -141,8 +144,9 @@ export function toWorkspaceDescriptor(
     pinnedAt: null,
     labels: [],
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
-    // The sidebar's Recent section reads this as the last activity: the newest turn, or null.
-    statusEnteredAt: turnAt === null ? null : new Date(turnAt),
+    // The sidebar's Recent section reads this as the last activity: the later of the newest turn
+    // and the last open, or null when neither has happened.
+    statusEnteredAt: Number.isFinite(activityAt) ? new Date(activityAt) : null,
     archivingAt: null,
     diffStat: null,
     createdAt: new Date(workspace.created_at),

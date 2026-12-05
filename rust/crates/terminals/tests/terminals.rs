@@ -36,6 +36,7 @@ impl WorkspaceService for FakeWorkspaces {
             created_at: 0,
             auto_archive_on_merge: false,
             favorite: false,
+            last_opened_at: None,
         })
     }
     async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {

@@ -97,6 +97,10 @@ pub struct Workspace {
     /// `workspace.update`. Shared by every device connected to this daemon.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
+    /// When a client last opened the workspace, unix ms, on any device. Set by
+    /// `workspace.open` (at most once a minute per workspace); omitted until the first open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_at: Option<Timestamp>,
 }
 
 /// How a new workspace got its files (docs/jj.md, "Methods, best first").

@@ -3001,6 +3001,11 @@ export interface Workspace {
   /** Absent for a plain directory and for git worktrees made before jj. */
   jj?: WorkspaceJjInfo;
   kind: WorkspaceKind;
+  /**
+   * When a client last opened the workspace, unix ms, on any device. Set by
+   * `workspace.open` (at most once a minute per workspace); omitted until the first open.
+   */
+  last_opened_at?: number;
   path: string;
   /** Set on workspaces `workspace.create` made. */
   populate?: Populate;

@@ -26,6 +26,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_favorite,
         // 4: jj (docs/jj.md): branches become bookmarks, worktrees jj workspaces.
         jj,
+        // 5: when a client last opened the workspace (`workspace.open`).
+        add_last_opened_at,
     ],
 };
 
@@ -42,6 +44,16 @@ fn add_favorite(c: &Connection) -> anyhow::Result<()> {
     if !has {
         // 1: starred by a user; shown in the Favorites group on every device.
         c.execute_batch("ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+fn add_last_opened_at(c: &Connection) -> anyhow::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'last_opened_at'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE workspaces ADD COLUMN last_opened_at INTEGER;")?;
     }
     Ok(())
 }
@@ -123,7 +135,7 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
 }
 
 const PROJECT_COLS: &str = "id, path, name, jj_colocated, created_at, remote";
-const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -171,6 +183,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         populate: populate.and_then(|p| serde_json::from_str::<Populate>(&p).ok()),
         auto_archive_on_merge: r.get(12)?,
         favorite: r.get(13)?,
+        last_opened_at: r.get(14)?,
     })
 }
 
@@ -296,6 +309,7 @@ pub async fn insert_project(
         created_at: now,
         auto_archive_on_merge: false,
         favorite: false,
+        last_opened_at: None,
     };
     let (pp, ww) = (p.clone(), w.clone());
     ctx.changes
@@ -419,6 +433,8 @@ pub enum WsField {
     },
     Bookmark(String),
     Archived(bool),
+    /// A client opened the workspace at this time (unix ms).
+    LastOpened(i64),
     /// The jj workspace behind it (its name changes on autoname, and a Main
     /// workspace gains one when its repo is converted).
     Jj(Option<WorkspaceJjInfo>),
@@ -462,6 +478,13 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                 WsField::Favorite(f) => tx.execute(
                     "UPDATE workspaces SET favorite=?2 WHERE id=?1 AND favorite<>?2",
                     params![id, f],
+                )?,
+                // At most once a minute: a write inside the minute changes no row, so it
+                // neither persists nor publishes.
+                WsField::LastOpened(at) => tx.execute(
+                    "UPDATE workspaces SET last_opened_at=?2 WHERE id=?1
+                     AND (last_opened_at IS NULL OR last_opened_at <= ?2 - 60000)",
+                    params![id, at],
                 )?,
                 WsField::Archived(a) => tx.execute(
                     "UPDATE workspaces SET archived=?2 WHERE id=?1 AND archived<>?2",
@@ -600,6 +623,7 @@ mod migration_tests {
         add_favorite(&c)?;
         assert!(columns(&c)?.contains(&"favorite".to_string()));
         jj(&c)?;
+        add_last_opened_at(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())
     }
@@ -633,6 +657,7 @@ mod tests {
         )?;
         add_favorite(&c)?;
         jj(&c)?;
+        add_last_opened_at(&c)?;
         let p = c.query_row(
             &format!("SELECT {PROJECT_COLS} FROM projects"),
             [],

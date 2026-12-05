@@ -1551,3 +1551,80 @@ async fn favorite_is_stored_per_workspace_and_listed() -> anyhow::Result<()> {
     assert!(unstarred.get("favorite").is_none());
     Ok(())
 }
+
+/// `workspace.open` records `last_opened_at` for every subscriber, at most once a minute per
+/// workspace, and changes nothing else.
+#[tokio::test]
+async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_pid, main_id) = e.open().await?;
+    let mut sub = e
+        .ctx
+        .subscribe_local(client(), "workspaces", Value::Null, None)
+        .await?;
+    async fn next_upsert(
+        sub: &mut paseo_core::Subscription,
+        id: &Value,
+    ) -> anyhow::Result<Option<Value>> {
+        // A quiet subscription yields nothing within the window.
+        match tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                let d = next_delta(sub).await?;
+                if d["op"] == "upsert" && &d["item"]["id"] == id {
+                    return Ok::<_, anyhow::Error>(d["item"].clone());
+                }
+            }
+        })
+        .await
+        {
+            Ok(item) => Ok(Some(item?)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    let before = e.call("workspace.get", json!({"id": main_id})).await?;
+    assert!(
+        before.get("last_opened_at").is_none(),
+        "never opened: no stamp"
+    );
+
+    e.call("workspace.open", json!({"id": main_id})).await?;
+    let first = next_upsert(&mut sub, &json!(main_id))
+        .await?
+        .expect("the first open is published");
+    let stamp = first["last_opened_at"].as_i64().expect("stamped");
+    assert_eq!(
+        first["title"], before["title"],
+        "an open changes no other field"
+    );
+
+    // Inside the minute: nothing is written or published.
+    e.call("workspace.open", json!({"id": main_id})).await?;
+    assert!(
+        next_upsert(&mut sub, &json!(main_id)).await?.is_none(),
+        "a second open within a minute publishes nothing"
+    );
+    let again = e.call("workspace.get", json!({"id": main_id})).await?;
+    assert_eq!(again["last_opened_at"], json!(stamp));
+
+    // A minute later it counts again.
+    // Simulate a minute passing by writing the old stamp straight to the row.
+    let (id, old) = (main_id.clone(), stamp - 120_000);
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE workspaces SET last_opened_at=?2 WHERE id=?1",
+                rusqlite::params![id, old],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(paseo_core::internal)?;
+    e.call("workspace.open", json!({"id": main_id})).await?;
+    let later = next_upsert(&mut sub, &json!(main_id))
+        .await?
+        .expect("an open after the minute is published");
+    assert!(later["last_opened_at"].as_i64().unwrap() > stamp - 120_000);
+    Ok(())
+}
