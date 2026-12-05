@@ -21,6 +21,8 @@ export interface Transport {
 export interface Welcome {
   protocol: number;
   version: string;
+  /** `version` plus the build revision: what to display. Absent from older daemons. */
+  version_label?: string;
   codec?: string;
   host: string;
   cluster?: string;

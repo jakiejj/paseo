@@ -157,6 +157,11 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     assert_eq!(st["host_id"], json!(d.ctx.host_id));
     assert_eq!(st["pid"], json!(std::process::id()));
     assert_eq!(st["version"], json!(paseo_protocol::BUILD_VERSION));
+    // The label is the one string every surface shows: the daemon's status and its host info
+    // must name the same build identically.
+    let info = client.call("host.info", Value::Null, None).await?;
+    assert_eq!(st["version_label"], info["version_label"]);
+    assert_eq!(st["version_label"], json!(paseo_protocol::build_label()));
     assert_eq!(st["home"], json!(d.home.display().to_string()));
     assert_eq!(st["listen"], json!(d.addr));
     assert_eq!(

@@ -211,7 +211,7 @@ pub async fn diagnostics(
         .clamp(1, MAX_LOG_LINES);
     let now = paseo_core::ids::now_ms();
     let info = json!({
-        "version": paseo_core::protocol::BUILD_VERSION,
+        "version": paseo_core::protocol::build_label(),
         "protocol": paseo_core::protocol::PROTOCOL_VERSION,
         "host_id": ctx.host_id,
         "host_name": ctx.host_name,
@@ -378,7 +378,7 @@ mod tests {
         assert!(files[2].1.contains(REDACTED));
         let info: Value = serde_json::from_str(&files[0].1)?;
         assert_eq!(info["capabilities"], json!(["demo"]));
-        assert_eq!(info["version"], paseo_core::protocol::BUILD_VERSION);
+        assert_eq!(info["version"], paseo_core::protocol::build_label());
         assert!(info["features"].is_array());
 
         // Written to a directory on the daemon's machine.

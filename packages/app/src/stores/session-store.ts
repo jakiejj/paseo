@@ -346,6 +346,8 @@ export interface DaemonServerInfo {
   serverId: string;
   hostname: string | null;
   version: string | null;
+  /** Display string from the daemon (`version` plus build revision). */
+  versionLabel?: string | null;
   machineKind?: string | null;
   desktopManaged?: boolean;
   passwordConfigured?: boolean;
@@ -361,6 +363,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     serverId: serverInfo.serverId,
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
+    versionLabel: serverInfo.versionLabel ?? null,
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }

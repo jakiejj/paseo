@@ -9,11 +9,12 @@
 //
 // A personal (free) team cannot sign the Push Notifications capability, so IOS_PERSONAL_TEAM=1
 // drops aps-environment from the entitlements. The Rust daemon sends notifications through ntfy.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { buildRevision } from "./build-revision.mjs";
 
 if (process.platform !== "darwin") {
   throw new Error("The iOS device build needs macOS with Xcode.");
@@ -28,16 +29,15 @@ const bundleId = "sh.paseo.rs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
 const ios = path.join(app, "ios");
+const revision = buildRevision({ cwd: root });
 const env = {
   ...process.env,
   APP_VARIANT: "rust",
+  PASEO_BUILD_REVISION: revision,
   // CocoaPods crashes (Encoding::CompatibilityError) under a non-UTF-8 locale.
   LANG: "en_US.UTF-8",
   LC_ALL: "en_US.UTF-8",
-  EXPO_PUBLIC_SNAPSHOT_REVISION: execFileSync("git", ["rev-parse", "--short", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-  }).trim(),
+  EXPO_PUBLIC_SNAPSHOT_REVISION: revision,
 };
 
 function run(command, args, cwd) {

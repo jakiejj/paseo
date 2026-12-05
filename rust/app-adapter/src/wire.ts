@@ -18,6 +18,7 @@ export interface ApiErrorBody {
 export interface Welcome {
   protocol: number;
   version: string;
+  version_label?: string;
   codec?: string;
   host: string;
   cluster?: string;
@@ -234,6 +235,7 @@ export interface HostInfoResult {
   id: string;
   name: string;
   version: string;
+  version_label: string;
   protocol: number;
   capabilities: string[];
   cluster?: string;
@@ -264,6 +266,7 @@ export interface DaemonStatus {
   host_id: string;
   host_name: string;
   version: string;
+  version_label: string;
   uptime_secs: number;
   pid: number;
   home: string;

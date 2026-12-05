@@ -661,6 +661,8 @@ export interface DaemonStatus {
   /** Seconds since the daemon was built (`paseo_daemon::build`). */
   uptime_secs: number;
   version: string;
+  /** `version` plus the build revision: what the CLI and apps display. */
+  version_label: string;
   /** Active (unarchived) workspaces; null when the count failed. */
   workspaces: number | null;
 }
@@ -1014,6 +1016,8 @@ export interface HostInfoResult {
   own_capabilities: string[];
   protocol: number;
   version: string;
+  /** What to show people: `version` plus the build revision. */
+  version_label: string;
 }
 
 export interface HostOutcome {

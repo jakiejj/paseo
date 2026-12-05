@@ -24,8 +24,16 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// `--version` text: the same label the daemon reports over the wire.
+fn cli_version() -> &'static str {
+    static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LABEL
+        .get_or_init(paseo_core::protocol::build_label)
+        .as_str()
+}
+
 #[derive(Parser)]
-#[command(name = "paseo", version, about = "Paseo daemon and CLI")]
+#[command(name = "paseo", version = cli_version(), about = "Paseo daemon and CLI")]
 struct Cli {
     /// Daemon URL.
     #[arg(long, env = "PASEO_URL", global = true, hide_env_values = true)]
@@ -713,7 +721,12 @@ async fn daemon_run(
     }
     let listeners = paseo_daemon::listeners::Listeners::open(&config, received)?;
     loop {
-        tracing::info!(pid = std::process::id(), home = %config.home.display(), "starting");
+        tracing::info!(
+            pid = std::process::id(),
+            version = %paseo_core::protocol::build_label(),
+            home = %config.home.display(),
+            "starting"
+        );
         let opts = paseo_daemon::RunOpts {
             process: process.clone(),
             listeners: Some(listeners.for_run()?),

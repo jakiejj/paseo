@@ -24,6 +24,25 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `update_required` until `cluster.update` brings it level (V3 W3).
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The short commit the build came from (build.rs), or empty when unknown.
+pub const BUILD_REVISION: &str = env!("PASEO_BUILD_REVISION");
+
+/// The one version string shown to people: `0.1.0-<revision>`, or the plain version when the
+/// build has no revision. Every display (CLI, `host.info`, `daemon.status`, logs) reads this;
+/// comparisons keep using [`BUILD_VERSION`] because `-suffix` sorts as a prerelease.
+pub fn version_label(version: &str, revision: &str) -> String {
+    if revision.is_empty() {
+        version.to_string()
+    } else {
+        format!("{version}-{revision}")
+    }
+}
+
+/// [`version_label`] for this binary.
+pub fn build_label() -> String {
+    version_label(BUILD_VERSION, BUILD_REVISION)
+}
+
 /// Order two versions like semver: dotted numbers compare numerically, a
 /// `-pre` suffix sorts before the same version without one, and anything not
 /// numeric compares as text.
@@ -64,7 +83,7 @@ pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod version_tests {
-    use super::version_cmp;
+    use super::{version_cmp, version_label};
     use std::cmp::Ordering::*;
 
     #[test]
@@ -74,5 +93,11 @@ mod version_tests {
         assert_eq!(version_cmp("1.0.0-beta.1", "1.0.0"), Less);
         assert_eq!(version_cmp("v1.2", "1.2.0"), Equal);
         assert_eq!(version_cmp("1.2.1", "1.2.0"), Greater);
+    }
+
+    #[test]
+    fn version_label_appends_revision_only_when_known() {
+        assert_eq!(version_label("0.1.0", "abc123def"), "0.1.0-abc123def");
+        assert_eq!(version_label("0.1.0", ""), "0.1.0");
     }
 }

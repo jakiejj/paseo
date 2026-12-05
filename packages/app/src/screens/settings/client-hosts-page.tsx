@@ -41,6 +41,7 @@ import {
   type HostConnection,
   type HostProfile,
 } from "@/types/host-connection";
+import { resolveDaemonVersionLabel } from "@/utils/app-version";
 import { formatLatency } from "@/utils/latency";
 
 const ThemedPlus = withUnistyles(Plus);
@@ -77,12 +78,6 @@ function formatConnectionEndpoint(
     return resolveHostLabel(described.endpoint, hosts);
   }
   return described.endpoint ?? undefined;
-}
-
-function formatDaemonVersion(version: string | null): string | undefined {
-  const trimmed = version?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
 function ClientHostListRow({
@@ -148,7 +143,7 @@ function ClientHostListRow({
 
   let summary: string | undefined;
   if (status === "online") {
-    summary = formatDaemonVersion(serverInfo?.version ?? null);
+    summary = resolveDaemonVersionLabel(serverInfo) ?? undefined;
   } else if (status === "offline" || status === "error") {
     summary = snapshot?.helloRejection
       ? resolveHostRefusal({

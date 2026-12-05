@@ -14,6 +14,8 @@ pub struct DaemonStatus {
     pub host_id: String,
     pub host_name: String,
     pub version: String,
+    /// `version` plus the build revision: what the CLI and apps display.
+    pub version_label: String,
     /// Seconds since the daemon was built (`paseo_daemon::build`).
     pub uptime_secs: u64,
     pub pid: u32,
@@ -149,6 +151,7 @@ async fn status(ctx: &Ctx, started: Instant, last: &LastProviders) -> DaemonStat
         host_id: ctx.host_id.clone(),
         host_name: ctx.host_name.clone(),
         version: ctx.version.clone(),
+        version_label: ctx.version_label.clone(),
         uptime_secs: started.elapsed().as_secs(),
         pid: std::process::id(),
         home: ctx.config.home.display().to_string(),

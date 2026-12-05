@@ -1,7 +1,8 @@
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { buildRevision } from "./build-revision.mjs";
 
 const cliArgs = process.argv.slice(2);
 // --rust builds the `rust` app variant (Paseo RS, against the Rust daemon) instead of Paseo.
@@ -18,16 +19,14 @@ if (!architectures) {
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
+const revision = buildRevision({ cwd: root });
 const env = {
   ...process.env,
   APP_VARIANT: appVariant,
+  PASEO_BUILD_REVISION: revision,
   PASEO_WATCHDOG_BUILD: "1",
   PASEO_DIAGNOSTIC_BUILD_TIME: new Date().toISOString(),
-  PASEO_DIAGNOSTIC_REVISION:
-    execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" }).trim() +
-    (execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()
-      ? "-dirty"
-      : ""),
+  PASEO_DIAGNOSTIC_REVISION: revision,
 };
 // Snapshot builds show the short commit hash after the version.
 env.EXPO_PUBLIC_SNAPSHOT_REVISION = env.PASEO_DIAGNOSTIC_REVISION;

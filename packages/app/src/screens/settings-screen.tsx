@@ -1422,7 +1422,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const [playbackTestResult, setPlaybackTestResult] = useState<string | null>(null);
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
-  const appVersionText = formatVersionWithPrefix(resolveAppVersionLabel());
+  const appVersionText = resolveAppVersionLabel() ?? "\u2014";
   const isCompactLayout = useIsCompactFormFactor();
   const onContentLayout = useSettingsContentPresented();
   const insets = useSafeAreaInsets();

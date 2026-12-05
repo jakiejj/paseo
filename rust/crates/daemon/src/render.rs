@@ -190,7 +190,7 @@ pub fn render(view: View, v: &Value) -> String {
                  agents {}, terminals {}, workspaces {}",
                 s(&v["host_name"]),
                 s(&v["host_id"]),
-                s(&v["version"]),
+                s(&v["version_label"]),
                 s(&v["pid"]),
                 v["uptime_secs"]
                     .as_u64()

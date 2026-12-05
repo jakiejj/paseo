@@ -21,6 +21,9 @@ pub struct Hello {
 pub struct Welcome {
     pub protocol: u32,
     pub version: String,
+    /// `version` plus the build revision, for display. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_label: Option<String>,
     /// The codec chosen, or `None` for plain JSON text frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,

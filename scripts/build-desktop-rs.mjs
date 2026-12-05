@@ -9,6 +9,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildRevision } from "./build-revision.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const rustDir = path.join(root, "rust");
@@ -16,8 +17,11 @@ const appDir = path.join(root, "packages/app");
 const desktopDir = path.join(root, "packages/desktop");
 const builderArgs = process.argv.slice(2);
 
+// One revision per build: the app shows it, and cargo embeds it in the daemon (build.rs).
+const revision = buildRevision({ cwd: fileURLToPath(new URL("..", import.meta.url)) });
 const env = {
   ...process.env,
+  PASEO_BUILD_REVISION: revision,
   // rustup installs cargo here; it is often missing from non-login shells.
   PATH: [path.join(os.homedir(), ".cargo", "bin"), process.env.PATH].join(path.delimiter),
 };
@@ -83,13 +87,8 @@ chmodSync(stagedBin, 0o755);
 
 // 2. The renderer, with the Rust adapter in place of @getpaseo/client.
 run("npm", ["run", "build:app-deps"], root);
-// Snapshot builds (not the release config) show the short commit hash after the version.
-const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG
-  ? ""
-  : spawnSync("git", ["rev-parse", "--short", "HEAD"], {
-      cwd: root,
-      encoding: "utf8",
-    }).stdout.trim();
+// Snapshot builds (not the release config) show the revision after the version.
+const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
 run("npx", ["expo", "export", "--platform", "web"], appDir, {
   PASEO_WEB_PLATFORM: "electron",
   APP_VARIANT: "rust",

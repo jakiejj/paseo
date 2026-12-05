@@ -95,6 +95,8 @@ pub struct CtxInner {
     pub host_name: String,
     /// The version this host reports ([`Config::reported_version`]).
     pub version: String,
+    /// `version` plus the build revision: the one string shown to people ([`protocol::version_label`]).
+    pub version_label: String,
     pub cancel: CancellationToken,
     registry: OnceLock<Arc<Registry>>,
     router: OnceLock<Arc<dyn Router>>,
@@ -129,6 +131,8 @@ impl Ctx {
         let auth = Auth::open(&db, &host_id, events.clone())?;
         let host_name = config.host_name();
         let version = config.reported_version();
+        let version_label =
+            crate::protocol::version_label(&version, crate::protocol::BUILD_REVISION);
         let ctx = Ctx(Arc::new(CtxInner {
             config,
             db,
@@ -140,6 +144,7 @@ impl Ctx {
             host_id,
             host_name,
             version,
+            version_label,
             cancel: CancellationToken::new(),
             registry: OnceLock::new(),
             router: OnceLock::new(),

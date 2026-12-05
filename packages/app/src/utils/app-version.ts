@@ -24,6 +24,16 @@ export function resolveAppVersionLabel(): string | null {
   return version && revision ? `${version}-${revision}` : version;
 }
 
+/**
+ * The version a daemon shows people: its own label (`0.1.0-<revision>`, from host.info), or the
+ * plain version when the daemon predates the label. Never compare this; use the plain version.
+ */
+export function resolveDaemonVersionLabel(
+  info: { versionLabel?: string | null; version?: string | null } | null | undefined,
+): string | null {
+  return toVersionOrNull(info?.versionLabel) ?? toVersionOrNull(info?.version);
+}
+
 export function resolveAppVersion(): string | null {
   const packageVersion = toVersionOrNull(appPackage?.version);
   if (packageVersion) {

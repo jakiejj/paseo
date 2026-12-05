@@ -1187,6 +1187,7 @@ async fn handshake(
     let welcome = Welcome {
         protocol: PROTOCOL_VERSION,
         version: ctx.version.clone(),
+        version_label: Some(ctx.version_label.clone()),
         codec: codec.map(|c| c.name().to_string()),
         host: ctx.host_id.clone(),
         cluster: ctx.router().and_then(|r| r.cluster_id()),
@@ -1580,6 +1581,8 @@ struct HostInfoResult {
     id: String,
     name: String,
     version: String,
+    /// What to show people: `version` plus the build revision.
+    version_label: String,
     protocol: u32,
     /// Everything advertised, including dynamic capabilities.
     capabilities: Vec<String>,
@@ -1631,6 +1634,7 @@ pub(crate) fn register_core(reg: &mut Registry) {
                 id: ctx.host_id.clone(),
                 name: ctx.host_name.clone(),
                 version: ctx.version.clone(),
+                version_label: ctx.version_label.clone(),
                 protocol: PROTOCOL_VERSION,
                 capabilities: ctx.capabilities().await,
                 own_capabilities: ctx.registry().capabilities.clone(),
