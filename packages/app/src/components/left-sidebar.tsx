@@ -81,6 +81,7 @@ import {
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import type { SidebarSections } from "@/components/sidebar/sidebar-sections";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
@@ -129,6 +130,7 @@ interface SidebarSharedProps {
   workspaceGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
+  sections: SidebarSections;
   projects: SidebarProjectEntry[];
   hasProjectsBeforeFilter: boolean;
   hasActiveProjectFilter: boolean;
@@ -197,6 +199,7 @@ export const LeftSidebar = memo(function LeftSidebar({
     workspaceGroups,
     projectIconTargets,
     pinnedGroups,
+    sections,
     collapsedProjectKeys,
     toggleProjectCollapsed,
     groupMode,
@@ -260,6 +263,7 @@ export const LeftSidebar = memo(function LeftSidebar({
     workspaceGroups,
     projectIconTargets,
     pinnedGroups,
+    sections,
     projects,
     hasProjectsBeforeFilter,
     hasActiveProjectFilter: resolvedProjectFilters.length > 0,
@@ -588,6 +592,7 @@ function MobileSidebar({
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
+  sections,
   projects,
   hasProjectsBeforeFilter,
   hasActiveProjectFilter,
@@ -671,6 +676,7 @@ function MobileSidebar({
                 workspaceGroups={workspaceGroups}
                 projectIconTargets={projectIconTargets}
                 pinnedGroups={pinnedGroups}
+                sections={sections}
                 projects={projects}
                 hasProjectsBeforeFilter={hasProjectsBeforeFilter}
                 hasActiveProjectFilter={hasActiveProjectFilter}
@@ -748,6 +754,7 @@ function DesktopSidebar({
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
+  sections,
   projects,
   hasProjectsBeforeFilter,
   hasActiveProjectFilter,
@@ -927,6 +934,7 @@ function DesktopSidebar({
                   workspaceGroups={workspaceGroups}
                   projectIconTargets={projectIconTargets}
                   pinnedGroups={pinnedGroups}
+                  sections={sections}
                   projects={projects}
                   hasProjectsBeforeFilter={hasProjectsBeforeFilter}
                   hasActiveProjectFilter={hasActiveProjectFilter}

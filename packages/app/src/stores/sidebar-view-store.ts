@@ -5,13 +5,13 @@ import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
-import { DEFAULT_RECENT_WINDOW, type RecentWindow } from "@/rust-v2/workspace-fold";
+import { DEFAULT_RECENT_WINDOW, type RecentWindow } from "@/components/sidebar/sidebar-sections";
 
 export type SidebarGroupMode = "project" | "status";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -65,12 +65,9 @@ interface SidebarViewStoreState {
    */
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
-  /** How recent a workspace's activity must be to stay unfolded when idle. */
+  /** How far back the sidebar's Recent section reaches (Rust builds). */
   recentWindow: RecentWindow;
-  /** Projects whose folded idle workspaces are shown (`SidebarProjectEntry.viewKey`). */
-  expandedFoldProjectKeys: string[];
   setRecentWindow: (window: RecentWindow) => void;
-  toggleFoldProject: (projectKey: string) => void;
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
@@ -95,7 +92,6 @@ interface SidebarViewPersistedState {
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
   recentWindow?: RecentWindow;
-  expandedFoldProjectKeys?: string[];
 }
 
 const PersistedSidebarGroupModeSchema = z.enum(["project", "status", "label"]);
@@ -111,7 +107,9 @@ const SidebarViewPersistedStateSchema = z.strictObject({
   projectFilters: z.array(z.string()).optional(),
   groupModeByServerId: z.record(z.string(), PersistedSidebarGroupModeSchema).optional(),
   labelFilter: SidebarLabelFilterSchema.optional(),
-  recentWindow: z.enum(["24h", "3d", "7d", "always"]).optional(),
+  // COMPAT(sidebarFold): "always" and expandedFoldProjectKeys come from the version 8 fold, read
+  // so its state still validates and migrates; remove after 2027-03-01.
+  recentWindow: z.enum(["24h", "3d", "7d", "off", "always"]).optional(),
   expandedFoldProjectKeys: z.array(z.string()).optional(),
 });
 
@@ -139,6 +137,12 @@ function readHostFilters(persistedState: SidebarViewStorageState): string[] {
   // sidebar state (a single `hostFilter` string) has aged out.
   const legacyHostFilter = persistedState.hostFilter;
   return legacyHostFilter ? [legacyHostFilter] : [];
+}
+
+// The fold's "always" kept every workspace in its project; with sections that is Recent off.
+function readRecentWindow(value: SidebarViewStorageState["recentWindow"]): RecentWindow {
+  if (value === "always") return "off";
+  return value ?? DEFAULT_RECENT_WINDOW;
 }
 
 export function migrateSidebarViewState(persistedState: unknown): SidebarViewPersistedState {
@@ -176,8 +180,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     labelFilter: state.labelFilter
       ? normalizeSidebarLabelFilter(state.labelFilter)
       : emptyLabelFilter(),
-    recentWindow: state.recentWindow ?? DEFAULT_RECENT_WINDOW,
-    expandedFoldProjectKeys: state.expandedFoldProjectKeys ?? [],
+    recentWindow: readRecentWindow(state.recentWindow),
   };
 }
 
@@ -216,12 +219,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       recentWindow: DEFAULT_RECENT_WINDOW,
-      expandedFoldProjectKeys: [],
       setRecentWindow: (recentWindow) => set({ recentWindow }),
-      toggleFoldProject: (projectKey) =>
-        set((state) => ({
-          expandedFoldProjectKeys: toggleFilterEntry(state.expandedFoldProjectKeys, projectKey),
-        })),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
@@ -282,7 +280,6 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,
         recentWindow: state.recentWindow,
-        expandedFoldProjectKeys: state.expandedFoldProjectKeys,
       }),
       migrate: migrateSidebarViewState,
     },

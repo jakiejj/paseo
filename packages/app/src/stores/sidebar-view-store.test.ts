@@ -95,6 +95,15 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("maps the fold's always-show-all window to Recent off and drops its expanded projects", () => {
+    expect(
+      migrateSidebarViewState({ recentWindow: "always", expandedFoldProjectKeys: ["p1"] }),
+    ).toMatchObject({ recentWindow: "off" });
+    expect(migrateSidebarViewState({ recentWindow: "always" })).not.toHaveProperty(
+      "expandedFoldProjectKeys",
+    );
+  });
+
   it("migrates a pre-v2 single host filter to the multi-host list", () => {
     expect(
       migrateSidebarViewState({
@@ -109,7 +118,6 @@ describe("sidebar view store", () => {
       projectFilters: [],
       labelFilter: { labels: [] },
       recentWindow: "24h",
-      expandedFoldProjectKeys: [],
     });
   });
 
@@ -127,7 +135,6 @@ describe("sidebar view store", () => {
       projectFilters: [],
       labelFilter: { labels: [] },
       recentWindow: "24h",
-      expandedFoldProjectKeys: [],
     });
   });
 
@@ -241,7 +248,6 @@ describe("sidebar view store", () => {
       projectFilters: ["project-a", "project-b"],
       labelFilter: { labels: [] },
       recentWindow: "24h",
-      expandedFoldProjectKeys: [],
     });
   });
 

@@ -1,5 +1,12 @@
 import { useTranslation } from "react-i18next";
-import React, { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
@@ -16,7 +23,10 @@ import {
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { buildSidebarProjection } from "./sidebar-projection";
+import { recentWindowMs, type SidebarSections } from "./sidebar-sections";
+import { useSidebarLocalActivity } from "./use-sidebar-local-activity";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
@@ -44,7 +54,11 @@ interface SidebarModel extends SidebarWorkspacesListResult {
   collapsedProjectKeys: ReadonlySet<string>;
   toggleProjectCollapsed: (projectViewKey: string) => void;
   shortcutModel: SidebarShortcutModel;
+  sections: SidebarSections;
 }
+
+// Fires just after the cutoff so the row is past it when the sidebar re-splits.
+const SECTION_CHANGE_SLACK_MS = 1_000;
 
 const SidebarModelContext = createContext<SidebarModel | null>(null);
 
@@ -73,6 +87,10 @@ export function SidebarModelProvider({
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
+  const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
+  const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
+  const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
+  const recentWindow = useSidebarViewStore((state) => state.recentWindow);
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
@@ -152,6 +170,13 @@ export function SidebarModelProvider({
     visibleWorkspaceKeys,
   ]);
   const pinnedKeys = usePinnedSidebarKeys(filteredProjects);
+  // Recent is live: activity moves a row up as it happens, and `now` advances to the moment the
+  // next row passes the window (the effect below), so rows age out without a reload.
+  const localActivityAtByKey = useSidebarLocalActivity(
+    workspaceEntriesByKey,
+    modelActive && isRustDaemonAdapterBuild,
+  );
+  const [now, setNow] = useState(Date.now);
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
@@ -161,11 +186,24 @@ export function SidebarModelProvider({
       projectNamesByViewKey: list.projectNamesByViewKey,
       groupMode,
       pinnedCollapsed,
+      favoritesCollapsed,
+      recentCollapsed,
+      projectsHidden: isRustDaemonAdapterBuild && !showAllProjects,
+      now,
+      localActivityAtByKey,
+      // Recent is a Rust-build section; TypeScript builds keep plain project groups.
+      recentWindowMs: isRustDaemonAdapterBuild ? recentWindowMs(recentWindow) : null,
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       t,
     }),
     [
+      favoritesCollapsed,
+      recentCollapsed,
+      showAllProjects,
+      recentWindow,
+      now,
+      localActivityAtByKey,
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       groupMode,
@@ -179,6 +217,15 @@ export function SidebarModelProvider({
     ],
   );
   const projection = useMemo(() => buildSidebarProjection(projectionInput), [projectionInput]);
+  const nextSectionChangeAt = projection.sections.nextChangeAt;
+  useEffect(() => {
+    if (nextSectionChangeAt === null) return;
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, nextSectionChangeAt - Date.now()) + SECTION_CHANGE_SLACK_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [nextSectionChangeAt]);
   const value = useMemo(
     () => ({
       ...list,
@@ -194,6 +241,7 @@ export function SidebarModelProvider({
       collapsedProjectKeys,
       toggleProjectCollapsed,
       shortcutModel: projection.shortcutModel,
+      sections: projection.sections,
     }),
     [
       resolvedProjectFilters,

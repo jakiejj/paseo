@@ -4,11 +4,11 @@ import { useTranslation } from "react-i18next";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import { type RecentWindow } from "@/rust-v2/workspace-fold";
+import { type RecentWindow } from "@/components/sidebar/sidebar-sections";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { settingsStyles } from "@/styles/settings";
 
-/** Settings > Sidebar: how long an idle workspace stays unfolded in its project. */
+/** Settings > Sidebar: how far back the sidebar's Recent section reaches. */
 export function RecentWindowSection(): ReactElement | null {
   const { t } = useTranslation();
   const recentWindow = useSidebarViewStore((state) => state.recentWindow);
@@ -18,7 +18,7 @@ export function RecentWindowSection(): ReactElement | null {
     { value: "24h", label: t("rustV2.workspaceList.recent24h") },
     { value: "3d", label: t("rustV2.workspaceList.recent3d") },
     { value: "7d", label: t("rustV2.workspaceList.recent7d") },
-    { value: "always", label: t("rustV2.workspaceList.recentAlways") },
+    { value: "off", label: t("rustV2.workspaceList.recentOff") },
   ];
   return (
     <SettingsSection title={t("rustV2.workspaceList.recentTitle")} testID="sidebar-recent-window">

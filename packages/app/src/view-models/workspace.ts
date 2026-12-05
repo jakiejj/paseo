@@ -99,6 +99,10 @@ export interface WorkspaceViewContext {
   setup: WireSetupSummary | undefined;
 }
 
+function lastActivityAt(workspace: WireWorkspace, agents: readonly WireAgent[]): number {
+  return agents.reduce((latest, agent) => Math.max(latest, agent.updated_at), workspace.created_at);
+}
+
 export function toWorkspaceDescriptor(
   workspace: WireWorkspace,
   ctx: WorkspaceViewContext,
@@ -126,7 +130,9 @@ export function toWorkspaceDescriptor(
     pinnedAt: null,
     labels: [],
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
-    statusEnteredAt: null,
+    // The sidebar's Recent section reads this as the last activity: the newest agent update, or
+    // the workspace's creation when no agent has run since.
+    statusEnteredAt: new Date(lastActivityAt(workspace, ctx.agents)),
     archivingAt: null,
     diffStat: null,
     createdAt: new Date(workspace.created_at),

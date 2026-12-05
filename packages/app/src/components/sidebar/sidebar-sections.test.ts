@@ -1,0 +1,221 @@
+import { describe, expect, it } from "vitest";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspacePlacement,
+} from "@/hooks/sidebar-workspaces-view-model";
+import {
+  recentWindowMs,
+  splitSidebarSections,
+  type SidebarSectionEntry,
+  type SidebarSectionsInput,
+} from "./sidebar-sections";
+
+const HOUR = 60 * 60 * 1000;
+const NOW = 1_000 * HOUR;
+
+function placement(id: string, projectViewKey: string, serverId = "a"): SidebarWorkspacePlacement {
+  return {
+    workspaceKey: `${serverId}:${id}`,
+    serverId,
+    workspaceId: id,
+    projectViewKey,
+    projectName: projectViewKey,
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: id,
+  };
+}
+
+function project(viewKey: string, workspaces: SidebarWorkspacePlacement[]): SidebarProjectEntry {
+  return {
+    viewKey,
+    projectName: viewKey,
+    projectKind: "git",
+    iconWorkingDir: `/repo/${viewKey}`,
+    hosts: [],
+    workspaces,
+  };
+}
+
+function entry(overrides: Partial<SidebarSectionEntry> = {}): SidebarSectionEntry {
+  return { favorite: false, statusBucket: "done", statusEnteredAt: null, ...overrides };
+}
+
+const hoursAgo = (hours: number) => new Date(NOW - hours * HOUR);
+
+function split(
+  projects: SidebarProjectEntry[],
+  entries: Record<string, SidebarSectionEntry>,
+  window: number | null = recentWindowMs("24h"),
+  options: { now?: number; local?: Record<string, number> } = {},
+) {
+  const input: SidebarSectionsInput = {
+    projects,
+    entriesByKey: new Map(Object.entries(entries)),
+    localActivityAtByKey: options.local ?? {},
+    now: options.now ?? NOW,
+    recentWindowMs: window,
+  };
+  const result = splitSidebarSections(input);
+  const keys = (list: SidebarWorkspacePlacement[]) => list.map((item) => item.workspaceKey);
+  return {
+    nextChangeAt: result.nextChangeAt,
+    favorites: keys(result.favorites),
+    recent: keys(result.recent),
+    projects: result.projects.map((p) => [p.viewKey, keys(p.workspaces)] as const),
+  };
+}
+
+describe("splitSidebarSections", () => {
+  it("puts starred workspaces in Favorites in sidebar order, even when they are recent", () => {
+    const result = split(
+      [
+        project("p1", [placement("w1", "p1"), placement("w2", "p1")]),
+        project("p2", [placement("w3", "p2")]),
+      ],
+      {
+        "a:w1": entry(),
+        "a:w2": entry({ favorite: true }),
+        "a:w3": entry({ favorite: true, statusBucket: "running", statusEnteredAt: hoursAgo(1) }),
+      },
+    );
+    expect(result.favorites).toEqual(["a:w2", "a:w3"]);
+    expect(result.recent).toEqual([]);
+    expect(result.projects).toEqual([
+      ["p1", ["a:w1"]],
+      ["p2", []],
+    ]);
+  });
+
+  it("takes busy workspaces and ones active inside the window into Recent, busy then most recent", () => {
+    const result = split(
+      [
+        project(
+          "p1",
+          ["old", "edge", "fresh", "busy", "stale"].map((id) => placement(id, "p1")),
+        ),
+      ],
+      {
+        "a:old": entry({ statusEnteredAt: hoursAgo(30) }),
+        "a:edge": entry({ statusEnteredAt: hoursAgo(24) }),
+        "a:fresh": entry({ statusEnteredAt: hoursAgo(2) }),
+        "a:busy": entry({ statusBucket: "needs_input", statusEnteredAt: hoursAgo(48) }),
+        "a:stale": entry(),
+      },
+    );
+    expect(result.recent).toEqual(["a:busy", "a:fresh", "a:edge"]);
+    expect(result.projects).toEqual([["p1", ["a:old", "a:stale"]]]);
+  });
+
+  it("widens with the window and turns Recent off with no window", () => {
+    const projects = [project("p1", [placement("w1", "p1"), placement("w2", "p1")])];
+    const entries = {
+      "a:w1": entry({ statusEnteredAt: hoursAgo(60) }),
+      "a:w2": entry({ statusBucket: "running", statusEnteredAt: hoursAgo(1) }),
+    };
+    expect(split(projects, entries, recentWindowMs("3d")).recent).toEqual(["a:w2", "a:w1"]);
+    expect(split(projects, entries, recentWindowMs("7d")).nextChangeAt).toBe(NOW + 108 * HOUR);
+    const off = split(projects, entries, recentWindowMs("off"));
+    expect(off.recent).toEqual([]);
+    expect(off.projects).toEqual([["p1", ["a:w1", "a:w2"]]]);
+  });
+
+  it("lists every workspace exactly once", () => {
+    const projects = [
+      project("p1", [placement("w1", "p1"), placement("w2", "p1"), placement("w3", "p1")]),
+      project("p2", [placement("w4", "p2")]),
+    ];
+    const result = split(projects, {
+      "a:w1": entry({ favorite: true, statusEnteredAt: hoursAgo(1) }),
+      "a:w2": entry({ statusEnteredAt: hoursAgo(1) }),
+      "a:w3": entry(),
+      "a:w4": entry({ statusBucket: "failed" }),
+    });
+    const all = [...result.favorites, ...result.recent, ...result.projects.flatMap(([, ws]) => ws)];
+    expect(all.sort()).toEqual(["a:w1", "a:w2", "a:w3", "a:w4"]);
+  });
+
+  it("keeps one group per cross-host project; rows moved up keep their host", () => {
+    const result = split(
+      [
+        project("root:abc", [
+          placement("w1", "root:abc", "mac"),
+          placement("w2", "root:abc", "linux"),
+        ]),
+      ],
+      {
+        "mac:w1": entry({ statusEnteredAt: hoursAgo(1) }),
+        "linux:w2": entry(),
+      },
+    );
+    expect(result.recent).toEqual(["mac:w1"]);
+    expect(result.projects).toEqual([["root:abc", ["linux:w2"]]]);
+  });
+
+  it("returns empty Favorites and Recent when nothing qualifies, and keeps unhydrated rows in place", () => {
+    const result = split([project("p1", [placement("w1", "p1")]), project("empty", [])], {});
+    expect(result.favorites).toEqual([]);
+    expect(result.recent).toEqual([]);
+    expect(result.projects).toEqual([
+      ["p1", ["a:w1"]],
+      ["empty", []],
+    ]);
+  });
+
+  describe("membership follows activity both ways", () => {
+    const projects = [project("p1", [placement("w1", "p1"), placement("w2", "p1")])];
+
+    it("moves a workspace up when it is opened and back down once the window passes", () => {
+      const entries = { "a:w1": entry({ statusEnteredAt: hoursAgo(72) }), "a:w2": entry() };
+      expect(split(projects, entries).recent).toEqual([]);
+
+      const opened = { "a:w1": NOW - HOUR };
+      const up = split(projects, entries, recentWindowMs("24h"), { local: opened });
+      expect(up.recent).toEqual(["a:w1"]);
+      expect(up.projects).toEqual([["p1", ["a:w2"]]]);
+      expect(up.nextChangeAt).toBe(NOW + 23 * HOUR);
+
+      const later = split(projects, entries, recentWindowMs("24h"), {
+        local: opened,
+        now: NOW + 23 * HOUR + 1,
+      });
+      expect(later.recent).toEqual([]);
+      expect(later.projects).toEqual([["p1", ["a:w1", "a:w2"]]]);
+      expect(later.nextChangeAt).toBeNull();
+    });
+
+    it("moves a workspace up while it is busy and keeps it there after it goes idle", () => {
+      const busy = split(projects, {
+        "a:w1": entry({ statusBucket: "running", statusEnteredAt: hoursAgo(72) }),
+        "a:w2": entry(),
+      });
+      expect(busy.recent).toEqual(["a:w1"]);
+      expect(busy.nextChangeAt).toBeNull();
+
+      const idle = split(
+        projects,
+        { "a:w1": entry({ statusEnteredAt: hoursAgo(72) }), "a:w2": entry() },
+        recentWindowMs("24h"),
+        { local: { "a:w1": NOW } },
+      );
+      expect(idle.recent).toEqual(["a:w1"]);
+    });
+
+    it("stars from anywhere and unstars by activity", () => {
+      const recentEntry = entry({ statusEnteredAt: hoursAgo(1) });
+      const oldEntry = entry({ statusEnteredAt: hoursAgo(72) });
+      const starred = split(projects, {
+        "a:w1": { ...recentEntry, favorite: true },
+        "a:w2": { ...oldEntry, favorite: true },
+      });
+      expect(starred.favorites).toEqual(["a:w1", "a:w2"]);
+      expect(starred.recent).toEqual([]);
+      expect(starred.nextChangeAt).toBeNull();
+
+      const unstarred = split(projects, { "a:w1": recentEntry, "a:w2": oldEntry });
+      expect(unstarred.favorites).toEqual([]);
+      expect(unstarred.recent).toEqual(["a:w1"]);
+      expect(unstarred.projects).toEqual([["p1", ["a:w2"]]]);
+    });
+  });
+});

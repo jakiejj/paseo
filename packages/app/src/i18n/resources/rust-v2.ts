@@ -4,15 +4,17 @@ import { rustV2Jj, type RustV2JjResources } from "./rust-v2-jj";
 const en = {
   workspaceList: {
     favorites: "Favorites",
+    recent: "Recent",
     favorite: "Add to favorites",
     unfavorite: "Remove from favorites",
     showMore: "Show {{count}} more",
     recentTitle: "Recent workspaces",
-    recentDescription: "Idle workspaces fold under “Show more” after this long without activity",
+    recentDescription:
+      "Workspaces with activity this recent are listed under Recent; the rest stay in their project",
     recent24h: "24 hours",
     recent3d: "3 days",
     recent7d: "7 days",
-    recentAlways: "Always show all",
+    recentOff: "Off",
   },
   agent: {
     menu: {
@@ -192,16 +194,17 @@ export type RustV2Resources = typeof en;
 const es: RustV2Resources = {
   workspaceList: {
     favorites: "Favoritos",
+    recent: "Recientes",
     favorite: "Añadir a favoritos",
     unfavorite: "Quitar de favoritos",
     showMore: "Mostrar {{count}} más",
     recentTitle: "Espacios de trabajo recientes",
     recentDescription:
-      "Los espacios inactivos se pliegan en «Mostrar más» tras este tiempo sin actividad",
+      "Los espacios con actividad en este plazo aparecen en Recientes; el resto se queda en su proyecto",
     recent24h: "24 horas",
     recent3d: "3 días",
     recent7d: "7 días",
-    recentAlways: "Mostrar siempre todos",
+    recentOff: "Desactivado",
   },
   agent: {
     menu: {
@@ -381,16 +384,17 @@ const es: RustV2Resources = {
 const fr: RustV2Resources = {
   workspaceList: {
     favorites: "Favoris",
+    recent: "Récents",
     favorite: "Ajouter aux favoris",
     unfavorite: "Retirer des favoris",
     showMore: "Afficher {{count}} de plus",
     recentTitle: "Espaces de travail récents",
     recentDescription:
-      "Les espaces inactifs se replient sous « Afficher plus » après ce délai sans activité",
+      "Les espaces actifs dans ce délai apparaissent dans Récents ; les autres restent dans leur projet",
     recent24h: "24 heures",
     recent3d: "3 jours",
     recent7d: "7 jours",
-    recentAlways: "Toujours tout afficher",
+    recentOff: "Désactivé",
   },
   agent: {
     menu: {
@@ -571,16 +575,17 @@ const fr: RustV2Resources = {
 const ptBR: RustV2Resources = {
   workspaceList: {
     favorites: "Favoritos",
+    recent: "Recentes",
     favorite: "Adicionar aos favoritos",
     unfavorite: "Remover dos favoritos",
     showMore: "Mostrar mais {{count}}",
     recentTitle: "Espaços de trabalho recentes",
     recentDescription:
-      "Espaços inativos ficam recolhidos em “Mostrar mais” após esse tempo sem atividade",
+      "Espaços de trabalho com atividade nesse período aparecem em Recentes; o resto fica no projeto",
     recent24h: "24 horas",
     recent3d: "3 dias",
     recent7d: "7 dias",
-    recentAlways: "Sempre mostrar tudo",
+    recentOff: "Desativado",
   },
   agent: {
     menu: {
@@ -758,16 +763,17 @@ const ptBR: RustV2Resources = {
 const ja: RustV2Resources = {
   workspaceList: {
     favorites: "お気に入り",
+    recent: "最近",
     favorite: "お気に入りに追加",
     unfavorite: "お気に入りから削除",
     showMore: "あと{{count}}件を表示",
     recentTitle: "最近のワークスペース",
     recentDescription:
-      "この期間アクティビティがないワークスペースは「もっと見る」に折りたたまれます",
+      "この期間内にアクティビティのあるワークスペースを「最近」に表示し、それ以外はプロジェクトに残します",
     recent24h: "24時間",
     recent3d: "3日",
     recent7d: "7日",
-    recentAlways: "常にすべて表示",
+    recentOff: "オフ",
   },
   agent: {
     menu: {
@@ -946,15 +952,17 @@ const ja: RustV2Resources = {
 const ko: RustV2Resources = {
   workspaceList: {
     favorites: "즐겨찾기",
+    recent: "최근",
     favorite: "즐겨찾기에 추가",
     unfavorite: "즐겨찾기에서 제거",
     showMore: "{{count}}개 더 보기",
     recentTitle: "최근 워크스페이스",
-    recentDescription: "이 기간 동안 활동이 없는 워크스페이스는 ‘더 보기’ 아래로 접힙니다",
+    recentDescription:
+      "이 기간 안에 활동한 워크스페이스는 ‘최근’에 표시되고, 나머지는 프로젝트에 남습니다",
     recent24h: "24시간",
     recent3d: "3일",
     recent7d: "7일",
-    recentAlways: "항상 모두 표시",
+    recentOff: "끄기",
   },
   agent: {
     menu: {
@@ -1133,15 +1141,16 @@ const ko: RustV2Resources = {
 const zhCN: RustV2Resources = {
   workspaceList: {
     favorites: "收藏",
+    recent: "最近",
     favorite: "加入收藏",
     unfavorite: "取消收藏",
     showMore: "再显示 {{count}} 个",
     recentTitle: "最近的工作区",
-    recentDescription: "超过此时长没有活动的空闲工作区会折叠到“显示更多”下",
+    recentDescription: "在此时长内有活动的工作区列在“最近”中，其余留在所属项目中",
     recent24h: "24 小时",
     recent3d: "3 天",
     recent7d: "7 天",
-    recentAlways: "始终显示全部",
+    recentOff: "关闭",
   },
   agent: {
     menu: {
@@ -1318,16 +1327,17 @@ const zhCN: RustV2Resources = {
 const ru: RustV2Resources = {
   workspaceList: {
     favorites: "Избранное",
+    recent: "Недавние",
     favorite: "Добавить в избранное",
     unfavorite: "Убрать из избранного",
     showMore: "Показать ещё {{count}}",
     recentTitle: "Недавние рабочие области",
     recentDescription:
-      "Неактивные рабочие области сворачиваются в «Показать ещё» после этого срока без активности",
+      "Рабочие пространства с активностью за этот срок показываются в «Недавних», остальные остаются в проекте",
     recent24h: "24 часа",
     recent3d: "3 дня",
     recent7d: "7 дней",
-    recentAlways: "Всегда показывать все",
+    recentOff: "Выкл.",
   },
   agent: {
     menu: {
@@ -1505,15 +1515,17 @@ const ru: RustV2Resources = {
 const ar: RustV2Resources = {
   workspaceList: {
     favorites: "المفضلة",
+    recent: "الأخيرة",
     favorite: "إضافة إلى المفضلة",
     unfavorite: "إزالة من المفضلة",
     showMore: "عرض {{count}} أخرى",
     recentTitle: "مساحات العمل الحديثة",
-    recentDescription: "تُطوى مساحات العمل الخاملة تحت «عرض المزيد» بعد هذه المدة دون نشاط",
+    recentDescription:
+      "تظهر مساحات العمل التي نشطت خلال هذه المدة في «الأخيرة»، وتبقى البقية في مشروعها",
     recent24h: "24 ساعة",
     recent3d: "3 أيام",
     recent7d: "7 أيام",
-    recentAlways: "عرض الكل دائمًا",
+    recentOff: "إيقاف",
   },
   agent: {
     menu: {

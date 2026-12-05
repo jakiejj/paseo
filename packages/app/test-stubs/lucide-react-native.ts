@@ -164,3 +164,6 @@ export const SquareX = StubIcon;
 export const SquareDot = StubIcon;
 export const SquareMinus = StubIcon;
 export const SquarePlus = StubIcon;
+export const FileDiff = StubIcon;
+export const FolderGit2 = StubIcon;
+export const ChevronUp = StubIcon;

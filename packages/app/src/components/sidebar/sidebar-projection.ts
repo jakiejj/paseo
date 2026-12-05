@@ -20,6 +20,7 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import { splitSidebarSections, type SidebarSections } from "./sidebar-sections";
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -34,6 +35,11 @@ export interface SidebarProjection {
    */
   projectIconTargets: SidebarProjectIconTarget[];
   shortcutModel: SidebarShortcutModel;
+  /**
+   * Project mode's Favorites, Recent and project groups, built from `pinnedGroups.unpinnedProjects`
+   * so a pinned workspace never shows twice. Status mode leaves Favorites and Recent empty.
+   */
+  sections: SidebarSections;
 }
 
 export interface SidebarProjectionInput {
@@ -44,6 +50,16 @@ export interface SidebarProjectionInput {
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
   pinnedCollapsed: boolean;
+  favoritesCollapsed: boolean;
+  recentCollapsed: boolean;
+  /** Rust builds: project mode's groups sit behind Show more and are not shown yet. */
+  projectsHidden: boolean;
+  /** Epoch ms the Recent window counts back from. */
+  now: number;
+  /** Per-device activity stamps (`useSidebarLocalActivity`). */
+  localActivityAtByKey: Readonly<Record<string, number>>;
+  /** The Recent window; null turns the section off (always on TypeScript builds). */
+  recentWindowMs: number | null;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
@@ -64,19 +80,32 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   // fall-through to the project rows.
   const workspaceGroups = buildWorkspaceGroups(input, unpinnedWorkspaces);
 
-  const sections: SidebarShortcutSection[] = [];
-  if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
-  }
+  const sections: SidebarSections =
+    input.groupMode === "project"
+      ? splitSidebarSections({
+          projects: pinnedGroups.unpinnedProjects,
+          entriesByKey: input.workspaceEntriesByKey,
+          localActivityAtByKey: input.localActivityAtByKey,
+          now: input.now,
+          recentWindowMs: input.recentWindowMs,
+        })
+      : { favorites: [], recent: [], projects: pinnedGroups.unpinnedProjects, nextChangeAt: null };
+
+  // Shortcut order is the rendered order: Favorites, Pinned, Recent, then the groups.
+  const shortcutSections: SidebarShortcutSection[] = [
+    { workspaces: sections.favorites, collapsed: input.favoritesCollapsed },
+    { workspaces: pinnedGroups.pinnedChats, collapsed: input.pinnedCollapsed },
+    { workspaces: sections.recent, collapsed: input.recentCollapsed },
+  ];
   if (input.groupMode === "project") {
-    sections.push(
-      ...pinnedGroups.unpinnedProjects.map((project) => ({
+    shortcutSections.push(
+      ...sections.projects.map((project) => ({
         workspaces: project.workspaces,
-        collapsed: input.collapsedProjectKeys.has(project.viewKey),
+        collapsed: input.projectsHidden || input.collapsedProjectKeys.has(project.viewKey),
       })),
     );
   } else {
-    sections.push(
+    shortcutSections.push(
       ...workspaceGroups.map((group) => ({
         workspaces: group.rows,
         collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
@@ -88,7 +117,8 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     pinnedGroups,
     workspaceGroups,
     projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
-    shortcutModel: buildSidebarShortcutSections({ sections }),
+    shortcutModel: buildSidebarShortcutSections({ sections: shortcutSections }),
+    sections,
   };
 }
 

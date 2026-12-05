@@ -71,7 +71,8 @@ import {
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
-import { recentWindowMs as toRecentWindowMs } from "@/rust-v2/workspace-fold";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import type { SidebarSections } from "@/components/sidebar/sidebar-sections";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -103,7 +104,7 @@ import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import {
-  createRecentWorkspacePolicy,
+  createWorkspaceVisibilityPolicy,
   selectSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
@@ -232,6 +233,8 @@ interface SidebarWorkspaceListProps {
   /** What `useProjectIcons` is asked for, straight from the projection. See `SidebarProjection`. */
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
+  /** Project mode's Favorites, Recent and project groups (`SidebarProjection.sections`). */
+  sections: SidebarSections;
   projects: SidebarProjectEntry[];
   hasProjectsBeforeFilter: boolean;
   /** Whether a project filter is actually being applied — the resolved list, not the stored one. */
@@ -1610,7 +1613,7 @@ function ProjectBlock({
 }: {
   project: SidebarProjectEntry;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  /** The workspace fold for this list: which workspaces stay visible while the rest are folded. */
+  /** Which workspaces show before the group's Show more: every one on Rust builds. */
   visibilityPolicy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
   collapsed: boolean;
   displayName: string;
@@ -1993,10 +1996,47 @@ function areProjectBlockSelectionsEqual(
 
 const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 
+const SHOW_ALL_POLICY = { kind: "all" } as const;
+
+/** Favorites and Recent: a collapsible header over a flat list of rows; nothing when empty. */
+function SidebarFlatSection({
+  title,
+  testID,
+  collapsed,
+  onToggle,
+  workspaces,
+  renderRow,
+}: {
+  title: string;
+  testID: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  workspaces: readonly SidebarWorkspacePlacement[];
+  renderRow: (workspace: SidebarWorkspacePlacement) => ReactElement;
+}) {
+  if (workspaces.length === 0) return null;
+  return (
+    <View style={styles.pinnedSection} testID={testID}>
+      <SidebarSectionHeader
+        title={title}
+        collapsed={collapsed}
+        onToggle={onToggle}
+        testID={`${testID}-header`}
+      />
+      {collapsed ? null : (
+        <View style={styles.workspaceListContainer}>
+          {workspaces.map((workspace) => renderRow(workspace))}
+        </View>
+      )}
+    </View>
+  );
+}
+
 export function SidebarWorkspaceList({
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
+  sections,
   projects,
   hasProjectsBeforeFilter,
   hasActiveProjectFilter,
@@ -2092,6 +2132,7 @@ export function SidebarWorkspaceList({
       <ProjectModeList
         projects={projects}
         pinnedGroups={pinnedGroups}
+        sections={sections}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         collapsedProjectKeys={collapsedProjectKeys}
@@ -2188,6 +2229,7 @@ function SidebarGroupedModeList({
 function ProjectModeList({
   projects,
   pinnedGroups,
+  sections,
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
   collapsedProjectKeys,
@@ -2235,9 +2277,29 @@ function ProjectModeList({
   );
   const showShortcutBadges = useShowShortcutBadges();
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
-  const togglePinnedCollapsed = useSidebarCollapsedSectionsStore(
-    (state) => state.togglePinnedCollapsed,
+  const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
+  const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
+  const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
+  const toggleSectionCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleSectionCollapsed,
   );
+  const toggleShowAllProjects = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleShowAllProjects,
+  );
+  const togglePinnedCollapsed = useCallback(
+    () => toggleSectionCollapsed("pinned"),
+    [toggleSectionCollapsed],
+  );
+  const toggleFavoritesCollapsed = useCallback(
+    () => toggleSectionCollapsed("favorites"),
+    [toggleSectionCollapsed],
+  );
+  const toggleRecentCollapsed = useCallback(
+    () => toggleSectionCollapsed("recent"),
+    [toggleSectionCollapsed],
+  );
+  // Rust builds list Favorites and Recent first; the project groups wait behind Show more.
+  const projectsHidden = isRustDaemonAdapterBuild && !showAllProjects;
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
   const getWorkspaceOrder = useSidebarOrderStore((state) => state.getWorkspaceOrder);
@@ -2251,47 +2313,34 @@ function ProjectModeList({
   );
   const selectionEnabled = isWorkspaceRoute;
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const { pinnedChats, unpinnedProjects: projectsWithFavorites } = pinnedGroups;
-  const favoriteChats = useMemo(
-    () => [...workspaceEntriesByKey.values()].filter((entry) => entry.favorite),
-    [workspaceEntriesByKey],
-  );
-  // Favorites live in their own group above, so each project lists only its other workspaces.
-  const unpinnedProjects = useMemo(() => {
-    if (favoriteChats.length === 0) return projectsWithFavorites;
-    const favoriteKeys = new Set(favoriteChats.map((entry) => entry.workspaceKey));
-    return projectsWithFavorites.flatMap((project) => {
-      const workspaces = project.workspaces.filter((item) => !favoriteKeys.has(item.workspaceKey));
-      if (workspaces.length === project.workspaces.length) return [project];
-      return workspaces.length > 0 ? [{ ...project, workspaces }] : [];
-    });
-  }, [favoriteChats, projectsWithFavorites]);
-  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
-  const toggleFavoritesCollapsed = useCallback(
-    () => setFavoritesCollapsed((current) => !current),
-    [],
+  const { pinnedChats } = pinnedGroups;
+  const { favorites, recent, projects: unpinnedProjects } = sections;
+  const hiddenProjectWorkspaceCount = useMemo(
+    () => unpinnedProjects.reduce((count, project) => count + project.workspaces.length, 0),
+    [unpinnedProjects],
   );
   const [pinnedChatsExpanded, setPinnedChatsExpanded] = useState(false);
   const togglePinnedChatsExpanded = useCallback(
     () => setPinnedChatsExpanded((current) => !current),
     [],
   );
-  const foldExpandedKeys = useSidebarViewStore((state) => state.expandedFoldProjectKeys);
-  const recentWindow = useSidebarViewStore((state) => state.recentWindow);
-  const toggleFoldProject = useSidebarViewStore((state) => state.toggleFoldProject);
-  const expandedProjectKeys = useMemo(() => new Set(foldExpandedKeys), [foldExpandedKeys]);
-  const toggleProjectWorkspacesExpanded = useCallback(
-    (projectViewKey: string) => toggleFoldProject(projectViewKey),
-    [toggleFoldProject],
+  const [expandedProjectKeys, setExpandedProjectKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
-  const foldPolicy = useMemo(
+  const toggleProjectWorkspacesExpanded = useCallback((projectViewKey: string) => {
+    setExpandedProjectKeys((current) => {
+      const next = new Set(current);
+      if (!next.delete(projectViewKey)) next.add(projectViewKey);
+      return next;
+    });
+  }, []);
+  // Rust builds show a project's whole remainder: its busy and recent rows already moved up.
+  const visibilityPolicy = useMemo(
     () =>
-      createRecentWorkspacePolicy<SidebarWorkspacePlacement>(
-        workspaceEntriesByKey,
-        Date.now(),
-        toRecentWindowMs(recentWindow),
-      ),
-    [workspaceEntriesByKey, recentWindow],
+      isRustDaemonAdapterBuild
+        ? SHOW_ALL_POLICY
+        : createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
+    [workspaceEntriesByKey],
   );
   const {
     leadingItem: leadingPinnedChat,
@@ -2303,42 +2352,43 @@ function ProjectModeList({
     expanded: pinnedChatsExpanded,
   });
 
-  const visibleOrderInputRef = useRef({
+  const visibleOrderInput = {
+    favorites,
+    favoritesCollapsed,
+    recent,
+    recentCollapsed,
+    projectsHidden,
     pinnedCollapsed,
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
     collapsedProjectKeys,
     expandedProjectKeys,
-    foldPolicy,
+    visibilityPolicy,
     selectionEnabled,
     activeWorkspaceSelection,
-    workspaceEntriesByKey,
-  });
-  visibleOrderInputRef.current = {
-    pinnedCollapsed,
-    leadingPinnedChat,
-    visiblePinnedChats,
-    unpinnedProjects,
-    collapsedProjectKeys,
-    expandedProjectKeys,
-    foldPolicy,
-    selectionEnabled,
-    activeWorkspaceSelection,
-    workspaceEntriesByKey,
   };
+  const visibleOrderInputRef = useRef(visibleOrderInput);
+  visibleOrderInputRef.current = visibleOrderInput;
 
   useEffect(() => {
     return registerSidebarVisibleWorkspaceKeysReader(() => {
       const current = visibleOrderInputRef.current;
       const keys: string[] = [];
+      if (!current.favoritesCollapsed) {
+        for (const item of current.favorites) keys.push(item.workspaceKey);
+      }
       if (!current.pinnedCollapsed) {
         if (current.leadingPinnedChat) keys.push(current.leadingPinnedChat.workspaceKey);
         for (const item of current.visiblePinnedChats) {
           keys.push(item.workspaceKey);
         }
       }
-      const policy = current.foldPolicy;
+      if (!current.recentCollapsed) {
+        for (const item of current.recent) keys.push(item.workspaceKey);
+      }
+      if (current.projectsHidden) return keys;
+      const policy = current.visibilityPolicy;
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       for (const project of current.unpinnedProjects) {
         if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
@@ -2512,7 +2562,7 @@ function ProjectModeList({
           showShortcutBadges={showShortcutBadges}
           shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
           onToggleCollapsed={onToggleProjectCollapsed}
-          visibilityPolicy={foldPolicy}
+          visibilityPolicy={visibilityPolicy}
           workspacesExpanded={expandedProjectKeys.has(item.viewKey)}
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
@@ -2537,7 +2587,7 @@ function ProjectModeList({
     [
       collapsedProjectKeys,
       expandedProjectKeys,
-      foldPolicy,
+      visibilityPolicy,
       toggleProjectWorkspacesExpanded,
       activeWorkspaceSelection,
       handleWorktreeCreated,
@@ -2629,43 +2679,69 @@ function ProjectModeList({
     [renderPinnedChatRow],
   );
 
-  const projectBody =
-    projects.length === 0 ? (
+  const projectList = (
+    <DraggableList
+      testID="sidebar-project-list"
+      data={unpinnedProjects}
+      keyExtractor={projectViewKeyExtractor}
+      renderItem={renderProject}
+      onDragEnd={handleProjectDragEnd}
+      extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+      scrollEnabled={false}
+      useDragHandle
+      nestable={platformIsNative}
+      simultaneousGestureRef={parentGestureRef}
+      gestureHostPresented={dragGestureHostActive}
+      containerStyle={styles.projectListContainer}
+    />
+  );
+  let projectBody: ReactElement;
+  if (projects.length === 0) {
+    projectBody = (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
-    ) : (
-      <DraggableList
-        testID="sidebar-project-list"
-        data={unpinnedProjects}
-        keyExtractor={projectViewKeyExtractor}
-        renderItem={renderProject}
-        onDragEnd={handleProjectDragEnd}
-        extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-        scrollEnabled={false}
-        useDragHandle
-        nestable={platformIsNative}
-        simultaneousGestureRef={parentGestureRef}
-        gestureHostPresented={dragGestureHostActive}
-        containerStyle={styles.projectListContainer}
-      />
     );
+  } else if (isRustDaemonAdapterBuild) {
+    projectBody = (
+      <>
+        <SidebarGroupToggleRow
+          expanded={!projectsHidden}
+          onPress={toggleShowAllProjects}
+          hiddenCount={hiddenProjectWorkspaceCount}
+          testID="sidebar-projects-show-more"
+        />
+        {projectsHidden ? null : projectList}
+      </>
+    );
+  } else {
+    projectBody = projectList;
+  }
+
+  /* The header carries the display menu, which is the only way back out of a filter, so it
+    stays for as long as a filter is what emptied the list. It is absent only when the
+    sidebar is genuinely empty, where a section heading would sit over nothing.
+    Every filter that can empty this branch needs a term here: a project filter pinned to a
+    project whose chats are all pinned leaves `unpinnedProjects` empty, and without its term
+    the header would go with it, taking the only route back to the filter page. */
+  const listHeader =
+    unpinnedProjects.length > 0 ||
+    hasActiveHostFilter ||
+    hasActiveProjectFilter ||
+    sidebarFilterEmpty
+      ? listHeaderComponent
+      : null;
 
   const content = (
     <>
-      {favoriteChats.length > 0 ? (
-        <View style={styles.pinnedSection} testID="sidebar-favorites-section">
-          <SidebarSectionHeader
-            title={t("rustV2.workspaceList.favorites")}
-            collapsed={favoritesCollapsed}
-            onToggle={toggleFavoritesCollapsed}
-            testID="sidebar-favorites-section-header"
-          />
-          {favoritesCollapsed ? null : (
-            <View style={styles.workspaceListContainer}>
-              {favoriteChats.map((workspace) => renderPinnedChatRow(workspace))}
-            </View>
-          )}
-        </View>
-      ) : null}
+      {/* Rust builds: the header heads every section, since all of them are workspaces. */}
+      {isRustDaemonAdapterBuild ? listHeader : null}
+      <SidebarFlatSection
+        title={t("rustV2.workspaceList.favorites")}
+        testID="sidebar-favorites-section"
+        collapsed={favoritesCollapsed}
+        onToggle={toggleFavoritesCollapsed}
+        workspaces={favorites}
+        renderRow={renderPinnedChatRow}
+      />
       {pinnedChats.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <SidebarSectionHeader
@@ -2702,18 +2778,15 @@ function ProjectModeList({
           )}
         </View>
       ) : null}
-      {/* The header carries the display menu, which is the only way back out of a filter, so it
-        stays for as long as a filter is what emptied the list. It is absent only when the
-        sidebar is genuinely empty, where a section heading would sit over nothing.
-        Every filter that can empty this branch needs a term here: a project filter pinned to a
-        project whose chats are all pinned leaves `unpinnedProjects` empty, and without its term
-        the header would go with it, taking the only route back to the filter page. */}
-      {unpinnedProjects.length > 0 ||
-      hasActiveHostFilter ||
-      hasActiveProjectFilter ||
-      sidebarFilterEmpty
-        ? listHeaderComponent
-        : null}
+      <SidebarFlatSection
+        title={t("rustV2.workspaceList.recent")}
+        testID="sidebar-recent-section"
+        collapsed={recentCollapsed}
+        onToggle={toggleRecentCollapsed}
+        workspaces={recent}
+        renderRow={renderPinnedChatRow}
+      />
+      {isRustDaemonAdapterBuild ? null : listHeader}
       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
       {listFooterComponent}
       <SidebarToastClearance />

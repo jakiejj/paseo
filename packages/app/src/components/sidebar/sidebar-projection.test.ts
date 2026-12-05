@@ -84,6 +84,12 @@ function projectionInput(options?: {
     projectNamesByViewKey: new Map([["project", "Project"]]),
     groupMode: options?.groupMode ?? ("project" as const),
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
+    favoritesCollapsed: false,
+    recentCollapsed: false,
+    projectsHidden: false,
+    now: 0,
+    localActivityAtByKey: {},
+    recentWindowMs: null,
     collapsedProjectKeys: new Set<string>(),
     collapsedWorkspaceGroupKeys: new Set<string>(),
     t: i18n.t,
@@ -110,6 +116,14 @@ function twoProjectInput(groupMode: "project" | "status") {
       ["other-project", "Other project"],
     ]),
   };
+}
+
+function projectWorkspaceIds(project: { workspaces: { workspaceId: string }[] }): string[] {
+  return ids(project.workspaces);
+}
+
+function ids(targets: { workspaceId: string }[]): string[] {
+  return targets.map((target) => target.workspaceId);
 }
 
 describe("buildSidebarProjection", () => {
@@ -174,5 +188,54 @@ describe("buildSidebarProjection", () => {
     expect(projection.shortcutModel.shortcutTargets).toEqual([
       { serverId: "srv", workspaceId: "unpinned" },
     ]);
+  });
+
+  describe("sections (Rust builds)", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const NOW = 100 * DAY;
+    function sectionsInput(overrides: { projectsHidden?: boolean; favoritesCollapsed?: boolean }) {
+      const favorite = makeWorkspace("favorite");
+      favorite.entry.favorite = true;
+      const recent = makeWorkspace("recent");
+      recent.entry.statusEnteredAt = new Date(NOW - DAY / 2);
+      const busy = makeWorkspace("busy", "running");
+      busy.entry.statusEnteredAt = new Date(NOW - 3 * DAY);
+      const idle = makeWorkspace("idle", "done", [], "other-project");
+      idle.entry.statusEnteredAt = new Date(NOW - 3 * DAY);
+      const all = [favorite, recent, busy, idle];
+      return {
+        ...projectionInput(),
+        projects: [
+          makeProject([favorite.placement, recent.placement, busy.placement]),
+          makeProject([idle.placement], "other-project"),
+        ],
+        pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+        workspaceEntriesByKey: new Map(all.map(({ entry }) => [entry.workspaceKey, entry])),
+        now: NOW,
+        recentWindowMs: DAY,
+        projectsHidden: overrides.projectsHidden ?? false,
+        favoritesCollapsed: overrides.favoritesCollapsed ?? false,
+      };
+    }
+
+    it("walks Favorites, then Recent, then the project groups", () => {
+      const projection = buildSidebarProjection(sectionsInput({}));
+      expect(ids(projection.sections.favorites)).toEqual(["favorite"]);
+      expect(ids(projection.sections.recent)).toEqual(["busy", "recent"]);
+      expect(projection.sections.projects.map(projectWorkspaceIds)).toEqual([[], ["idle"]]);
+      expect(ids(projection.shortcutModel.shortcutTargets)).toEqual([
+        "favorite",
+        "busy",
+        "recent",
+        "idle",
+      ]);
+    });
+
+    it("skips the project groups behind Show more and a collapsed section", () => {
+      const projection = buildSidebarProjection(
+        sectionsInput({ projectsHidden: true, favoritesCollapsed: true }),
+      );
+      expect(ids(projection.shortcutModel.shortcutTargets)).toEqual(["busy", "recent"]);
+    });
   });
 });

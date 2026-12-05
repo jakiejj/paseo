@@ -156,8 +156,12 @@ export function SidebarStatusWorkspaceList({
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
-  const togglePinnedCollapsed = useSidebarCollapsedSectionsStore(
-    (state) => state.togglePinnedCollapsed,
+  const toggleSectionCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleSectionCollapsed,
+  );
+  const togglePinnedCollapsed = useCallback(
+    () => toggleSectionCollapsed("pinned"),
+    [toggleSectionCollapsed],
   );
   const [pinnedWorkspacesExpanded, setPinnedWorkspacesExpanded] = useState(false);
   const togglePinnedWorkspacesExpanded = useCallback(

@@ -26,7 +26,7 @@ export function SidebarGroupToggleRow({
   hiddenCount,
   testID,
 }: {
-  /** The folded workspaces behind the toggle; when set, the collapsed label says how many. */
+  /** The workspaces behind the toggle; when set, the collapsed label says how many. */
   hiddenCount?: number;
   expanded: boolean;
   onPress: () => void;

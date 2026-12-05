@@ -136,43 +136,20 @@ describe("selectSidebarGroupVisibility", () => {
   });
 });
 
-describe("recent policy (workspace fold)", () => {
-  const recentPolicy = {
-    kind: "recent" as const,
-    isActive: (item: { workspaceId: string }) => item.workspaceId.startsWith("a"),
-  };
-
-  it("shows only active items and folds the idle rest behind a toggle", () => {
-    const items = [
-      { serverId: "s", workspaceId: "idle1" },
-      { serverId: "s", workspaceId: "active1" },
-      { serverId: "s", workspaceId: "idle2" },
-    ];
+describe("all policy (Rust project groups)", () => {
+  it("shows every item in order with no toggle", () => {
+    const items = Array.from({ length: 12 }, (_, index) => ({
+      serverId: "s",
+      workspaceId: `w${index}`,
+    }));
     const result = selectSidebarGroupVisibility({
       items,
       expanded: false,
-      policy: recentPolicy,
-      selection: null,
+      policy: { kind: "all" },
+      selection: { serverId: "s", workspaceId: "w11" },
     });
-    expect(result.visibleItems.map((item) => item.workspaceId)).toEqual(["active1"]);
-    expect(result.canToggle).toBe(true);
-  });
-
-  it("reveals everything when expanded and has no toggle without idle items", () => {
-    const items = [{ serverId: "s", workspaceId: "active1" }];
-    const none = selectSidebarGroupVisibility({
-      items,
-      expanded: false,
-      policy: recentPolicy,
-      selection: null,
-    });
-    expect(none.canToggle).toBe(false);
-    const expandedResult = selectSidebarGroupVisibility({
-      items: [...items, { serverId: "s", workspaceId: "idle" }],
-      expanded: true,
-      policy: recentPolicy,
-      selection: null,
-    });
-    expect(expandedResult.visibleItems).toHaveLength(2);
+    expect(result.visibleItems).toEqual(items);
+    expect(result.leadingItem).toBeNull();
+    expect(result.canToggle).toBe(false);
   });
 });
