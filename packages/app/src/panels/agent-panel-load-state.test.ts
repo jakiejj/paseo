@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentScreenMissingState } from "@/hooks/use-agent-screen-state-machine";
 import {
-  clearHistorySyncErrorAfterSuccessfulSync,
+  clearMissingAgentErrorOnReconnect,
   reconcileMissingAgentStateWithPresentAgent,
 } from "./agent-panel-load-state";
 
@@ -18,29 +18,25 @@ describe("reconcileMissingAgentStateWithPresentAgent", () => {
     ).toEqual({ kind: "idle" });
   });
 
-  it("preserves history sync errors while the agent record is present", () => {
-    const state: AgentScreenMissingState = {
-      kind: "error",
-      message: "Failed to get logs: session is archived",
-    };
-
-    expect(reconcileMissingAgentStateWithPresentAgent(state)).toBe(state);
+  it("clears a failed lookup once the agent record and its history are present", () => {
+    // A lookup that failed when the socket dropped mid-call stood as the panel's sync error
+    // ("Couldn't refresh agent history.") after the connection came back.
+    expect(
+      reconcileMissingAgentStateWithPresentAgent({ kind: "error", message: "Connection closed" }),
+    ).toEqual({ kind: "idle" });
   });
 });
 
-describe("clearHistorySyncErrorAfterSuccessfulSync", () => {
-  it("clears a sync error after a later successful refresh", () => {
+describe("clearMissingAgentErrorOnReconnect", () => {
+  it("clears a failed lookup so the reconnected panel looks the agent up again", () => {
     expect(
-      clearHistorySyncErrorAfterSuccessfulSync({
-        kind: "error",
-        message: "Failed to get logs: session is archived",
-      }),
+      clearMissingAgentErrorOnReconnect({ kind: "error", message: "Connection closed" }),
     ).toEqual({ kind: "idle" });
   });
 
   it("leaves non-error states alone", () => {
     const state: AgentScreenMissingState = { kind: "resolving" };
 
-    expect(clearHistorySyncErrorAfterSuccessfulSync(state)).toBe(state);
+    expect(clearMissingAgentErrorOnReconnect(state)).toBe(state);
   });
 });

@@ -178,6 +178,42 @@ describe("SubscriptionStore", () => {
     expect(open()).toHaveLength(1);
   });
 
+  it("reopens a failed subscription at once when its connection comes back", () => {
+    const store = new SubscriptionStore();
+    const { source, subs, open } = createSource();
+    const reconnected = new Set<() => void>();
+    source.onConnected = (listener) => {
+      reconnected.add(listener);
+      return () => reconnected.delete(listener);
+    };
+    store.setSource("h1", source);
+    store.acquire("h1", items, {});
+    // Each reopen during the outage fails, so the backoff grows past the outage.
+    const error = new Error("Connection closed");
+    for (let failure = 0; failure < 8; failure += 1) {
+      const [sub] = open();
+      sub!.handlers.closed(error);
+      sub!.closed = true;
+      vi.advanceTimersByTime(REOPEN_BASE_MS * 2 ** failure);
+    }
+    open()[0]!.handlers.closed(error);
+    subs.at(-1)!.closed = true;
+    expect(store.read("h1", items, {})).toEqual({ status: "loading", error });
+
+    for (const listener of reconnected) listener();
+    const [reopened] = open();
+    expect(reopened?.topic).toBe("items");
+    reopened!.handlers.snapshot([{ id: "a", name: "A" }], { resumed: false });
+    expect(store.read("h1", items, {}).status).toBe("live");
+
+    // A live subscription is left alone; the connection resubscribes it itself.
+    for (const listener of reconnected) listener();
+    expect(open()).toEqual([reopened]);
+
+    store.setSource("h1", null);
+    expect(reconnected.size).toBe(0);
+  });
+
   it("drops a subscription that sends a malformed delta and starts it fresh", () => {
     const store = new SubscriptionStore();
     const { source, subs, open } = createSource();

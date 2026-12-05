@@ -105,6 +105,8 @@ function valueOf<State>(state: TopicState<State>): State | undefined {
 
 export class SubscriptionStore {
   private readonly sources = new Map<string, TopicSource>();
+  /** Stops watching each source's reconnects. */
+  private readonly unwatch = new Map<string, () => void>();
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
 
@@ -115,8 +117,13 @@ export class SubscriptionStore {
       if (!source) this.rejectHostWaiters(host);
       return;
     }
-    if (source) this.sources.set(host, source);
-    else this.sources.delete(host);
+    this.unwatch.get(host)?.();
+    this.unwatch.delete(host);
+    if (source) {
+      this.sources.set(host, source);
+      const stop = source.onConnected?.(() => this.reopenFailed(host, source));
+      if (stop) this.unwatch.set(host, stop);
+    } else this.sources.delete(host);
     let changed = false;
     for (const entry of this.entries.values()) {
       if (entry.host !== host) continue;
@@ -334,6 +341,21 @@ export class SubscriptionStore {
       this.scheduleReopen(entry);
       this.notify();
       return false;
+    }
+  }
+
+  /**
+   * The host's connection is back: entries waiting out a reopen backoff open now, with the
+   * backoff reset. Open ones are left alone; the connection resubscribes them itself.
+   */
+  private reopenFailed(host: string, source: TopicSource): void {
+    if (this.sources.get(host) !== source) return;
+    for (const entry of this.entries.values()) {
+      if (entry.host !== host || entry.handle || entry.refs === 0) continue;
+      if (entry.reopenTimer) clearTimeout(entry.reopenTimer);
+      entry.reopenTimer = null;
+      entry.failures = 0;
+      this.open(entry, source);
     }
   }
 

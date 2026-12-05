@@ -73,16 +73,18 @@ export function isGroupableToolCall(
   if (item.kind !== "tool_call" || isTurnTrigger(item)) {
     return false;
   }
+  if (isQuestionToolCall(item)) return false;
   const descriptor = describeToolCall(item);
-  return (
-    descriptor.detail.type !== "plan" &&
-    !isQuestion(descriptor.detail) &&
-    descriptor.name.trim().toLowerCase() !== "speak"
-  );
+  return descriptor.detail.type !== "plan" && descriptor.name.trim().toLowerCase() !== "speak";
 }
 
-/** A question the agent asked (the daemon's detail carries `questions`); it and its answer stay in view. */
-function isQuestion(detail: object): boolean {
+/**
+ * A question the agent asked (the daemon's detail carries `questions`). It and its answer stay in
+ * view: never grouped with other calls, never folded into a turn's summary.
+ */
+export function isQuestionToolCall(item: StreamItem): boolean {
+  if (item.kind !== "tool_call") return false;
+  const { detail } = describeToolCall(item);
   return Array.isArray((detail as { questions?: unknown }).questions);
 }
 

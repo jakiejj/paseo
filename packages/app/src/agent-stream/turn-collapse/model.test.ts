@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
 
@@ -30,7 +31,7 @@ function thought(id: string): StreamItem {
   return { kind: "thought", id, text: id, timestamp: at, status: "ready" };
 }
 
-function shell(id: string): ToolCallItem {
+function toolCall(id: string, name: string, detail: ToolCallDetail): ToolCallItem {
   return {
     kind: "tool_call",
     id,
@@ -40,13 +41,17 @@ function shell(id: string): ToolCallItem {
       data: {
         provider: "claude",
         callId: id,
-        name: "Bash",
+        name,
         status: "completed",
         error: null,
-        detail: { type: "shell", command: "ls" },
+        detail,
       },
     },
   };
+}
+
+function shell(id: string): ToolCallItem {
+  return toolCall(id, "Bash", { type: "shell", command: "ls" });
 }
 
 function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {}) {
@@ -281,6 +286,21 @@ describe("collapseTurns", () => {
     const result = collapse(tail);
     expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "steer", "done"]);
     expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
+  });
+
+  it("keeps an answered question visible when the turn's work folds", () => {
+    const question = toolCall("ask", "AskUserQuestion", {
+      type: "plain_text",
+      label: "Asking for your input",
+      text: "Which one?\n→ configurable, 24h by default",
+      questions: [{ question: "Which one?", answer: "configurable, 24h by default" }],
+    } as ToolCallDetail);
+    const result = collapse([user("u1"), shell("c1"), question, shell("c2"), reply("final")]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "ask", "final"]);
+    expect(result.tail[1]).toMatchObject({
+      tools: expect.objectContaining({ commandCount: 2, otherToolCount: 0 }),
+    });
+    expect(result.hostIdByHiddenRowId.has("ask")).toBe(false);
   });
 
   it("reveals every raw call inside an expanded turn", () => {

@@ -9,6 +9,7 @@ import {
   type TurnSummaryItem,
 } from "@/types/stream";
 import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-level/overview/model";
+import { isQuestionToolCall } from "@/tool-calls/detail-level/grouping";
 
 export interface TurnCollapse {
   tail: StreamItem[];
@@ -46,7 +47,8 @@ function summarizeTurn(
 ): OverviewSummary {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
   for (const item of items) {
-    if ((item.kind === "tool_call" || item.kind === "thought") && !isTurnTrigger(item))
+    if (staysVisibleWhenCollapsed(item)) continue;
+    if (item.kind === "tool_call" || item.kind === "thought")
       calls.push(...(getGroupedCalls(item.id) ?? [item]));
   }
   return summarizeToolCalls(calls);
@@ -100,8 +102,14 @@ function summaryRow(
   };
 }
 
+/** Rows a folded turn keeps in the chat; an answered question shows what the user chose. */
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
+  return (
+    isTurnTrigger(item) ||
+    item.kind === "compaction" ||
+    item.kind === "provider_switch" ||
+    isQuestionToolCall(item)
+  );
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {

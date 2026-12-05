@@ -74,7 +74,7 @@ export function buildToolCallPresentation(
   return {
     detail,
     displayName: displayModel.displayName,
-    summary: displayModel.summary,
+    summary: answeredSummary(detail) ?? displayModel.summary,
     errorText: displayModel.errorText,
     icon: input.resolveIcon(input.toolName, detail),
     isLoadingDetails,
@@ -84,6 +84,16 @@ export function buildToolCallPresentation(
     isPlan: input.detail?.type === "plan",
     planOutcome: input.detail?.type === "plan" ? resolvePlanOutcome(input) : undefined,
   };
+}
+
+/** An answered question's row reads as what the user chose (the daemon's `questions[].answer`). */
+function answeredSummary(detail: ToolCallDetail | undefined): string | undefined {
+  const questions = (detail as { questions?: unknown } | undefined)?.questions;
+  if (!Array.isArray(questions)) return undefined;
+  const answers = questions
+    .map((q) => (q && typeof q === "object" ? (q as { answer?: unknown }).answer : undefined))
+    .filter((answer): answer is string => typeof answer === "string" && answer.length > 0);
+  return answers.length > 0 ? answers.join(" · ") : undefined;
 }
 
 function resolvePlanOutcome(input: BuildToolCallPresentationInput): PlanOutcome | undefined {

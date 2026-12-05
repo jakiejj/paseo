@@ -205,6 +205,8 @@ export interface RustTopicSource {
   call(method: string, params: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
   /** `listener(method, params)` after each call of this client succeeds. */
   onCalled(listener: (method: string, params: unknown) => void): () => void;
+  /** `listener()` on each welcome after this call: the connection is back. */
+  onConnected(listener: () => void): () => void;
   /**
    * The name the daemon knows this client by (welcome `caller`, the token's name), which it
    * records as the author of the client's posts, checkpoints and prompts. Null before a welcome.
@@ -1265,6 +1267,10 @@ class AdapterDaemonClient {
           this.callListeners.delete(listener);
         };
       },
+      onConnected: (listener) =>
+        this.conn.onState((state) => {
+          if (state.status === "connected") listener();
+        }),
       callerName: () => this.conn.welcome?.caller || null,
     };
     return this.topicSource;

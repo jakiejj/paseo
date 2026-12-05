@@ -448,6 +448,24 @@ describe("subscriptions", () => {
     return { seen, handle };
   }
 
+  it("tells the store each time the connection comes back", async () => {
+    const c = client();
+    await c.connect();
+    let connected = 0;
+    const stop = c.rustTopicSource().onConnected?.(() => {
+      connected += 1;
+    });
+    expect(connected).toBe(0);
+    daemon.dropClients();
+    await until(() => connected === 1);
+    expect(c.getConnectionState().status).toBe("connected");
+    stop?.();
+    daemon.dropClients();
+    await until(() => c.getConnectionState().status === "disconnected");
+    await until(() => c.getConnectionState().status === "connected");
+    expect(connected).toBe(1);
+  });
+
   it("tells the store a dropped socket interrupted a subscription, then resumes it", async () => {
     agents.upsert(agent("a1"), { skipSend: true });
     const c = client();

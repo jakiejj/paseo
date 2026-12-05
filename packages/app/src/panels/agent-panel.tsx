@@ -71,7 +71,10 @@ import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useWorkspaceArchiveUndoRestoringAgent } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
-import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
+import {
+  clearMissingAgentErrorOnReconnect,
+  reconcileMissingAgentStateWithPresentAgent,
+} from "@/panels/agent-panel-load-state";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
@@ -939,7 +942,9 @@ function ChatAgentContent({
     viewedTimelineSync.retryVisibleAgentTimeline(agentId);
   }, [agentId, viewedTimelineSync]);
 
+  // The sync-error callout also stands for a failed lookup, so its retry looks the agent up again.
   const retryTimelineSync = useCallback(() => {
+    setMissingAgentState(clearMissingAgentErrorOnReconnect);
     if (!agentId || !viewedTimelineSync) return;
     viewedTimelineSync.retryVisibleAgentTimeline(agentId);
   }, [agentId, viewedTimelineSync]);
@@ -948,6 +953,10 @@ function ChatAgentContent({
     initAttemptTokenRef.current += 1;
     setMissingAgentState({ kind: "idle" });
   }, [agentId, serverId]);
+
+  useEffect(() => {
+    if (isConnected) setMissingAgentState(clearMissingAgentErrorOnReconnect);
+  }, [isConnected]);
 
   useEffect(() => {
     if (!agentId) {

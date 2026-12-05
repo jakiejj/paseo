@@ -30,6 +30,40 @@ function fakeResolveIcon(
 }
 
 describe("tool-call presentation", () => {
+  it("summarizes an answered question by its answers", () => {
+    const detail = {
+      type: "plain_text",
+      label: "Asking for your input",
+      text: "Layout?\n→ Favorites\n\nRecent?\n→ configurable, 24h by default",
+      questions: [
+        { question: "Layout?", answer: "Favorites" },
+        { question: "Recent?", answer: "configurable, 24h by default" },
+        { question: "Skipped?" },
+      ],
+    } as ToolCallDetail;
+    const answered = buildToolCallPresentation({
+      toolName: "AskUserQuestion",
+      status: "completed",
+      error: null,
+      detail,
+      resolveIcon: fakeResolveIcon,
+    });
+    expect(answered.summary).toBe("Favorites · configurable, 24h by default");
+
+    const unanswered = buildToolCallPresentation({
+      toolName: "AskUserQuestion",
+      status: "running",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Asking for your input",
+        questions: [{ question: "Layout?" }],
+      } as ToolCallDetail,
+      resolveIcon: fakeResolveIcon,
+    });
+    expect(unanswered.summary).toBe("Asking for your input");
+  });
+
   it("builds badge, detail, icon, and file-open policy in one model", () => {
     const presentation = buildToolCallPresentation({
       toolName: "read_file",

@@ -59,6 +59,11 @@ export interface TopicSource {
    */
   onCalled?(listener: (method: string, params: unknown) => void): () => void;
   /**
+   * `listener()` each time the connection (re)connects. Subscriptions waiting out a reopen
+   * backoff reopen then, so an error from the outage does not outlast it.
+   */
+  onConnected?(listener: () => void): () => void;
+  /**
    * The name the daemon knows this client by (the token's name): the author name it records on
    * this client's posts, checkpoints and prompts. Null before the connection's first welcome.
    */
