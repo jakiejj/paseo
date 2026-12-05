@@ -1824,6 +1824,96 @@ async fn deleted_agent_stays_deleted_under_concurrent_get() -> anyhow::Result<()
     Ok(())
 }
 
+/// `agent.import` takes a `cwd`: a folder inside the workspace the session
+/// ran in. Without it, a session run in a subfolder is not found; a `cwd`
+/// outside the workspace (or a sibling that shares its prefix) is refused.
+#[tokio::test]
+async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let home = dir.path().join("home");
+    let repo = std::fs::canonicalize(dir.path().join("repo"))?;
+    let sub = repo.join("skills").join("paseo");
+    std::fs::create_dir_all(&sub)?;
+    let sibling = dir.path().join("repo-other");
+    std::fs::create_dir_all(&sibling)?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let mut toml = std::fs::read_to_string(dir.path().join("config.toml"))?;
+    for id in ["claude", "codex"] {
+        toml.push_str(&format!(
+            "\n[agents.providers.{id}]\ncommand = {bin:?}\nenv = {{ HOME = {:?}, FAKE_ACP_LOG = {:?} }}\n",
+            home.to_string_lossy(),
+            dir.path().join("acp.log").to_string_lossy(),
+        ));
+    }
+    std::fs::write(dir.path().join("config.toml"), toml)?;
+    let sub_str = sub.to_string_lossy().into_owned();
+
+    // Claude Code: the transcript folder is named for the session's cwd.
+    let project = home
+        .join(".claude/projects")
+        .join(sub_str.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    std::fs::create_dir_all(&project)?;
+    std::fs::write(
+        project.join("c-sub.jsonl"),
+        format!(
+            "{}\n",
+            json!({"type": "user", "sessionId": "c-sub", "cwd": sub_str,
+                   "message": {"role": "user", "content": "from the subfolder"}})
+        ),
+    )?;
+    // Codex: the transcript is found by its id under ~/.codex/sessions.
+    let day = home.join(".codex/sessions/2026/12/01");
+    std::fs::create_dir_all(&day)?;
+    std::fs::write(
+        day.join("rollout-2026-12-01T10-00-00-x-sub.jsonl"),
+        [
+            json!({"type": "session_meta", "payload": {"id": "x-sub", "cwd": sub_str}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "codex here"}}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    )?;
+
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let import = |provider: &str, id: &str, cwd: Option<&str>| {
+        let mut p = json!({"provider": provider, "session_id": id, "workspace_id": WS});
+        if let Some(cwd) = cwd {
+            p["cwd"] = json!(cwd);
+        }
+        async {
+            e.call("agent.import", p)
+                .await
+                .map(|v| serde_json::from_value::<Agent>(v).ok())
+        }
+    };
+
+    for (provider, id) in [("claude", "c-sub"), ("codex", "x-sub")] {
+        let a = import(provider, id, Some(sub_str.as_str()))
+            .await
+            .map_err(|e| anyhow::anyhow!("{provider} {id}: {}", e.code))?
+            .ok_or_else(|| anyhow::anyhow!("{provider} {id}: no agent"))?;
+        assert_eq!(a.session_id.as_deref(), Some(id));
+        // Refused without the subfolder: the session ran outside the root.
+        let err = import(provider, id, None).await.err();
+        assert_eq!(
+            err.map(|e| e.code),
+            Some("bad_request".into()),
+            "{provider}"
+        );
+    }
+
+    let sibling_str = sibling.to_string_lossy().into_owned();
+    let outside = [sibling_str.as_str(), "/somewhere/else"];
+    for cwd in outside {
+        let err = import("claude", "c-sub", Some(cwd)).await.err();
+        assert_eq!(err.map(|e| e.code), Some("bad_request".into()), "{cwd}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn import_replays_history() -> anyhow::Result<()> {
     let e = env().await?;

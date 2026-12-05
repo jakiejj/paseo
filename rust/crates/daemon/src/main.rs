@@ -443,7 +443,7 @@ enum AgentCmd {
         session_id: String,
         #[arg(long, default_value = "claude")]
         provider: String,
-        /// Directory to run in; its project's Main workspace is used (default: current dir).
+        /// Directory the session ran in: the workspace path or a folder inside it. Its project's Main workspace is used (default: current dir).
         #[arg(long, conflicts_with = "workspace")]
         cwd: Option<PathBuf>,
         /// Workspace id to run in instead of `--cwd`.
@@ -1244,9 +1244,15 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 cwd,
                 workspace,
             } => {
+                // An explicit `--cwd` may be a folder inside the workspace
+                // the session ran in; the daemon checks it is.
+                let folder = cwd.clone();
                 let ws = workspace_for(api, workspace, cwd).await?;
-                let p =
+                let mut p =
                     json!({ "provider": provider, "session_id": session_id, "workspace_id": ws });
+                if let Some(folder) = folder {
+                    p["cwd"] = json!(api.dir(Some(folder))?);
+                }
                 api.show(View::Agent, "agent.import", p).await?
             }
         },

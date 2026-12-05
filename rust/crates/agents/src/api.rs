@@ -318,6 +318,27 @@ struct ImportParams {
     provider: String,
     session_id: String,
     workspace_id: String,
+    /// The folder the session ran in: the workspace path or a folder inside
+    /// it. Default: the workspace path.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+/// The folder `agent.import` looks for the session in: `cwd` if given, which
+/// must be the workspace path or inside it, else the workspace path.
+fn import_cwd(workspace: &str, cwd: Option<&str>) -> Result<std::path::PathBuf, ApiError> {
+    let Some(cwd) = cwd else {
+        return Ok(std::path::PathBuf::from(workspace));
+    };
+    let root = std::fs::canonicalize(workspace).map_err(internal)?;
+    let dir = std::fs::canonicalize(cwd)
+        .map_err(|_| ApiError::bad_request(format!("cwd {cwd} does not exist")))?;
+    if !dir.starts_with(&root) {
+        return Err(ApiError::bad_request(format!(
+            "cwd {cwd} is not inside workspace {workspace}"
+        )));
+    }
+    Ok(dir)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1414,15 +1435,16 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 // A provider whose transcripts we can read: the session
-                // must have run in the workspace's directory.
+                // must have run in the workspace's directory, or in the
+                // `cwd` the caller names inside it.
                 if let Some((transcripts, dir)) = a.providers.transcripts(&p.provider) {
-                    let cwd = req.ctx.workspace(&p.workspace_id).await?.path;
+                    let root = req.ctx.workspace(&p.workspace_id).await?.path;
+                    let cwd = import_cwd(&root, p.cwd.as_deref())?;
                     let id = p.session_id.clone();
-                    let found = tokio::task::spawn_blocking(move || {
-                        transcripts.ran_in(&dir, std::path::Path::new(&cwd), &id)
-                    })
-                    .await
-                    .map_err(internal)?;
+                    let found =
+                        tokio::task::spawn_blocking(move || transcripts.ran_in(&dir, &cwd, &id))
+                            .await
+                            .map_err(internal)?;
                     if !found {
                         return Err(ApiError::bad_request(format!(
                             "no {} session {} in this workspace's directory",
