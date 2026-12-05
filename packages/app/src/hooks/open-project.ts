@@ -13,6 +13,8 @@ type OpenProjectErrorCode = NonNullable<OpenProjectPayload["errorCode"]>;
 export interface OpenProjectSuccess {
   ok: true;
   project: WorkspaceProjectDescriptorPayload;
+  /** The project's main workspace, when the host reports it. */
+  workspaceId?: string | null;
 }
 
 export interface OpenProjectFailure {
@@ -112,7 +114,7 @@ export async function openProjectDirectly(
     setHasHydratedWorkspaces: input.setHasHydratedWorkspaces,
   });
   return registered
-    ? { ok: true, project: payload.project }
+    ? { ok: true, project: payload.project, workspaceId: payload.workspaceId ?? null }
     : { ok: false, errorCode: null, error: "Unable to register project" };
 }
 

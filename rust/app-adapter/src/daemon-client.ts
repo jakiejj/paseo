@@ -1923,8 +1923,15 @@ class AdapterDaemonClient {
   async addProject(cwd: string, requestId?: string) {
     const rid = this.requestId(requestId);
     try {
-      const opened = await this.call<{ project: Project }>("project.open", { path: cwd });
-      return { requestId: rid, project: toProjectDescriptor(opened.project), error: null };
+      const opened = await this.call<{ project: Project; workspace?: Workspace }>("project.open", {
+        path: cwd,
+      });
+      return {
+        requestId: rid,
+        project: toProjectDescriptor(opened.project),
+        workspaceId: opened.workspace?.id ?? null,
+        error: null,
+      };
     } catch (error) {
       if (!(error instanceof DaemonRpcError)) throw error;
       const errorCode = error.code === "not_found" ? ("directory_not_found" as const) : null;

@@ -1371,6 +1371,17 @@ describe("app flows", () => {
     });
   });
 
+  it("reports the main workspace an added project opened", async () => {
+    const other: Project = { id: "p2", path: "/other", name: "", created_at: 2 };
+    const main = { id: "wks-main" } as Workspace;
+    daemon.methods.set("project.open", () => ({ project: other, workspace: main }));
+    const c = client();
+    await c.connect();
+    const added = await c.addProject("/other");
+    expect(added.error).toBeNull();
+    expect(added.workspaceId).toBe("wks-main");
+  });
+
   it("streams creation snapshots so the app can navigate to a new workspace", async () => {
     const wt: Workspace = {
       ...workspace,

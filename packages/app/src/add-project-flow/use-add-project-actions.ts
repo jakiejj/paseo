@@ -16,7 +16,8 @@ import { getHostRuntimeStore, useHostRuntimeClient } from "@/runtime/host-runtim
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
-import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
+import { buildHostWorkspaceRoute, buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   failAddProjectSubmission,
   progressAddProjectSubmission,
@@ -52,8 +53,31 @@ export interface AddProjectActions {
 
 /** What a submission's work reports: the project to open, or why it failed. */
 type SubmissionOutcome =
-  | { ok: true; project: WorkspaceProjectDescriptorPayload }
+  | { ok: true; project: WorkspaceProjectDescriptorPayload; workspaceId?: string | null }
   | { ok: false; error: string };
+
+/** How long an added project's workspace may take to reach the app before the add fails. */
+const WORKSPACE_ARRIVAL_TIMEOUT_MS = 15_000;
+
+const WORKSPACE_ARRIVAL_POLL_MS = 100;
+
+/**
+ * Resolves true once the workspace is in the session store, false after `timeoutMs`. The routed
+ * host sends the workspace as its own update, after the add response.
+ */
+async function waitForWorkspace(
+  serverId: string,
+  workspaceId: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const arrived = () => selectWorkspace(useSessionStore.getState(), serverId, workspaceId) !== null;
+  const deadline = Date.now() + timeoutMs;
+  while (!arrived()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, WORKSPACE_ARRIVAL_POLL_MS));
+  }
+  return true;
+}
 
 /**
  * The three ways a project gets added. Each one records its progress and failure in the flow
@@ -97,20 +121,38 @@ export function useAddProjectActions(input: {
         outcome = { ok: false, error: message };
       }
       if (!isCurrent()) return;
-      submissionRef.current = null;
       if (!outcome.ok) {
+        submissionRef.current = null;
         setState((state) => failAddProjectSubmission(state, outcome.error));
         return;
       }
+      // The workspace page renders nothing until its workspace is in the store, so wait for it
+      // rather than opening an empty page. The project stays added if it times out; a retry
+      // reopens the same folder, which is idempotent.
+      const workspaceId = outcome.workspaceId ?? null;
+      if (workspaceId) {
+        const arrived = await waitForWorkspace(serverId, workspaceId, WORKSPACE_ARRIVAL_TIMEOUT_MS);
+        if (!isCurrent()) return;
+        if (!arrived) {
+          submissionRef.current = null;
+          setState((state) =>
+            failAddProjectSubmission(state, "Project added, but its workspace did not arrive"),
+          );
+          return;
+        }
+      }
+      submissionRef.current = null;
       onClose();
       usePanelStore.getState().showMobileAgent();
       router.push(
-        buildNewWorkspaceRoute({
-          serverId,
-          projectId: outcome.project.projectId,
-          sourceDirectory: outcome.project.projectRootPath,
-          displayName: outcome.project.projectDisplayName,
-        }),
+        workspaceId
+          ? buildHostWorkspaceRoute(serverId, workspaceId)
+          : buildNewWorkspaceRoute({
+              serverId,
+              projectId: outcome.project.projectId,
+              sourceDirectory: outcome.project.projectRootPath,
+              displayName: outcome.project.projectDisplayName,
+            }),
       );
     },
     [onClose, setState],
@@ -123,7 +165,9 @@ export function useAddProjectActions(input: {
         hostId,
         async () => {
           const result = await openProject(path);
-          if (result.ok) return { ok: true, project: result.project };
+          if (result.ok) {
+            return { ok: true, project: result.project, workspaceId: result.workspaceId ?? null };
+          }
           if (getOpenProjectFailureReason(result) === "directory_not_found") {
             return { ok: false, error: "Folder not found" };
           }

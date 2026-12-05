@@ -4476,6 +4476,9 @@ export const ProjectAddResponseSchema = z.object({
     project: WorkspaceProjectDescriptorPayloadSchema.nullable(),
     error: z.string().nullable(),
     errorCode: z.enum(["directory_not_found"]).nullish().catch(null),
+    // The project's main workspace, so the app can open it. Optional: hosts that predate it
+    // omit the field and the app opens a new-workspace draft instead.
+    workspaceId: z.string().nullish(),
   }),
 });
 
