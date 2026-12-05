@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource, TopicSubscribeOptions } from "./source";
-import { SubscriptionStore, TopicParseError, type TopicState } from "./store";
+import { REOPEN_BASE_MS, SubscriptionStore, TOPIC_STALL_MS, TopicParseError, type TopicState } from "./store";
 import {
   agentTimelineTopic,
   EMPTY_TIMELINE,
@@ -251,5 +251,98 @@ describe("agent.timeline in the subscription store", () => {
     const state = value(store.read("h1", agentTimelineTopic, { id: "a1" }));
     expect(state && ids(state)).toEqual(["it_7", "it_8"]);
     expect(state?.hasOlder).toBe(false);
+  });
+});
+
+describe("agent.timeline catch-up always terminates", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function setupCalls(answer: (call: number) => Promise<unknown> | unknown) {
+    const subs: OpenSub[] = [];
+    const call = vi.fn((_method: string, _params: unknown) => answer(call.mock.calls.length));
+    const source: TopicSource = {
+      subscribe(_topic, params, handlers, options) {
+        const sub: OpenSub = {
+          params: () => (typeof params === "function" ? (params as () => unknown)() : params),
+          handlers,
+          options,
+          closed: false,
+        };
+        subs.push(sub);
+        return {
+          close: () => {
+            sub.closed = true;
+          },
+        };
+      },
+      call: call as TopicSource["call"],
+    };
+    const store = new SubscriptionStore();
+    store.setSource("h1", source);
+    return { store, subs, call };
+  }
+
+  const never = () => new Promise<never>(() => {});
+
+  it("a page load that never answers is refetched once, then fails visibly", async () => {
+    const { store, subs, call } = setupCalls((n) =>
+      n === 1 ? never() : Promise.resolve({ items: [item(0)], has_more: false }),
+    );
+    store.acquire("h1", agentTimelineTopic, { id: "a1" });
+    expect(call).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(TOPIC_STALL_MS);
+    await vi.waitFor(() => expect(subs).toHaveLength(1));
+    expect(call).toHaveBeenCalledTimes(2);
+    subs[0]?.handlers.snapshot([item(0)], { resumed: false });
+    expect(store.read("h1", agentTimelineTopic, { id: "a1" }).status).toBe("live");
+    expect(console.warn).toHaveBeenCalled();
+  });
+
+  it("a load that never answers twice ends in an error, not in loading", async () => {
+    const { store, call } = setupCalls(() => never());
+    store.acquire("h1", agentTimelineTopic, { id: "a1" });
+    vi.advanceTimersByTime(TOPIC_STALL_MS);
+    vi.advanceTimersByTime(TOPIC_STALL_MS);
+    await vi.advanceTimersByTimeAsync(TOPIC_STALL_MS);
+
+    const state = store.read("h1", agentTimelineTopic, { id: "a1" });
+    expect(state.status).toBe("loading");
+    expect(state.status === "loading" && state.error).toBeInstanceOf(Error);
+    expect(call.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a delta this client cannot parse reopens without since_rev", async () => {
+    const { store, subs } = setupCalls(() =>
+      Promise.resolve({ items: [item(0), item(1)], has_more: false }),
+    );
+    store.acquire("h1", agentTimelineTopic, { id: "a1" });
+    await vi.waitFor(() => expect(subs).toHaveLength(1));
+    subs[0]?.handlers.snapshot([item(0), item(1)], { resumed: false });
+    subs[0]?.handlers.delta({ op: "a-future-op" });
+
+    vi.advanceTimersByTime(REOPEN_BASE_MS * 2);
+    await vi.waitFor(() => expect(subs).toHaveLength(2));
+    expect(subs[1]?.params()).toEqual({ id: "a1" });
+  });
+
+  it("a resume that never sends a snapshot is retried without since_rev", async () => {
+    const { store, subs } = setupCalls(() =>
+      Promise.resolve({ items: [item(0), item(1)], has_more: false }),
+    );
+    store.acquire("h1", agentTimelineTopic, { id: "a1" });
+    await vi.waitFor(() => expect(subs).toHaveLength(1));
+    expect(subs[0]?.params()).toEqual({ id: "a1", since_rev: 2 });
+
+    vi.advanceTimersByTime(TOPIC_STALL_MS);
+    await vi.waitFor(() => expect(subs).toHaveLength(2));
+    expect(subs[1]?.params()).toEqual({ id: "a1" });
   });
 });

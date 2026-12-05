@@ -58,6 +58,19 @@ export class TopicReleasedError extends Error {
 
 export const REOPEN_BASE_MS = 250;
 export const REOPEN_MAX_MS = 30_000;
+/**
+ * How long an open may stay not live before the store refetches it authoritatively (no
+ * `since_rev`, a fresh page load). A second stall of that refetch is a terminal error: the
+ * state says so, and reopens continue on the backoff without hiding it behind "catching up".
+ */
+export const TOPIC_STALL_MS = 5_000;
+
+export class TopicStalledError extends Error {
+  constructor(topic: string) {
+    super(`${topic} did not answer`);
+    this.name = "TopicStalledError";
+  }
+}
 
 function reopenDelay(failures: number): number {
   return Math.min(REOPEN_MAX_MS, REOPEN_BASE_MS * 2 ** Math.min(failures, 10));
@@ -81,6 +94,13 @@ interface Entry {
   opening: object | null;
   failures: number;
   reopenTimer: ReturnType<typeof setTimeout> | null;
+  /** Fires when an open stays not live past `TOPIC_STALL_MS`. */
+  stallTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * The next open asks for the authoritative state: a resume the client could not apply, or an
+   * open that stalled, retries without the resume params. Cleared when the entry is live again.
+   */
+  authoritative: boolean;
   waiters: Waiter[];
 }
 
@@ -159,6 +179,8 @@ export class SubscriptionStore {
         opening: null,
         failures: 0,
         reopenTimer: null,
+        stallTimer: null,
+        authoritative: false,
         waiters: [],
       };
       this.entries.set(key, entry);
@@ -234,6 +256,7 @@ export class SubscriptionStore {
   }
 
   private open(entry: Entry, source: TopicSource): void {
+    this.armStall(entry, source);
     const load = entry.definition.resume?.load;
     if (load && valueOf(entry.state) === undefined) {
       this.loadThenOpen(entry, source, load);
@@ -285,7 +308,12 @@ export class SubscriptionStore {
     const current = () => entry.opening === opening;
     const resume = entry.definition.resume;
     // Read on every (re)send, so a reconnect resumes from what the entry holds then.
-    const params = resume ? () => resume.params(entry.params, valueOf(entry.state)) : entry.params;
+    const params = resume
+      ? () =>
+          entry.authoritative
+            ? entry.params
+            : resume.params(entry.params, valueOf(entry.state))
+      : entry.params;
     entry.handle = source.subscribe(
       entry.definition.topic,
       params,
@@ -302,6 +330,7 @@ export class SubscriptionStore {
             if (!this.apply(entry, () => resume.snapshot(previous, value))) return;
           } else if (!this.apply(entry, () => entry.definition.snapshot(value))) return;
           entry.failures = 0;
+          this.goLive(entry);
           const waiters = entry.waiters;
           entry.waiters = [];
           for (const waiter of waiters) waiter.resolve();
@@ -328,14 +357,16 @@ export class SubscriptionStore {
     );
   }
 
-  /** Runs a parse; a bad payload drops the subscription and reopens it fresh. */
+  /** Runs a parse; a bad payload drops the subscription and reopens it fresh, authoritatively. */
   private apply(entry: Entry, next: () => unknown): boolean {
     try {
       entry.state = { status: "live", value: next() };
+      this.goLive(entry);
       return true;
     } catch (error) {
       if (!(error instanceof TopicParseError)) throw error;
       this.closeHandle(entry);
+      entry.authoritative = true;
       this.markNotLive(entry, error);
       this.rejectWaiters(entry, error);
       this.scheduleReopen(entry);
@@ -370,9 +401,56 @@ export class SubscriptionStore {
     }, delay);
   }
 
+  private goLive(entry: Entry): void {
+    entry.authoritative = false;
+    if (entry.stallTimer) clearTimeout(entry.stallTimer);
+    entry.stallTimer = null;
+  }
+
+  /** Starts the stall clock for an open that has not gone live (restarts it on each open). */
+  private armStall(entry: Entry, source: TopicSource): void {
+    // Only a resumable topic has a catch-up to fall back from; a collection waits as it always did.
+    if (!entry.definition.resume) return;
+    if (entry.stallTimer) clearTimeout(entry.stallTimer);
+    entry.stallTimer = setTimeout(() => {
+      entry.stallTimer = null;
+      this.stalled(entry, source);
+    }, TOPIC_STALL_MS);
+  }
+
+  /**
+   * An open that did not answer in time. The first stall refetches authoritatively; a stall of
+   * that refetch ends in an error state, so catch-up can not stay "catching up" forever.
+   */
+  private stalled(entry: Entry, source: TopicSource): void {
+    if (entry.refs === 0 || entry.state.status === "live" || this.sources.get(entry.host) !== source)
+      return;
+    const topic = entry.definition.topic;
+    const error = new TopicStalledError(topic);
+    if (entry.authoritative) {
+      console.warn(`[TopicStore] ${topic} stalled again after an authoritative refetch; giving up for now`, {
+        host: entry.host,
+      });
+      this.closeHandle(entry);
+      this.markNotLive(entry, error);
+      this.rejectWaiters(entry, error);
+      this.scheduleReopen(entry);
+      this.notify();
+      return;
+    }
+    console.warn(`[TopicStore] ${topic} did not answer within ${TOPIC_STALL_MS}ms; refetching it authoritatively`, {
+      host: entry.host,
+    });
+    entry.authoritative = true;
+    this.closeHandle(entry);
+    this.open(entry, source);
+  }
+
   private closeHandle(entry: Entry): void {
     if (entry.reopenTimer) clearTimeout(entry.reopenTimer);
     entry.reopenTimer = null;
+    if (entry.stallTimer) clearTimeout(entry.stallTimer);
+    entry.stallTimer = null;
     entry.opening = null;
     const handle = entry.handle;
     entry.handle = null;
