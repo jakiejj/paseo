@@ -1,4 +1,4 @@
-// Rust builds: the checkout status from the `git.status` topic (./checkout-status-topic.ts) instead
+// Rust builds: the checkout status from the `jj.status` topic (./checkout-status-topic.ts) instead
 // of a `checkout_status_request` per mount. Each status lands in the same query cache entry the
 // TypeScript daemon's push (`checkout_status_update`) fills, so cache readers keep working.
 

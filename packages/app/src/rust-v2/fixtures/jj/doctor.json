@@ -1,0 +1,20 @@
+{
+  "jj": {
+    "path": "/home/dev/.cargo/bin/jj",
+    "version": "0.48.0",
+    "supported": true
+  },
+  "git": {
+    "path": "/usr/bin/git",
+    "version": "2.39.5",
+    "colocated_workspaces": false
+  },
+  "worktree_roots": [
+    {
+      "path": "/mnt/data/worktrees",
+      "device": 2049,
+      "method": "checkout",
+      "free_bytes": 85899345920
+    }
+  ]
+}

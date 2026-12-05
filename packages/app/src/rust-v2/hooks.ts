@@ -11,16 +11,37 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { TopicSource } from "@/subscriptions/source";
 import { agentsTopic } from "@/subscriptions/topics";
 import type { WireAgent } from "@/subscriptions/wire";
-import { HOST_CAPABILITY } from "./model";
-import { callRust } from "./source";
-import { cloneTopic, forgeStatusTopic, threadPostsTopic, threadsTopic } from "./topics";
+import { archiveWarningParams, HOST_CAPABILITY, unpushedChanges } from "./model";
+import { callRust, toRustCallError } from "./source";
+import {
+  cloneTopic,
+  forgeStatusTopic,
+  jjOpsTopic,
+  jjStatusTopic,
+  threadPostsTopic,
+  threadsTopic,
+} from "./topics";
 import { topicValue, useRustTopic } from "./use-topic";
 import {
+  bookmarkSchema,
+  bookmarksSchema,
+  changeSchema,
+  changesSchema,
   checkpointSchema,
   checkpointsSchema,
   diffResultSchema,
   forgeStatusSchema,
   hostInfoSchema,
+  jjCommittedSchema,
+  jjDiffSchema,
+  jjDoctorSchema,
+  jjOpRestoredSchema,
+  jjOpRevertedSchema,
+  jjOutputSchema,
+  jjPushedSchema,
+  jjRestoreConflictSchema,
+  operationSchema,
+  operationsSchema,
   prCreatedSchema,
   providersSchema,
   restoredSchema,
@@ -28,6 +49,7 @@ import {
   workspaceSchema,
   workspacesSchema,
   type Checkpoint,
+  type Operation,
 } from "./wire";
 
 const NO_PARAMS = {};
@@ -160,6 +182,318 @@ export function useCheckpointDiff(
     dataShape: "value",
     staleTimeMs: 5_000,
   });
+}
+
+// ---------------------------------------------------------------- jj
+
+/**
+ * `jj.status` of a workspace, live: the working copy, the stack and trunk after every operation
+ * that touches the repo. Null id holds nothing.
+ */
+export function useJjStatus(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string | null,
+) {
+  return useRustTopic(
+    serverId,
+    source,
+    jjStatusTopic,
+    workspaceId ? { workspace_id: workspaceId } : null,
+  );
+}
+
+/** `jj.ops`: the repo's newest operations, live, keyed by operation id. */
+export function useJjOps(serverId: string, source: TopicSource | null, projectId: string | null) {
+  return useRustTopic(serverId, source, jjOpsTopic, projectId ? { project_id: projectId } : null);
+}
+
+/**
+ * The repo's newest operation as this workspace's `jj.status` last saw it. Reads key on it, so
+ * any operation (an agent's, the user's terminal, the daemon's) fetches them again, and none
+ * needs invalidating by hand.
+ */
+function useJjVersion(serverId: string, source: TopicSource | null, workspaceId: string) {
+  return topicValue(useJjStatus(serverId, source, workspaceId || null))?.op_id ?? null;
+}
+
+function jjKey(serverId: string, workspaceId: string, opId: string | null, ...rest: unknown[]) {
+  return ["rust-v2-jj", serverId, workspaceId, opId, ...rest] as const;
+}
+
+/** `jj.log`; the daemon's default revset is `trunk()..@ | trunk()`. */
+export function useJjLog(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string,
+  options: { revset?: string; limit?: number; enabled?: boolean } = {},
+) {
+  const opId = useJjVersion(serverId, source, workspaceId);
+  const { revset, limit, enabled = true } = options;
+  return useFetchQuery({
+    queryKey: jjKey(serverId, workspaceId, opId, "log", revset ?? null, limit ?? null),
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      const params: Record<string, unknown> = { workspace_id: workspaceId };
+      if (revset !== undefined) params.revset = revset;
+      if (limit !== undefined) params.limit = limit;
+      return callRust(source, "jj.log", params, changesSchema);
+    },
+    enabled: Boolean(source && workspaceId && opId) && enabled,
+    dataShape: "list",
+    staleTimeMs: 60_000,
+  });
+}
+
+export interface JjDiffInput {
+  /** Default `@`. */
+  change_id?: string;
+  /** Change id, commit id or `op:<id>`. */
+  from?: string;
+  to?: string;
+  path?: string;
+}
+
+/** `jj.diff`: one change's files, or `from`..`to`. Null input holds nothing. */
+export function useJjDiff(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string,
+  input: JjDiffInput | null,
+) {
+  const opId = useJjVersion(serverId, source, workspaceId);
+  return useFetchQuery({
+    queryKey: jjKey(serverId, workspaceId, opId, "diff", input),
+    queryFn: () => {
+      if (!source || !input) throw new Error("No Rust host source");
+      return callRust(source, "jj.diff", { workspace_id: workspaceId, ...input }, jjDiffSchema);
+    },
+    enabled: Boolean(source && workspaceId && opId && input),
+    dataShape: "value",
+    staleTimeMs: 60_000,
+  });
+}
+
+export function useJjBookmarks(serverId: string, source: TopicSource | null, workspaceId: string) {
+  const opId = useJjVersion(serverId, source, workspaceId);
+  return useFetchQuery({
+    queryKey: jjKey(serverId, workspaceId, opId, "bookmarks"),
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "jj.bookmarks", { workspace_id: workspaceId }, bookmarksSchema);
+    },
+    enabled: Boolean(source && workspaceId && opId),
+    dataShape: "list",
+    staleTimeMs: 60_000,
+  });
+}
+
+/** `jj.op.log`, newest first: this workspace's operations, or the whole repo's. */
+export function useJjOpLog(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string,
+  scope: "workspace" | "repo",
+) {
+  const opId = useJjVersion(serverId, source, workspaceId);
+  return useFetchQuery({
+    queryKey: jjKey(serverId, workspaceId, opId, "op-log", scope),
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "jj.op.log", { workspace_id: workspaceId, scope }, operationsSchema);
+    },
+    enabled: Boolean(source && workspaceId && opId),
+    dataShape: "list",
+    staleTimeMs: 60_000,
+  });
+}
+
+/** What archiving the workspace would leave only in the repo (null: everything is pushed). */
+export function useArchiveWarning(
+  serverId: string,
+  source: TopicSource | null,
+  workspaceId: string,
+  enabled: boolean,
+) {
+  const { revset, limit } = archiveWarningParams(workspaceId);
+  const query = useJjLog(serverId, source, workspaceId, { revset, limit, enabled });
+  return { ...query, warning: query.data ? unpushedChanges(query.data) : null };
+}
+
+/** `jj.doctor`: jj and git on the host, and how each worktree root populates workspaces. */
+export function useJjDoctor(serverId: string, source: TopicSource | null, enabled: boolean) {
+  return useFetchQuery({
+    queryKey: ["rust-v2-jj-doctor", serverId],
+    queryFn: () => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "jj.doctor", NO_PARAMS, jjDoctorSchema);
+    },
+    enabled: Boolean(source) && enabled,
+    dataShape: "value",
+    staleTimeMs: 60_000,
+  });
+}
+
+/** A jj call on the workspace; `params` come without `workspace_id`. */
+function useJjCall<Input, Result>(
+  source: TopicSource | null,
+  workspaceId: string,
+  method: string,
+  schema: z.ZodType<Result>,
+) {
+  return useMutation({
+    mutationFn: (params: Input) => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, method, { workspace_id: workspaceId, ...params }, schema);
+    },
+  });
+}
+
+/**
+ * Change edits. They answer once jj has run; the new state arrives on `jj.status`, so nothing
+ * here refetches.
+ */
+export function useJjChangeActions(source: TopicSource | null, workspaceId: string) {
+  return {
+    describe: useJjCall<{ change_id?: string; message: string }, z.infer<typeof changeSchema>>(
+      source,
+      workspaceId,
+      "jj.change.describe",
+      changeSchema,
+    ),
+    create: useJjCall<
+      { parents?: string[]; message?: string; insert_after?: string; insert_before?: string },
+      z.infer<typeof changeSchema>
+    >(source, workspaceId, "jj.change.new", changeSchema),
+    commit: useJjCall<{ message: string; paths?: string[] }, z.infer<typeof jjCommittedSchema>>(
+      source,
+      workspaceId,
+      "jj.change.commit",
+      jjCommittedSchema,
+    ),
+    edit: useJjCall<{ change_id: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.change.edit",
+      okSchema,
+    ),
+    squash: useJjCall<
+      { from?: string; into?: string; paths?: string[]; message?: string },
+      unknown
+    >(source, workspaceId, "jj.change.squash", okSchema),
+    split: useJjCall<{ change_id?: string; paths: string[]; message: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.change.split",
+      okSchema,
+    ),
+    abandon: useJjCall<{ change_id: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.change.abandon",
+      okSchema,
+    ),
+    rebase: useJjCall<
+      { source?: string; branch?: string; revision?: string; onto?: string },
+      unknown
+    >(source, workspaceId, "jj.change.rebase", okSchema),
+    restore: useJjCall<{ change_id?: string; from?: string; paths?: string[] }, unknown>(
+      source,
+      workspaceId,
+      "jj.change.restore",
+      okSchema,
+    ),
+    resolve: useJjCall<{ change_id: string; path: string; take: "ours" | "theirs" }, unknown>(
+      source,
+      workspaceId,
+      "jj.conflict.resolve",
+      okSchema,
+    ),
+  };
+}
+
+export function useJjBookmarkActions(source: TopicSource | null, workspaceId: string) {
+  return {
+    set: useJjCall<
+      { name: string; change_id?: string; allow_backwards?: boolean },
+      z.infer<typeof bookmarkSchema>
+    >(source, workspaceId, "jj.bookmark.set", bookmarkSchema),
+    rename: useJjCall<{ name: string; to: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.bookmark.rename",
+      okSchema,
+    ),
+    remove: useJjCall<{ name: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.bookmark.delete",
+      okSchema,
+    ),
+    track: useJjCall<{ name: string; remote: string }, unknown>(
+      source,
+      workspaceId,
+      "jj.bookmark.track",
+      okSchema,
+    ),
+  };
+}
+
+export function useJjGitActions(source: TopicSource | null, workspaceId: string) {
+  return {
+    fetch: useJjCall<{ remote?: string }, z.infer<typeof jjOutputSchema>>(
+      source,
+      workspaceId,
+      "jj.git.fetch",
+      jjOutputSchema,
+    ),
+    push: useJjCall<{ bookmark?: string }, z.infer<typeof jjPushedSchema>>(
+      source,
+      workspaceId,
+      "jj.git.push",
+      jjPushedSchema,
+    ),
+  };
+}
+
+/** History: checkpoints are labelled operations (docs/jj.md, "Checkpoints are operations"). */
+export function useJjOpActions(source: TopicSource | null, workspaceId: string) {
+  const unlabel = useMutation({
+    mutationFn: (op: Pick<Operation, "id">) => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "jj.op.unlabel", { op_id: op.id }, okSchema);
+    },
+  });
+  return {
+    label: useJjCall<{ label?: string }, z.infer<typeof operationSchema>>(
+      source,
+      workspaceId,
+      "jj.op.label",
+      operationSchema,
+    ),
+    unlabel,
+    restore: useJjCall<
+      { op_id: string; scope?: "workspace" | "repo"; force?: boolean },
+      z.infer<typeof jjOpRestoredSchema>
+    >(source, workspaceId, "jj.op.restore", jjOpRestoredSchema),
+    revert: useJjCall<{ op_id: string }, z.infer<typeof jjOpRevertedSchema>>(
+      source,
+      workspaceId,
+      "jj.op.revert",
+      jjOpRevertedSchema,
+    ),
+  };
+}
+
+/**
+ * What a refused `jj.op.restore {scope: "repo"}` would have rewound: other workspaces and
+ * bookmarks that moved since the operation. Null for any other failure.
+ */
+export function jjRestoreConflict(error: unknown) {
+  const failure = toRustCallError(error);
+  if (failure.code !== "conflict") return null;
+  const parsed = jjRestoreConflictSchema.safeParse(failure.data);
+  return parsed.success ? parsed.data : null;
 }
 
 // ---------------------------------------------------------------- forge

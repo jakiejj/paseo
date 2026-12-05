@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
-import type { WireGitStatus, WireProject, WireWorkspace } from "@/subscriptions/wire";
+import type { Change, WorkspaceJj } from "@/rust-v2/wire";
+import type { WireProject, WireWorkspace } from "@/subscriptions/wire";
 import type { CheckoutStatus } from "@/view-models/git-status";
 import { watchCheckoutStatus } from "./checkout-status-topic";
 
@@ -20,18 +21,16 @@ const project: WireProject = {
   id: "p1",
   path: "/repo",
   name: "repo",
-  git: true,
+  jj: { colocated: true },
   created_at: 1,
   remote: "github.com/acme/repo",
 };
 const worktree: WireWorkspace = {
   id: "w2",
   project_id: "p1",
-  kind: "worktree",
+  kind: "added",
   path: "/wt/x",
   title: "x",
-  branch: "x",
-  base: "develop",
   archived: false,
   created_by_daemon: true,
   created_at: 1,
@@ -52,32 +51,56 @@ function connect(host: string) {
   return { subs, open };
 }
 
+function change(id: string, overrides: Partial<Change> = {}): Change {
+  return {
+    change_id: id,
+    short_change_id: id.slice(0, 1),
+    commit_id: `${id}-commit`,
+    parents: [],
+    description: "",
+    author: { name: "Dev", email: "dev@example.com", at: 0 },
+    empty: false,
+    conflict: false,
+    divergent: false,
+    immutable: false,
+    conflicted_paths: [],
+    bookmarks: [],
+    working_copies: [],
+    ...overrides,
+  };
+}
+
 const hosts: string[] = [];
 afterEach(() => {
   for (const host of hosts.splice(0)) subscriptions.setSource(host, null);
 });
 
 describe("watchCheckoutStatus", () => {
-  it("holds the workspace's git.status and maps each value", () => {
-    hosts.push("git-host-1");
-    const fake = connect("git-host-1");
+  it("holds the workspace's jj.status and maps each value", () => {
+    hosts.push("jj-host-1");
+    const fake = connect("jj-host-1");
     const seen: CheckoutStatus[] = [];
-    const stop = watchCheckoutStatus("git-host-1", "/wt/x/", {
+    const stop = watchCheckoutStatus("jj-host-1", "/wt/x/", {
       status: (s) => seen.push(s),
       missing: () => {},
     });
     fake.open("workspaces").handlers.snapshot([worktree], { resumed: false });
     fake.open("projects").handlers.snapshot([project], { resumed: false });
-    const git = fake.open("git.status");
-    expect(git.params).toEqual({ workspace_id: "w2" });
+    const jj = fake.open("jj.status");
+    expect(jj.params).toEqual({ workspace_id: "w2" });
 
-    const status: WireGitStatus = {
-      branch: "x",
-      ahead: 0,
-      behind: 0,
-      files: [{ path: "a.ts", index: " ", worktree: "M" }],
+    const status: WorkspaceJj = {
+      workspace_id: "w2",
+      op_id: "op1",
+      working_copy: change("omqrpuxk", { parents: ["vurzpnst"] }),
+      stack: [],
+      trunk: change("vurzpnst", { bookmarks: ["develop"] }),
+      files: [{ path: "a.ts", status: "modified", conflict: false }],
+      conflicts: [],
+      stale: false,
+      divergent: false,
     };
-    git.handlers.snapshot(status, { resumed: false });
+    jj.handlers.snapshot(status, { resumed: false });
     expect(seen.at(-1)).toMatchObject({
       cwd: "/wt/x/",
       isGit: true,
@@ -85,46 +108,50 @@ describe("watchCheckoutStatus", () => {
       mainRepoRoot: "/repo",
       baseRef: "develop",
       comparisonBaseRef: "develop",
-      currentBranch: "x",
+      currentBranch: null,
       isDirty: true,
       upstreamState: "none",
-      aheadBehind: null,
+      aheadBehind: { ahead: 1, behind: 0 },
       remoteUrl: "https://github.com/acme/repo",
     });
 
-    git.handlers.delta({
+    jj.handlers.delta({
       ...status,
-      upstream: "origin/x",
-      ahead: 2,
-      behind: 1,
-      base: { ref: "develop", ahead: 3, behind: 0 },
+      op_id: "op2",
+      working_copy: change("kpqxywon", { parents: ["omqrpuxk"], empty: true }),
+      stack: [change("omqrpuxk", { parents: ["vurzpnst"], description: "Fix it\n" })],
       files: [],
+      bookmark: {
+        name: "x",
+        change_id: "omqrpuxk",
+        conflict: false,
+        remotes: [{ remote: "origin", change_id: "omqrpuxk", tracked: true, synced: true }],
+      },
     });
     expect(seen.at(-1)).toMatchObject({
       isDirty: false,
-      upstreamRef: "refs/remotes/origin/x",
+      currentBranch: "x",
       upstreamState: "tracked",
-      aheadBehind: { ahead: 3, behind: 0 },
-      aheadOfOrigin: 2,
-      behindOfOrigin: 1,
-      comparisonBaseRef: "origin/x",
+      aheadBehind: { ahead: 1, behind: 0 },
     });
 
     stop();
     expect(fake.subs.every((s) => s.closed)).toBe(true);
   });
 
-  it("reports a directory project as not git and a path with no workspace as missing", () => {
-    hosts.push("git-host-2");
-    const fake = connect("git-host-2");
+  it("reports a directory project as not a repo and a path with no workspace as missing", () => {
+    hosts.push("jj-host-2");
+    const fake = connect("jj-host-2");
     const seen: CheckoutStatus[] = [];
     let missing = 0;
-    const stop = watchCheckoutStatus("git-host-2", "/plain", {
+    const stop = watchCheckoutStatus("jj-host-2", "/plain", {
       status: (s) => seen.push(s),
       missing: () => (missing += 1),
     });
     fake.open("workspaces").handlers.snapshot([], { resumed: false });
-    fake.open("projects").handlers.snapshot([{ ...project, git: false }], { resumed: false });
+    fake.open("projects").handlers.snapshot([{ ...project, jj: undefined }], {
+      resumed: false,
+    });
     expect(missing).toBe(1);
 
     fake.open("workspaces").handlers.delta({
@@ -132,7 +159,7 @@ describe("watchCheckoutStatus", () => {
       item: { ...worktree, id: "w9", kind: "main", path: "/plain" },
     });
     expect(seen.at(-1)).toMatchObject({ cwd: "/plain", isGit: false });
-    expect(fake.subs.some((s) => s.topic === "git.status")).toBe(false);
+    expect(fake.subs.some((s) => s.topic === "jj.status")).toBe(false);
     stop();
   });
 });

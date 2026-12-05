@@ -1,24 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { diffParams, toParsedDiffFile } from "./git-diff";
+import { jjDiffParams, toParsedDiffFile } from "./git-diff";
 
-describe("diffParams", () => {
-  it("maps the app's three comparisons", () => {
-    const head = { kind: "worktree" };
-    expect(diffParams({ base: { kind: "rev", rev: "HEAD" }, head })).toEqual({});
-    expect(diffParams({ base: { kind: "rev", rev: "main" }, head, mergeBase: true })).toEqual({
-      base: "main",
-      merge_base: true,
-    });
+describe("jjDiffParams", () => {
+  const status = {
+    working_copy: { parents: ["uoomulpzrvuwypwwuqpysstosunsptkq"] },
+    trunk: { commit_id: "8227947cb3666a86fd27ad1d0e0b8f3d8fd1064c" },
+  };
+
+  it("maps the app's comparisons onto the working copy and trunk", () => {
+    const worktree = { kind: "worktree" };
+    // Uncommitted: the working-copy change against its parent.
+    expect(jjDiffParams({ base: { kind: "rev", rev: "HEAD" }, head: worktree }, status)).toEqual(
+      {},
+    );
+    // All changes: trunk against the working copy. The base is always trunk in jj.
     expect(
-      diffParams({
-        base: { kind: "rev", rev: "main" },
-        head: { kind: "rev", rev: "HEAD" },
-        mergeBase: true,
-      }),
-    ).toEqual({ base: "main...HEAD" });
-    expect(diffParams({ base: { kind: "rev", rev: "x" }, head: { kind: "index" } })).toEqual({
-      staged: true,
+      jjDiffParams({ base: { kind: "rev", rev: "main" }, head: worktree, mergeBase: true }, status),
+    ).toEqual({ from: "8227947cb3666a86fd27ad1d0e0b8f3d8fd1064c" });
+    // Committed: trunk against the change under the working copy.
+    expect(
+      jjDiffParams(
+        { base: { kind: "rev", rev: "main" }, head: { kind: "rev", rev: "HEAD" }, mergeBase: true },
+        status,
+      ),
+    ).toEqual({
+      from: "8227947cb3666a86fd27ad1d0e0b8f3d8fd1064c",
+      to: "uoomulpzrvuwypwwuqpysstosunsptkq",
     });
+    // There is no index: a staged comparison shows the working copy.
+    expect(
+      jjDiffParams({ base: { kind: "rev", rev: "x" }, head: { kind: "index" } }, status),
+    ).toEqual({});
   });
 });
 
@@ -64,10 +76,34 @@ describe("toParsedDiffFile", () => {
       status: "binary",
       hunks: [],
     });
-    expect(toParsedDiffFile({ ...file, status: "untracked", truncated: true })).toMatchObject({
+    expect(toParsedDiffFile({ ...file, status: "added", truncated: true })).toMatchObject({
       status: "too_large",
       isNew: true,
       hunks: [],
     });
+  });
+
+  it("shows a conflicted file's markers as its diff", () => {
+    const conflicted = {
+      path: "app.txt",
+      status: "modified",
+      binary: false,
+      additions: 8,
+      deletions: 1,
+      patch:
+        "diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1,3 +1,10 @@ a\n a\n-X\n+<<<<<<< conflict 1 of 1\n+B\n+>>>>>>> conflict 1 of 1 ends\n c\n",
+      conflict: { sides: [{ label: "rebase destination", text: "a\nX\nc\n" }] },
+    };
+    const parsed = toParsedDiffFile(conflicted);
+    expect(parsed.status).toBe("ok");
+    expect(parsed.hunks[0]?.lines.map((line) => line.type)).toEqual([
+      "header",
+      "context",
+      "remove",
+      "add",
+      "add",
+      "add",
+      "context",
+    ]);
   });
 });

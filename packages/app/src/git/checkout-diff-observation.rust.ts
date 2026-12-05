@@ -1,14 +1,16 @@
-// Rust builds: the daemon has no diff stream. Diff once with `git.diff`, then again whenever the
-// workspace's `git.status` topic moves. The topics are the subscription store's, shared with the
+// Rust builds: the daemon has no diff stream. Diff once with `jj.diff`, then again whenever the
+// workspace's `jj.status` topic moves (every operation that touches the repo). The topics are the subscription store's, shared with the
 // workspace feed and checkout status, so this opens no subscription of its own.
 
 import type { DiffState } from "@getpaseo/client";
 import { subscriptionHostKey } from "@/subscriptions/host-key";
 import { getTopicSource } from "@/subscriptions/source";
 import { subscriptions, type TopicState } from "@/subscriptions/store";
-import { gitStatusTopic, workspacesTopic } from "@/subscriptions/topics";
-import { wireDiffResult, type WireWorkspace } from "@/subscriptions/wire";
-import { diffParams, toParsedDiffFile } from "@/view-models/git-diff";
+import { jjStatusTopic } from "@/rust-v2/topics";
+import { jjDiffSchema, type WorkspaceJj } from "@/rust-v2/wire";
+import { workspacesTopic } from "@/subscriptions/topics";
+import type { WireWorkspace } from "@/subscriptions/wire";
+import { jjDiffParams, toParsedDiffFile } from "@/view-models/git-diff";
 import type {
   CheckoutDiffClient,
   CheckoutDiffCompare,
@@ -46,10 +48,11 @@ export function observeCheckoutDiff(
   }
   const host = subscriptionHostKey(serverId);
   const want = trimSlash(compare.cwd);
-  const params = diffParams(compare);
   const releaseWorkspaces = subscriptions.acquire(host, workspacesTopic, NO_PARAMS);
   let status: { params: { workspace_id: string }; release: () => void } | null = null;
   let lastStatus: unknown;
+  /** The newest status; a diff that runs again after one in flight reads it. */
+  let latest: WorkspaceJj | null = null;
   let stopped = false;
   let revision = 0;
   let inFlight = false;
@@ -68,7 +71,8 @@ export function observeCheckoutDiff(
     observer.error(error);
   };
 
-  const refresh = async (workspaceId: string) => {
+  const refresh = async (workspaceId: string, jj: WorkspaceJj) => {
+    latest = jj;
     if (inFlight) {
       again = true;
       return;
@@ -77,10 +81,11 @@ export function observeCheckoutDiff(
     try {
       do {
         again = false;
-        const answer = await source.call("git.diff", { workspace_id: workspaceId, ...params });
+        const params = jjDiffParams(compare, latest);
+        const answer = await source.call("jj.diff", { workspace_id: workspaceId, ...params });
         if (stopped) return;
-        const parsed = wireDiffResult.safeParse(answer);
-        if (!parsed.success) throw new Error(`git.diff: ${parsed.error.message}`);
+        const parsed = jjDiffSchema.safeParse(answer);
+        if (!parsed.success) throw new Error(`jj.diff: ${parsed.error.message}`);
         revision += 1;
         const state: DiffState = {
           phase: "ready",
@@ -117,20 +122,20 @@ export function observeCheckoutDiff(
       const statusParams = { workspace_id: workspace.id };
       status = {
         params: statusParams,
-        release: subscriptions.acquire(host, gitStatusTopic, statusParams),
+        release: subscriptions.acquire(host, jjStatusTopic, statusParams),
       };
       lastStatus = undefined;
     }
-    const state = subscriptions.read(host, gitStatusTopic, status.params);
+    const state = subscriptions.read(host, jjStatusTopic, status.params);
     if (state.status !== "live") {
-      // `bad_request` / `not_found`: not a git checkout, so there is no diff.
+      // `bad_request` / `not_found`: not a jj repo, so there is no diff.
       const code = state.error ? Reflect.get(state.error, "code") : undefined;
       if (code === "bad_request" || code === "not_found") fail(state.error);
       return;
     }
     if (state.value === lastStatus) return;
     lastStatus = state.value;
-    void refresh(workspace.id);
+    void refresh(workspace.id, state.value);
   };
 
   const unsubscribe = subscriptions.subscribe(project);

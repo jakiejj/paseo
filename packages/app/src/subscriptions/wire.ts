@@ -14,11 +14,9 @@ import type {
   Choice,
   CloneProgress,
   ConfigOption,
-  DiffResult,
   DownloadToken,
   Entry,
   FileContent,
-  GitStatus,
   HostStatus,
   OptionsList,
   OutputSnapshot,
@@ -50,33 +48,48 @@ export function parses<G>() {
   ): S => schema;
 }
 
-export const wireProject = z.object({
-  id: z.string(),
-  path: z.string(),
-  name: z.string(),
-  git: z.boolean(),
-  created_at: z.number(),
-  /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
-  remote: z.string().optional(),
-  /** Cross-host identity: the same key on two hosts is the same repository. */
-  key: z.string().optional(),
-}) satisfies z.ZodType<Project>;
+export const wireProject = parses<Project>()(
+  z.object({
+    id: z.string(),
+    path: z.string(),
+    name: z.string(),
+    /** Present on a jj repo (docs/jj.md); replaces `git`. */
+    jj: z.object({ colocated: z.boolean() }).optional(),
+    // COMPAT(jj-project): added 2026-12-04, remove once docs/jj.md chunk 3 lands (git-era `git`).
+    git: z.boolean().optional(),
+    created_at: z.number(),
+    /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
+    remote: z.string().optional(),
+    /** Cross-host identity: the same key on two hosts is the same repository. */
+    key: z.string().optional(),
+  }),
+);
 export type WireProject = z.infer<typeof wireProject>;
 
-export const wireWorkspace = z.object({
-  id: z.string(),
-  project_id: z.string(),
-  kind: z.enum(["main", "worktree"]),
-  path: z.string(),
-  title: z.string(),
-  branch: z.string().optional(),
-  archived: z.boolean(),
-  created_by_daemon: z.boolean(),
-  base: z.string().optional(),
-  created_at: z.number(),
-  /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */
-  auto_archive_on_merge: z.boolean().optional(),
-}) satisfies z.ZodType<Workspace>;
+export const wireWorkspace = parses<Workspace>()(
+  z.object({
+    id: z.string(),
+    project_id: z.string(),
+    /** `main` (the project root, jj's `default` workspace) or `added` (a jj workspace Paseo added). */
+    // COMPAT(jj-workspace): added 2026-12-04, remove `worktree` once docs/jj.md chunk 3 lands.
+    kind: z.enum(["main", "added", "worktree"]),
+    path: z.string(),
+    title: z.string(),
+    /** The bookmark push and pull requests use; absent until the first push names one. */
+    bookmark: z.string().optional(),
+    jj: z.object({ name: z.string(), colocated: z.boolean() }).optional(),
+    /** How the workspace's files were filled in, and how long it took. */
+    populate: z.object({ method: z.string(), ms: z.number() }).optional(),
+    // COMPAT(jj-workspace): added 2026-12-04, remove once docs/jj.md chunk 3 lands.
+    branch: z.string().optional(),
+    base: z.string().optional(),
+    archived: z.boolean(),
+    created_by_daemon: z.boolean(),
+    created_at: z.number(),
+    /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */
+    auto_archive_on_merge: z.boolean().optional(),
+  }),
+);
 export type WireWorkspace = z.infer<typeof wireWorkspace>;
 
 export const wireAgentStatus = z.enum([
@@ -186,46 +199,6 @@ export const wireCloneProgress = z.object({
   error: z.string().optional(),
 }) satisfies z.ZodType<CloneProgress>;
 export type WireCloneProgress = z.infer<typeof wireCloneProgress>;
-
-/** `git.status`, `{workspace_id}`; each delta is the whole new status. */
-export const wireGitStatus = z.object({
-  branch: z.string().optional(),
-  upstream: z.string().optional(),
-  /** The upstream branch was deleted; ahead/behind are then 0. */
-  upstream_gone: z.boolean().optional(),
-  ahead: z.number(),
-  behind: z.number(),
-  /** HEAD against the workspace's base branch; omitted without one. */
-  base: z.object({ ref: z.string(), ahead: z.number(), behind: z.number() }).optional(),
-  files: z.array(
-    z.object({
-      path: z.string(),
-      old_path: z.string().optional(),
-      index: z.string(),
-      worktree: z.string(),
-    }),
-  ),
-  truncated: z.boolean().optional(),
-}) satisfies z.ZodType<GitStatus>;
-export type WireGitStatus = z.infer<typeof wireGitStatus>;
-
-/** `git.diff`'s answer. `status` is added/deleted/renamed/modified/untracked. */
-export const wireDiffResult = z.object({
-  files: z.array(
-    z.object({
-      path: z.string(),
-      old_path: z.string().optional(),
-      status: z.string(),
-      binary: z.boolean(),
-      additions: z.number(),
-      deletions: z.number(),
-      patch: z.string(),
-      /** The patch was left out: the file is too big, or past the untracked-file cap. */
-      truncated: z.boolean().optional(),
-    }),
-  ),
-}) satisfies z.ZodType<DiffResult>;
-export type WireDiffFile = z.infer<typeof wireDiffResult>["files"][number];
 
 /** `file.read`, and the `fs.file` topic's snapshot and deltas: `text` for UTF-8, else `base64`. */
 export const wireFileContent = z.object({

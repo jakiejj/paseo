@@ -19,10 +19,10 @@ interface OpenSub {
 const worktree: WireWorkspace = {
   id: "w2",
   project_id: "p1",
-  kind: "worktree",
+  kind: "added",
   path: "/wt/x",
   title: "x",
-  branch: "x",
+  bookmark: "x",
   archived: false,
   created_by_daemon: true,
   created_at: 1,
@@ -59,15 +59,42 @@ afterEach(() => {
   for (const host of hosts.splice(0)) subscriptions.setSource(host, null);
 });
 
+function change(id: string, parents: string[]) {
+  return {
+    change_id: id,
+    short_change_id: id.slice(0, 1),
+    commit_id: `${id}-commit`,
+    parents,
+    description: "",
+    author: { name: "Dev", email: "dev@example.com", at: 0 },
+    empty: false,
+    conflict: false,
+    divergent: false,
+    immutable: false,
+    conflicted_paths: [],
+    bookmarks: [],
+    working_copies: [],
+  };
+}
+
 const status = (files: number) => ({
-  branch: "x",
-  ahead: 0,
-  behind: 0,
-  files: Array.from({ length: files }, (_, i) => ({ path: `f${i}`, index: " ", worktree: "M" })),
+  workspace_id: "w2",
+  op_id: `op${files}`,
+  working_copy: change("omqrpuxk", ["uoomulpz"]),
+  stack: [change("uoomulpz", ["vurzpnst"])],
+  trunk: { ...change("vurzpnst", []), bookmarks: ["main"] },
+  files: Array.from({ length: files }, (_, i) => ({
+    path: `f${i}`,
+    status: "modified",
+    conflict: false,
+  })),
+  conflicts: [],
+  stale: false,
+  divergent: false,
 });
 
 describe("observeCheckoutDiff (Rust)", () => {
-  it("diffs on the first git.status and again on each change", async () => {
+  it("diffs on the first jj.status and again on each change", async () => {
     hosts.push("diff-host-1");
     const fake = connect("diff-host-1");
     const seen: DiffState[] = [];
@@ -83,13 +110,13 @@ describe("observeCheckoutDiff (Rust)", () => {
       { diff: (state) => seen.push(state), error: (error) => expect.fail(String(error)) },
     );
     fake.open("workspaces").handlers.snapshot([worktree], { resumed: false });
-    const git = fake.open("git.status");
-    expect(git.params).toEqual({ workspace_id: "w2" });
-    git.handlers.snapshot(status(1), { resumed: false });
+    const jj = fake.open("jj.status");
+    expect(jj.params).toEqual({ workspace_id: "w2" });
+    jj.handlers.snapshot(status(1), { resumed: false });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     expect(fake.calls[0]).toEqual({
-      method: "git.diff",
-      params: { workspace_id: "w2", base: "main", merge_base: true },
+      method: "jj.diff",
+      params: { workspace_id: "w2", from: "vurzpnst-commit" },
     });
     expect(seen[0]).toMatchObject({
       phase: "ready",
@@ -97,7 +124,7 @@ describe("observeCheckoutDiff (Rust)", () => {
       files: [{ path: "a.ts", additions: 2, deletions: 1, status: "ok" }],
     });
 
-    git.handlers.delta(status(2));
+    jj.handlers.delta(status(2));
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(seen[1]).toMatchObject({ revision: 2 });
 
@@ -106,7 +133,7 @@ describe("observeCheckoutDiff (Rust)", () => {
     expect(fake.client.observeDiff).not.toHaveBeenCalled();
   });
 
-  it("ends with an error outside a git checkout", () => {
+  it("ends with an error outside a jj repo", () => {
     hosts.push("diff-host-2");
     const fake = connect("diff-host-2");
     const errors: unknown[] = [];
@@ -123,10 +150,10 @@ describe("observeCheckoutDiff (Rust)", () => {
     );
     fake.open("workspaces").handlers.snapshot([worktree], { resumed: false });
     fake
-      .open("git.status")
-      .handlers.closed(Object.assign(new Error("not git"), { code: "bad_request" }));
+      .open("jj.status")
+      .handlers.closed(Object.assign(new Error("not a jj repo"), { code: "bad_request" }));
     expect(errors).toHaveLength(1);
-    // The daemon ended git.status; the workspaces topic is released.
+    // The daemon ended jj.status; the workspaces topic is released.
     expect(fake.open("workspaces")).toBeUndefined();
   });
 });

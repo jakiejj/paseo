@@ -5,6 +5,7 @@ import type { TopicDefinition } from "@/subscriptions/store";
 import { valueTopic } from "@/subscriptions/value";
 import {
   forgeStatusSchema,
+  operationSchema,
   postSchema,
   queueSchema,
   sideChatSchema,
@@ -12,6 +13,8 @@ import {
   type ForgeStatus,
   type QueuedPrompt,
   type SideChat,
+  type WorkspaceJj,
+  workspaceJjSchema,
 } from "./wire";
 
 /** `agent.queue {id}`: the queued prompts, next first. */
@@ -30,5 +33,15 @@ export const forgeStatusTopic: TopicDefinition<ForgeStatus> = valueTopic(
   "forge.status",
   forgeStatusSchema,
 );
+/**
+ * `jj.status {workspace_id}`: the workspace's working copy, stack and trunk, whole after each
+ * operation that touches the repo. Closes `bad_request` outside a jj repo.
+ */
+export const jjStatusTopic: TopicDefinition<WorkspaceJj> = valueTopic(
+  "jj.status",
+  workspaceJjSchema,
+);
+/** `jj.ops {project_id}`: the repo's newest 500 operations, keyed by operation id. */
+export const jjOpsTopic = collectionTopic("jj.ops", operationSchema);
 /** `clone {clone_id}`: progress of a clone or a workspace move. */
 export { cloneTopic } from "@/subscriptions/topics";

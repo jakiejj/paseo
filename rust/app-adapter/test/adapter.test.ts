@@ -8,7 +8,7 @@ import {
 } from "../src/websocket-transport";
 import { createHostChannelTransport } from "../src/hosts";
 import { createPaseoApi } from "../src/index";
-import { toAgentSnapshot, toProjectDescriptor } from "../src/map";
+import { toAgentSnapshot, toProjectDescriptor, toWorkspaceDescriptor } from "../src/map";
 import {
   type Agent,
   FRAME_END,
@@ -1235,34 +1235,45 @@ describe("background work", () => {
   });
 });
 
-describe("git branches", () => {
-  it("switches branches and merges local and remote branch suggestions", async () => {
-    daemon.methods.set("git.checkout", () => ({ ok: true }));
-    daemon.methods.set("git.branches", () => ({
-      current: "main",
-      local: ["main", "feat"],
-      remote: ["origin/HEAD", "origin/main", "origin/other"],
-      dates: { main: 1_000_000, feat: 3_000_000, "origin/main": 2_000_000, "origin/other": 500 },
-    }));
+describe("bookmark suggestions", () => {
+  it("lists local bookmarks, then remotes the local list lacks as name@remote", async () => {
+    daemon.methods.set("jj.bookmarks", () => [
+      {
+        name: "main",
+        change_id: "kp",
+        conflict: false,
+        remotes: [
+          { remote: "origin", change_id: "kp", tracked: true, synced: true },
+          { remote: "upstream", change_id: "mm", tracked: false, synced: false },
+        ],
+      },
+      { name: "feature-x", change_id: "uo", conflict: false, remotes: [] },
+      {
+        name: "old",
+        conflict: false,
+        remotes: [{ remote: "origin", change_id: "zz", tracked: false, synced: false }],
+      },
+    ]);
     const c = client();
     await c.connect();
-    const switched = await c.checkoutSwitchBranch("/repo", "feat");
-    expect(switched).toMatchObject({ branch: "feat", source: "local" });
-    expect(calls("git.checkout")[0].params).toMatchObject({ workspace_id: "w1", branch: "feat" });
     const all = await c.getBranchSuggestions({ cwd: "/repo" });
-    // Newest first by the newest of a branch's local and remote tips, in unix seconds.
-    expect(all.branches).toEqual(["feat", "main", "other"]);
-    expect(all.branchDetails.find((b) => b.name === "main")).toMatchObject({
-      committerDate: 2000,
-      hasLocal: true,
-      hasRemote: true,
-    });
-    expect(all.branchDetails.find((b) => b.name === "other")).toMatchObject({
-      hasLocal: false,
-      hasRemote: true,
-    });
-    expect((await c.getBranchSuggestions({ cwd: "/repo", query: "fe" })).branches).toEqual([
-      "feat",
+    expect(calls("jj.bookmarks")[0].params).toEqual({ workspace_id: "w1" });
+    expect(all.error).toBeNull();
+    expect(all.branches).toEqual(["main", "feature-x", "main@upstream", "old@origin"]);
+    expect(all.branchDetails).toEqual([
+      { name: "main", hasLocal: true, hasRemote: true, committerDate: 0 },
+      { name: "feature-x", hasLocal: true, hasRemote: false, committerDate: 0 },
+      { name: "main@upstream", hasLocal: false, hasRemote: true, committerDate: 0 },
+      { name: "old@origin", hasLocal: false, hasRemote: true, committerDate: 0 },
+    ]);
+    // The filter is a case-insensitive substring match.
+    expect((await c.getBranchSuggestions({ cwd: "/repo", query: "MAIN" })).branches).toEqual([
+      "main",
+      "main@upstream",
+    ]);
+    expect((await c.getBranchSuggestions({ cwd: "/repo", limit: 2 })).branches).toEqual([
+      "main",
+      "feature-x",
     ]);
   });
 });
@@ -1326,10 +1337,25 @@ describe("app flows", () => {
     expect(created.workspace?.id).toBe("w2");
     expect(calls("workspace.create")[0].params).toEqual({
       project_id: "p1",
-      branch: "x",
-      base: "main",
+      on: "main",
+      bookmark: "x",
       op: "op-ws",
     });
+    await c.createWorkspace({
+      source: { kind: "worktree", action: "checkout", projectId: "p1", refName: "feat" },
+      agent: { provider: "claude", initialPrompt: "hi" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(calls("workspace.create")[1].params).toEqual({
+      project_id: "p1",
+      on: "feat",
+      bookmark: "feat",
+    });
+    // A remote bookmark is the starting point only; the daemon tracks it.
+    await c.createWorkspace({
+      source: { kind: "worktree", action: "checkout", projectId: "p1", refName: "feat@origin" },
+      agent: { provider: "claude", initialPrompt: "hi" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(calls("workspace.create")[2].params).toEqual({ project_id: "p1", on: "feat@origin" });
     expect(events.map((e) => [e.kind, e.phase, e.revision, e.workspaceId, e.agentId])).toEqual([
       ["workspace", "workspace_ready", 1, "w2", null],
       ["workspace", "completed", 2, "w2", "a1"],
@@ -1404,6 +1430,32 @@ describe("v1 mappings", () => {
     expect(rewind.supportsRewindConversation).toBe(false);
   });
 
+  it("maps a jj workspace's bookmark the way a git-era branch is mapped", () => {
+    const jjProject: Project = {
+      id: "p1",
+      path: "/repo",
+      name: "repo",
+      jj: { colocated: false },
+      created_at: 1,
+    };
+    const added: Workspace = {
+      ...workspace,
+      id: "w3",
+      kind: "added",
+      path: "/wt/x",
+      bookmark: "x",
+      title: "",
+    };
+    const gitEra = toWorkspaceDescriptor(worktree, jjProject, "running" as never, null);
+    const jj = toWorkspaceDescriptor(added, jjProject, "running" as never, null);
+    expect(jj).toMatchObject({
+      workspaceKind: gitEra.workspaceKind,
+      projectKind: "git",
+      gitRuntime: { currentBranch: "x" },
+    });
+    expect(gitEra).toMatchObject({ workspaceKind: "worktree", gitRuntime: { currentBranch: "x" } });
+  });
+
   it("turns on the feature flags for what the adapter maps", async () => {
     const c = client();
     await c.connect();
@@ -1414,8 +1466,6 @@ describe("v1 mappings", () => {
       fileByteWrites: true,
       fsEntryOps: true,
       fsEntryDuplicate: true,
-      checkoutRefresh: true,
-      checkoutDiscardChanges: true,
       projectRemove: true,
       projectGithubClone: true,
       skillManagement: true,
@@ -1423,48 +1473,6 @@ describe("v1 mappings", () => {
     const features = c.getLastServerInfoMessage()!.features as Record<string, unknown>;
     expect(features["terminal-size-ownership"]).toBe(true);
     expect(features["terminal-grapheme-widths"]).toBeUndefined();
-  });
-
-  it("maps refresh, discard and both merges onto git.fetch, git.discard and git.merge", async () => {
-    daemon.methods.set("workspace.list", () => [workspace, worktree]);
-    const wss = new FakeCollection<Workspace>(daemon, "workspaces");
-    wss.upsert(workspace);
-    wss.upsert(worktree);
-    daemon.methods.set("git.fetch", () => ({ output: "" }));
-    daemon.methods.set("git.discard", () => ({ ok: true }));
-    daemon.methods.set("git.merge", (p) => {
-      if (p.branch === "boom") throw new FakeError("conflict", "merge in progress");
-      return { output: "" };
-    });
-    const c = client();
-    await c.connect();
-
-    expect(await c.checkoutRefresh("/wt/x")).toMatchObject({ success: true, error: null });
-    expect(calls("git.fetch")[0].params).toEqual({ workspace_id: "w2" });
-
-    const discarded = await c.checkoutDiscardChanges("/wt/x", { paths: ["a.ts", "/wt/x/b/c.ts"] });
-    expect(discarded).toMatchObject({ cwd: "/wt/x", success: true });
-    expect(calls("git.discard")[0].params).toEqual({
-      workspace_id: "w2",
-      paths: ["a.ts", "b/c.ts"],
-    });
-
-    // The worktree's branch goes into the workspace that has the base checked out.
-    const merged = await c.checkoutMerge("/wt/x", { baseRef: "main", strategy: "merge" });
-    expect(merged).toMatchObject({ success: true, error: null });
-    expect(calls("git.merge")[0].params).toEqual({ workspace_id: "w1", branch: "x" });
-
-    await c.checkoutMergeFromBase("/wt/x", {});
-    expect(calls("git.merge")[1].params).toEqual({ workspace_id: "w2", branch: "main" });
-
-    const squashed = await c.checkoutMerge("/wt/x", { baseRef: "main", strategy: "squash" });
-    expect(squashed).toMatchObject({ success: true, error: null });
-    expect(calls("git.merge")[2].params).toEqual({ workspace_id: "w1", branch: "x", squash: true });
-
-    const failed = await c.checkoutMergeFromBase("/wt/x", { baseRef: "boom" });
-    expect(failed).toMatchObject({ success: false, error: { message: "merge in progress" } });
-    const noBase = await c.checkoutMerge("/wt/x", { baseRef: "release" });
-    expect(noBase.error?.message).toMatch(/release/);
   });
 
   it("removes projects", async () => {
@@ -1985,7 +1993,6 @@ describe("plugins and usage", () => {
 describe("QA fixes", () => {
   it("sets session options with agent.set_option", async () => {
     daemon.methods.set("agent.set_option", () => agent("a1"));
-    daemon.methods.set("workspace.set_base", (p) => ({ ...workspace, base: p.base }));
     agents.upsert({ ...agent("a1"), model: "default", capabilities: ["set_option"] });
     const c = client();
     await c.connect();
@@ -2001,38 +2008,6 @@ describe("QA fixes", () => {
     expect(called).toEqual(["agent.set_option", "agent.get", "agent.set_option"]);
     off();
     await expect(c.setAgentOptions("a1", { effort: null })).rejects.toThrow(/not supported/);
-    await until(() => c.getLastServerInfoMessage() !== null);
-    expect(c.getLastServerInfoMessage()!.features).toMatchObject({ workspaceBaseBranch: true });
-    expect(
-      await c.setWorkspaceBaseBranch({ workspaceId: "w1", baseRef: "refs/heads/dev" }),
-    ).toEqual({
-      baseRef: "dev",
-    });
-    expect(calls("workspace.set_base")[0].params).toEqual({ workspace_id: "w1", base: "dev" });
-  });
-
-  it("lists local and remote refs for the base branch picker's exact mode", async () => {
-    daemon.methods.set("git.branches", () => ({
-      current: "main",
-      local: ["main", "feat"],
-      remote: ["origin/HEAD", "origin/main", "origin/feat-x"],
-      dates: { main: 1_000_000, feat: 3_000_000, "origin/main": 2_000_000, "origin/feat-x": 500 },
-    }));
-    const c = client();
-    await c.connect();
-    const all = await c.getBranchSuggestions({ cwd: "/repo", refMode: "exact" } as never);
-    expect(all.branches).toEqual(["feat", "origin/main", "main", "origin/feat-x"]);
-    expect(all.branchDetails.find((b) => b.name === "origin/main")).toMatchObject({
-      hasLocal: false,
-      hasRemote: true,
-      committerDate: 2000,
-    });
-    const feat = await c.getBranchSuggestions({
-      cwd: "/repo",
-      refMode: "exact",
-      query: "feat",
-    } as never);
-    expect(feat.branches).toEqual(["feat", "origin/feat-x"]);
   });
 });
 

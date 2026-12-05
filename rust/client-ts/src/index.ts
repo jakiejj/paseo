@@ -8,6 +8,8 @@ export * from "./client";
 export { METHODS, TOPICS } from "./generated/api";
 export type { MethodMeta, Methods, Perm, Topics } from "./generated/api";
 export type * from "./generated/types";
+// Hand-written until the daemon registers jj.*; see ./jj.ts.
+export type * from "./jj";
 
 export type MethodName = keyof Methods;
 export type Params<M extends MethodName> = Methods[M]["params"];

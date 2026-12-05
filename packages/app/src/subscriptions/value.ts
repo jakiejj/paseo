@@ -1,4 +1,4 @@
-// Value topics (`fs.file`, `git.status`, ...): the snapshot is the value and each delta is the whole
+// Value topics (`fs.file`, `jj.status`, ...): the snapshot is the value and each delta is the whole
 // new value.
 
 import type { z } from "zod";

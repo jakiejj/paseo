@@ -1,51 +1,25 @@
-// A workspace's checkout status as the app shows it, mapped from the Rust daemon's `git.status`
-// topic (D10 stage 2). The TypeScript daemon sends this shape itself (`checkout_status_response`).
+// A workspace's checkout status as the shared git views read it, mapped from the Rust daemon's
+// `jj.status` topic (docs/jj.md). The TypeScript daemon sends this shape itself
+// (`checkout_status_response`). The jj views (rust-v2/jj) read `jj.status` directly; this
+// mapping keeps the shared header, explorer and diff panel working on a jj workspace.
 
 import type { CheckoutStatusResponse } from "@getpaseo/protocol/messages";
-import type { WireGitStatus, WireProject, WireWorkspace } from "@/subscriptions/wire";
+import { stackChangeCount } from "@/rust-v2/model";
+import type { Change, WorkspaceJj } from "@/rust-v2/wire";
+import type { WireProject, WireWorkspace } from "@/subscriptions/wire";
 import { projectRemoteUrl } from "./workspace";
 
 export type CheckoutStatus = CheckoutStatusResponse["payload"];
 
-// The app ties "Paseo-owned worktree" to having a main checkout and a base branch.
-function worktreeOwnership(
-  status: WireGitStatus,
-  workspace: WireWorkspace | undefined,
-  project: WireProject | undefined,
-) {
-  const upstreamBranch = status.upstream?.replace(/^[^/]+\//, "") ?? null;
-  if (workspace?.kind === "worktree" && project) {
-    return {
-      isPaseoOwnedWorktree: true as const,
-      mainRepoRoot: project.path,
-      baseRef: workspace.base ?? status.base?.ref ?? upstreamBranch ?? "main",
-    };
-  }
-  return {
-    isPaseoOwnedWorktree: false as const,
-    mainRepoRoot: project?.path ?? null,
-    baseRef: status.base?.ref ?? upstreamBranch,
-  };
+/** Trunk as the user knows it: its bookmark (`main`), else the revset that found it. */
+export function trunkName(trunk: Change): string {
+  return trunk.bookmarks[0] ?? "trunk()";
 }
 
-function upstreamState(gone: boolean, tracked: boolean): "gone" | "tracked" | "none" {
-  if (gone) return "gone";
-  return tracked ? "tracked" : "none";
-}
-
-/**
- * `aheadBehind` counts against the base branch and `*OfOrigin` against the upstream. Without a
- * base, the upstream counts stand in.
- */
-function aheadBehind(status: WireGitStatus, tracked: boolean) {
-  if (status.base) return { ahead: status.base.ahead, behind: status.base.behind };
-  return tracked ? { ahead: status.ahead, behind: status.behind } : null;
-}
-
-/** `status` is null outside a git checkout. */
+/** `status` is null outside a jj repo. */
 export function toCheckoutStatus(
   cwd: string,
-  status: WireGitStatus | null,
+  status: WorkspaceJj | null,
   workspace: WireWorkspace | undefined,
   project: WireProject | undefined,
 ): CheckoutStatus {
@@ -67,27 +41,34 @@ export function toCheckoutStatus(
       remoteUrl: null,
     };
   }
-  const gone = status.upstream_gone === true;
-  const upstream = status.upstream ?? null;
-  const tracked = upstream !== null && !gone;
-  const owned = worktreeOwnership(status, workspace, project);
-  return {
+  const trunk = trunkName(status.trunk);
+  const tracked = status.bookmark?.remotes.some((remote) => remote.tracked) ?? false;
+  const common = {
     cwd,
     error: null,
     requestId: "",
-    isGit: true,
-    ...owned,
+    isGit: true as const,
     repoRoot: workspace?.path ?? cwd,
-    currentBranch: status.branch ?? null,
+    currentBranch: status.bookmark?.name ?? workspace?.bookmark ?? null,
     isDirty: status.files.length > 0,
-    // The branch "All changes" compares against: the upstream, else a worktree's base branch.
-    comparisonBaseRef: upstream ?? (owned.isPaseoOwnedWorktree ? owned.baseRef : null),
-    upstreamRef: tracked ? `refs/remotes/${upstream}` : null,
-    upstreamState: upstreamState(gone, tracked),
-    aheadBehind: aheadBehind(status, tracked),
-    aheadOfOrigin: tracked ? status.ahead : null,
-    behindOfOrigin: tracked ? status.behind : null,
-    hasRemote: upstream !== null,
+    // The stack is always against trunk; "All changes" compares with it.
+    comparisonBaseRef: trunk,
+    upstreamRef: null,
+    upstreamState: tracked ? ("tracked" as const) : ("none" as const),
+    // jj does not count trunk's new changes; the jj views say "trunk moved" (isBehindTrunk).
+    aheadBehind: { ahead: stackChangeCount(status), behind: 0 },
+    aheadOfOrigin: null,
+    behindOfOrigin: null,
+    hasRemote: project?.remote !== undefined,
     remoteUrl: projectRemoteUrl(project),
+  };
+  if (workspace && workspace.kind !== "main" && project) {
+    return { ...common, isPaseoOwnedWorktree: true, mainRepoRoot: project.path, baseRef: trunk };
+  }
+  return {
+    ...common,
+    isPaseoOwnedWorktree: false,
+    mainRepoRoot: project?.path ?? null,
+    baseRef: trunk,
   };
 }

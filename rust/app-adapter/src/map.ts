@@ -25,7 +25,6 @@ import type {
   AgentOption,
   Attention,
   Choice,
-  GitDiffFile,
   HostInfo,
   PermissionOption,
   PluginInfo,
@@ -309,15 +308,26 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
 
 // ---------------------------------------------------------------- workspaces
 
+/** A jj repo (or, from a git-era daemon, a git one); without the project, a workspace with a bookmark. */
+function inRepo(ws: Workspace, project: Project | undefined): boolean {
+  if (project) return project.jj !== undefined || project.git === true;
+  return workspaceBookmark(ws) !== null;
+}
+
+/** Where the app showed a branch: the workspace's bookmark. */
+function workspaceBookmark(ws: Workspace): string | null {
+  return ws.bookmark ?? ws.branch ?? null;
+}
+
 export function toPlacement(ws: Workspace, project: Project | undefined): ProjectPlacementPayload {
-  const isGit = project?.git ?? Boolean(ws.branch);
+  const isGit = inRepo(ws, project);
   const projectPath = project?.path ?? ws.path;
-  const worktree = ws.kind === "worktree";
+  const worktree = ws.kind !== "main";
   const checkout = isGit
     ? {
         cwd: ws.path,
         isGit: true as const,
-        currentBranch: ws.branch ?? null,
+        currentBranch: workspaceBookmark(ws),
         remoteUrl: null,
         worktreeRoot: ws.path,
         isPaseoOwnedWorktree: worktree,
@@ -341,7 +351,7 @@ export function toPlacement(ws: Workspace, project: Project | undefined): Projec
 }
 
 function workspaceKind(ws: Workspace, isGit: boolean) {
-  if (ws.kind === "worktree") return "worktree" as const;
+  if (ws.kind !== "main") return "worktree" as const;
   return isGit ? ("local_checkout" as const) : ("directory" as const);
 }
 
@@ -355,17 +365,17 @@ export function toWorkspaceDescriptor(
   setup: SetupState | null = null,
 ): WorkspaceDescriptorPayload {
   const projectPath = project?.path ?? ws.path;
-  const isGit = project?.git ?? Boolean(ws.branch);
+  const isGit = inRepo(ws, project);
   return {
     id: ws.id,
     projectId: ws.project_id,
     projectDisplayName: project?.name ?? baseName(projectPath),
     projectRootPath: projectPath,
     workspaceDirectory: ws.path,
-    ...(ws.kind === "worktree" ? { worktreeSlug: baseName(ws.path) } : {}),
+    ...(ws.kind !== "main" ? { worktreeSlug: baseName(ws.path) } : {}),
     projectKind: isGit ? "git" : "directory",
     workspaceKind: workspaceKind(ws, isGit),
-    name: ws.title || ws.branch || baseName(ws.path),
+    name: ws.title || workspaceBookmark(ws) || baseName(ws.path),
     title: ws.title || null,
     archivingAt: null,
     status,
@@ -375,7 +385,7 @@ export function toWorkspaceDescriptor(
     activityAt: activityAt !== null ? iso(activityAt) : null,
     createdAt: iso(ws.created_at),
     scripts: [],
-    gitRuntime: isGit ? { currentBranch: ws.branch ?? null } : null,
+    gitRuntime: isGit ? { currentBranch: workspaceBookmark(ws) } : null,
     githubRuntime: null,
     project: toPlacement(ws, project),
   } as WorkspaceDescriptorPayload;
@@ -403,7 +413,7 @@ export function toProjectDescriptor(project: Project): WorkspaceProjectDescripto
     projectKey: projectKey(project),
     projectDisplayName: project.name || baseName(project.path),
     projectRootPath: project.path,
-    projectKind: project.git ? "git" : "directory",
+    projectKind: project.jj !== undefined || project.git === true ? "git" : "directory",
   };
 }
 
@@ -686,53 +696,7 @@ function typedDetail(d: AcpToolCall): ToolCallDetail | null {
   }
 }
 
-// ---------------------------------------------------------------- git
-
-export interface DiffHunk {
-  oldStart: number;
-  oldCount: number;
-  newStart: number;
-  newCount: number;
-  lines: { type: "add" | "remove" | "context" | "header"; content: string }[];
-}
-
-/** Parse the hunks of one file's unified diff. */
-export function parseHunks(patch: string): DiffHunk[] {
-  const hunks: DiffHunk[] = [];
-  let cur: DiffHunk | null = null;
-  for (const line of patch.split("\n")) {
-    const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (m) {
-      cur = {
-        oldStart: Number(m[1]),
-        oldCount: m[2] === undefined ? 1 : Number(m[2]),
-        newStart: Number(m[3]),
-        newCount: m[4] === undefined ? 1 : Number(m[4]),
-        lines: [{ type: "header", content: line }],
-      };
-      hunks.push(cur);
-      continue;
-    }
-    if (!cur) continue;
-    if (line.startsWith("+")) cur.lines.push({ type: "add", content: line.slice(1) });
-    else if (line.startsWith("-")) cur.lines.push({ type: "remove", content: line.slice(1) });
-    else if (line.startsWith(" ")) cur.lines.push({ type: "context", content: line.slice(1) });
-  }
-  return hunks;
-}
-
-export function toParsedDiffFile(f: GitDiffFile) {
-  return {
-    path: f.path,
-    ...(f.old_path ? { oldPath: f.old_path } : {}),
-    isNew: f.status === "added" || f.status === "untracked",
-    isDeleted: f.status === "deleted",
-    additions: f.additions,
-    deletions: f.deletions,
-    hunks: f.binary ? [] : parseHunks(f.patch),
-    status: f.binary ? ("binary" as const) : ("ok" as const),
-  };
-}
+// ---------------------------------------------------------------- config
 
 /**
  * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry

@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
+import opsFixture from "./fixtures/jj/ops.json";
+import statusFixture from "./fixtures/jj/status.json";
 import {
+  ARCHIVE_WARNING_REVSET,
+  archiveWarningParams,
   canMergePullRequest,
+  changeIdParts,
+  changeSubject,
   cloneFraction,
   checkpointAuthor,
+  conflictedChangeCount,
+  groupOperations,
+  isBehindTrunk,
+  operationActor,
+  stackChangeCount,
+  summarizeOperation,
+  unpushedChanges,
   displayMentions,
   insertMention,
   isOwnPost,
@@ -20,7 +33,18 @@ import {
   transcriptSize,
   unreadThreadIds,
 } from "./model";
-import type { PullRequest, QueuedPrompt, Thread, ThreadMember, TimelineItem } from "./wire";
+import {
+  operationsSchema,
+  workspaceJjSchema,
+  type Change,
+  type Operation,
+  type PullRequest,
+  type QueuedPrompt,
+  type Thread,
+  type ThreadMember,
+  type TimelineItem,
+  type WorkspaceJj,
+} from "./wire";
 
 function item(index: number, kind: string, rev: number | undefined, text = ""): TimelineItem {
   return {
@@ -281,5 +305,289 @@ describe("authors", () => {
       ref: { host: "hst_1", id: "agt_2" },
     });
     expect(checkpointAuthor("laptop", "qa-browser")).toEqual({ kind: "name", name: "laptop" });
+  });
+});
+
+// ---------------------------------------------------------------- jj
+
+function change(changeId: string, overrides: Partial<Change> = {}): Change {
+  return {
+    change_id: changeId,
+    short_change_id: changeId.slice(0, 1),
+    commit_id: `${changeId}-commit`,
+    parents: [],
+    description: "",
+    author: { name: "Dev", email: "dev@example.com", at: 0 },
+    empty: false,
+    conflict: false,
+    divergent: false,
+    immutable: false,
+    conflicted_paths: [],
+    bookmarks: [],
+    working_copies: [],
+    ...overrides,
+  };
+}
+
+function op(description: string, overrides: Partial<Operation> = {}): Operation {
+  return {
+    id: `${description.length}`.padEnd(128, "0"),
+    short_id: "4bd5f57f5d7f",
+    parents: [],
+    description,
+    workspace_name: "default",
+    username: "dev",
+    at: 0,
+    is_snapshot: description === "snapshot working copy",
+    ...overrides,
+  };
+}
+
+const trunk = change("vurzpnstwwlvntszovlqslulkxynxwyt", {
+  short_change_id: "v",
+  description: "Change b to X on trunk\n",
+  bookmarks: ["main"],
+  immutable: true,
+});
+
+function jjStatus(overrides: Partial<WorkspaceJj> = {}): WorkspaceJj {
+  return {
+    workspace_id: "wsp_main",
+    op_id: "op",
+    working_copy: change("omqrpuxknsywslwtwknnzlrmnmooyrww", { parents: [trunk.change_id] }),
+    stack: [],
+    trunk,
+    files: [],
+    conflicts: [],
+    stale: false,
+    divergent: false,
+    ...overrides,
+  };
+}
+
+describe("changes", () => {
+  it("splits a change id into its unique prefix and the rest jj prints", () => {
+    expect(
+      changeIdParts({ change_id: "omqrpuxknsywslwtwknnzlrmnmooyrww", short_change_id: "o" }),
+    ).toEqual({ prefix: "o", rest: "mqrpuxk" });
+    expect(
+      changeIdParts({
+        change_id: "omqrpuxknsywslwtwknnzlrmnmooyrww",
+        short_change_id: "omqrpuxkns",
+      }),
+    ).toEqual({ prefix: "omqrpuxkns", rest: "" });
+  });
+
+  it("reads the description's first line, or nothing when undescribed", () => {
+    expect(changeSubject({ description: "Update README\n\nLonger body here.\n" })).toBe(
+      "Update README",
+    );
+    expect(changeSubject({ description: "" })).toBeNull();
+    expect(changeSubject({ description: "\n  \n" })).toBeNull();
+  });
+
+  it("counts the stack and the working copy when it holds work", () => {
+    const stack = [change("u"), change("r")];
+    expect(stackChangeCount(jjStatus({ stack }))).toBe(3);
+    const idle = change("o", { empty: true });
+    expect(stackChangeCount(jjStatus({ stack, working_copy: idle }))).toBe(2);
+    const described = change("o", { empty: true, description: "Next step\n" });
+    expect(stackChangeCount(jjStatus({ stack, working_copy: described }))).toBe(3);
+  });
+
+  it("sees trunk move when the stack no longer starts on it", () => {
+    const onTrunk = [change("u", { parents: ["r"] }), change("r", { parents: [trunk.change_id] })];
+    expect(isBehindTrunk(jjStatus({ stack: onTrunk }))).toBe(false);
+    const behind = [change("u", { parents: ["r"] }), change("r", { parents: ["old-trunk"] })];
+    expect(isBehindTrunk(jjStatus({ stack: behind }))).toBe(true);
+    expect(isBehindTrunk(jjStatus())).toBe(false);
+    const wcBehind = change("o", { parents: ["old-trunk"] });
+    expect(isBehindTrunk(jjStatus({ working_copy: wcBehind }))).toBe(true);
+    // A merge change on top of trunk and another change is not behind.
+    const merge = change("o", { parents: ["x", trunk.change_id] });
+    expect(isBehindTrunk(jjStatus({ working_copy: merge }))).toBe(false);
+  });
+
+  it("counts conflicted changes once each", () => {
+    const conflicts = [
+      { change_id: "u", paths: ["app.txt"] },
+      { change_id: "r", paths: ["app.txt", "b.txt"] },
+      { change_id: "u", paths: ["c.txt"] },
+    ];
+    expect(conflictedChangeCount(jjStatus({ conflicts }))).toBe(2);
+    expect(conflictedChangeCount(jjStatus())).toBe(0);
+  });
+});
+
+describe("archive warning", () => {
+  it("asks jj for work in the workspace that is on no remote", () => {
+    expect(ARCHIVE_WARNING_REVSET).toBe("trunk()..@ ~ empty() ~ ::remote_bookmarks()");
+    expect(archiveWarningParams("wsp_a")).toEqual({
+      workspace_id: "wsp_a",
+      revset: ARCHIVE_WARNING_REVSET,
+      limit: 100,
+    });
+  });
+
+  it("lists the unpushed changes newest first, undescribed ones included", () => {
+    const changes = [
+      change("u", { description: "Update README\n" }),
+      change("o", { description: "" }),
+    ];
+    expect(unpushedChanges(changes)).toEqual({
+      count: 2,
+      subjects: ["Update README", null],
+    });
+    expect(unpushedChanges([])).toBeNull();
+  });
+});
+
+function rowIds(row: ReturnType<typeof groupOperations>[number]): string {
+  if (row.kind === "op") return row.op.id;
+  return row.ops.map((entry) => entry.id).join("+");
+}
+
+describe("operations", () => {
+  it("names the jj command behind each operation", () => {
+    const cases: [Operation, ReturnType<typeof summarizeOperation>][] = [
+      [op("snapshot working copy"), { action: "snapshot" }],
+      [
+        op("commit 48e88d12ad1d405ddcfd67a336d371ce3cc80d1a", {
+          args: "jj commit -m 'Fix flaky test'",
+        }),
+        { action: "commit", message: "Fix flaky test" },
+      ],
+      [
+        op("describe commit f4a52f01c3eba01e57d47255b1f0bb3a9f3981ae", {
+          args: "jj describe -m 'Update README\n \nLonger body here.'",
+        }),
+        { action: "describe", message: "Update README" },
+      ],
+      [op("new empty commit", { args: "jj new" }), { action: "new" }],
+      [
+        op("new empty commit", { args: "jj new main -m 'Change b to X on trunk'" }),
+        { action: "new", message: "Change b to X on trunk" },
+      ],
+      [op("edit commit 5839bb8c4f40d28d54bf6724efca35329413eacb"), { action: "edit" }],
+      [
+        op("rebase commit ffd04275920b915befbb4297e80162e0b323d71e and descendants"),
+        { action: "rebase" },
+      ],
+      [op("rebase 3 commits and their descendants"), { action: "rebase", count: 3 }],
+      [op("squash commits into f218a5e90d0a70872e5a3ba17e929c266598e543"), { action: "squash" }],
+      [op("split commit e792d9c31f1acba98cd967ad73f17f84e392c623"), { action: "split" }],
+      [op("abandon commit 49e1777c409130fc5d0ae4da30b344690c3e8b56"), { action: "abandon" }],
+      [op("abandon 4 commits"), { action: "abandon", count: 4 }],
+      [
+        op("Resolve conflicts in commit c5bb6c5d55026e7058e2490131d446d73829eae8"),
+        { action: "resolve" },
+      ],
+      [
+        op("point bookmark feature-x to commit c7519c9a2540d79292e0379f653787933b17c13a"),
+        { action: "bookmarkSet", name: "feature-x" },
+      ],
+      [
+        op("create bookmark main pointing to commit cd6a41d1f1fbd3e37c4c070856f1f09183ab8dff"),
+        { action: "bookmarkCreate", name: "main" },
+      ],
+      [
+        op("rename bookmark feature-x to feature-y"),
+        { action: "bookmarkRename", name: "feature-x", to: "feature-y" },
+      ],
+      [op("delete bookmark feature-x"), { action: "bookmarkDelete", name: "feature-x" }],
+      [op("track remote bookmark main@origin"), { action: "bookmarkTrack", name: "main@origin" }],
+      [op("push bookmark feature-x to git remote origin"), { action: "push", name: "feature-x" }],
+      [op("fetch from git remote(s) origin"), { action: "fetch", name: "origin" }],
+      [op("undo: restore to operation 4e7f92bfaa77c5f5"), { action: "undo" }],
+      [
+        op(`revert operation ${"bcc86fa271e5".padEnd(128, "1")}`),
+        { action: "revert", name: "bcc86fa271e5" },
+      ],
+      [
+        op(`restore to operation ${"1316857b9160".padEnd(128, "2")}`),
+        { action: "opRestore", name: "1316857b9160" },
+      ],
+      [op("add workspace 'paseo-alpha'"), { action: "workspaceAdd", name: "paseo-alpha" }],
+      [
+        op("create initial working-copy commit in workspace paseo-alpha"),
+        { action: "workspaceAdd", name: "paseo-alpha" },
+      ],
+      [op("import git refs"), { action: "import" }],
+      [op("import git head"), { action: "import" }],
+      [
+        op("restore into commit 0f3a9c2e"),
+        { action: "other", text: "restore into commit 0f3a9c2e" },
+      ],
+    ];
+    for (const [input, expected] of cases) {
+      expect(summarizeOperation(input), input.description).toEqual(expected);
+    }
+  });
+
+  it("reads -m in any of the forms jj records", () => {
+    const commit = "commit 48e88d12ad1d405ddcfd67a336d371ce3cc80d1a";
+    const message = (args: string) => summarizeOperation(op(commit, { args })).message;
+    expect(message("jj commit --message 'Fix it'")).toBe("Fix it");
+    expect(message("jj commit '--message=Fix it'")).toBe("Fix it");
+    expect(message('jj commit -m "Say \\"hi\\"" src/a.ts')).toBe('Say "hi"');
+    expect(message("jj commit -m 'It'\\''s done'")).toBe("It's done");
+    expect(message("jj commit src/a.ts")).toBeUndefined();
+    expect(message("jj commit -m")).toBeUndefined();
+  });
+
+  it("tells agents, Paseo and people apart", () => {
+    expect(operationActor(op("x", { username: "agt_0f3a", agent_id: "agt_0f3a" }))).toEqual({
+      kind: "agent",
+      agentId: "agt_0f3a",
+    });
+    expect(operationActor(op("x", { username: "paseo" }))).toEqual({ kind: "paseo" });
+    expect(operationActor(op("x", { username: "jakie" }))).toEqual({
+      kind: "user",
+      name: "jakie",
+    });
+  });
+
+  it("collapses runs of unlabelled snapshots", () => {
+    const snapshot = (id: string, overrides: Partial<Operation> = {}) =>
+      op("snapshot working copy", { id, ...overrides });
+    const ops = [
+      op("commit 1", { id: "c1" }),
+      snapshot("s1"),
+      snapshot("s2"),
+      snapshot("s3"),
+      op("describe commit 2", { id: "d1" }),
+      snapshot("s4"),
+      snapshot("s5", { label: "Before refactor", kind: "manual" }),
+      snapshot("s6", { kind: "turn" }),
+      snapshot("s7"),
+    ];
+    const rows = groupOperations(ops).map(rowIds);
+    expect(rows).toEqual(["c1", "s1+s2+s3", "d1", "s4", "s5", "s6", "s7"]);
+    expect(groupOperations([])).toEqual([]);
+  });
+});
+
+describe("jj fixtures from jj 0.48", () => {
+  const ops = operationsSchema.parse(opsFixture);
+  const status = workspaceJjSchema.parse(statusFixture);
+
+  it("names every operation jj wrote", () => {
+    const summaries = ops.map((entry) => summarizeOperation(entry));
+    expect(summaries.filter((summary) => summary.action === "other")).toEqual([]);
+    expect(summaries).toContainEqual({ action: "commit", message: "Fix flaky test" });
+    expect(summaries).toContainEqual({ action: "describe", message: "Alpha work" });
+    expect(summaries).toContainEqual({ action: "push", name: "feature-x" });
+  });
+
+  it("keeps checkpoints out of snapshot runs", () => {
+    const rows = groupOperations(ops);
+    expect(rows.filter((row) => row.kind === "snapshots")).toEqual([]);
+    expect(rows).toHaveLength(ops.length);
+  });
+
+  it("reads a conflicted stack", () => {
+    expect(conflictedChangeCount(status)).toBe(3);
+    expect(isBehindTrunk(status)).toBe(false);
+    expect(stackChangeCount(status)).toBe(3);
   });
 });

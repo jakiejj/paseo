@@ -52,7 +52,6 @@ import {
   toModelDefinitions,
   toModes,
   toHostDirectory,
-  toParsedDiffFile,
   toPlacement,
   toPluginListItem,
   toPermissionRequest,
@@ -93,7 +92,6 @@ import type {
   NotifySubscribeUrl,
   ProjectTrust,
   PermissionRow,
-  GitBranches,
   SkillList,
   SkillSelection,
   CommandsList,
@@ -101,15 +99,13 @@ import type {
   ProviderInfo,
   ProviderProfile,
   ProviderSession,
-  GitDiffFile,
-  GitLogEntry,
-  GitStatus,
   HostInfo,
   HostInfoResult,
   PluginInfo,
   Project,
   Terminal,
   UsageReportWire,
+  JjBookmark,
   Welcome,
   Workspace,
 } from "./wire";
@@ -362,32 +358,45 @@ interface StreamMessage {
 }
 
 /**
- * Exact mode (the base picker) lists each ref on its own, a local `main` apart from a remote
- * `origin/main`, newest first, named as `workspace.set_base` takes them and `git.status`
- * reports `base`, so the picker's selection matches the current base.
+ * `workspace.create` refs for the new-workspace form: `on` is the revset the workspace starts from
+ * (default `trunk()`), `bookmark` what push and pull requests use. Checking out a local bookmark
+ * keeps pushing to it; starting on a remote one (`x@origin`) the daemon tracks itself.
  */
-function exactRefSuggestions(b: GitBranches, options: { query?: string; limit?: number }) {
-  const dates = b.dates ?? {};
-  const query = options.query?.trim().toLowerCase() ?? "";
-  const refs = [
-    ...b.local.map((name) => ({ name, hasLocal: true, hasRemote: false })),
-    ...b.remote
-      .filter((ref) => !ref.endsWith("/HEAD"))
-      .map((name) => ({ name, hasLocal: false, hasRemote: true })),
-  ]
-    .filter((r) => r.name.toLowerCase().includes(query))
-    .sort((x, y) => (dates[y.name] ?? 0) - (dates[x.name] ?? 0))
-    .slice(0, options.limit ?? 50);
-  return {
-    branches: refs.map((r) => r.name),
-    branchDetails: refs.map((r) => ({
-      name: r.name,
-      hasLocal: r.hasLocal,
-      hasRemote: r.hasRemote,
-      committerDate: Math.floor((dates[r.name] ?? 0) / 1000),
-    })),
-    error: null,
-  };
+function createRefs(source: {
+  action?: string;
+  refName?: string;
+  branchName?: string;
+  baseBranch?: string;
+}): { on?: string; bookmark?: string } {
+  const refs: { on?: string; bookmark?: string } = {};
+  if (source.action === "checkout") {
+    if (source.refName) refs.on = source.refName;
+    if (source.refName && !source.refName.includes("@")) refs.bookmark = source.refName;
+    return refs;
+  }
+  const on = source.baseBranch ?? source.refName;
+  if (on) refs.on = on;
+  if (source.branchName) refs.bookmark = source.branchName;
+  return refs;
+}
+
+/** Local bookmarks by name, then remote ones the local list lacks, as `name@remote`. */
+function bookmarkRefs(
+  bookmarks: JjBookmark[],
+): { name: string; hasLocal: boolean; hasRemote: boolean }[] {
+  const local = bookmarks.filter((b) => b.change_id !== undefined || b.conflict);
+  const refs = local.map((b) => ({
+    name: b.name,
+    hasLocal: true,
+    hasRemote: b.remotes.length > 0,
+  }));
+  for (const b of bookmarks) {
+    for (const remote of b.remotes) {
+      if (remote.tracked && local.includes(b)) continue;
+      refs.push({ name: `${b.name}@${remote.remote}`, hasLocal: false, hasRemote: true });
+    }
+  }
+  return refs;
 }
 
 /** `features?.usageSources` gates usage reports; set while the host advertises `usage`. */
@@ -495,29 +504,6 @@ function decodeBase64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
-/** Commits shared with the base that the commits list shows, as the old daemon did. */
-const BASE_COMMIT_LIMIT = 10;
-/** `git.commit.diff` results kept; they carry patches. */
-const COMMIT_DIFF_CACHE = 50;
-
-/** `fn` over `items`, at most `limit` at a time, results in order. */
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const out: R[] = [];
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /** The answers of a question form (`allow` with `updatedInput.answers`), if `response` is one. */
 function formAnswers(response: AgentPermissionResponse): Record<string, unknown> | null {
   if (response.behavior !== "allow") return null;
@@ -590,8 +576,6 @@ class AdapterDaemonClient {
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
-  /** `git.commit.diff` results by workspace and sha, oldest first; see commitDiff. */
-  private readonly commitDiffs = new Map<string, Promise<{ files: GitDiffFile[] }>>();
 
   constructor(config: DaemonClientConfig) {
     this.workPollMs = config.backgroundWorkPollMs ?? 5_000;
@@ -840,7 +824,7 @@ class AdapterDaemonClient {
         // `background_tasks` list nothing, and only listed items carry `canStop`.
         agentBackgroundWork: true,
         agentBackgroundWorkStop: true,
-        // "All changes" (merge-base vs worktree); see view-models/git-diff.ts diffParams.
+        // "All changes" (trunk vs the working copy); see view-models/git-diff.ts jjDiffParams.
         checkoutDiffAll: true,
         terminalCollection: true,
         // The pane reads `terminal.output` itself (terminal-stream-controller.rust.ts); it
@@ -851,9 +835,6 @@ class AdapterDaemonClient {
         stableProjectIdentity: true,
         // project.create; see createProjectDirectory.
         projectCreateDirectory: true,
-        // git.log / git.commit.diff; see listCheckoutCommits.
-        commitsList: true,
-        commitBaseClassification: true,
         // Expanded entries only (no snapshotHash); see getProvidersSnapshot.
         providersSnapshot: true,
         // vt100's formatted replay carries the input modes (DECCKM, bracketed paste, mouse).
@@ -868,9 +849,6 @@ class AdapterDaemonClient {
         fileByteWrites: true,
         fsEntryOps: true,
         fsEntryDuplicate: true,
-        // git.fetch / git.discard.
-        checkoutRefresh: true,
-        checkoutDiscardChanges: true,
         // project.remove / project.clone (a pasted URL or owner/repo; no repository search).
         projectRemove: true,
         projectGithubClone: true,
@@ -882,8 +860,6 @@ class AdapterDaemonClient {
         projectTrust: true,
         // daemon.status formatted as text; see collectDiagnostics.
         daemonDiagnostics: true,
-        // workspace.set_base; see setWorkspaceBaseBranch.
-        workspaceBaseBranch: true,
         // workspace.setups / workspace.setup / workspace.setup.run; the app holds the topics
         // (panels/use-workspace-setup-snapshot.rust.ts).
         workspaceSetupObservation: true,
@@ -2019,11 +1995,7 @@ class AdapterDaemonClient {
         projectId = opened.project.id;
         project = opened.project;
       }
-      const params: Record<string, unknown> = { project_id: projectId };
-      const branch = source.action === "checkout" ? source.refName : source.branchName;
-      if (branch) params.branch = branch;
-      const base = source.action === "checkout" ? undefined : (source.baseBranch ?? source.refName);
-      if (base) params.base = base;
+      const params: Record<string, unknown> = { project_id: projectId, ...createRefs(source) };
       if (input.title) params.title = input.title;
       // The daemon reads the idempotency key from the params, not the envelope.
       if (input.idempotencyKey) params.op = input.idempotencyKey;
@@ -2107,24 +2079,6 @@ class AdapterDaemonClient {
     await Promise.allSettled(agents.map((id) => this.call("agent.unarchive", { id })));
   }
 
-  /**
-   * The diff header's base picker (`workspace.set_base`). The picker's refs come from
-   * `getBranchSuggestions` in exact mode; a full `refs/heads/` or `refs/remotes/` name is
-   * shortened to the form the daemon stores and reports back as `git.status` `base`.
-   */
-  async setWorkspaceBaseBranch(options: {
-    workspaceId: string;
-    baseRef: string;
-    requestId?: string;
-  }): Promise<{ baseRef: string | null }> {
-    const base = options.baseRef.replace(/^refs\/(heads|remotes)\//, "");
-    const ws = await this.call<Workspace>("workspace.set_base", {
-      workspace_id: options.workspaceId,
-      base,
-    });
-    return { baseRef: ws?.base ?? base };
-  }
-
   async setWorkspaceTitle(
     workspaceId: string,
     title: string | null,
@@ -2171,295 +2125,32 @@ class AdapterDaemonClient {
     return toHostDirectory(self.id, self.name, hosts);
   }
 
-  // ---------------------------------------------------------------- git
-
-  private async gitContext(cwd: string) {
-    const workspaceId = await this.workspaceIdFor(cwd);
-    const ws = await this.workspaceById(workspaceId);
-    const project = ws ? await this.projectById(ws.project_id) : undefined;
-    return { workspaceId, ws, project };
-  }
-
-  private async gitAction(
-    cwd: string,
-    method: string,
-    extra: Record<string, unknown>,
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    try {
-      const workspaceId = await this.workspaceIdFor(cwd);
-      await this.call(method, { workspace_id: workspaceId, ...extra });
-      return { cwd, success: true, error: null, requestId: rid };
-    } catch (error) {
-      return {
-        cwd,
-        success: false,
-        error: { code: "UNKNOWN" as const, message: errorMessage(error) },
-        requestId: rid,
-      };
-    }
-  }
-
-  async checkoutCommit(
-    cwd: string,
-    input: { message?: string; addAll?: boolean },
-    requestId?: string,
-  ) {
-    return this.gitAction(
-      cwd,
-      "git.commit",
-      { message: input.message ?? "", all: input.addAll ?? true },
-      requestId,
-    );
-  }
-
-  async checkoutPush(cwd: string, requestId?: string) {
-    return this.gitAction(cwd, "git.push", {}, requestId);
-  }
-
-  async checkoutPull(cwd: string, requestId?: string) {
-    return this.gitAction(cwd, "git.pull", {}, requestId);
-  }
-
-  async checkoutSwitchBranch(cwd: string, branch: string, requestId?: string) {
-    const r = await this.gitAction(cwd, "git.checkout", { branch }, requestId);
-    return { ...r, branch, source: "local" as const };
-  }
-
-  /** `git.fetch`; the old refresh also re-read status, which the `git.status` topic does here. */
-  async checkoutRefresh(cwd: string, requestId?: string) {
-    return this.gitAction(cwd, "git.fetch", {}, requestId);
-  }
-
-  /** `git.discard`. Diff paths are workspace-relative already; absolute ones under `cwd` are cut down. */
-  async checkoutDiscardChanges(cwd: string, input: { paths: string[] }) {
-    const root = normalizePath(cwd);
-    const paths = input.paths.map((p) =>
-      (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^(\.\/)+/, ""),
-    );
-    return this.gitAction(cwd, "git.discard", { paths });
-  }
+  // ---------------------------------------------------------------- jj
 
   /**
-   * The old merge put this worktree's branch into its base. `git.merge` merges
-   * into the workspace it is given, so it runs in the workspace of the same
-   * project that has the base checked out (normally Main).
+   * The new-workspace ref picker: the repo's bookmarks from `jj.bookmarks`, local ones by name
+   * and remote ones as `name@remote`, which is how `workspace.create {on}` takes them. The
+   * workspace views read `jj.*` themselves (packages/app/src/rust-v2); the old checkout calls
+   * (commit, push, pull, merge, stash, branch switch, base branch, commits list) are not mapped.
    */
-  async checkoutMerge(
-    cwd: string,
-    input: { baseRef?: string; strategy?: "merge" | "squash"; requireCleanTarget?: boolean },
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    const fail = (message: string) => ({
-      cwd,
-      success: false,
-      error: { code: "UNKNOWN" as const, message },
-      requestId: rid,
-    });
-    try {
-      const { ws } = await this.gitContext(cwd);
-      if (!ws?.branch) return fail("This workspace is not on a branch");
-      const base = input.baseRef ?? ws.base ?? "main";
-      const all = await this.call<Workspace[]>("workspace.list", {});
-      const target = all
-        .filter((w) => w.project_id === ws.project_id && !w.archived && w.id !== ws.id)
-        .find((w) => w.branch === base);
-      if (!target) return fail(`No workspace of this project has ${base} checked out`);
-      await this.call("git.merge", {
-        workspace_id: target.id,
-        branch: ws.branch,
-        ...(input.strategy === "squash" ? { squash: true } : {}),
-      });
-      return { cwd, success: true, error: null, requestId: rid };
-    } catch (error) {
-      return fail(errorMessage(error));
-    }
-  }
-
-  /** `git.merge` of the base into this workspace. */
-  async checkoutMergeFromBase(
-    cwd: string,
-    input: { baseRef?: string; requireCleanTarget?: boolean },
-    requestId?: string,
-  ) {
-    const rid = this.requestId(requestId);
-    try {
-      const { ws } = await this.gitContext(cwd);
-      const branch = input.baseRef ?? ws?.base ?? "main";
-      return await this.gitAction(cwd, "git.merge", { branch }, rid);
-    } catch (error) {
-      return {
-        cwd,
-        success: false,
-        error: { code: "UNKNOWN" as const, message: errorMessage(error) },
-        requestId: rid,
-      };
-    }
-  }
-
-  /**
-   * `git.stash.save`, named like the old daemon's stashes. `stashed: false` (nothing to
-   * save) is a success, as `git stash push` with no changes was.
-   */
-  async stashSave(cwd: string, options?: { branch?: string }, requestId?: string) {
-    const branch = options?.branch?.trim();
-    const message = `paseo-auto-stash: ${branch || "unnamed"}`;
-    return this.gitAction(cwd, "git.stash.save", { message }, requestId);
-  }
-
-  /**
-   * `git.stash.pop` pops the newest stash only, so any other index is refused. A conflict
-   * keeps the stash and leaves markers, as `git stash pop` does; it reports MERGE_CONFLICT.
-   */
-  async stashPop(cwd: string, stashIndex: number, requestId?: string) {
-    const rid = this.requestId(requestId);
-    const fail = (code: "MERGE_CONFLICT" | "UNKNOWN", message: string) => ({
-      cwd,
-      success: false,
-      error: { code, message },
-      requestId: rid,
-    });
-    if (stashIndex !== 0)
-      return fail("UNKNOWN", "Only the newest stash can be restored on this host");
-    try {
-      const workspaceId = await this.workspaceIdFor(cwd);
-      await this.call("git.stash.pop", { workspace_id: workspaceId });
-      return { cwd, success: true, error: null, requestId: rid };
-    } catch (error) {
-      if (isCode(error, "conflict")) {
-        const files = ((error as DaemonRpcError).data as { conflicted?: string[] } | undefined)
-          ?.conflicted;
-        const named = files?.length ? `: ${files.join(", ")}` : "";
-        return fail("MERGE_CONFLICT", `Restoring the stash conflicted${named}`);
-      }
-      if (isCode(error, "not_found")) return fail("UNKNOWN", "There is no stash to restore");
-      return fail("UNKNOWN", errorMessage(error));
-    }
-  }
-
-  /** `git.commit.diff` per commit, by workspace and sha. Commits never change, so it is cached. */
-  private commitDiff(workspaceId: string, sha: string): Promise<{ files: GitDiffFile[] }> {
-    const key = `${workspaceId}\0${sha}`;
-    let p = this.commitDiffs.get(key);
-    if (!p) {
-      p = this.call<{ files: GitDiffFile[] }>("git.commit.diff", {
-        workspace_id: workspaceId,
-        sha,
-      });
-      p.catch(() => this.commitDiffs.delete(key));
-      if (this.commitDiffs.size >= COMMIT_DIFF_CACHE) {
-        const oldest = this.commitDiffs.keys().next().value;
-        if (oldest !== undefined) this.commitDiffs.delete(oldest);
-      }
-    } else {
-      this.commitDiffs.delete(key);
-    }
-    this.commitDiffs.set(key, p);
-    return p;
-  }
-
-  /**
-   * The old commits list: the workspace's own commits (`git.log` with `since_base`), then
-   * up to 10 commits it shares with its base, each with its files (`git.commit.diff`).
-   * Without a base every commit counts as on base. Unpushed commits are the newest
-   * `ahead` ones of a tracked branch, or the workspace's own when it has no upstream.
-   */
-  async listCheckoutCommits(cwd: string, _requestId?: string) {
-    const workspaceId = await this.workspaceIdFor(cwd);
-    const status = await this.call<GitStatus>("git.status", { workspace_id: workspaceId });
-    if (!status.branch) return { baseRef: null, commits: [] };
-    let own: GitLogEntry[] = [];
-    if (status.base) {
-      own = await this.call<GitLogEntry[]>("git.log", {
-        workspace_id: workspaceId,
-        since_base: true,
-        limit: 1000,
-      });
-    }
-    const ownShas = new Set(own.map((c) => c.sha));
-    const all = await this.call<GitLogEntry[]>("git.log", {
-      workspace_id: workspaceId,
-      limit: Math.min(1000, own.length + BASE_COMMIT_LIMIT),
-    });
-    const shared = all.filter((c) => !ownShas.has(c.sha)).slice(0, BASE_COMMIT_LIMIT);
-    const entries = [...own, ...shared];
-    const tracked = status.upstream !== undefined && !status.upstream_gone;
-    const unpushed = new Set(tracked ? all.slice(0, status.ahead).map((c) => c.sha) : [...ownShas]);
-    const files = await mapLimit(entries, 4, async (c) => {
-      const diff = await this.commitDiff(workspaceId, c.sha);
-      return diff.files.map((f) => ({
-        path: f.path,
-        additions: f.additions,
-        deletions: f.deletions,
-        status: f.status === "untracked" ? ("added" as const) : (f.status as "added"),
-      }));
-    });
-    return {
-      baseRef: status.base?.ref ?? null,
-      commits: entries.map((c, i) => ({
-        sha: c.sha,
-        shortSha: c.sha.slice(0, 7),
-        subject: c.subject,
-        authorName: c.author,
-        authorDate: new Date(c.at).toISOString(),
-        isOnRemote: !unpushed.has(c.sha),
-        isOnBase: !ownShas.has(c.sha),
-        files: files[i],
-      })),
-    };
-  }
-
-  /** One file of a commit, from the cached `git.commit.diff`. */
-  async getCommitFileDiff(cwd: string, sha: string, path: string, _requestId?: string) {
-    const workspaceId = await this.workspaceIdFor(cwd);
-    const diff = await this.commitDiff(workspaceId, sha);
-    const file = diff.files.find((f) => f.path === path);
-    return { file: file ? toParsedDiffFile(file) : null };
-  }
-
   async getBranchSuggestions(
-    options: { cwd: string; query?: string; limit?: number; refMode?: "exact" },
+    options: { cwd: string; query?: string; limit?: number },
     requestId?: string,
   ) {
     const rid = this.requestId(requestId);
     try {
       const workspaceId = await this.workspaceIdFor(options.cwd);
-      const b = await this.call<GitBranches>("git.branches", { workspace_id: workspaceId });
-      if (options.refMode === "exact")
-        return { ...exactRefSuggestions(b, options), requestId: rid };
-      const local = new Set(b.local);
-      const dates = b.dates ?? {};
-      // Remote refs come as `origin/x`; the old list names a branch once, dated by its newest ref.
-      const remote = new Set<string>();
-      const committed = new Map<string, number>();
-      const stamp = (name: string, ref: string) =>
-        committed.set(name, Math.max(committed.get(name) ?? 0, dates[ref] ?? 0));
-      for (const name of b.local) stamp(name, name);
-      for (const ref of b.remote) {
-        const name = ref.replace(/^[^/]+\//, "");
-        if (name === "HEAD") continue;
-        remote.add(name);
-        stamp(name, ref);
-      }
-      // The daemon lists newest first; the stable sort keeps that order for undated refs.
-      const names = [...committed.keys()].sort(
-        (a, b2) => (committed.get(b2) ?? 0) - (committed.get(a) ?? 0),
-      );
+      const bookmarks = await this.call<JjBookmark[]>("jj.bookmarks", {
+        workspace_id: workspaceId,
+      });
       const query = options.query?.toLowerCase() ?? "";
-      const matched = names
-        .filter((n) => n.toLowerCase().includes(query))
+      const refs = bookmarkRefs(bookmarks)
+        .filter((ref) => ref.name.toLowerCase().includes(query))
         .slice(0, options.limit ?? 50);
       return {
-        branches: matched,
-        branchDetails: matched.map((name) => ({
-          name,
-          // Unix seconds, as the old daemon sent; the app sorts them against PR update times.
-          committerDate: Math.floor((committed.get(name) ?? 0) / 1000),
-          hasLocal: local.has(name),
-          hasRemote: remote.has(name),
-        })),
+        branches: refs.map((ref) => ref.name),
+        // jj reports no dates for bookmarks; the app keeps the daemon's order.
+        branchDetails: refs.map((ref) => Object.assign(ref, { committerDate: 0 })),
         error: null,
         requestId: rid,
       };

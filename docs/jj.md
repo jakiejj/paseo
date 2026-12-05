@@ -60,7 +60,7 @@ Revisit if profiling shows jj process cost on a hot path. The likely candidate i
 - A **project** is a jj repo, colocated with git. `Project.git` becomes `Project.jj: {colocated: bool}`; `remote` and `key` still come from the git remote URL (`jj git remote list`).
 - The **Main workspace** is the jj `default` workspace at the project root.
 - Every other Paseo workspace is a jj workspace named `paseo-<slug>` at `<worktree_root>/<project hash>/<slug>`, the same path rule as today (`workspaces/src/lib.rs:773`).
-- Secondary workspaces are colocated too (`jj workspace add --colocate`, a git worktree with a detached HEAD). That keeps `.gitignore`-aware tools working (ripgrep only reads `.gitignore` inside a git checkout), along with `gh` and build scripts that call `git rev-parse` (this repo's snapshot build does). Colocated workspaces need git ≥ 2.42 (`git worktree add --orphan`). On older git (bakery has 2.39.5), the daemon adds a non-colocated workspace and `jj.doctor` warns.
+- Secondary workspaces are colocated too (`jj workspace add --colocate`, a git worktree with a detached HEAD). That keeps `.gitignore`-aware tools working (ripgrep only reads `.gitignore` inside a git checkout), along with `gh` and build scripts that call `git rev-parse` (this repo's snapshot build does). Colocated workspaces need git ≥ 2.42 (`git worktree add --orphan`). On older git, the daemon adds a non-colocated workspace and `jj.doctor` warns. Pass `--no-colocate` explicitly: jj 0.48's `git.colocate` defaults to true, so a plain `jj workspace add` tries `git worktree add --orphan` and fails on old git even in a non-colocated repo.
 - A workspace's **bookmark** (`Workspace.bookmark`, default: the workspace slug) is what push and pull requests use. It is created on first push, not at workspace creation, so an unpushed workspace has no bookmark. A workspace never "checks out" a bookmark; `@` sits on top of whatever change it started from.
 
 ### Reads, writes and the working-copy lock
@@ -194,6 +194,7 @@ Operation {
   id, short_id, parents: [id], description,
   workspace_name, username,     // agent id, "paseo", or the user's name
   agent_id?, at, is_snapshot,
+  args?,                        // attributes.args, e.g. "jj commit -m 'Fix flaky test'"
   label?, kind?                 // from jj_op_labels: "manual" | "turn"
 }
 WorkspaceJj {                   // jj.status result and topic snapshot
@@ -285,7 +286,7 @@ Header line above both sections: the workspace bookmark (or "Not pushed"), and "
 
 Replaces the Checkpoints sheet, from the same workspace menu row, now called "History". It reads `jj.op.log {scope: "workspace"}`, with a "Show all workspaces" toggle for `repo`.
 
-- **Rows**, newest first. Primary line: the label, or the humanized operation ("Commit · Fix flaky test", "Rebase 3 changes", "Push feature-x"). Secondary line: who (agent name from `agent_id`, "Paseo", or the user) and when.
+- **Rows**, newest first. Primary line: the label, or the humanized operation ("Commit · Fix flaky test", "Rebase 3 changes", "Push feature-x"). jj's description names commit ids, not messages (`commit 48e88d12…`), so the message comes from the `-m` in `args`. Secondary line: who (agent name from `agent_id`, "Paseo", or the user) and when.
 - **Grouping.** Consecutive snapshot operations collapse into one expandable row, "5 snapshots".
 - **Turn checkpoints** show the agent's name and the turn's first prompt line.
 - **Kebab**:

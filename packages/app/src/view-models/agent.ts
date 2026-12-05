@@ -28,6 +28,7 @@ import type {
   WireWorkspace,
 } from "@/subscriptions/wire";
 import type { AgentAttention } from "./attention";
+import { isAddedWorkspace, isVcsWorkspace, workspaceBookmark } from "./workspace-vcs";
 
 export interface AgentRuntimeInfo {
   provider: AgentProvider;
@@ -192,7 +193,7 @@ function workspaceCheckout(
   projectPath: string,
 ): Checkout {
   const cwd = workspace.path;
-  const currentBranch = workspace.branch ?? null;
+  const currentBranch = workspaceBookmark(workspace);
   if (!isGit) {
     return {
       cwd,
@@ -204,7 +205,7 @@ function workspaceCheckout(
       mainRepoRoot: null,
     };
   }
-  if (workspace.kind === "worktree") {
+  if (isAddedWorkspace(workspace)) {
     return {
       cwd,
       isGit: true,
@@ -231,7 +232,7 @@ export function workspacePlacement(
   workspace: WireWorkspace,
   project: WireProject | undefined,
 ): ProjectPlacementPayload {
-  const isGit = project?.git ?? Boolean(workspace.branch);
+  const isGit = isVcsWorkspace(workspace, project);
   const projectPath = project?.path ?? workspace.path;
   return {
     projectKey: workspace.project_id,

@@ -12,6 +12,7 @@ import type {
   WireWorkspace,
 } from "@/subscriptions/wire";
 import { workspacePlacement } from "./agent";
+import { isAddedWorkspace, isVcsProject, isVcsWorkspace, workspaceBookmark } from "./workspace-vcs";
 
 export type WorkspaceStatus = WorkspaceDescriptor["status"];
 type SetupStatus = NonNullable<WorkspaceDescriptor["setupStatus"]>;
@@ -77,7 +78,7 @@ export function toProjectDescriptor(project: WireProject): ProjectDescriptor {
     projectDisplayName: project.name || baseName(project.path),
     projectCustomName: null,
     projectRootPath: project.path,
-    projectKind: project.git ? "git" : "directory",
+    projectKind: isVcsProject(project) ? "git" : "directory",
     remote: project.remote ?? null,
   };
 }
@@ -97,8 +98,8 @@ export function toWorkspaceDescriptor(
 ): WorkspaceDescriptor {
   const { project } = ctx;
   const projectPath = project?.path ?? workspace.path;
-  const isGit = project?.git ?? Boolean(workspace.branch);
-  const worktree = workspace.kind === "worktree";
+  const isGit = isVcsWorkspace(workspace, project);
+  const worktree = isAddedWorkspace(workspace);
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -113,7 +114,7 @@ export function toWorkspaceDescriptor(
     projectKind: isGit ? "git" : "directory",
     workspaceKind: workspaceKind(worktree, isGit),
     background: false,
-    name: workspace.title || workspace.branch || baseName(workspace.path),
+    name: workspace.title || workspaceBookmark(workspace) || baseName(workspace.path),
     title: workspace.title || null,
     pinnedAt: null,
     labels: [],
@@ -127,7 +128,7 @@ export function toWorkspaceDescriptor(
     scripts: [],
     gitRuntime: isGit
       ? {
-          currentBranch: workspace.branch ?? null,
+          currentBranch: workspaceBookmark(workspace),
           remoteUrl: projectRemoteUrl(project),
         }
       : null,

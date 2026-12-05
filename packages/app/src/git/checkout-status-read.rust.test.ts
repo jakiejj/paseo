@@ -15,14 +15,20 @@ interface OpenSub {
   closed: boolean;
 }
 
-const project: WireProject = { id: "p1", path: "/repo", name: "repo", git: true, created_at: 1 };
+const project: WireProject = {
+  id: "p1",
+  path: "/repo",
+  name: "repo",
+  jj: { colocated: true },
+  created_at: 1,
+};
 const main: WireWorkspace = {
   id: "w1",
   project_id: "p1",
   kind: "main",
   path: "/repo",
   title: "repo",
-  branch: "main",
+  bookmark: "main",
   archived: false,
   created_by_daemon: false,
   created_at: 1,
@@ -50,19 +56,45 @@ afterEach(() => {
 
 const client = { getCheckoutStatus: vi.fn() };
 
+function change(id: string, parents: string[]) {
+  return {
+    change_id: id,
+    short_change_id: id.slice(0, 1),
+    commit_id: `${id}-commit`,
+    parents,
+    description: "",
+    author: { name: "Dev", email: "dev@example.com", at: 0 },
+    empty: false,
+    conflict: false,
+    divergent: false,
+    immutable: false,
+    conflicted_paths: [],
+    bookmarks: [],
+    working_copies: ["w1"],
+  };
+}
+
 describe("readCheckoutStatus (Rust)", () => {
-  it("answers with the first git.status and releases the topics", async () => {
+  it("answers with the first jj.status and releases the topics", async () => {
     hosts.push("read-host-1");
     const fake = connect("read-host-1");
     const read = readCheckoutStatus(client, "read-host-1", "/repo/");
     fake.open("workspaces").handlers.snapshot([main], { resumed: false });
     fake.open("projects").handlers.snapshot([project], { resumed: false });
-    fake
-      .open("git.status")
-      .handlers.snapshot(
-        { branch: "main", ahead: 0, behind: 0, files: [{ path: "a", index: " ", worktree: "M" }] },
-        { resumed: false },
-      );
+    fake.open("jj.status").handlers.snapshot(
+      {
+        workspace_id: "w1",
+        op_id: "op1",
+        working_copy: change("omqrpuxk", ["vurzpnst"]),
+        stack: [],
+        trunk: change("vurzpnst", []),
+        files: [{ path: "a", status: "modified", conflict: false }],
+        conflicts: [],
+        stale: false,
+        divergent: false,
+      },
+      { resumed: false },
+    );
     await expect(read).resolves.toMatchObject({
       isGit: true,
       isDirty: true,

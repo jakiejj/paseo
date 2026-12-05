@@ -63,7 +63,10 @@ export interface Project {
   id: string;
   path: string;
   name: string;
-  git: boolean;
+  /** Present on a jj repo (docs/jj.md). */
+  jj?: { colocated: boolean };
+  // COMPAT(jj-project): added 2026-12-04, remove once docs/jj.md chunk 3 lands (git-era `git`).
+  git?: boolean;
   created_at: number;
   /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
   remote?: string;
@@ -74,13 +77,17 @@ export interface Project {
 export interface Workspace {
   id: string;
   project_id: string;
-  kind: "main" | "worktree";
+  /** `main` (jj's `default` workspace at the project root) or `added`. */
+  // COMPAT(jj-workspace): added 2026-12-04, remove `worktree`, `branch` and `base` once docs/jj.md
+  // chunk 3 lands.
+  kind: "main" | "added" | "worktree";
   path: string;
   title: string;
+  /** The bookmark push and pull requests use; absent until the first push names one. */
+  bookmark?: string;
   branch?: string;
   archived: boolean;
   created_by_daemon: boolean;
-  /** The ref a worktree branched from. */
   base?: string;
   created_at: number;
 }
@@ -236,43 +243,6 @@ export interface HostInfoResult {
   own_capabilities?: string[];
 }
 
-export interface GitStatusFile {
-  path: string;
-  old_path?: string;
-  index: string;
-  worktree: string;
-}
-
-export interface GitStatus {
-  branch?: string;
-  upstream?: string;
-  /** The upstream branch was deleted; ahead/behind are then 0. */
-  upstream_gone?: boolean;
-  ahead: number;
-  behind: number;
-  /** HEAD against the workspace's base branch; omitted without one. */
-  base?: { ref: string; ahead: number; behind: number };
-  files: GitStatusFile[];
-}
-
-/** One `git.log` entry; `at` is the author date in ms. */
-export interface GitLogEntry {
-  sha: string;
-  subject: string;
-  author: string;
-  at: number;
-}
-
-export interface GitDiffFile {
-  path: string;
-  old_path?: string;
-  status: string;
-  additions: number;
-  deletions: number;
-  binary: boolean;
-  patch: string;
-}
-
 /** Encode a binary frame `[flags u8][channel u16 BE][payload]`. */
 export function encodeFrame(flags: number, channel: number, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(3 + payload.length);
@@ -372,14 +342,13 @@ export interface ScriptInfo {
   terminal_id?: string;
 }
 
-/** `git.branches`. */
-export interface GitBranches {
-  current?: string;
-  /** Newest commit first. */
-  local: string[];
-  remote: string[];
-  /** Tip committer date in ms, keyed by each name in `local` and `remote`. */
-  dates?: Record<string, number>;
+/** A `jj.bookmarks` entry (docs/jj.md, "Types"). */
+export interface JjBookmark {
+  name: string;
+  /** Absent when deleted locally, or conflicted. */
+  change_id?: string;
+  conflict: boolean;
+  remotes: { remote: string; change_id?: string; tracked: boolean; synced: boolean }[];
 }
 
 /** `file.download` chunk. */

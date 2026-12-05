@@ -1,5 +1,5 @@
 // Rust builds: one read of a checkout's status from the subscription store. It holds the
-// workspace's `git.status` topic (watchCheckoutStatus) until the first value, so a status the
+// workspace's `jj.status` topic (watchCheckoutStatus) until the first value, so a status the
 // workspace feed or an open panel already holds answers at once.
 
 import type { CheckoutStatusResponse } from "@getpaseo/protocol/messages";
@@ -28,7 +28,7 @@ export function readCheckoutStatus(
       finish();
     };
     const timer = setTimeout(
-      () => settle(() => reject(new Error(`Timed out reading the git status of ${cwd}`))),
+      () => settle(() => reject(new Error(`Timed out reading the status of ${cwd}`))),
       READ_TIMEOUT_MS,
     );
     stop = watchCheckoutStatus(serverId, cwd, {

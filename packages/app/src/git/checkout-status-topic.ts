@@ -1,13 +1,16 @@
-// Rust builds: a checkout's status from the subscription store. The `git.status` topic of the
+// Rust builds: a checkout's status from the subscription store. The `jj.status` topic of the
 // workspace at `cwd` maps through view-models/git-status.ts; the `workspaces` and `projects`
 // topics it needs are the ones the workspace feed holds (workspace-feed.rust.ts), so this shares
 // their subscriptions. Each new status is pushed, so nothing polls.
 
 import { subscriptionHostKey } from "@/subscriptions/host-key";
 import { subscriptions, type TopicState } from "@/subscriptions/store";
-import { gitStatusTopic, projectsTopic, workspacesTopic } from "@/subscriptions/topics";
-import type { WireGitStatus, WireWorkspace } from "@/subscriptions/wire";
+import { jjStatusTopic } from "@/rust-v2/topics";
+import type { WorkspaceJj } from "@/rust-v2/wire";
+import { projectsTopic, workspacesTopic } from "@/subscriptions/topics";
+import type { WireWorkspace } from "@/subscriptions/wire";
 import { type CheckoutStatus, toCheckoutStatus } from "@/view-models/git-status";
+import { isVcsProject } from "@/view-models/workspace-vcs";
 
 const NO_PARAMS = {};
 const MISSING = Symbol("missing");
@@ -20,8 +23,8 @@ function valueOf<T>(state: TopicState<T>): T | null {
   return state.status === "loading" ? null : state.value;
 }
 
-/** The daemon closes `git.status` with `bad_request` outside a git checkout. */
-function isNotGit(state: TopicState<WireGitStatus>): boolean {
+/** The daemon closes `jj.status` with `bad_request` outside a jj repo. */
+function isNotRepo(state: TopicState<WorkspaceJj>): boolean {
   if (state.status === "live" || !state.error) return false;
   const code = Reflect.get(state.error, "code");
   return code === "bad_request" || code === "not_found";
@@ -56,7 +59,7 @@ export function watchCheckoutStatus(
     held = {
       workspaceId: workspace.id,
       params,
-      release: subscriptions.acquire(host, gitStatusTopic, params),
+      release: subscriptions.acquire(host, jjStatusTopic, params),
     };
     return params;
   };
@@ -78,10 +81,10 @@ export function watchCheckoutStatus(
       return;
     }
     const owner = projects.get(workspace.project_id);
-    let status: WireGitStatus | null = null;
-    if (owner?.git !== false) {
-      const state = subscriptions.read(host, gitStatusTopic, holdStatus(workspace));
-      if (!isNotGit(state)) {
+    let status: WorkspaceJj | null = null;
+    if (isVcsProject(owner)) {
+      const state = subscriptions.read(host, jjStatusTopic, holdStatus(workspace));
+      if (!isNotRepo(state)) {
         status = valueOf(state);
         if (!status) return;
       }

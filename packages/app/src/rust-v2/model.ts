@@ -2,13 +2,16 @@
 
 import type { Collection } from "@/subscriptions/collection";
 import type {
+  Change,
   CloneProgress,
+  Operation,
   Post,
   PullRequest,
   QueuedPrompt,
   Thread,
   ThreadMember,
   TimelineItem,
+  WorkspaceJj,
 } from "./wire";
 
 /** Agent capabilities (`Agent.capabilities`). */
@@ -384,4 +387,301 @@ export function checkpointAuthor(createdBy: string, callerName: string | null): 
   const ref = parseAgentRef(createdBy);
   if (ref.host && ref.id.startsWith("agt_")) return { kind: "agent", ref };
   return { kind: "name", name: createdBy };
+}
+
+// ---------------------------------------------------------------- jj changes
+
+/** How much of a change id jj prints (`jj log` shows `change_id.shortest(8)`). */
+const CHANGE_ID_LENGTH = 8;
+
+/** A change id as jj prints it: the unique prefix (shown strong), then the rest up to 8 characters. */
+export function changeIdParts(change: Pick<Change, "change_id" | "short_change_id">): {
+  prefix: string;
+  rest: string;
+} {
+  const prefix = change.short_change_id;
+  const length = Math.max(CHANGE_ID_LENGTH, prefix.length);
+  return { prefix, rest: change.change_id.slice(prefix.length, length) };
+}
+
+/** The description's first line, or null when the change has none ("No description"). */
+export function changeSubject(change: Pick<Change, "description">): string | null {
+  const first = change.description.split("\n").find((line) => line.trim() !== "");
+  return first?.trim() ?? null;
+}
+
+/** The working copy counts once it holds files or a description. */
+function workingCopyHoldsWork(change: Change): boolean {
+  return !change.empty || changeSubject(change) !== null;
+}
+
+/** The changes the workspace's header counts ("3 changes"): the stack, plus `@` when it holds work. */
+export function stackChangeCount(status: WorkspaceJj): number {
+  return status.stack.length + (workingCopyHoldsWork(status.working_copy) ? 1 : 0);
+}
+
+/** Trunk moved since the stack started: its oldest change is not on top of trunk ("trunk moved"). */
+export function isBehindTrunk(status: WorkspaceJj): boolean {
+  const oldest = status.stack.at(-1) ?? status.working_copy;
+  return !oldest.parents.includes(status.trunk.change_id);
+}
+
+/** Changes with conflicts in the stack or the working copy ("2 changes have conflicts"). */
+export function conflictedChangeCount(status: WorkspaceJj): number {
+  return new Set(status.conflicts.map((conflict) => conflict.change_id)).size;
+}
+
+// ---------------------------------------------------------------- archive warning
+
+/**
+ * Work in the workspace that no remote has: what archiving would leave behind only in the repo.
+ * The archive confirmation keys on this, not on changed files (docs/jj.md, workspace.archive).
+ */
+export const ARCHIVE_WARNING_REVSET = "trunk()..@ ~ empty() ~ ::remote_bookmarks()";
+
+/** `jj.log` params for the archive confirmation of a workspace. */
+export function archiveWarningParams(workspaceId: string): {
+  workspace_id: string;
+  revset: string;
+  limit: number;
+} {
+  return { workspace_id: workspaceId, revset: ARCHIVE_WARNING_REVSET, limit: 100 };
+}
+
+/** What the archive confirmation names, from that `jj.log`; null when everything is pushed. */
+export function unpushedChanges(
+  changes: readonly Pick<Change, "description">[],
+): { count: number; subjects: (string | null)[] } | null {
+  if (changes.length === 0) return null;
+  return { count: changes.length, subjects: changes.map(changeSubject) };
+}
+
+// ---------------------------------------------------------------- jj operations
+
+export type OperationAction =
+  | "snapshot"
+  | "commit"
+  | "describe"
+  | "new"
+  | "edit"
+  | "rebase"
+  | "squash"
+  | "split"
+  | "abandon"
+  | "resolve"
+  | "bookmarkSet"
+  | "bookmarkCreate"
+  | "bookmarkRename"
+  | "bookmarkDelete"
+  | "bookmarkTrack"
+  | "push"
+  | "fetch"
+  | "undo"
+  | "revert"
+  | "opRestore"
+  | "workspaceAdd"
+  | "import"
+  | "other";
+
+/**
+ * An operation as the History sheet words it: an action the view translates, with what it names.
+ * `message` is the `-m` the command ran with; `text` is jj's description for `other`.
+ */
+export interface OperationSummary {
+  action: OperationAction;
+  message?: string;
+  name?: string;
+  to?: string;
+  count?: number;
+  text?: string;
+}
+
+const SHORT_OP_ID = 12;
+
+/** jj 0.48's operation descriptions, most specific first. Unknown ones fall through to `other`. */
+const OPERATION_PATTERNS: {
+  pattern: RegExp;
+  summary: (m: RegExpExecArray) => Omit<OperationSummary, "message">;
+}[] = [
+  { pattern: /^snapshot working copy$/, summary: () => ({ action: "snapshot" }) },
+  { pattern: /^undo: /, summary: () => ({ action: "undo" }) },
+  { pattern: /^commit [0-9a-f]+$/, summary: () => ({ action: "commit" }) },
+  { pattern: /^describe commit /, summary: () => ({ action: "describe" }) },
+  { pattern: /^new empty commit$/, summary: () => ({ action: "new" }) },
+  { pattern: /^edit commit /, summary: () => ({ action: "edit" }) },
+  {
+    pattern: /^rebase (\d+) commits\b/,
+    summary: (m) => ({ action: "rebase", count: Number(m[1]) }),
+  },
+  { pattern: /^rebase commit /, summary: () => ({ action: "rebase" }) },
+  { pattern: /^squash commits? /, summary: () => ({ action: "squash" }) },
+  { pattern: /^split commit /, summary: () => ({ action: "split" }) },
+  {
+    pattern: /^abandon (\d+) commits$/,
+    summary: (m) => ({ action: "abandon", count: Number(m[1]) }),
+  },
+  { pattern: /^abandon commit /, summary: () => ({ action: "abandon" }) },
+  { pattern: /^resolve conflicts in commit /i, summary: () => ({ action: "resolve" }) },
+  {
+    pattern: /^point bookmarks? (\S+) to commit /,
+    summary: (m) => ({ action: "bookmarkSet", name: m[1] }),
+  },
+  {
+    pattern: /^create bookmarks? (\S+) pointing to commit /,
+    summary: (m) => ({ action: "bookmarkCreate", name: m[1] }),
+  },
+  {
+    pattern: /^rename bookmark (\S+) to (\S+)$/,
+    summary: (m) => ({ action: "bookmarkRename", name: m[1], to: m[2] }),
+  },
+  {
+    pattern: /^delete bookmarks? (\S+)$/,
+    summary: (m) => ({ action: "bookmarkDelete", name: m[1] }),
+  },
+  {
+    pattern: /^track remote bookmarks? (\S+)$/,
+    summary: (m) => ({ action: "bookmarkTrack", name: m[1] }),
+  },
+  {
+    pattern: /^push (?:bookmarks? )?(.+?) to git remote \S+$/,
+    summary: (m) => ({ action: "push", name: m[1] }),
+  },
+  {
+    pattern: /^fetch from git remote\(s\) (.+)$/,
+    summary: (m) => ({ action: "fetch", name: m[1] }),
+  },
+  {
+    pattern: /^revert operation ([0-9a-f]+)/,
+    summary: (m) => ({ action: "revert", name: m[1]?.slice(0, SHORT_OP_ID) }),
+  },
+  {
+    pattern: /^restore to operation ([0-9a-f]+)/,
+    summary: (m) => ({ action: "opRestore", name: m[1]?.slice(0, SHORT_OP_ID) }),
+  },
+  { pattern: /^add workspace '(.+)'$/, summary: (m) => ({ action: "workspaceAdd", name: m[1] }) },
+  {
+    pattern: /^create initial working-copy commit in workspace (.+)$/,
+    summary: (m) => ({ action: "workspaceAdd", name: m[1] }),
+  },
+  { pattern: /^import git (?:refs|head)$/, summary: () => ({ action: "import" }) },
+];
+
+/** Actions whose `-m` the History sheet shows after the action ("Commit · Fix flaky test"). */
+const MESSAGE_ACTIONS: ReadonlySet<OperationAction> = new Set([
+  "commit",
+  "describe",
+  "new",
+  "split",
+  "squash",
+]);
+
+export function summarizeOperation(op: Pick<Operation, "description" | "args">): OperationSummary {
+  for (const { pattern, summary } of OPERATION_PATTERNS) {
+    const match = pattern.exec(op.description);
+    if (!match) continue;
+    const found = summary(match);
+    const message = MESSAGE_ACTIONS.has(found.action) && op.args ? messageArg(op.args) : null;
+    return message ? { ...found, message } : found;
+  }
+  return { action: "other", text: op.description };
+}
+
+/** The first line of the command's `-m` / `--message`, from the command line jj recorded. */
+function messageArg(args: string): string | null {
+  const words = shellWords(args);
+  for (let at = 0; at < words.length; at += 1) {
+    const word = words[at] ?? "";
+    let value: string | undefined;
+    if (word === "-m" || word === "--message") value = words[at + 1];
+    else if (word.startsWith("--message=")) value = word.slice("--message=".length);
+    else if (word.startsWith("-m") && word.length > 2) value = word.slice(2);
+    if (value === undefined) continue;
+    const first = value.split("\n").find((line) => line.trim() !== "");
+    return first?.trim() || null;
+  }
+  return null;
+}
+
+/** POSIX shell words: jj records args quoted that way (`'Fix flaky test'`, `'It'\\''s'`). */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let inWord = false;
+  let quote: "'" | '"' | null = null;
+  for (let at = 0; at < line.length; at += 1) {
+    const ch = line.charAt(at);
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && /["\\$`]/.test(line.charAt(at + 1))) {
+        at += 1;
+        word += line.charAt(at);
+      } else word += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inWord = true;
+    } else if (ch === "\\") {
+      at += 1;
+      word += line.charAt(at);
+      inWord = true;
+    } else if (/\s/.test(ch)) {
+      if (inWord) words.push(word);
+      word = "";
+      inWord = false;
+    } else {
+      word += ch;
+      inWord = true;
+    }
+  }
+  if (inWord) words.push(word);
+  return words;
+}
+
+export type OperationActor =
+  | { kind: "agent"; agentId: string }
+  | { kind: "paseo" }
+  | { kind: "user"; name: string };
+
+/** Who ran an operation: an agent (the shim sets its id as the username), Paseo, or a person. */
+export function operationActor(op: Pick<Operation, "username" | "agent_id">): OperationActor {
+  if (op.agent_id) return { kind: "agent", agentId: op.agent_id };
+  if (op.username === "paseo") return { kind: "paseo" };
+  return { kind: "user", name: op.username };
+}
+
+export type HistoryRow =
+  | { kind: "op"; op: Operation }
+  /** Two or more consecutive unlabelled snapshots ("5 snapshots"), newest first. */
+  | { kind: "snapshots"; ops: Operation[] };
+
+/** A labelled or turn snapshot is a checkpoint and keeps its own row. */
+function isPlainSnapshot(op: Operation): boolean {
+  return op.is_snapshot && !op.label && !op.kind;
+}
+
+/** The History sheet's rows from `jj.op.log` (newest first): runs of plain snapshots collapse. */
+export function groupOperations(ops: readonly Operation[]): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  let run: Operation[] = [];
+  const flush = () => {
+    if (run.length === 1 && run[0]) rows.push({ kind: "op", op: run[0] });
+    else if (run.length > 1) rows.push({ kind: "snapshots", ops: run });
+    run = [];
+  };
+  for (const op of ops) {
+    if (isPlainSnapshot(op)) {
+      run.push(op);
+      continue;
+    }
+    flush();
+    rows.push({ kind: "op", op });
+  }
+  flush();
+  return rows;
 }

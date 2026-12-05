@@ -1,8 +1,8 @@
-// A checkout diff from the Rust daemon's `git.diff`: the params for the app's comparisons, and its
-// files as the diff panel's parsed files.
+// A diff from the Rust daemon's `jj.diff`: the params for the app's comparisons, and its files as
+// the diff panel's parsed files. A conflicted file's patch carries jj's conflict markers.
 
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
-import type { WireDiffFile } from "@/subscriptions/wire";
+import type { JjDiffFile } from "@/rust-v2/wire";
 
 type DiffHunk = ParsedDiffFile["hunks"][number];
 
@@ -13,27 +13,30 @@ export interface DiffCompare {
   mergeBase?: boolean;
 }
 
+/** What jjDiffParams reads from `jj.status`. */
+export interface DiffStatus {
+  working_copy: { parents: readonly string[] };
+  trunk: { commit_id: string };
+}
+
 /**
- * `git.diff` params for one comparison. A diff that ends at the working tree lists untracked
- * files too.
- * - uncommitted (HEAD vs worktree): no base.
- * - base (merge-base..HEAD): `base...HEAD`, committed changes only.
- * - all (base vs worktree): `base`, from the merge-base when asked.
+ * `jj.diff` params for one of the app's comparisons. The stack always starts at trunk, so the
+ * comparison's base ref is read as trunk, and there is no index.
+ * - uncommitted (HEAD vs worktree) and staged: the working-copy change against its parent.
+ * - all (base vs worktree): trunk against the working copy.
+ * - committed (base..HEAD): trunk against the change under the working copy.
  */
-export function diffParams(compare: DiffCompare): {
-  base?: string;
-  staged?: true;
-  merge_base?: true;
-} {
-  if (compare.head.kind === "index") return { staged: true };
+export function jjDiffParams(
+  compare: DiffCompare,
+  status: DiffStatus,
+): { from?: string; to?: string } {
+  if (compare.head.kind === "index") return {};
   const rev = compare.base.kind === "rev" ? compare.base.rev : undefined;
-  if (compare.head.kind === "rev") {
-    const head = compare.head.rev || "HEAD";
-    if (!rev) return { base: head };
-    return { base: compare.mergeBase ? `${rev}...${head}` : `${rev}..${head}` };
-  }
   if (!rev || rev === "HEAD") return {};
-  return compare.mergeBase ? { base: rev, merge_base: true } : { base: rev };
+  const from = status.trunk.commit_id;
+  if (compare.head.kind !== "rev") return { from };
+  const parent = status.working_copy.parents[0];
+  return parent ? { from, to: parent } : { from };
 }
 
 /** The hunks of one file's unified diff. */
@@ -61,17 +64,17 @@ export function parseHunks(patch: string): DiffHunk[] {
   return hunks;
 }
 
-function fileStatus(file: WireDiffFile): ParsedDiffFile["status"] {
+function fileStatus(file: JjDiffFile): ParsedDiffFile["status"] {
   if (file.binary) return "binary";
   return file.truncated ? "too_large" : "ok";
 }
 
-export function toParsedDiffFile(file: WireDiffFile): ParsedDiffFile {
+export function toParsedDiffFile(file: JjDiffFile): ParsedDiffFile {
   const status = fileStatus(file);
   return {
     path: file.path,
     ...(file.old_path ? { oldPath: file.old_path } : {}),
-    isNew: file.status === "added" || file.status === "untracked",
+    isNew: file.status === "added",
     isDeleted: file.status === "deleted",
     additions: file.additions,
     deletions: file.deletions,
