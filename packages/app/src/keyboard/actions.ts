@@ -58,6 +58,7 @@ export type KeyboardActionId =
   | "workspace.archive"
   | "workspace.archive.undo"
   | "workspace.pin"
+  | "workspace.favorite"
   | "view.toggle.focus"
   | "theme.cycle"
   | "message-input.action";

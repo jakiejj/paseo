@@ -170,6 +170,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "workspace-prev",
     "workspace-next",
     "pin-workspace",
+    "favorite-workspace",
     "archive-workspace",
     "undo-archive-workspace",
   ],
@@ -392,6 +393,30 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "undo-archive-workspace",
       section: "workspaces",
       label: "Undo archive workspace",
+    },
+  },
+
+  // --- Favorite workspace ---
+  {
+    id: "workspace-favorite-cmd-shift-s-mac",
+    action: "workspace.favorite",
+    combo: "Cmd+Shift+S",
+    when: { mac: true, commandCenter: false },
+    help: {
+      id: "favorite-workspace",
+      section: "workspaces",
+      label: "Favorite workspace",
+    },
+  },
+  {
+    id: "workspace-favorite-ctrl-shift-s-non-mac",
+    action: "workspace.favorite",
+    combo: "Ctrl+Shift+S",
+    when: { mac: false, commandCenter: false, terminal: false },
+    help: {
+      id: "favorite-workspace",
+      section: "workspaces",
+      label: "Favorite workspace",
     },
   },
 

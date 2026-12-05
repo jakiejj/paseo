@@ -4,13 +4,16 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/sidebar-workspaces-view-model";
 import {
+  flattenSectionGroups,
   recentWindowMs,
   splitSidebarSections,
   type SidebarSectionEntry,
+  type SidebarSectionGroup,
   type SidebarSectionsInput,
 } from "./sidebar-sections";
 
 const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 const NOW = 1_000 * HOUR;
 
 function placement(id: string, projectViewKey: string, serverId = "a"): SidebarWorkspacePlacement {
@@ -37,6 +40,10 @@ function project(viewKey: string, workspaces: SidebarWorkspacePlacement[]): Side
   };
 }
 
+function projectNames(groups: readonly SidebarSectionGroup[]): string[] {
+  return groups.map((group) => group.projectName);
+}
+
 function entry(overrides: Partial<SidebarSectionEntry> = {}): SidebarSectionEntry {
   return { favorite: false, statusBucket: "done", statusEnteredAt: null, ...overrides };
 }
@@ -58,10 +65,14 @@ function split(
   };
   const result = splitSidebarSections(input);
   const keys = (list: SidebarWorkspacePlacement[]) => list.map((item) => item.workspaceKey);
+  const groupKeys = (groups: readonly SidebarSectionGroup[]) =>
+    groups.map((group) => [group.projectViewKey, keys(group.workspaces)] as const);
   return {
     nextChangeAt: result.nextChangeAt,
-    favorites: keys(result.favorites),
-    recent: keys(result.recent),
+    favorites: keys(flattenSectionGroups(result.favorites)),
+    recent: keys(flattenSectionGroups(result.recent)),
+    favoriteGroups: groupKeys(result.favorites),
+    recentGroups: groupKeys(result.recent),
     projects: result.projects.map((p) => [p.viewKey, keys(p.workspaces)] as const),
   };
 }
@@ -216,6 +227,68 @@ describe("splitSidebarSections", () => {
       expect(unstarred.favorites).toEqual([]);
       expect(unstarred.recent).toEqual(["a:w1"]);
       expect(unstarred.projects).toEqual([["p1", ["a:w2"]]]);
+    });
+  });
+
+  describe("grouped by project", () => {
+    it("groups Recent by project, projects ordered by their newest workspace", () => {
+      const projects = [
+        project("alpha", [placement("a1", "alpha"), placement("a2", "alpha")]),
+        project("beta", [placement("b1", "beta"), placement("b2", "beta")]),
+      ];
+      const result = split(projects, {
+        "a:a1": entry({ statusEnteredAt: hoursAgo(5) }),
+        "a:a2": entry({ statusEnteredAt: hoursAgo(1) }),
+        "a:b1": entry({ statusEnteredAt: hoursAgo(2) }),
+        "a:b2": entry({ statusBucket: "running", statusEnteredAt: hoursAgo(20) }),
+      });
+      // beta holds the busy row, so it leads; inside alpha the newer row comes first.
+      expect(result.recentGroups).toEqual([
+        ["beta", ["a:b2", "a:b1"]],
+        ["alpha", ["a:a2", "a:a1"]],
+      ]);
+    });
+
+    it("groups Favorites by project name, not by activity", () => {
+      const projects = [
+        project("zeta", [placement("z1", "zeta")]),
+        project("alpha", [placement("a1", "alpha")]),
+      ];
+      const result = split(projects, {
+        "a:z1": entry({ favorite: true, statusEnteredAt: hoursAgo(1) }),
+        "a:a1": entry({ favorite: true }),
+      });
+      expect(result.favoriteGroups).toEqual([
+        ["alpha", ["a:a1"]],
+        ["zeta", ["a:z1"]],
+      ]);
+    });
+
+    it("keeps one project's rows from two hosts in one group, each row keeping its host", () => {
+      const projects = [
+        project("root:abc", [
+          placement("w1", "root:abc", "mac"),
+          placement("w2", "root:abc", "linux"),
+        ]),
+      ];
+      const result = split(projects, {
+        "mac:w1": entry({ favorite: true }),
+        "linux:w2": entry({ statusEnteredAt: hoursAgo(1) }),
+      });
+      expect(result.favoriteGroups).toEqual([["root:abc", ["mac:w1"]]]);
+      expect(result.recentGroups).toEqual([["root:abc", ["linux:w2"]]]);
+    });
+
+    it("labels each group with its project's name", () => {
+      const named = { ...project("p1", [placement("w1", "p1")]), projectName: "Shop" };
+      const result = splitSidebarSections({
+        projects: [named],
+        entriesByKey: new Map([["a:w1", entry({ favorite: true })]]),
+        localActivityAtByKey: {},
+        now: NOW,
+        recentWindowMs: DAY,
+      });
+      expect(projectNames(result.favorites)).toEqual(["Shop"]);
     });
   });
 });

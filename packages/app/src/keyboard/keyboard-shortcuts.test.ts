@@ -1188,9 +1188,10 @@ describe("unassigned shortcuts", () => {
     });
 
     it("dispatches a recorded dotted-uppercase letter with Shift held", () => {
-      const event = keyboardInput({ key: "İ", code: "KeyS", ctrlKey: true, shiftKey: true });
+      // Ctrl+Shift+L, not S: S is the favorite-workspace binding.
+      const event = keyboardInput({ key: "İ", code: "KeyL", ctrlKey: true, shiftKey: true });
       const combo = keyboardEventToComboString(event as KeyboardEvent);
-      expect(combo).toBe("Ctrl+Shift+S");
+      expect(combo).toBe("Ctrl+Shift+L");
       const bindings = buildEffectiveBindings({
         "sidebar-toggle-left-ctrl-period-non-mac": combo!,
       });

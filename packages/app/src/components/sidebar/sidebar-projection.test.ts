@@ -6,6 +6,7 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { buildSidebarProjection } from "./sidebar-projection";
+import { flattenSectionGroups } from "./sidebar-sections";
 
 function makeWorkspace(
   id: string,
@@ -220,8 +221,8 @@ describe("buildSidebarProjection", () => {
 
     it("walks Favorites, then Recent, then the project groups", () => {
       const projection = buildSidebarProjection(sectionsInput({}));
-      expect(ids(projection.sections.favorites)).toEqual(["favorite"]);
-      expect(ids(projection.sections.recent)).toEqual(["busy", "recent"]);
+      expect(ids(flattenSectionGroups(projection.sections.favorites))).toEqual(["favorite"]);
+      expect(ids(flattenSectionGroups(projection.sections.recent))).toEqual(["busy", "recent"]);
       expect(projection.sections.projects.map(projectWorkspaceIds)).toEqual([[], ["idle"]]);
       expect(ids(projection.shortcutModel.shortcutTargets)).toEqual([
         "favorite",

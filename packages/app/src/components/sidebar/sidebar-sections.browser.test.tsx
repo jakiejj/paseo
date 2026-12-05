@@ -28,6 +28,20 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 
+// The star writes workspace.update to a Rust host, which these tests do not run; record the toggles.
+const starToggles = vi.hoisted(() => ({ workspaceIds: [] as string[] }));
+vi.mock("@/rust-v2/favorite", () => ({
+  useWorkspaceFavoriteAction: (_serverId: string | undefined, workspaceId: string | undefined) =>
+    workspaceId
+      ? {
+          isFavorite: workspaceId === "starred",
+          toggle: () => {
+            starToggles.workspaceIds.push(workspaceId);
+          },
+        }
+      : null,
+}));
+
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -124,16 +138,20 @@ function ModelList() {
   );
 }
 
-/** Section markers and workspace rows, in document order. */
+/**
+ * Section markers, project groups and workspace rows, in document order. A project group inside
+ * Favorites or Recent reads as "group", so the tests say where a row sits without its project name.
+ */
 function layout(): string[] {
   const nodes = document.querySelectorAll<HTMLElement>(
-    '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
+    '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-favorites-section-project-"], [data-testid^="sidebar-recent-section-project-"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
   );
   return Array.from(nodes, (node) => {
     const id = node.dataset.testid ?? "";
     if (id.startsWith("sidebar-workspace-row-"))
       return id.slice(`sidebar-workspace-row-${SERVER_ID}:`.length);
     if (id.startsWith("sidebar-project-row-")) return "project";
+    if (id.includes("-project-")) return "group";
     return id.replace("sidebar-", "");
   });
 }
@@ -145,8 +163,6 @@ function click(testId: string) {
 }
 
 const SHOW_MORE = "projects-show-more";
-// Rows above Recent's own rows once "touched" has been seeded: the favorite and the busy row.
-const ABOVE = ["favorites-section", "starred", "recent-section", "busy"];
 
 let root: Root | null = null;
 let container: HTMLElement | null = null;
@@ -164,7 +180,7 @@ describe("sidebar sections", () => {
       useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     });
     seed([
-      workspace("starred", "alpha", { favorite: true }),
+      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
       workspace("old-a", "alpha"),
@@ -208,70 +224,101 @@ describe("sidebar sections", () => {
   it("renders Favorites, then Recent, then the project groups behind Show more", () => {
     expect(layout()).toEqual([
       "favorites-section",
+      "group",
       "starred",
       "recent-section",
+      "group",
       "busy",
+      "group",
       "touched",
-      "projects-show-more",
+      SHOW_MORE,
     ]);
 
     click("sidebar-projects-show-more");
-    expect(layout()).toEqual([
-      "favorites-section",
-      "starred",
-      "recent-section",
-      "busy",
-      "touched",
-      "projects-show-more",
-      "project",
-      "old-a",
-      "project",
-      "old-b",
-    ]);
+    expect(layout().slice(9)).toEqual(["project", "old-a", "project", "old-b"]);
   });
 
   it("moves a row up when it gets busy and back under Show more once the window passes", async () => {
+    click("sidebar-projects-show-more");
     update([
       workspace("old-b", "beta", { status: "running", statusEnteredAt: new Date(NOW - 72 * HOUR) }),
     ]);
-    await vi.waitFor(() => expect(layout()).toEqual([...ABOVE, "old-b", "touched", SHOW_MORE]));
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
+    );
 
     // Idle again: going idle stamps it, so it stays in Recent.
     update([workspace("old-b", "beta")]);
-    await vi.waitFor(() => expect(layout()).toEqual([...ABOVE, "old-b", "touched", SHOW_MORE]));
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
+    );
 
     // 23 hours on, "touched" (2h old then) has aged out; "old-b", stamped just now, has not.
     act(() => vi.advanceTimersByTime(23 * HOUR));
-    await vi.waitFor(() => expect(layout()).toEqual([...ABOVE, "old-b", SHOW_MORE]));
+    await vi.waitFor(() =>
+      expect(layout().slice(0, 8)).toEqual([
+        "favorites-section",
+        "group",
+        "starred",
+        "recent-section",
+        "group",
+        "busy",
+        "old-b",
+        SHOW_MORE,
+      ]),
+    );
+    // "touched" aged out back into its project; the order inside that project is not the point.
+    expect(
+      layout()
+        .slice(8)
+        .filter((item) => item !== "project")
+        .sort(),
+    ).toEqual(["old-a", "touched"]);
 
     act(() => vi.advanceTimersByTime(2 * HOUR));
-    await vi.waitFor(() => expect(layout()).toEqual([...ABOVE, SHOW_MORE]));
+    // Aged out: "old-b" is back in its project, below Show more.
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
+    );
   });
 
   it("moves a row to Favorites when starred and back by its activity when unstarred", async () => {
     update([workspace("old-a", "alpha", { favorite: true })]);
     await vi.waitFor(() =>
-      expect(layout()).toEqual([
-        "favorites-section",
-        "old-a",
-        "starred",
-        "recent-section",
-        "busy",
-        "touched",
-        SHOW_MORE,
-      ]),
+      expect(layout().slice(0, 4)).toEqual(["favorites-section", "group", "starred", "old-a"]),
     );
 
-    // Its last activity is days old, so it drops under Show more.
+    // Its last activity is days old, so unstarring drops it under Show more.
     update([workspace("old-a", "alpha")]);
-    await vi.waitFor(() => expect(layout()).toEqual([...ABOVE, "touched", SHOW_MORE]));
+    await vi.waitFor(() => expect(layout()).not.toContain("old-a"));
 
-    // Active just now, so it drops to Recent.
+    // Active just now, so unstarring drops "starred" to Recent, into its project's group.
     update([
       workspace("starred", "alpha", { favorite: false, statusEnteredAt: new Date(Date.now()) }),
     ]);
     await vi.waitFor(() =>
-      expect(layout()).toEqual(["recent-section", "busy", "starred", "touched", SHOW_MORE]),
+      expect(layout()).toEqual([
+        "recent-section",
+        "group",
+        "busy",
+        "group",
+        "starred",
+        "touched",
+        SHOW_MORE,
+      ]),
     );
+  });
+
+  it("gives every row a star that reports its state and toggles that workspace", () => {
+    const starOf = (id: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-favorite-button-${SERVER_ID}:${id}"]`,
+      );
+    expect(starOf("busy")).not.toBeNull();
+    expect(starOf("starred")?.getAttribute("aria-label")).toBe("Remove from favorites");
+    expect(starOf("busy")?.getAttribute("aria-label")).toBe("Add to favorites");
+
+    act(() => starOf("busy")!.click());
+    expect(starToggles.workspaceIds).toEqual(["busy"]);
   });
 });

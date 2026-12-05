@@ -72,7 +72,8 @@ import {
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import type { SidebarSections } from "@/components/sidebar/sidebar-sections";
+import type { SidebarSectionGroup, SidebarSections } from "@/components/sidebar/sidebar-sections";
+import { SidebarWorkspaceFavoriteButton } from "@/components/sidebar/sidebar-workspace-favorite-button";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -696,6 +697,12 @@ function WorkspaceRowRightGroup({
       {isCreating ? (
         <Text style={styles.workspaceCreatingText}>{t("sidebar.workspace.status.creating")}</Text>
       ) : null}
+      <SidebarWorkspaceFavoriteButton
+        workspaceKey={workspace.workspaceKey}
+        serverId={workspace.serverId}
+        workspaceId={workspace.workspaceId}
+        hovered={isHovered}
+      />
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot reserveWidth={reserveSlotWidth}>
           <SidebarWorkspaceTrailingActionBase presentation={trailingPresentation}>
@@ -1998,23 +2005,26 @@ const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 
 const SHOW_ALL_POLICY = { kind: "all" } as const;
 
-/** Favorites and Recent: a collapsible header over a flat list of rows; nothing when empty. */
-function SidebarFlatSection({
+/**
+ * Favorites and Recent: a collapsible header over project groups. Each group has its project's
+ * name as a label, so its rows carry no project name of their own. Nothing when empty.
+ */
+function SidebarSectionList({
   title,
   testID,
   collapsed,
   onToggle,
-  workspaces,
+  groups,
   renderRow,
 }: {
   title: string;
   testID: string;
   collapsed: boolean;
   onToggle: () => void;
-  workspaces: readonly SidebarWorkspacePlacement[];
+  groups: readonly SidebarSectionGroup[];
   renderRow: (workspace: SidebarWorkspacePlacement) => ReactElement;
 }) {
-  if (workspaces.length === 0) return null;
+  if (groups.length === 0) return null;
   return (
     <View style={styles.pinnedSection} testID={testID}>
       <SidebarSectionHeader
@@ -2025,7 +2035,14 @@ function SidebarFlatSection({
       />
       {collapsed ? null : (
         <View style={styles.workspaceListContainer}>
-          {workspaces.map((workspace) => renderRow(workspace))}
+          {groups.map((group) => (
+            <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
+              <Text style={styles.sectionProjectLabel} numberOfLines={1}>
+                {group.projectName}
+              </Text>
+              {group.workspaces.map((workspace) => renderRow(workspace))}
+            </View>
+          ))}
         </View>
       )}
     </View>
@@ -2376,7 +2393,9 @@ function ProjectModeList({
       const current = visibleOrderInputRef.current;
       const keys: string[] = [];
       if (!current.favoritesCollapsed) {
-        for (const item of current.favorites) keys.push(item.workspaceKey);
+        for (const group of current.favorites) {
+          for (const item of group.workspaces) keys.push(item.workspaceKey);
+        }
       }
       if (!current.pinnedCollapsed) {
         if (current.leadingPinnedChat) keys.push(current.leadingPinnedChat.workspaceKey);
@@ -2385,7 +2404,9 @@ function ProjectModeList({
         }
       }
       if (!current.recentCollapsed) {
-        for (const item of current.recent) keys.push(item.workspaceKey);
+        for (const group of current.recent) {
+          for (const item of group.workspaces) keys.push(item.workspaceKey);
+        }
       }
       if (current.projectsHidden) return keys;
       const policy = current.visibilityPolicy;
@@ -2623,6 +2644,8 @@ function ProjectModeList({
         drag?: () => void;
         isDragging?: boolean;
         dragHandleProps?: DraggableListDragHandleProps;
+        /** Rows under a project label in Favorites and Recent: no project name or icon. */
+        underProjectLabel?: boolean;
       },
     ) => (
       <MemoWorkspaceRowItem
@@ -2630,9 +2653,11 @@ function ProjectModeList({
         workspace={workspace}
         workspaceEntry={workspaceEntriesByKey.get(workspace.workspaceKey) ?? null}
         hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
-        leadingProjectName={workspace.projectName}
+        leadingProjectName={input?.underProjectLabel ? null : workspace.projectName}
         leadingProjectIconDataUri={
-          projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null
+          input?.underProjectLabel
+            ? null
+            : (projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null)
         }
         shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
         showShortcutBadge={showShortcutBadges}
@@ -2661,6 +2686,12 @@ function ProjectModeList({
       projectIconByProjectViewKey,
       workspaceEntriesByKey,
     ],
+  );
+
+  const renderSectionRow = useCallback(
+    (workspace: SidebarWorkspacePlacement) =>
+      renderPinnedChatRow(workspace, { underProjectLabel: true }),
+    [renderPinnedChatRow],
   );
 
   const renderPinnedChat = useCallback(
@@ -2734,13 +2765,13 @@ function ProjectModeList({
     <>
       {/* Rust builds: the header heads every section, since all of them are workspaces. */}
       {isRustDaemonAdapterBuild ? listHeader : null}
-      <SidebarFlatSection
+      <SidebarSectionList
         title={t("rustV2.workspaceList.favorites")}
         testID="sidebar-favorites-section"
         collapsed={favoritesCollapsed}
         onToggle={toggleFavoritesCollapsed}
-        workspaces={favorites}
-        renderRow={renderPinnedChatRow}
+        groups={favorites}
+        renderRow={renderSectionRow}
       />
       {pinnedChats.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
@@ -2778,13 +2809,13 @@ function ProjectModeList({
           )}
         </View>
       ) : null}
-      <SidebarFlatSection
+      <SidebarSectionList
         title={t("rustV2.workspaceList.recent")}
         testID="sidebar-recent-section"
         collapsed={recentCollapsed}
         onToggle={toggleRecentCollapsed}
-        workspaces={recent}
-        renderRow={renderPinnedChatRow}
+        groups={recent}
+        renderRow={renderSectionRow}
       />
       {isRustDaemonAdapterBuild ? null : listHeader}
       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
@@ -2839,6 +2870,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   pinnedSection: {
     marginBottom: theme.spacing[1],
+  },
+  // The project label over its rows in Favorites and Recent; it sits where a project header does.
+  sectionProjectLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[1],
   },
   // Three times the gap a row keeps from its neighbour, so the break between two groups reads as
   // a break rather than as one more row of pitch. Kept equal to `statusGroupBlockExpanded` — the
