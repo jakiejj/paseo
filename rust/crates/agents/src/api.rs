@@ -106,6 +106,17 @@ struct PromptParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ReactionParams {
+    id: String,
+    /// The reply's timeline item id.
+    item: String,
+    /// One emoji; the reply keeps one chip per distinct emoji.
+    emoji: String,
+    /// The prompt that goes to the agent: the quote and the emoji.
+    text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct SteerParams {
     id: String,
     text: String,
@@ -908,6 +919,40 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     store::save_prompt_op(&req.ctx, &p.id, op, &v).await?;
                 }
                 Ok(res)
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.reaction.add",
+        MethodOpts::client(
+            "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs",
+        ),
+        move |req, p: ReactionParams| {
+            let a = a.clone();
+            async move {
+                let emoji = p.emoji.trim();
+                if emoji.is_empty() || emoji.len() > 32 || emoji.chars().any(char::is_control) {
+                    return Err(ApiError::bad_request("not an emoji"));
+                }
+                if p.text.trim().is_empty() {
+                    return Err(ApiError::bad_request("empty prompt"));
+                }
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                rt.react(
+                    &p.item,
+                    emoji,
+                    req.caller.name(),
+                    Prompt {
+                        text: p.text,
+                        images: vec![],
+                        sender: req.caller.name().to_string(),
+                        source: None,
+                        switch: None,
+                    },
+                )
+                .await
             }
         },
     );

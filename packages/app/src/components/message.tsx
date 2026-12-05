@@ -15,6 +15,8 @@ import {
 } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { RustRewindButton } from "@/rust-v2/rewind-button";
+import { useReplyReactions } from "@/rust-v2/reaction-state";
+import { useAssistantSelectionMenu } from "@/assistant-selection-copy/actions";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -836,6 +838,11 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
+  /** The reply's timeline item id: selecting text in it can be answered with an emoji. */
+  messageId?: string;
+  /** Emoji chips on the reply, one per distinct emoji. */
+  reactions?: readonly string[];
+  agentId?: string;
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
@@ -845,6 +852,23 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   },
   containerCompactTop: {
     paddingTop: 0,
+  },
+  reactions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[1],
+    marginTop: theme.spacing[1],
+  },
+  reactionChip: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.full,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  reactionEmoji: {
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.3),
   },
   containerCompactBottom: {
     paddingBottom: 0,
@@ -1102,8 +1126,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   client,
   spacing = "default",
   phase,
+  messageId,
+  reactions,
+  agentId,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
+  const selectionMenu = useAssistantSelectionMenu(messageId);
+  const chips = useReplyReactions(serverId ?? "", agentId ?? "", messageId, reactions);
   const renderedMessage = useMemo(
     () =>
       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
@@ -1126,17 +1155,14 @@ export const AssistantMessage = memo(function AssistantMessage({
     ],
     [spacing],
   );
-  const revealDataSet = useMemo(
-    () =>
-      isRenderProfileEnabled()
-        ? {
-            ...MESSAGE_TEXT_DATASET,
-            revealKey: occurrenceKey,
-            revealLength: String(revealedMessage.length),
-          }
-        : MESSAGE_TEXT_DATASET,
-    [occurrenceKey, revealedMessage.length],
-  );
+  const revealDataSet = useMemo(() => {
+    const base = messageId
+      ? { ...MESSAGE_TEXT_DATASET, assistantMessageId: messageId }
+      : MESSAGE_TEXT_DATASET;
+    return isRenderProfileEnabled()
+      ? { ...base, revealKey: occurrenceKey, revealLength: String(revealedMessage.length) }
+      : base;
+  }, [messageId, occurrenceKey, revealedMessage.length]);
 
   const measureMessage = useStableEvent((event: import("react-native").LayoutChangeEvent) => {
     setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
@@ -1155,7 +1181,9 @@ export const AssistantMessage = memo(function AssistantMessage({
         client={client}
         workspaceRoot={workspaceRoot}
         serverId={serverId}
+        contextMenuItems={selectionMenu}
       />
+      {chips && chips.length > 0 ? <ReactionChips emojis={chips} /> : null}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"
@@ -1164,6 +1192,18 @@ export const AssistantMessage = memo(function AssistantMessage({
           {t("agentStream.messageCapped", { bytes: fullMessageByteLength })}
         </Text>
       ) : null}
+    </View>
+  );
+});
+
+const ReactionChips = memo(function ReactionChips({ emojis }: { emojis: readonly string[] }) {
+  return (
+    <View style={assistantMessageStylesheet.reactions} testID="assistant-reactions">
+      {emojis.map((emoji) => (
+        <View key={emoji} style={assistantMessageStylesheet.reactionChip}>
+          <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
+        </View>
+      ))}
     </View>
   );
 });

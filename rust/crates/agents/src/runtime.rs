@@ -183,6 +183,14 @@ pub fn envelope(src: &Source, text: &str) -> String {
     )
 }
 
+/// What `agent.reaction.add` returns: the reply with its chips, and the
+/// prompt that sent the quote reply.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ReactionResult {
+    pub item: TimelineItem,
+    pub prompt: PromptResult,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PromptResult {
     /// The prompt's id: address it in `agent.queue.promote` / `agent.queue.remove`
@@ -1140,6 +1148,47 @@ impl AgentRt {
             steered: false,
             queue,
         })
+    }
+
+    /// `agent.reaction.add`: record `emoji` on the finished reply `item` (a
+    /// chip on it for every device) and send `p` as a prompt, which queues
+    /// behind a running turn like any other. The same emoji twice keeps one
+    /// chip but still sends.
+    pub async fn react(
+        self: &Arc<Self>,
+        item_id: &str,
+        emoji: &str,
+        by: &str,
+        p: Prompt,
+    ) -> ApiResult<ReactionResult> {
+        let item = {
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            let mut item = store::item(&self.ctx, &st.agent.id, item_id)
+                .await?
+                .ok_or_else(|| ApiError::not_found(format!("no timeline item {item_id}")))?;
+            if item.kind != TimelineKind::AssistantMessage {
+                return Err(ApiError::bad_request("only a reply takes a reaction"));
+            }
+            if !item.done {
+                return Err(ApiError::conflict("the reply is still streaming"));
+            }
+            let mut reactions = item.data["reactions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if !reactions.iter().any(|r| r["emoji"] == emoji) {
+                reactions.push(json!({"emoji": emoji, "by": by, "at": now_ms()}));
+                item.data["reactions"] = Value::Array(reactions);
+                self.apply(&mut st, vec![Effect::both(item.clone())]).await;
+                item.rev = Some(st.rev);
+            }
+            item
+        };
+        let prompt = self.prompt(p).await?;
+        Ok(ReactionResult { item, prompt })
     }
 
     /// Drop one queued prompt (`agent.queue.remove`); returns the new queue.

@@ -1667,6 +1667,25 @@ export interface QueuedPrompt {
   text: string;
 }
 
+export interface ReactionParams {
+  /** One emoji; the reply keeps one chip per distinct emoji. */
+  emoji: string;
+  id: string;
+  /** The reply's timeline item id. */
+  item: string;
+  /** The prompt that goes to the agent: the quote and the emoji. */
+  text: string;
+}
+
+/**
+ * What `agent.reaction.add` returns: the reply with its chips, and the
+ * prompt that sent the quote reply.
+ */
+export interface ReactionResult {
+  item: TimelineItem;
+  prompt: PromptResult;
+}
+
 export interface ReloadParams {
   /** Restart only this external plugin; all of them when absent. */
   id?: string | null;

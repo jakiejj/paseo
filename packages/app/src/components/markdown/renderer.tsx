@@ -1,5 +1,9 @@
 import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import {
+  EnrichedMarkdownText,
+  type TextContextMenuItem,
+  type LinkPressEvent,
+} from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
   canReadFiles,
@@ -79,6 +83,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Native only: extra items in the text selection menu. */
+  contextMenuItems?: TextContextMenuItem[];
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -187,6 +193,7 @@ const MarkdownPart = memo(function MarkdownPart({
   softBreaks = "break",
   commandHints = null,
   imageOccurrence,
+  contextMenuItems,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
@@ -279,6 +286,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 enableTaskListItemToggle={false}
                 enableLinkPreview={false}
                 enableBlockContextMenu={false}
+                contextMenuItems={isWeb ? undefined : contextMenuItems}
                 // JS reveal owns pacing; native fade animation is a separate experiment.
                 streamingAnimation={false}
                 onLinkPress={pressLink}

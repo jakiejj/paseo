@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendQuote, formatQuote } from "./quote";
+import { QUICK_EMOJIS, appendQuote, formatQuote, formatReactionReply } from "./quote";
 
 describe("formatQuote", () => {
   it("prefixes every line and keeps blank lines inside the quote", () => {
@@ -27,5 +27,21 @@ describe("appendQuote", () => {
 
   it("leaves the prompt alone for an empty selection", () => {
     expect(appendQuote("draft", "  ")).toBe("draft");
+  });
+});
+
+describe("formatReactionReply", () => {
+  it("is the quote with the emoji as the reply body", () => {
+    expect(formatReactionReply("First\n\nsecond", "👍")).toBe("> First\n>\n> second\n\n👍");
+  });
+
+  it("is the emoji alone without a quote", () => {
+    expect(formatReactionReply(" ", "❓")).toBe("❓");
+  });
+});
+
+describe("QUICK_EMOJIS", () => {
+  it("offers the five quick replies in order", () => {
+    expect(QUICK_EMOJIS).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
   });
 });

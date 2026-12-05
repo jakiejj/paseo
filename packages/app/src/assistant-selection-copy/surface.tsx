@@ -1,16 +1,26 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
+import { AssistantSelectionActionsContext } from "./actions";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
-  /** Web only: native selection menus come from the platform text view. */
+  /** Quote the selected reply text. Native offers it in the text view's selection menu. */
   onQuote?: (markdown: string) => void;
+  /** Reply to the message the selection is in with an emoji and the quoted text. */
+  onReact?: (messageId: string, emoji: string, markdown: string) => void;
 }
 
 export function AssistantSelectionCopySurface({
   children,
   style,
+  onQuote,
+  onReact,
 }: AssistantSelectionCopySurfaceProps) {
-  return <View style={style}>{children}</View>;
+  const actions = useMemo(() => ({ onQuote, onReact }), [onQuote, onReact]);
+  return (
+    <AssistantSelectionActionsContext.Provider value={actions}>
+      <View style={style}>{children}</View>
+    </AssistantSelectionActionsContext.Provider>
+  );
 }

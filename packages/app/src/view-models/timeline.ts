@@ -42,6 +42,18 @@ function textOf(item: WireTimelineItem): string {
   return typeof item.data.text === "string" ? item.data.text : "";
 }
 
+/** The distinct emojis of the reply's `data.reactions`, in the order they came. */
+function reactionsOf(item: WireTimelineItem): { reactions?: string[] } {
+  const raw = item.data.reactions;
+  if (!Array.isArray(raw)) return {};
+  const emojis = new Set<string>();
+  for (const reaction of raw) {
+    const emoji = (reaction as { emoji?: unknown } | null)?.emoji;
+    if (typeof emoji === "string" && emoji) emojis.add(emoji);
+  }
+  return emojis.size > 0 ? { reactions: [...emojis] } : {};
+}
+
 function revOf(item: WireTimelineItem): { rev?: number } {
   return item.rev == null ? {} : { rev: item.rev };
 }
@@ -407,6 +419,7 @@ export function toStreamItems(
         timelineCursor,
         text: textOf(item),
         timestamp,
+        ...reactionsOf(item),
         ...revOf(item),
       };
       return [row];

@@ -55,6 +55,25 @@ describe("timeline view model", () => {
     });
   });
 
+  it("carries the reply's reaction chips, one per distinct emoji", () => {
+    const [plain] = toStreamItems(item(1, "assistant_message", { text: "hello" }), "claude");
+    const [reacted] = toStreamItems(
+      item(1, "assistant_message", {
+        text: "hello",
+        reactions: [
+          { emoji: "👍", by: "phone", at: 1 },
+          { emoji: "❓", by: "laptop", at: 2 },
+          { emoji: "👍", by: "laptop", at: 3 },
+          { by: "x" },
+        ],
+      }),
+      "claude",
+    );
+
+    expect(plain).not.toHaveProperty("reactions");
+    expect(reacted).toMatchObject({ reactions: ["👍", "❓"] });
+  });
+
   it("marks a steered user message", () => {
     const [user] = toStreamItems(
       item(0, "user_message", { text: "also this", steered: true }),

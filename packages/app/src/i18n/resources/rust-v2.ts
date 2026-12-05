@@ -84,6 +84,9 @@ const en = {
     images_other: "{{count}} images",
     failed: "Could not update the queue: {{message}}",
   },
+  reaction: {
+    failed: "Could not send the reaction: {{message}}",
+  },
   checkpoints: {
     menu: "Checkpoints",
     title: "Checkpoints",
@@ -297,6 +300,9 @@ const es: RustV2Resources = {
     images_other: "{{count}} imágenes",
     failed: "No se pudo actualizar la cola: {{message}}",
   },
+  reaction: {
+    failed: "No se pudo enviar la reacción: {{message}}",
+  },
   checkpoints: {
     menu: "Puntos de control",
     title: "Puntos de control",
@@ -508,6 +514,9 @@ const fr: RustV2Resources = {
     images_other: "{{count}} images",
     failed: "Impossible de mettre à jour la file d’attente : {{message}}",
   },
+  reaction: {
+    failed: "Impossible d’envoyer la réaction : {{message}}",
+  },
   checkpoints: {
     menu: "Points de contrôle",
     title: "Points de contrôle",
@@ -718,6 +727,9 @@ const ptBR: RustV2Resources = {
     images_other: "{{count}} imagens",
     failed: "Não foi possível atualizar a fila: {{message}}",
   },
+  reaction: {
+    failed: "Não foi possível enviar a reação: {{message}}",
+  },
   checkpoints: {
     menu: "Checkpoints",
     title: "Checkpoints",
@@ -925,6 +937,9 @@ const ja: RustV2Resources = {
     images_one: "画像 {{count}} 枚",
     images_other: "画像 {{count}} 枚",
     failed: "キューを更新できませんでした: {{message}}",
+  },
+  reaction: {
+    failed: "リアクションを送信できませんでした: {{message}}",
   },
   checkpoints: {
     menu: "チェックポイント",
@@ -1135,6 +1150,9 @@ const ko: RustV2Resources = {
     images_other: "이미지 {{count}}개",
     failed: "대기열을 업데이트할 수 없습니다: {{message}}",
   },
+  reaction: {
+    failed: "반응을 보낼 수 없습니다: {{message}}",
+  },
   checkpoints: {
     menu: "체크포인트",
     title: "체크포인트",
@@ -1343,6 +1361,9 @@ const zhCN: RustV2Resources = {
     images_other: "{{count}} 张图片",
     failed: "无法更新队列：{{message}}",
   },
+  reaction: {
+    failed: "无法发送回应：{{message}}",
+  },
   checkpoints: {
     menu: "检查点",
     title: "检查点",
@@ -1547,6 +1568,9 @@ const ru: RustV2Resources = {
     images_one: "Изображений: {{count}}",
     images_other: "Изображений: {{count}}",
     failed: "Не удалось обновить очередь: {{message}}",
+  },
+  reaction: {
+    failed: "Не удалось отправить реакцию: {{message}}",
   },
   checkpoints: {
     menu: "Контрольные точки",
@@ -1754,6 +1778,9 @@ const ar: RustV2Resources = {
     images_one: "الصور: {{count}}",
     images_other: "الصور: {{count}}",
     failed: "تعذر تحديث قائمة الانتظار: {{message}}",
+  },
+  reaction: {
+    failed: "تعذر إرسال التفاعل: {{message}}",
   },
   checkpoints: {
     menu: "نقاط الحفظ",

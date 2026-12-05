@@ -19,3 +19,12 @@ export function appendQuote(prompt: string, markdown: string): string {
   const head = prompt.replace(/\s+$/, "");
   return `${head ? `${head}\n\n` : ""}${quote}\n\n`;
 }
+
+/** The quick replies offered next to Quote when text of an agent's reply is selected. */
+export const QUICK_EMOJIS: readonly string[] = ["👍", "👎", "❓", "🤔", "✋"];
+
+/** What a quick reply sends: the quote, then the emoji as the reply body (a quote reply's shape). */
+export function formatReactionReply(markdown: string, emoji: string): string {
+  const quote = formatQuote(markdown);
+  return quote ? `${quote}\n\n${emoji}` : emoji;
+}

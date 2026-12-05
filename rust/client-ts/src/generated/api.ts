@@ -120,6 +120,11 @@ export interface Methods {
     params: T.QueuedParams;
     result: T.QueueResult;
   };
+  /** React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs */
+  "agent.reaction.add": {
+    params: T.ReactionParams;
+    result: T.ReactionResult;
+  };
   /** Set an agent's title */
   "agent.rename": {
     params: T.AgentRenameParams;
@@ -1015,6 +1020,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
   "agent.queue.promote": { perm: "client", mcp: false, doc: "Run a queued prompt next: steers it into the running turn when the agent has the `steer` capability, else cancels the turn, keeping the rest of the queue" },
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
+  "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
   "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace (files are left alone)" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },

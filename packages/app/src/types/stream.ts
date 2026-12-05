@@ -849,6 +849,8 @@ export interface AssistantMessageItem {
   turnMetrics?: AgentMetric[];
   /** Rust daemon: the timeline item's `rev`, the point `agent.fork`/`agent.rewind` take. */
   rev?: number;
+  /** Rust daemon: the emojis people reacted with, one chip each (`agent.reaction.add`). */
+  reactions?: string[];
   /** Display-only fields, assigned after source-item plugin transforms. */
 }
 

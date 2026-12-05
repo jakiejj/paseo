@@ -104,6 +104,7 @@ import {
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { appendQuote } from "@/assistant-selection-copy/quote";
+import { useReactToReply } from "@/rust-v2/reactions";
 import { agentComposer } from "@/composer/agent-composer";
 import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
@@ -422,6 +423,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
       [agentId, resolvedServerId],
     );
+    const reactToReply = useReactToReply({
+      serverId: resolvedServerId,
+      agentId,
+      readOnly: Boolean(readOnly),
+    });
     const rustBranching = useRustAgentBranching({
       serverId: resolvedServerId,
       agentId,
@@ -813,6 +819,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   client={client}
                   spacing={layoutItem.assistantSpacing}
                   phase={layoutItem.phase}
+                  agentId={agentId}
+                  messageId={item.messageId}
+                  reactions={item.reactions}
                 />
               )}
             </ChatFindExpansion>
@@ -1259,6 +1268,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantSelectionCopySurface
             style={stylesheet.container}
             onQuote={readOnly ? undefined : quoteSelection}
+            onReact={reactToReply ?? undefined}
           >
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>

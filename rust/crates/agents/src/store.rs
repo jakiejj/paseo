@@ -472,6 +472,33 @@ pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<Timel
         .collect()
 }
 
+/// One item of an agent's timeline by id, with its `rev`.
+pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<TimelineItem>> {
+    let (agent_id, item_id) = (agent_id.to_string(), item_id.to_string());
+    let row = ctx
+        .db
+        .call(move |c| {
+            let mut s = c.prepare(&format!("{COLS} WHERE agent_id=?1 AND id=?2"))?;
+            let mut rows = s.query_map(params![agent_id, item_id], row_item)?;
+            Ok(rows.next().transpose()?)
+        })
+        .await
+        .map_err(internal)?;
+    row.map(|(id, agent_id, idx, kind, data, done, created_at, rev)| {
+        Ok(TimelineItem {
+            id,
+            agent_id,
+            index: idx as u64,
+            kind: serde_json::from_value::<TimelineKind>(Value::String(kind)).map_err(internal)?,
+            data: serde_json::from_str(&data).map_err(internal)?,
+            done,
+            created_at,
+            rev: Some(rev as u64),
+        })
+    })
+    .transpose()
+}
+
 /// `(next index, last rev)` of an agent's timeline.
 pub async fn positions(ctx: &Ctx, agent_id: &str) -> ApiResult<(u64, u64)> {
     let agent_id = agent_id.to_string();
