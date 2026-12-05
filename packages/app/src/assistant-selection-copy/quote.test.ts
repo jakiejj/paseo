@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { QUICK_EMOJIS, appendQuote, formatQuote, formatReactionReply } from "./quote";
+import {
+  QUICK_EMOJIS,
+  appendQuote,
+  findQuoteSpans,
+  formatQuote,
+  formatReactionReply,
+  locateQuoteSpan,
+} from "./quote";
 
 describe("formatQuote", () => {
   it("prefixes every line and keeps blank lines inside the quote", () => {
@@ -43,5 +50,41 @@ describe("formatReactionReply", () => {
 describe("QUICK_EMOJIS", () => {
   it("offers the five quick replies in order", () => {
     expect(QUICK_EMOJIS).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
+  });
+});
+
+describe("findQuoteSpans", () => {
+  const sliceAll = (raw: string, quote: string) =>
+    findQuoteSpans(raw, quote).map((span) => raw.slice(span.start, span.end));
+
+  it("finds every occurrence, so an occurrence index picks the one the user quoted", () => {
+    const raw = "Use the cache. Use the cache again, then use the CACHE.";
+    expect(sliceAll(raw, "Use the cache")).toEqual(["Use the cache", "Use the cache"]);
+    expect(locateQuoteSpan(raw, "Use the cache", 1)).toEqual({ start: 15, end: 28 });
+    expect(locateQuoteSpan(raw, "Use the cache", 2)).toBeNull();
+  });
+
+  it("matches across line breaks and runs of whitespace in the rendered text", () => {
+    const raw = "first line\n\n  second   line";
+    expect(sliceAll(raw, "first line second line")).toEqual(["first line\n\n  second   line"]);
+    expect(sliceAll(raw, "first\nline")).toEqual(["first line"]);
+  });
+
+  it("matches a quote taken from the source against the rendered text", () => {
+    expect(sliceAll("This is bold text.", "This is **bold** text.")).toEqual([
+      "This is bold text.",
+    ]);
+    expect(sliceAll("Run npm install now", "Run `npm install` now")).toEqual([
+      "Run npm install now",
+    ]);
+    expect(sliceAll("See the docs here", "See [the docs](https://x.test) here")).toEqual([
+      "See the docs here",
+    ]);
+    expect(sliceAll("snake_case stays", "snake_case")).toEqual(["snake_case"]);
+  });
+
+  it("finds nothing when the quote is edited or empty", () => {
+    expect(findQuoteSpans("The reply says yes.", "says no")).toEqual([]);
+    expect(findQuoteSpans("The reply says yes.", "  ")).toEqual([]);
   });
 });

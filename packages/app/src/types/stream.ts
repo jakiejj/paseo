@@ -849,8 +849,8 @@ export interface AssistantMessageItem {
   turnMetrics?: AgentMetric[];
   /** Rust daemon: the timeline item's `rev`, the point `agent.fork`/`agent.rewind` take. */
   rev?: number;
-  /** Rust daemon: the emojis people reacted with, one chip each (`agent.reaction.add`). */
-  reactions?: string[];
+  /** Rust daemon: the reactions on this reply (`agent.reaction.add`), one chip each. */
+  reactions?: ReplyReaction[];
   /** Display-only fields, assigned after source-item plugin transforms. */
 }
 
@@ -965,6 +965,18 @@ export interface NotificationItem {
   message: string;
   /** Rust daemon: the agent started from another agent's conversation (`seeded_from`). */
   seededFrom?: SeededFrom;
+}
+
+/** The quoted span a reaction answers: the quote as the user selected it, and which occurrence of it. */
+export interface ReactionAnchor {
+  quote: string;
+  occurrence: number;
+}
+
+/** A reaction on a reply: its emoji, and the span it answers when the reply text was selected. */
+export interface ReplyReaction {
+  emoji: string;
+  anchor?: ReactionAnchor;
 }
 
 export interface SeededFrom {

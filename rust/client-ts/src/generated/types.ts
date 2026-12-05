@@ -1939,8 +1939,21 @@ export interface QueuedPrompt {
   text: string;
 }
 
+/**
+ * Where a reaction sits in its reply: the quoted text and which occurrence
+ * of it (0-based, in reading order) the reaction answers. Clients match the
+ * quote against the rendered reply; a quote that no longer occurs falls
+ * back to the reply's chip row.
+ */
+export interface ReactionAnchor {
+  occurrence?: number;
+  quote: string;
+}
+
 export interface ReactionParams {
-  /** One emoji; the reply keeps one chip per distinct emoji. */
+  /** The quoted span the emoji answers. Omitted for a reaction on the whole reply. */
+  anchor?: ReactionAnchor | null;
+  /** One emoji; the reply keeps one chip per distinct emoji and anchor. */
   emoji: string;
   id: string;
   /** The reply's timeline item id. */

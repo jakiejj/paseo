@@ -1012,6 +1012,48 @@ async fn reactions_are_stored_on_the_reply_and_send_the_quote() -> anyhow::Resul
     Ok(())
 }
 
+/// A reaction on a quoted span is a chip of its own: the same emoji on another
+/// span or occurrence adds one, the same emoji on the same span does not, and
+/// the anchor is stored with the chip.
+#[tokio::test]
+async fn anchored_reactions_keep_their_quote() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hello")).await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let reply = of_kind(&items, TimelineKind::AssistantMessage)[0]
+        .id
+        .clone();
+    let react = |emoji: &str, quote: &str, occurrence: u32| {
+        json!({
+            "id": a.id, "item": reply, "emoji": emoji, "text": format!("> {quote}\n\n{emoji}"),
+            "anchor": {"quote": quote, "occurrence": occurrence},
+        })
+    };
+    e.call("agent.reaction.add", react("👎", "part0", 0))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call("agent.reaction.add", react("👎", "part0", 1))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call("agent.reaction.add", react("👎", "part0", 0))
+        .await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let chips = of_kind(&items, TimelineKind::AssistantMessage)[0].data["reactions"].clone();
+    assert_eq!(
+        chips,
+        json!([
+            {"emoji": "👎", "by": "phone", "at": chips[0]["at"], "anchor": {"quote": "part0", "occurrence": 0}},
+            {"emoji": "👎", "by": "phone", "at": chips[1]["at"], "anchor": {"quote": "part0", "occurrence": 1}},
+        ])
+    );
+
+    let err = e.call("agent.reaction.add", react("👎", "   ", 0)).await;
+    assert_eq!(err.err().map(|e| e.code), Some("bad_request".into()));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_reaction_during_a_turn_is_queued_not_steered() -> anyhow::Result<()> {
     let e = env().await?;

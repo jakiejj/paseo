@@ -192,6 +192,17 @@ pub fn envelope(src: &Source, text: &str) -> String {
     )
 }
 
+/// Where a reaction sits in its reply: the quoted text and which occurrence
+/// of it (0-based, in reading order) the reaction answers. Clients match the
+/// quote against the rendered reply; a quote that no longer occurs falls
+/// back to the reply's chip row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReactionAnchor {
+    pub quote: String,
+    #[serde(default)]
+    pub occurrence: u32,
+}
+
 /// What `agent.reaction.add` returns: the reply with its chips, and the
 /// prompt that sent the quote reply.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -1291,12 +1302,13 @@ impl AgentRt {
 
     /// `agent.reaction.add`: record `emoji` on the finished reply `item` (a
     /// chip on it for every device) and send `p` as a prompt, which queues
-    /// behind a running turn like any other. The same emoji twice keeps one
-    /// chip but still sends.
+    /// behind a running turn like any other. The same emoji on the same
+    /// anchor twice keeps one chip but still sends.
     pub async fn react(
         self: &Arc<Self>,
         item_id: &str,
         emoji: &str,
+        anchor: Option<ReactionAnchor>,
         by: &str,
         p: Prompt,
     ) -> ApiResult<ReactionResult> {
@@ -1318,8 +1330,18 @@ impl AgentRt {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            if !reactions.iter().any(|r| r["emoji"] == emoji) {
-                reactions.push(json!({"emoji": emoji, "by": by, "at": now_ms()}));
+            let anchor_json = anchor
+                .as_ref()
+                .map(|a| serde_json::to_value(a).unwrap_or(Value::Null));
+            if !reactions
+                .iter()
+                .any(|r| r["emoji"] == emoji && r.get("anchor") == anchor_json.as_ref())
+            {
+                let mut chip = json!({"emoji": emoji, "by": by, "at": now_ms()});
+                if let Some(a) = anchor_json {
+                    chip["anchor"] = a;
+                }
+                reactions.push(chip);
                 item.data["reactions"] = Value::Array(reactions);
                 self.apply(&mut st, vec![Effect::both(item.clone())]).await;
                 item.rev = Some(st.rev);
