@@ -18,6 +18,12 @@ export type AgentRouteResolution =
   | { kind: "notFound" }
   | { kind: "lookupError"; error: string };
 
+/**
+ * Whether this app has the host's runtime yet. A link to a routed host can arrive before cluster
+ * discovery adds that host: `discovering` waits for it, `timedOut` means it never appeared.
+ */
+export type HostRuntimeAvailability = "present" | "discovering" | "timedOut";
+
 export function resolveAgentRoute(input: {
   serverId: string;
   agentId: string;
@@ -26,6 +32,9 @@ export function resolveAgentRoute(input: {
   lookup: AgentRouteLookup;
   hasHydratedWorkspaces: boolean;
   hasHydratedLayout: boolean;
+  hostRuntime?: HostRuntimeAvailability;
+  /** The name to show for the host; the server id when there is none. */
+  hostLabel?: string;
 }): AgentRouteResolution {
   if (!input.serverId || !input.agentId) {
     return { kind: "invalid" };
@@ -37,6 +46,17 @@ export function resolveAgentRoute(input: {
   const cachedWorkspaceId = normalizeWorkspaceOpaqueId(input.cachedWorkspaceId);
   if (cachedWorkspaceId && !hydrationPending) {
     return { kind: "resolved", workspaceId: cachedWorkspaceId };
+  }
+
+  if (input.hostRuntime === "discovering") {
+    return { kind: "waitingForHost", connectionStatus: "connecting" };
+  }
+  if (input.hostRuntime === "timedOut") {
+    const host = input.hostLabel?.trim() || input.serverId;
+    return {
+      kind: "lookupError",
+      error: `${host} is not connected to this app, and cluster discovery did not add it in time.`,
+    };
   }
 
   if (input.connectionStatus !== "online") {

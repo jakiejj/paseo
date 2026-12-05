@@ -5,6 +5,7 @@ import { createHostLogger } from "./host-logger";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { EtTransportTarget } from "@getpaseo/protocol/et-transport";
 import { observeHostDirectory } from "./host-discovery";
+import { waitForHostRuntime } from "./wait-for-host-runtime";
 import type { DiscoveredHost } from "./host-discovery-contract";
 import { useSyncExternalStore, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -3523,6 +3524,27 @@ export class HostRuntimeStore {
     const source = {};
     directory.setScriptStatusDemand(source, workspaceId);
     return () => directory.setScriptStatusDemand(source, null);
+  }
+
+  /** Whether this app has a runtime for the host, i.e. it is a saved host or one discovery added. */
+  hasHostRuntime(serverId: string): boolean {
+    return this.directorySyncByServer.has(serverId);
+  }
+
+  /** Resolves `true` once the host runtime exists, `false` if it does not within `timeoutMs`. */
+  waitForHostRuntime(serverId: string, timeoutMs: number): Promise<boolean> {
+    return waitForHostRuntime(
+      {
+        hasRuntime: () => this.hasHostRuntime(serverId),
+        subscribe: (listener) => this.subscribeAll(listener),
+        startDiscovery: () => {
+          void this.runProbeCycleNow().catch(() => undefined);
+        },
+        setTimer: (callback, ms) => setTimeout(callback, ms),
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      },
+      timeoutMs,
+    );
   }
 
   async prepareAgentRoute(serverId: string, agentId: string): Promise<void> {

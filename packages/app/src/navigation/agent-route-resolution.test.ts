@@ -98,4 +98,39 @@ describe("resolveAgentRoute", () => {
       }),
     ).toEqual({ kind: "invalid" });
   });
+
+  it("waits while cluster discovery adds a routed host the app does not know yet", () => {
+    expect(
+      resolveAgentRoute({
+        ...VALID_ROUTE,
+        connectionStatus: "idle",
+        lookup: { kind: "idle" },
+        hostRuntime: "discovering",
+        hostLabel: "m1pro",
+      }),
+    ).toEqual({ kind: "waitingForHost", connectionStatus: "connecting" });
+  });
+
+  it("opens the agent once the discovered host is online and the agent is found", () => {
+    expect(
+      resolveAgentRoute({
+        ...VALID_ROUTE,
+        connectionStatus: "online",
+        lookup: { kind: "found", workspaceId: "workspace-1" },
+        hostRuntime: "present",
+      }),
+    ).toEqual({ kind: "resolved", workspaceId: "workspace-1" });
+  });
+
+  it("names the host in the error when discovery never adds it", () => {
+    const resolution = resolveAgentRoute({
+      ...VALID_ROUTE,
+      connectionStatus: "idle",
+      lookup: { kind: "idle" },
+      hostRuntime: "timedOut",
+      hostLabel: "m1pro",
+    });
+    expect(resolution.kind).toBe("lookupError");
+    expect(resolution).toMatchObject({ error: expect.stringContaining("m1pro") });
+  });
 });
