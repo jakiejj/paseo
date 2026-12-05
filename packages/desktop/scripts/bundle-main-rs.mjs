@@ -16,6 +16,11 @@ await build({
   format: "cjs",
   target: "node22",
   define: { "process.env.PASEO_DESKTOP_DAEMON": JSON.stringify("rust") },
+  // Node keeps the whole source in memory, and as UTF-16 when any character is outside Latin-1
+  // (a handful of dashes and arrows in comments were). Without comments and indentation the file
+  // is a third smaller and one byte per character. Identifiers are kept, so stack traces still
+  // name functions.
+  minifyWhitespace: true,
   // ws loads these native speedups when present; it works without them.
   external: ["electron", "bufferutil", "utf-8-validate", "unzip-crx-3"],
   // Only the TypeScript daemon's terminal-worker code reads import.meta, and Paseo RS never runs it.
