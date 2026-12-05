@@ -43,11 +43,7 @@ import { ExternalLink, Settings, MoreVertical, Plus, Trash2 } from "lucide-react
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import {
-  getHostRuntimeStore,
-  useHosts,
-  useHostRuntimeConnectionStatus,
-} from "@/runtime/host-runtime";
+import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -98,7 +94,6 @@ import { useToast } from "@/contexts/toast-context";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -107,8 +102,8 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
-import { SidebarSectionProjectHeader } from "@/components/sidebar/sidebar-section-project-header";
 import { SidebarFoldedIdleDot } from "@/components/sidebar/sidebar-folded-idle-dot";
+import { useProjectRemoveAction } from "@/components/sidebar/use-project-remove-action";
 import { SidebarFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import {
   registerSidebarFoldTargets,
@@ -169,10 +164,6 @@ import {
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
-import {
-  getCurrentProjectRemoveReadiness,
-  removeProjectFromHosts,
-} from "@/projects/project-remove";
 import {
   isWeb as platformIsWeb,
   isNative as platformIsNative,
@@ -1805,65 +1796,10 @@ function ProjectBlock({
     [onWorkspaceReorder, project.viewKey],
   );
 
-  const toast = useToast();
-  const { t } = useTranslation();
-  const [isRemovingProject, setIsRemovingProject] = useState(false);
-
-  const handleRemoveProject = useCallback(() => {
-    if (isRemovingProject) {
-      return;
-    }
-
-    void (async () => {
-      const confirmed = await confirmDialog({
-        title: t("sidebar.project.confirmations.removeTitle"),
-        message: t("sidebar.project.confirmations.removeMessage", { projectName: displayName }),
-        confirmLabel: t("sidebar.project.confirmations.removeConfirm"),
-        cancelLabel: t("sidebar.project.confirmations.cancel"),
-        destructive: true,
-      });
-      if (!confirmed) {
-        return;
-      }
-
-      setIsRemovingProject(true);
-      const readiness = getCurrentProjectRemoveReadiness({
-        hosts: project.hosts,
-      });
-      if (readiness.kind === "needs_host_update") {
-        toast.error(t("sidebar.project.toasts.updateHostToRemove"));
-        setIsRemovingProject(false);
-        return;
-      }
-
-      void removeProjectFromHosts({
-        targets: readiness.targets,
-        getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
-      })
-        .then((outcome) => {
-          if (outcome.kind === "host_disconnected") {
-            toast.error(t("sidebar.project.toasts.hostDisconnected"));
-            return null;
-          }
-          if (outcome.kind === "access_denied") {
-            toast.error(t("sidebar.project.toasts.managementAccessRequired"));
-            return null;
-          }
-          if (outcome.kind === "failed") {
-            toast.error(t("sidebar.project.toasts.removeFailed"));
-          }
-          return null;
-        })
-        .catch((error) => {
-          toast.error(
-            error instanceof Error ? error.message : t("sidebar.project.toasts.removeFailed"),
-          );
-        })
-        .finally(() => {
-          setIsRemovingProject(false);
-        });
-    })();
-  }, [isRemovingProject, displayName, t, toast, project.hosts]);
+  const { handleRemoveProject, isRemovingProject } = useProjectRemoveAction({
+    project,
+    displayName,
+  });
 
   const handleToggleCollapsed = useCallback(() => {
     onToggleCollapsed(project.viewKey);
@@ -2057,6 +1993,99 @@ const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 const SHOW_ALL_POLICY = { kind: "all" } as const;
 
 /**
+ * A project header inside Favorites or Recent: the same header Show more uses (new workspace, kebab,
+ * fold chevron, folded indicator), folding that project's rows in this section.
+ */
+function SidebarSectionProjectHeader({
+  section,
+  project,
+  displayName,
+  iconDataUri,
+  folded,
+  foldedIndicator,
+  onToggleProjectFold,
+  supportsMultiplicityByServerId,
+  activeWorkspaceSelection,
+  onWorkspacePress,
+  onWorktreeCreated,
+  testID,
+}: {
+  section: FoldableSidebarSection;
+  project: SidebarProjectEntry | null;
+  displayName: string;
+  iconDataUri: string | null;
+  folded: boolean;
+  foldedIndicator: FoldedHeaderIndicator | null;
+  onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
+  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  onWorkspacePress?: () => void;
+  onWorktreeCreated?: (workspaceId: string) => void;
+  testID: string;
+}) {
+  const activeServerId = activeWorkspaceSelection?.serverId ?? null;
+  const activeHostStatus = useHostRuntimeConnectionStatus(activeServerId ?? "");
+  const preferredServerId = activeHostStatus === "online" ? activeServerId : null;
+  const rowModel = useMemo(
+    () =>
+      project
+        ? buildSidebarProjectRowModel({
+            project,
+            collapsed: folded,
+            supportsMultiplicityByServerId,
+            preferredServerId,
+          })
+        : null,
+    [folded, preferredServerId, project, supportsMultiplicityByServerId],
+  );
+  const { handleRemoveProject, isRemovingProject } = useProjectRemoveAction({
+    project: project ?? EMPTY_SECTION_PROJECT,
+    displayName,
+  });
+  const onToggle = useCallback(() => {
+    onToggleProjectFold(section, project?.viewKey ?? "");
+  }, [onToggleProjectFold, section, project?.viewKey]);
+  if (!project || !rowModel) return null;
+  return (
+    <View testID={testID}>
+      <ProjectHeaderRow
+        project={project}
+        displayName={displayName}
+        iconDataUri={iconDataUri}
+        foldedIndicator={foldedIndicator}
+        selected={false}
+        chevron={rowModel.chevron}
+        onPress={onToggle}
+        worktreeTarget={
+          rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
+        }
+        isProjectActive={false}
+        onWorkspacePress={onWorkspacePress}
+        onWorktreeCreated={onWorktreeCreated}
+        drag={NO_DRAG}
+        isDragging={false}
+        isArchiving={isRemovingProject}
+        menuController={null}
+        onRemoveProject={handleRemoveProject}
+        removeProjectStatus={isRemovingProject ? "pending" : "idle"}
+      />
+    </View>
+  );
+}
+
+// Section headers are not dragged; ProjectHeaderRow still takes a drag callback.
+const NO_DRAG = () => {};
+
+const EMPTY_SECTION_PROJECT: SidebarProjectEntry = {
+  viewKey: "",
+  projectName: "",
+  projectKind: "directory",
+  iconWorkingDir: "",
+  hosts: [],
+  workspaces: [],
+};
+
+/**
  * Favorites and Recent: a collapsible header over project groups. Each group has its project's
  * name as a label, so its rows carry no project name of their own. Nothing when empty.
  */
@@ -2072,6 +2101,11 @@ function SidebarSectionList({
   onToggleProjectFold,
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
+  projectByViewKey,
+  supportsMultiplicityByServerId,
+  activeWorkspaceSelection,
+  onWorkspacePress,
+  onWorktreeCreated,
 }: {
   title: string;
   testID: string;
@@ -2084,6 +2118,11 @@ function SidebarSectionList({
   onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
+  projectByViewKey: ReadonlyMap<string, SidebarProjectEntry>;
+  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  onWorkspacePress?: () => void;
+  onWorktreeCreated?: (workspaceId: string) => void;
 }) {
   if (groups.length === 0) return null;
   return (
@@ -2108,12 +2147,16 @@ function SidebarSectionList({
               <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
                 <SidebarSectionProjectHeader
                   section={section}
-                  projectViewKey={group.projectViewKey}
+                  project={projectByViewKey.get(group.projectViewKey) ?? null}
                   displayName={group.projectName}
                   iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
                   folded={folded}
                   foldedIndicator={foldedHeaderIndicator(folded, latestActiveWorkspace(entries))}
                   onToggleProjectFold={onToggleProjectFold}
+                  supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+                  activeWorkspaceSelection={activeWorkspaceSelection}
+                  onWorkspacePress={onWorkspacePress}
+                  onWorktreeCreated={onWorktreeCreated}
                   testID={`${testID}-header-project-${group.projectViewKey}`}
                 />
                 {folded ? null : group.workspaces.map((workspace) => renderRow(workspace))}
@@ -2456,6 +2499,10 @@ function ProjectModeList({
   });
 
   // What Fold all acts on: the projects this list shows, read when the command runs.
+  const projectByViewKey = useMemo(
+    () => new Map(projects.map((project) => [project.viewKey, project])),
+    [projects],
+  );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
     favorites: favorites.map((group) => group.projectViewKey),
@@ -2880,6 +2927,11 @@ function ProjectModeList({
         onToggleProjectFold={toggleSectionProjectFold}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
+        projectByViewKey={projectByViewKey}
+        supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+        activeWorkspaceSelection={activeWorkspaceSelection}
+        onWorkspacePress={onWorkspacePress}
+        onWorktreeCreated={handleWorktreeCreated}
       />
       {pinnedChats.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
@@ -2929,6 +2981,11 @@ function ProjectModeList({
         onToggleProjectFold={toggleSectionProjectFold}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
+        projectByViewKey={projectByViewKey}
+        supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+        activeWorkspaceSelection={activeWorkspaceSelection}
+        onWorkspacePress={onWorkspacePress}
+        onWorktreeCreated={handleWorktreeCreated}
       />
       {isRustDaemonAdapterBuild ? null : listHeader}
       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}

@@ -147,14 +147,21 @@ function layout(): string[] {
   const nodes = document.querySelectorAll<HTMLElement>(
     '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-favorites-section-project-"], [data-testid^="sidebar-recent-section-project-"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
   );
-  return Array.from(nodes, (node) => {
-    const id = node.dataset.testid ?? "";
-    if (id.startsWith("sidebar-workspace-row-"))
-      return id.slice(`sidebar-workspace-row-${SERVER_ID}:`.length);
-    if (id.startsWith("sidebar-project-row-")) return "project";
-    if (id.includes("-project-")) return "group";
-    return id.replace("sidebar-", "");
-  });
+  // A project header inside a section is that section's, not the Show more project list's.
+  const inSection = (node: HTMLElement) =>
+    node.closest(
+      '[data-testid^="sidebar-favorites-section"], [data-testid^="sidebar-recent-section"]',
+    ) !== null;
+  return Array.from(nodes)
+    .filter((node) => !(node.dataset.testid?.startsWith("sidebar-project-row-") && inSection(node)))
+    .map((node) => {
+      const id = node.dataset.testid ?? "";
+      if (id.startsWith("sidebar-workspace-row-"))
+        return id.slice(`sidebar-workspace-row-${SERVER_ID}:`.length);
+      if (id.startsWith("sidebar-project-row-")) return "project";
+      if (id.includes("-project-")) return "group";
+      return id.replace("sidebar-", "");
+    });
 }
 
 function click(testId: string) {
@@ -329,7 +336,7 @@ describe("sidebar sections", () => {
     );
     expect(groups.length).toBeGreaterThan(0);
     const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
-    const dotSelector = `[data-testid="sidebar-section-project-idle-${viewKey}"]`;
+    const dotSelector = `[data-testid="sidebar-project-idle-${viewKey}"]`;
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectFolds("favorites", [viewKey]);
     });
@@ -340,5 +347,20 @@ describe("sidebar sections", () => {
       useCollapsedStore.getState().setSectionProjectFolds("favorites", []);
     });
     await vi.waitFor(() => expect(document.querySelector(dotSelector)).toBeNull());
+  });
+
+  it("every section header carries the kebab, as Show more's headers do", () => {
+    const groups = document.querySelectorAll<HTMLElement>(
+      '[data-testid^="sidebar-favorites-section-header-project-"]',
+    );
+    expect(groups.length).toBeGreaterThan(0);
+    for (const header of Array.from(groups)) {
+      const viewKey = header.dataset.testid!.slice(
+        "sidebar-favorites-section-header-project-".length,
+      );
+      expect(
+        document.querySelector(`[data-testid="sidebar-project-kebab-${viewKey}"]`),
+      ).not.toBeNull();
+    }
   });
 });
