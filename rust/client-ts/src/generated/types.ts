@@ -1761,13 +1761,28 @@ export interface Project {
    */
   remote?: string;
   /**
+   * Every remote of the repository, as `key` values (`remote:<host>/<path>`),
+   * sorted and deduplicated. Remotes with no key (local paths, `file://`)
+   * are left out. Clients join checkouts that share a remote when no root
+   * commit links them. Empty from a daemon that predates it, or with no
+   * network remote; clients then use `key` alone.
+   */
+  remotes?: Array<string>;
+  /**
    * Cross-fork identity: the commit id of the repository's first commit
-   * (the root of `@`'s first-parent history). Clones and forks share it
-   * when their remotes differ, so clients group projects across hosts by
-   * it first, then by `key`. Absent for a plain directory, a repo without
-   * commits, or until the daemon has read it after a start.
+   * (the root of `trunk()`'s first-parent history, else `@`'s). Clones and
+   * forks share it when their remotes differ. Clients group by it before
+   * any remote. Absent for a plain directory, a repo without commits, a
+   * shallow clone (its history is not complete, so its root is not the
+   * repository's), or until the daemon has read it.
    */
   root_commit?: string;
+  /**
+   * The repository is a shallow clone: its history is cut at a boundary,
+   * so `root_commit` is absent. `git fetch --unshallow` in the checkout
+   * completes it; the daemon then learns the root on its own.
+   */
+  shallow?: boolean;
 }
 
 /**
