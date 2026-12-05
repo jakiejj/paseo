@@ -8,6 +8,7 @@ import {
 } from "../src/websocket-transport";
 import { createHostChannelTransport } from "../src/hosts";
 import { createPaseoApi } from "../src/index";
+import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { toAgentSnapshot, toProjectDescriptor, toWorkspaceDescriptor } from "../src/map";
 import {
   type Agent,
@@ -1162,6 +1163,50 @@ describe("agent actions", () => {
     expect(closed.terminals).toEqual([
       { terminalId: "t1", success: true },
       { terminalId: "gone", success: false },
+    ]);
+  });
+});
+
+describe("child agents", () => {
+  it("splits a host-qualified parent into the app's parent labels", () => {
+    const child = { ...agent("a2"), parent: "host-a/a1" };
+    expect(toAgentSnapshot(child).labels).toEqual({
+      "paseo.parent-agent-id": "a1",
+      "paseo.parent-server-id": "host-a",
+    });
+    // The app reads them back as the parent's address on its host.
+    expect(getParentAddressFromLabels(toAgentSnapshot(child).labels, "host-a")).toEqual({
+      serverId: "host-a",
+      agentId: "a1",
+    });
+    expect(toAgentSnapshot({ ...agent("a3"), parent: "a1" }).labels).toEqual({
+      "paseo.parent-agent-id": "a1",
+    });
+    expect(toAgentSnapshot(agent("a4")).labels).toEqual({});
+  });
+
+  it("maps open tabs onto the app's open-tab labels", () => {
+    const child = { ...agent("a2"), parent: "host-a/a1", open_tabs: ["c1", "c2"] };
+    expect(toAgentSnapshot(child).labels).toMatchObject({
+      "paseo.open-agent-tab.c1": "true",
+      "paseo.open-agent-tab.c2": "true",
+    });
+  });
+
+  it("sends open-tab label updates to agent.tab.set and drops other labels", async () => {
+    daemon.methods.set("agent.tab.set", (p) => ({ ...agent(p.id as string) }));
+    const c = client();
+    await c.connect();
+    await c.updateAgent("a2", {
+      labels: {
+        "paseo.open-agent-tab.c1": "true",
+        "paseo.open-agent-tab.c2": "false",
+        "other.label": "x",
+      },
+    });
+    expect(calls("agent.tab.set").map((m) => m.params)).toEqual([
+      { id: "a2", client: "c1", open: true },
+      { id: "a2", client: "c2", open: false },
     ]);
   });
 });

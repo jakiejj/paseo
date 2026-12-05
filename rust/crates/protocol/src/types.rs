@@ -90,6 +90,10 @@ pub struct Agent {
     /// Parent agent for child agents (may live on another host: `host/id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Clients that have this agent open in a tab (`agent.tab.set`). A child
+    /// open in a tab is detached, not archived, with its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_tabs: Vec<String>,
     /// Capabilities the session supports: `set_option`, `set_mode`, `set_model`,
     /// and `rewind` (every agent). (`steer` and `background_tasks` are reserved.)
     #[serde(default)]

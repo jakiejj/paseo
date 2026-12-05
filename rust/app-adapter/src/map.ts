@@ -9,6 +9,11 @@ import type {
   AgentSelectOption,
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
+import {
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
 import type {
@@ -261,6 +266,25 @@ function agentThinking(agent: Agent, options: AgentOption[] | undefined): string
   return effort ?? options?.find((o) => o.category === "thought_level")?.current ?? null;
 }
 
+/**
+ * The app's lifecycle labels. The daemon names a parent `<host>/<agent id>` (a bare id is this
+ * host); the app keeps the host in its own label and matches the agent id against its agents.
+ */
+function agentLabels(agent: Agent): Record<string, string> {
+  const labels: Record<string, string> = {};
+  if (agent.parent) {
+    const slash = agent.parent.indexOf("/");
+    if (slash < 0) {
+      labels[PARENT_AGENT_ID_LABEL] = agent.parent;
+    } else {
+      labels[PARENT_AGENT_ID_LABEL] = agent.parent.slice(slash + 1);
+      labels[PARENT_SERVER_ID_LABEL] = agent.parent.slice(0, slash);
+    }
+  }
+  for (const client of agent.open_tabs ?? []) labels[getOpenAgentTabLabel(client)] = "true";
+  return labels;
+}
+
 export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnapshotPayload {
   const caps = new Set(agent.capabilities);
   const reason = ctx.attention ? attentionReason(ctx.attention.kind) : null;
@@ -298,7 +322,7 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
       ? { provider: agent.provider, sessionId: agent.session_id }
       : null,
     title: agent.title || null,
-    labels: agent.parent ? { "paseo.parent-agent-id": agent.parent } : {},
+    labels: agentLabels(agent),
     requiresAttention: reason !== null,
     attentionReason: reason,
     attentionTimestamp: ctx.attention ? iso(ctx.attention.created_at) : null,

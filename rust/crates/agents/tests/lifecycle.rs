@@ -2335,6 +2335,92 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The user may prompt any agent, children included, and a child the user
+/// has open in a tab is detached, not archived, with its parent.
+#[tokio::test]
+async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    let me = Caller::Agent {
+        name: "agent".into(),
+        agent_id: a.id.clone(),
+        workspace_id: WS.into(),
+        host: e.ctx.host_id.clone(),
+    };
+    let mut kids = vec![];
+    for _ in 0..2 {
+        let kid: Agent = serde_json::from_value(
+            e.ctx
+                .call_local(
+                    me.clone(),
+                    "agent.create",
+                    json!({"workspace_id": WS, "provider": "fake"}),
+                    None,
+                    None,
+                )
+                .await?,
+        )?;
+        kids.push(kid);
+    }
+    let (open, closed) = (&kids[0], &kids[1]);
+
+    // A client prompts a child it did not create.
+    e.call(
+        "agent.prompt",
+        json!({"id": open.id, "text": "hi from the user"}),
+    )
+    .await?;
+    assert_eq!(e.wait(&open.id).await?.status, AgentStatus::Idle);
+
+    // Open-tab marks are per client and idempotent; closing one clears it.
+    for client in ["c1", "c1", "c2"] {
+        e.call(
+            "agent.tab.set",
+            json!({"id": open.id, "client": client, "open": true}),
+        )
+        .await?;
+    }
+    let got: Agent = serde_json::from_value(
+        e.call(
+            "agent.tab.set",
+            json!({"id": open.id, "client": "c2", "open": false}),
+        )
+        .await?,
+    )?;
+    assert_eq!(got.open_tabs, vec!["c1".to_string()]);
+    e.call(
+        "agent.tab.set",
+        json!({"id": closed.id, "client": "c1", "open": true}),
+    )
+    .await?;
+    e.call(
+        "agent.tab.set",
+        json!({"id": closed.id, "client": "c1", "open": false}),
+    )
+    .await?;
+    // Agents do not mark tabs.
+    let r = e
+        .ctx
+        .call_local(
+            me,
+            "agent.tab.set",
+            json!({"id": open.id, "client": "x", "open": true}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+
+    e.call("agent.archive", json!({"id": a.id})).await?;
+    let kept: Agent = serde_json::from_value(e.call("agent.get", json!({"id": open.id})).await?)?;
+    assert!(!kept.archived);
+    assert_eq!(kept.parent, None);
+    assert!(kept.open_tabs.is_empty());
+    let gone: Agent = serde_json::from_value(e.call("agent.get", json!({"id": closed.id})).await?)?;
+    assert!(gone.archived);
+    Ok(())
+}
+
 /// `agent.unarchive` refuses while the agent's workspace is archived or its
 /// directory is gone, and works again once both are back.
 #[tokio::test]

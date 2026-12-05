@@ -41,6 +41,15 @@ struct IdParams {
     id: String,
 }
 
+/// `agent.tab.set` params.
+#[derive(Deserialize, JsonSchema)]
+struct TabParams {
+    id: String,
+    /// The client's own stable id.
+    client: String,
+    open: bool,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct ProviderListParams {
     /// `false`: answer from the cache without starting catalog probes.
@@ -1220,6 +1229,21 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let archived = a.archive_workspace(&p.workspace_id).await?;
                 Ok::<_, ApiError>(serde_json::json!({ "archived": archived }))
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.tab.set",
+        MethodOpts::client(
+            "Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it",
+        ),
+        move |req, p: TabParams| {
+            let a = a.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                rt.set_open_tab(&p.client, p.open).await
             }
         },
     );

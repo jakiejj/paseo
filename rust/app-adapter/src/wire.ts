@@ -131,6 +131,8 @@ export interface Agent {
   model?: string;
   mode?: string;
   parent?: string;
+  /** Clients with the agent open in a tab (`agent.tab.set`). */
+  open_tabs?: string[];
   capabilities: string[];
   session_id?: string;
   archived: boolean;

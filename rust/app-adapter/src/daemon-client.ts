@@ -9,6 +9,7 @@ import type {
   AgentPermissionResponse,
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
+import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
   AgentBackgroundWorkItemPayload,
@@ -1543,6 +1544,15 @@ class AdapterDaemonClient {
   ): Promise<void> {
     if (updates.name !== undefined)
       await this.call("agent.rename", { id: agentId, title: updates.name });
+    // The daemon has no label map; the open-tab labels are its `agent.tab.set` marks.
+    for (const [label, value] of Object.entries(updates.labels ?? {})) {
+      if (!isOpenAgentTabLabel(label)) continue;
+      await this.call("agent.tab.set", {
+        id: agentId,
+        client: label.slice(getOpenAgentTabLabel("").length),
+        open: value === "true",
+      });
+    }
   }
 
   async deleteAgent(agentId: string): Promise<void> {

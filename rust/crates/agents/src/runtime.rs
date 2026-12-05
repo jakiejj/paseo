@@ -2846,6 +2846,46 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
+    /// Mark this agent open (or closed) in one client's tab.
+    pub async fn set_open_tab(&self, client: &str, open: bool) -> ApiResult<Agent> {
+        let client = client.trim();
+        if client.is_empty() {
+            return Err(ApiError::bad_request("empty client"));
+        }
+        let mut st = self.st.lock().await;
+        if st.deleted {
+            return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
+        }
+        let has = st.agent.open_tabs.iter().any(|c| c == client);
+        if has != open {
+            let client = client.to_string();
+            self.update(&mut st, |a| {
+                if open {
+                    a.open_tabs.push(client);
+                } else {
+                    a.open_tabs.retain(|c| *c != client);
+                }
+            })
+            .await;
+        }
+        Ok(st.agent.clone())
+    }
+
+    /// Leave the parent: the agent becomes a root agent and its open-tab
+    /// marks go (closing its tab now archives it).
+    pub async fn detach(&self) -> ApiResult<Agent> {
+        let mut st = self.st.lock().await;
+        if st.deleted {
+            return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
+        }
+        self.update(&mut st, |a| {
+            a.parent = None;
+            a.open_tabs.clear();
+        })
+        .await;
+        Ok(st.agent.clone())
+    }
+
     /// `idle_for: Some(d)`: the idle sweep; stops the adapter once idle for
     /// `d`, skipping busy agents and adapters that cannot resume (stopping
     /// those would lose the conversation). `None`: shutdown.
@@ -3177,6 +3217,7 @@ impl Agents {
             model: n.model,
             mode: n.mode,
             parent: n.parent,
+            open_tabs: vec![],
             capabilities: vec!["rewind".into()],
             session_id: n.session_id,
             archived: false,
@@ -3541,6 +3582,10 @@ impl Agents {
                     continue;
                 }
                 match self.get(&child.id).await {
+                    // Open in a tab: the user is using it, so it stays as a root agent.
+                    Ok(c) if !child.open_tabs.is_empty() => {
+                        c.detach().await?;
+                    }
                     Ok(c) => stack.push(c.archive().await?),
                     Err(e) => tracing::warn!("archiving child {}: {e}", child.id),
                 }
@@ -4412,6 +4457,7 @@ mod tests {
             model: None,
             mode: None,
             parent: None,
+            open_tabs: vec![],
             capabilities: vec![],
             session_id: None,
             archived: false,
