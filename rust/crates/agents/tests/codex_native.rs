@@ -310,6 +310,33 @@ async fn steer_goes_into_the_running_turn() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn steers_sent_while_a_turn_cancels_run_in_send_order() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("hang first").await?;
+    turn_started(&e).await?;
+    e.call("agent.cancel", json!({"id": a.id})).await?;
+    // The cancelled turn no longer takes steers, so each one is a prompt
+    // queued behind it, and the queue keeps the order they were sent in.
+    for w in ["one", "two", "three"] {
+        let r = e
+            .call(
+                "agent.steer",
+                json!({"id": a.id, "text": format!("steer {w}")}),
+            )
+            .await?;
+        assert_eq!(r["steered"], false, "{r}");
+    }
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let users = texts(&items, TimelineKind::UserMessage);
+    assert_eq!(
+        users,
+        ["hang first", "steer one", "steer two", "steer three"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn command_approval_round_trip() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("needs permission").await?;

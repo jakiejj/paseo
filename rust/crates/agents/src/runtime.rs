@@ -255,6 +255,9 @@ struct Queued {
     id: String,
     created_at: i64,
     p: Prompt,
+    /// A steer that could not go into the running turn. It stays ahead of
+    /// the ordinary queued prompts, in the order it was sent.
+    steer: bool,
 }
 
 fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
@@ -854,6 +857,7 @@ impl AgentRt {
             queue.push_back(Arc::new(Queued {
                 id: id.clone(),
                 created_at: now_ms(),
+                steer: false,
                 p,
             }));
             let result = PromptResult {
@@ -917,6 +921,7 @@ impl AgentRt {
             queue.push_back(Arc::new(Queued {
                 id: id.clone(),
                 created_at: now_ms(),
+                steer: false,
                 p,
             }));
             let result = PromptResult {
@@ -1006,6 +1011,7 @@ impl AgentRt {
                     queue.push_front(Arc::new(Queued {
                         id: new_id("prm"),
                         created_at: now_ms(),
+                        steer: false,
                         p,
                     }));
                     if let Err(e) = self.replace_queue(&mut st, queue, None).await {

@@ -47,6 +47,7 @@ impl AgentRt {
             id: new_id("prm"),
             created_at: now_ms(),
             p,
+            steer: true,
         };
         let r = self.run_next(q).await?;
         Ok(SteerResult {
@@ -123,12 +124,15 @@ impl AgentRt {
         let id = q.id.clone();
         if st.busy || self.draining() {
             let mut queue = st.queue.clone();
-            queue.push_front(Arc::new(q));
+            // Steers that fell back earlier stay in front of this one, so the
+            // queue runs them in the order they were sent.
+            let at = queue.iter().take_while(|q| q.steer).count();
+            queue.insert(at, Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;
             return Ok(PromptResult {
                 prompt: id,
                 queued: true,
-                position: 1,
+                position: at + 1,
             });
         }
         st.busy = true;
