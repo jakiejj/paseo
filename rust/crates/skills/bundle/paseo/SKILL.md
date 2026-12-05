@@ -5,7 +5,7 @@ description: Paseo reference for driving other coding agents, workspaces and ter
 
 # Paseo
 
-Paseo is the daemon that runs you. It manages coding agents, workspaces (git checkouts and worktrees) and terminals, on this host and on the other hosts of its cluster. You reach it through the `paseo` MCP server.
+Paseo is the daemon that runs you. It manages coding agents, workspaces (jj workspaces of a project's repo) and terminals, on this host and on the other hosts of its cluster. You reach it through the `paseo` MCP server.
 
 ## Hosts
 
@@ -14,8 +14,21 @@ Every tool takes an optional `host`: the id of a cluster host. Omit it for this 
 ## Workspaces
 
 - `workspace_list` — the workspaces you may use: your own, ones you created, and ones holding agents you started.
-- `workspace_create` — `{project_id, branch?, base?, title?}` makes a git worktree on a new branch. Use it to isolate work you hand to another agent. You may only target your own project.
+- `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. Use it to isolate work you hand to another agent. You may only target your own project.
 - `workspace_rename` — `{id, title}`.
+
+## jj
+
+Projects use Jujutsu (jj), colocated with git. In your shell, `jj` and `git` are Paseo shims: `jj` waits for other jj commands in the same working copy and records you as the author of its operations; `git` runs read-only commands and refuses the rest with the jj equivalent. These tools take `{workspace_id}`:
+
+- `jj_status` — the working copy (`@`), its changed files, the stack of changes since trunk, conflicts, and the workspace's bookmark.
+- `jj_log` — `{workspace_id, revset?, limit?}` changes, newest first. Default revset: `trunk()..@ | trunk()`.
+- `jj_bookmarks` — bookmarks and their remotes.
+- `jj_git_push` — `{workspace_id, bookmark?}` sets the workspace's bookmark on the top non-empty change of the stack and pushes it. Use it instead of choosing the change yourself.
+- `jj_op_log` — `{workspace_id, scope?, limit?}` the operation log: every jj command, by whom.
+- `jj_op_label` — `{workspace_id, label?}` snapshots and labels the current operation as a checkpoint the user can restore to.
+
+Restoring operations, abandoning them, and adding or forgetting workspaces belong to the user: ask instead.
 
 ## Agents
 
@@ -39,4 +52,4 @@ You may prompt, cancel, rename, archive and delete only agents you started (and 
 
 - Brief agents fully: task, relevant file paths, constraints, what done looks like.
 - Analysis-only agents get: "This is analysis only. Do NOT edit, create, or delete any files."
-- Two agents editing the same checkout collide. Give writers their own worktree.
+- Give each agent that edits files its own workspace (`workspace_create`, or `agent_fork` with `worktree: true`, which starts from your working copy). Agents sharing a working copy must name their paths on every `jj commit` and `jj squash`, and cannot run `jj new`, `jj edit` or `jj rebase` on `@`.
