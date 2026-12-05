@@ -10,7 +10,7 @@ Builds from `fork/main` deploy automatically on a timer; see [rs-ci.md](rs-ci.md
 | -------------- | ---------------------------------------------------------------------------------------------- |
 | Linux, systemd | `paseo-rs-deploy [commit]` (`rust/scripts/paseo-rs-deploy-linux`, installed in `~/.local/bin`) |
 | macOS, launchd | `paseo-rs-deploy-mac [commit \| path/to/Paseo RS.app]` (`rust/scripts/paseo-rs-deploy-mac`)    |
-| Anything else  | `paseo daemon upgrade /path/to/new/paseo --label <commit>`                                     |
+| Anything else  | `paseo daemon upgrade /path/to/new/paseo --label <0.1.0-revision>`                             |
 
 The wrappers build the commit (default `fork/main`), start the upgrade and return. A detached follower waits for the verdict and does what the daemon cannot do. On Linux it swaps the web app into `$PASEO_RS_HOME/web`. On macOS it restarts the Electron app so it runs the new bundle. Both log to `$PASEO_RS_HOME/deploy.log`.
 
