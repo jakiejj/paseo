@@ -24,6 +24,7 @@ paseo-plugin = { path = "crates/plugin" }
 paseo-plugins = { path = "crates/plugins" }
 paseo-threads = { path = "crates/threads" }
 paseo-forge = { path = "crates/forge" }
+paseo-jj = { path = "crates/jj" }
 
 anyhow = "1"
 async-trait = "0.1"

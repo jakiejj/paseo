@@ -2193,6 +2193,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseo-jj"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "paseo-protocol",
+ "rustix",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "paseo-mcp"
 version = "0.1.0"
 dependencies = [
@@ -2335,6 +2349,7 @@ dependencies = [
  "notify",
  "paseo-cluster",
  "paseo-core",
+ "paseo-jj",
  "paseo-protocol",
  "reqwest",
  "rusqlite",

@@ -38,7 +38,7 @@ Callers and scope (`Caller` doc comment is the source of truth):
 
 Shared state: small per-host values go in the `kv` table through `db.kv_get` / `kv_set` / `kv_delete` / `kv_get_or_insert_with`, keyed `<crate>.<name>` (`cluster.link_secret`, `skills.selection`).
 
-Error codes (`paseo_protocol::error` doc is the source of truth): `bad_request` malformed params; `unknown_method` no such method; `not_found` missing; `unsupported` not built or configured; `unauthorized` bad token; `forbidden` perm or scope; `conflict` state clash; `unavailable` spawn failure, timeout, peer gone; `cancelled`; `limit_exceeded` a per-connection limit (calls in flight, subscriptions); `version_mismatch` `hello` with another protocol, or a cluster peer on another build; `internal` database or invariant failure. `ApiError::from_io` maps `io::Error` kinds onto these.
+Error codes (`paseo_protocol::error` doc is the source of truth): `bad_request` malformed params; `unknown_method` no such method; `not_found` missing; `unsupported` not built or configured; `unauthorized` bad token; `forbidden` perm or scope; `conflict` state clash; `failed_precondition` the host lacks something the user must set up (no jj, too old a jj); `unavailable` spawn failure, timeout, peer gone; `cancelled`; `limit_exceeded` a per-connection limit (calls in flight, subscriptions); `version_mismatch` `hello` with another protocol, or a cluster peer on another build; `internal` database or invariant failure. `ApiError::from_io` maps `io::Error` kinds onto these.
 
 Wire behavior:
 

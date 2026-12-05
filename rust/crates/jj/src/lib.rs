@@ -1,0 +1,32 @@
+//! `paseo-jj`: every jj and git process the daemon runs (docs/jj.md).
+//!
+//! - [`runner`]: lanes, the spawn rate limit, timeouts, errors. Reads run
+//!   with `--ignore-working-copy` and no lock; writes hold the workspace's
+//!   [`WcLock`].
+//! - [`version`]: finding jj and git, and the jj version gate.
+//! - [`template`]: `json()` templates and their parsers. Output is never
+//!   parsed from jj's human formats.
+//! - [`diff`]: `jj diff --git` through the streaming patch splitter.
+//! - [`workspace`]: one jj workspace's reads and snapshot.
+//! - [`doctor`]: the `jj.doctor` report.
+//!
+//! VCS only: nothing here knows about agents, providers or Paseo workspaces.
+
+pub mod diff;
+pub mod doctor;
+pub mod lock;
+pub mod model;
+pub mod runner;
+pub mod template;
+pub mod version;
+pub mod workspace;
+
+pub use diff::DiffRange;
+pub use doctor::{Doctor, doctor};
+pub use lock::WcLock;
+pub use model::{
+    Author, Bookmark, BookmarkRemote, Change, DiffFile, DiffStats, FileStatus, Operation,
+};
+pub use runner::{ApiResult, Jj, JjCmd, Lane};
+pub use version::{MIN_JJ, Tools, Version};
+pub use workspace::Workspace;

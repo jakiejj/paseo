@@ -13,6 +13,7 @@ use serde_json::Value;
 /// | Missing or bad token | `unauthorized` |
 /// | Caller lacks the perm or the workspace is outside its scope | `forbidden` |
 /// | State clash: id in use, archived target, git refused the operation | `conflict` |
+/// | The host is missing something the call needs that the user must set up (no jj, too old a jj) | `failed_precondition` |
 /// | Something outside the request failed or is not there right now: spawn failure, timeout, no home directory, a child process exited mid-call | `unavailable` |
 /// | The caller cancelled the call | `cancelled` |
 /// | Database or invariant failure the caller can't fix | `internal` |
@@ -24,6 +25,7 @@ pub mod code {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const FORBIDDEN: &str = "forbidden";
     pub const CONFLICT: &str = "conflict";
+    pub const FAILED_PRECONDITION: &str = "failed_precondition";
     pub const UNAVAILABLE: &str = "unavailable";
     pub const CANCELLED: &str = "cancelled";
     /// A per-connection limit (calls in flight, subscriptions) was hit.
@@ -67,6 +69,9 @@ impl ApiError {
     }
     pub fn conflict(m: impl Into<String>) -> Self {
         Self::new(code::CONFLICT, m)
+    }
+    pub fn failed_precondition(m: impl Into<String>) -> Self {
+        Self::new(code::FAILED_PRECONDITION, m)
     }
     pub fn unavailable(m: impl Into<String>) -> Self {
         Self::new(code::UNAVAILABLE, m)

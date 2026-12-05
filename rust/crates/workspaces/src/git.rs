@@ -3,97 +3,20 @@
 
 use std::path::Path;
 use std::process::Output;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::StreamExt;
-use paseo_core::{ApiError, ApiResult, internal, lock};
+use paseo_core::{ApiError, ApiResult, internal};
 use paseo_protocol::code;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Semaphore, SemaphorePermit};
 
-/// Which pool of git processes a command waits in. Each lane has its own
-/// slots, so a flood in one (watcher refreshes on a big repo, slow remotes)
-/// never delays another (the diff the user just opened).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lane {
-    /// User-facing reads for a workspace on screen: `git.status`, `git.diff`.
-    High,
-    /// Everything else local: mutations, branches, worktrees.
-    Normal,
-    /// Watcher refreshes and other housekeeping nobody waits on.
-    Background,
-    /// Commands that talk to a remote (clone, push, pull, fetch): minutes long,
-    /// mostly idle on the network.
-    Network,
-}
-
-/// Concurrent git processes per lane, indexed by `Lane as usize`. Local
-/// lanes add up to 10, close to Paseo's cap of 8; a burst of watcher events
-/// or app refreshes must not fork-bomb the host.
-pub(crate) const LANE_SLOTS: [usize; 4] = [4, 4, 2, 4];
-
-static LANES: [Semaphore; 4] = [
-    Semaphore::const_new(LANE_SLOTS[0]),
-    Semaphore::const_new(LANE_SLOTS[1]),
-    Semaphore::const_new(LANE_SLOTS[2]),
-    Semaphore::const_new(LANE_SLOTS[3]),
-];
-
-impl Lane {
-    /// A lane slot, then a spawn token: hold it while the git process runs.
-    pub async fn permit(self) -> ApiResult<SemaphorePermit<'static>> {
-        let slot = LANES[self as usize].acquire().await.map_err(internal)?;
-        let wait = SPAWNS.reserve(Instant::now());
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
-        Ok(slot)
-    }
-}
-
-/// Git process spawns per second across all lanes. Short commands free their
-/// lane slot in milliseconds, so the lanes alone don't bound the spawn rate.
-const SPAWNS_PER_SEC: f64 = 64.0;
-
-static SPAWNS: LazyLock<SpawnBucket> =
-    LazyLock::new(|| SpawnBucket::new(SPAWNS_PER_SEC, SPAWNS_PER_SEC));
-
-/// A token bucket: `burst` spawns at once, refilled at `rate` per second.
-/// Callers reserve a token and sleep for the returned delay, so waiters are
-/// spaced out in arrival order.
-struct SpawnBucket {
-    rate: f64,
-    burst: f64,
-    /// (tokens, last refill); tokens go negative while callers are queued.
-    state: Mutex<(f64, Instant)>,
-}
-
-impl SpawnBucket {
-    fn new(rate: f64, burst: f64) -> Self {
-        Self {
-            rate,
-            burst,
-            state: Mutex::new((burst, Instant::now())),
-        }
-    }
-
-    /// Take one token at `now`; returns how long to wait before spawning.
-    fn reserve(&self, now: Instant) -> Duration {
-        let mut s = lock(&self.state);
-        let (tokens, last) = *s;
-        let refill = now.saturating_duration_since(last).as_secs_f64() * self.rate;
-        let tokens = (tokens + refill).min(self.burst) - 1.0;
-        *s = (tokens, now.max(last));
-        if tokens >= 0.0 {
-            Duration::ZERO
-        } else {
-            Duration::from_secs_f64(-tokens / self.rate)
-        }
-    }
-}
+// The lanes and the spawn rate limit live in paseo-jj, so git and jj share
+// one cap on processes.
+#[cfg(test)]
+pub(crate) use paseo_jj::runner::LANE_SLOTS;
+pub use paseo_jj::runner::Lane;
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Network operations (clone, push, pull, fetch) get longer.
@@ -275,53 +198,7 @@ pub fn git_error(args: &[&str], exit: Option<i32>, stderr: &str) -> ApiError {
         .with_data(json!({ "args": args, "exit": exit, "stderr": stderr }))
 }
 
-/// Replace the userinfo of every `scheme://user[:pass]@host` in `s` with `***`.
-pub fn redact(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + 3);
-        out.push_str(head);
-        // The URL runs to whitespace, a quote or an angle bracket.
-        let end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
-            .unwrap_or(tail.len());
-        match userinfo_end(&tail[..end]) {
-            Some(at) => {
-                out.push_str("***");
-                rest = &tail[at..];
-            }
-            None => rest = tail,
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Where the userinfo of `url` (the part after `scheme://`) ends: the last
-/// `@` that starts the host. A pasted password can hold `/`, `?` or `#`
-/// unencoded, so an `@` after one of those still counts when what follows
-/// looks like a host (`github.com`, `host:22`, `[::1]`, `localhost`); an `@`
-/// in a plain path (`/@types/node`) does not. Ambiguous cases mask too much,
-/// never too little.
-fn userinfo_end(url: &str) -> Option<usize> {
-    let delims = ['/', '?', '#'];
-    let first = url.find(delims).unwrap_or(url.len());
-    url.rmatch_indices('@').map(|(i, _)| i).find(|&i| {
-        let after = &url[i + 1..];
-        i < first || looks_like_host(&after[..after.find(delims).unwrap_or(after.len())])
-    })
-}
-
-fn looks_like_host(h: &str) -> bool {
-    let named = h.contains('.')
-        || h.contains(':')
-        || h.starts_with('[')
-        || h.eq_ignore_ascii_case("localhost");
-    named
-        && h.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':' | '[' | ']'))
-}
+pub use paseo_jj::runner::redact;
 
 /// True when `dir` is inside a git work tree.
 pub async fn is_repo(dir: &Path) -> bool {
@@ -547,14 +424,8 @@ pub struct DiffFile {
     pub truncated: bool,
 }
 
-/// Patches above this are left out (`truncated`); matches the `file.read` cap.
-pub const MAX_PATCH_BYTES: usize = 5 * 1024 * 1024;
-/// Files one diff lists; the rest are dropped.
-pub const MAX_DIFF_FILES: usize = 1000;
-/// Patch text one diff holds across its files; past it, files are `truncated`.
-pub const MAX_DIFF_PATCH_BYTES: usize = 32 * 1024 * 1024;
-/// What a left-out patch keeps: enough for its extended headers.
-const PATCH_HEAD_BYTES: usize = 4096;
+pub use paseo_jj::diff::{MAX_DIFF_FILES, MAX_DIFF_PATCH_BYTES, MAX_PATCH_BYTES};
+
 /// Untracked files listed in a working-tree diff; the rest are dropped.
 pub const MAX_UNTRACKED_FILES: usize = 1000;
 /// Untracked files that get a patch; the rest are listed `truncated`.
@@ -597,167 +468,7 @@ pub fn parse_numstat_z(out: &str) -> Vec<NumStat> {
     res
 }
 
-/// One file's patch from [`PatchSplitter`].
-#[derive(Debug, Default)]
-pub struct PatchChunk {
-    buf: Vec<u8>,
-    /// Over a cap: `buf` holds only the start, for [`patch_status`].
-    pub dropped: bool,
-}
-
-impl PatchChunk {
-    pub fn status(&self) -> &'static str {
-        let head = &self.buf[..self.buf.len().min(PATCH_HEAD_BYTES)];
-        patch_status(&String::from_utf8_lossy(head))
-    }
-
-    /// The patch, empty when dropped.
-    pub fn into_text(self) -> String {
-        if self.dropped {
-            String::new()
-        } else {
-            String::from_utf8(self.buf)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-        }
-    }
-}
-
-/// Splits a multi-file patch, fed in pieces as git writes it, into one chunk
-/// per `diff --git` header. Memory stays bounded: a chunk over `per_file`
-/// bytes, or past `total` across chunks, keeps only its headers and is
-/// `dropped`; after `max_files` chunks it asks for no more input.
-pub struct PatchSplitter {
-    per_file: usize,
-    total: usize,
-    max_files: usize,
-    kept: usize,
-    chunks: Vec<PatchChunk>,
-    /// The start of the current line while it may still be a header.
-    head: Vec<u8>,
-    at_line_start: bool,
-    full: bool,
-}
-
-const DIFF_HEADER: &[u8] = b"diff --git ";
-
-impl PatchSplitter {
-    pub fn new(per_file: usize, total: usize, max_files: usize) -> Self {
-        Self {
-            per_file,
-            total,
-            max_files,
-            kept: 0,
-            chunks: vec![],
-            head: vec![],
-            at_line_start: true,
-            full: false,
-        }
-    }
-
-    /// Take the next piece; false once `max_files` chunks are complete.
-    pub fn feed(&mut self, mut data: &[u8]) -> bool {
-        while !data.is_empty() {
-            if self.full {
-                return false;
-            }
-            if self.at_line_start {
-                let b = data[0];
-                data = &data[1..];
-                self.head.push(b);
-                if DIFF_HEADER.starts_with(&self.head) {
-                    if self.head.len() == DIFF_HEADER.len() {
-                        if self.chunks.len() >= self.max_files {
-                            self.full = true;
-                            return false;
-                        }
-                        self.chunks.push(PatchChunk::default());
-                        self.flush_head();
-                    }
-                } else {
-                    self.flush_head();
-                    self.at_line_start = b == b'\n';
-                }
-                continue;
-            }
-            let end = data
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(data.len(), |i| i + 1);
-            self.append(&data[..end]);
-            self.at_line_start = data[end - 1] == b'\n';
-            data = &data[end..];
-        }
-        true
-    }
-
-    pub fn finish(mut self) -> Vec<PatchChunk> {
-        self.flush_head();
-        self.chunks
-    }
-
-    fn flush_head(&mut self) {
-        let head = std::mem::take(&mut self.head);
-        self.append(&head);
-        self.at_line_start = false;
-    }
-
-    /// Add to the current chunk; text before the first header is dropped.
-    fn append(&mut self, bytes: &[u8]) {
-        let Some(c) = self.chunks.last_mut() else {
-            return;
-        };
-        if !c.dropped
-            && (c.buf.len() + bytes.len() > self.per_file || self.kept + bytes.len() > self.total)
-        {
-            c.dropped = true;
-            let keep = c.buf.len().min(PATCH_HEAD_BYTES);
-            self.kept -= c.buf.len() - keep;
-            c.buf.truncate(keep);
-            c.buf.shrink_to_fit();
-        }
-        let take = if c.dropped {
-            bytes
-                .len()
-                .min(PATCH_HEAD_BYTES.saturating_sub(c.buf.len()))
-        } else {
-            bytes.len()
-        };
-        c.buf.extend_from_slice(&bytes[..take]);
-        self.kept += take;
-    }
-}
-
-/// Split a multi-file patch into one chunk per `diff --git` header.
-#[cfg(test)]
-pub fn split_patch(patch: &str) -> Vec<String> {
-    let mut chunks: Vec<String> = vec![];
-    for line in patch.split_inclusive('\n') {
-        if line.starts_with("diff --git ") || chunks.is_empty() {
-            chunks.push(String::new());
-        }
-        if let Some(c) = chunks.last_mut() {
-            c.push_str(line);
-        }
-    }
-    chunks.retain(|c| c.starts_with("diff --git "));
-    chunks
-}
-
-/// File status from a patch chunk's extended headers.
-pub fn patch_status(chunk: &str) -> &'static str {
-    for line in chunk.lines().take_while(|l| !l.starts_with("@@")) {
-        if line.starts_with("new file mode") {
-            return "added";
-        }
-        if line.starts_with("deleted file mode") {
-            return "deleted";
-        }
-        if line.starts_with("rename from") {
-            return "renamed";
-        }
-    }
-    "modified"
-}
+pub use paseo_jj::diff::{PatchChunk, PatchSplitter};
 
 pub struct DiffOpts<'a> {
     pub path: Option<&'a str>,
@@ -1357,57 +1068,6 @@ fn parse_count(s: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// Holding every slot of one lane blocks the next caller in that lane
-    /// while the other lanes still hand out slots.
-    #[tokio::test]
-    async fn a_full_lane_waits_while_others_proceed() -> anyhow::Result<()> {
-        let full = Lane::Background;
-        // Other tests in this binary share the lanes: waiting for their
-        // slots to come back is fine, a short timeout is not.
-        let wait = Duration::from_secs(30);
-        let mut held = vec![];
-        for _ in 0..LANE_SLOTS[full as usize] {
-            held.push(tokio::time::timeout(wait, full.permit()).await??);
-        }
-        let mut next = Box::pin(full.permit());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), &mut next)
-                .await
-                .is_err(),
-            "a full lane hands out no more slots"
-        );
-        for other in [Lane::High, Lane::Normal, Lane::Network] {
-            let p = tokio::time::timeout(wait, other.permit()).await??;
-            drop(p);
-        }
-        held.pop();
-        let p = tokio::time::timeout(wait, next).await??;
-        drop((p, held));
-        Ok(())
-    }
-
-    #[test]
-    fn spawn_bucket_caps_the_rate() {
-        let b = SpawnBucket::new(64.0, 64.0);
-        let t0 = Instant::now();
-        // A burst of 64 goes straight through.
-        for _ in 0..64 {
-            assert_eq!(b.reserve(t0), Duration::ZERO);
-        }
-        // Then each spawn waits its 1/64 s turn.
-        let step = Duration::from_secs_f64(1.0 / 64.0);
-        let wait = b.reserve(t0);
-        assert!(wait.abs_diff(step) < Duration::from_micros(10), "{wait:?}");
-        let wait = b.reserve(t0);
-        assert!(
-            wait.abs_diff(step * 2) < Duration::from_micros(10),
-            "{wait:?}"
-        );
-        // A second later the queue has drained and tokens are back.
-        let later = t0 + Duration::from_secs(2);
-        assert_eq!(b.reserve(later), Duration::ZERO);
-    }
-
     #[test]
     fn parses_status_v2() {
         let out = "# branch.oid 1234\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
@@ -1450,37 +1110,6 @@ mod tests {
         let all = parse_status_v2(out, 100);
         assert_eq!(all.files.len(), 4);
         assert!(!all.truncated);
-    }
-
-    #[test]
-    fn redacts_url_credentials() {
-        assert_eq!(
-            redact("clone -- https://user:ghp_secret@github.com/o/r.git"),
-            "clone -- https://***@github.com/o/r.git"
-        );
-        assert_eq!(
-            redact("fatal: could not read from 'https://tok@host/x' and ssh://git@h:22/y"),
-            "fatal: could not read from 'https://***@host/x' and ssh://***@h:22/y"
-        );
-        assert_eq!(redact("https://github.com/o/r"), "https://github.com/o/r");
-        // Unencoded `/`, `?`, `#` and `@` in a password are masked whole.
-        for pass in ["p/ss", "p?ss", "p#ss", "p@ss", "a/b?c#d@e"] {
-            let url = format!("https://user:{pass}@github.com/o/r.git");
-            assert_eq!(
-                redact(&format!("fatal: '{url}' failed")),
-                "fatal: 'https://***@github.com/o/r.git' failed",
-                "{pass}"
-            );
-        }
-        assert_eq!(
-            redact("https://tok@github.com/o/r@v1"),
-            "https://***@github.com/o/r@v1"
-        );
-        assert_eq!(
-            redact("https://registry.npmjs.org/@types/node"),
-            "https://registry.npmjs.org/@types/node"
-        );
-        assert_eq!(redact("no url here"), "no url here");
     }
 
     #[test]
@@ -1597,58 +1226,5 @@ mod tests {
                 behind: u32::MAX
             })
         );
-    }
-
-    #[test]
-    fn splits_patches() {
-        let p = "diff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+hi\ndiff --git a/y b/y\n@@ -1 +1 @@\n-a\n+b\n";
-        let c = split_patch(p);
-        assert_eq!(c.len(), 2);
-        assert_eq!(patch_status(&c[0]), "added");
-        assert_eq!(patch_status(&c[1]), "modified");
-    }
-
-    fn split_streamed(p: &str, piece: usize, caps: (usize, usize, usize)) -> Vec<PatchChunk> {
-        let mut s = PatchSplitter::new(caps.0, caps.1, caps.2);
-        for part in p.as_bytes().chunks(piece) {
-            if !s.feed(part) {
-                break;
-            }
-        }
-        s.finish()
-    }
-
-    #[test]
-    fn streamed_patches_split_like_whole_ones_and_stay_within_caps() {
-        let p = "preamble\ndiff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+diff --git x\ndiff --git a/y b/y\n@@ -1 +1 @@\n-a\n+b";
-        let whole = split_patch(p);
-        // Any piece size, header split across pieces included.
-        for piece in [1, 3, 11, 12, 1000] {
-            let c = split_streamed(p, piece, (usize::MAX, usize::MAX, usize::MAX));
-            assert_eq!(c.len(), 2, "{piece}");
-            assert_eq!(c[0].status(), "added");
-            assert_eq!(c[1].status(), "modified");
-            let texts: Vec<String> = c.into_iter().map(PatchChunk::into_text).collect();
-            assert_eq!(texts, whole, "{piece}");
-        }
-
-        let big = format!(
-            "diff --git a/x b/x\nnew file mode 100644\n@@ -0,0 +1 @@\n+{}\ndiff --git a/y b/y\n@@ -1 +1 @@\n-a\n+b\n",
-            "z".repeat(PATCH_HEAD_BYTES * 4)
-        );
-        // Per file: the big one is dropped and keeps only its head.
-        let mut s = PatchSplitter::new(1000, usize::MAX, usize::MAX);
-        assert!(s.feed(big.as_bytes()));
-        assert!(s.kept <= PATCH_HEAD_BYTES + 100, "{}", s.kept);
-        let c = s.finish();
-        assert!(c[0].dropped && c[0].status() == "added");
-        assert!(!c[1].dropped);
-        // Total: the second file no longer fits once the first used it up.
-        let c = split_streamed(&big, 7, (usize::MAX, PATCH_HEAD_BYTES * 4 + 60, usize::MAX));
-        assert!(!c[0].dropped && c[1].dropped);
-        // File count: input stops being wanted at the next header.
-        let mut s = PatchSplitter::new(usize::MAX, usize::MAX, 1);
-        assert!(!s.feed(big.as_bytes()));
-        assert_eq!(s.finish().len(), 1);
     }
 }
