@@ -61,7 +61,7 @@ export function PullRequestSheet({
   let content;
   if (status?.pr) {
     content = <PullRequestStatus source={source} workspaceId={workspaceId} pr={status.pr} />;
-  } else if (status && !status.branch) {
+  } else if (status && !status.bookmark) {
     content = <NotPushed source={source} workspaceId={workspaceId} />;
   } else if (status) {
     content = <CreatePullRequest source={source} workspaceId={workspaceId} />;
@@ -76,8 +76,11 @@ export function PullRequestSheet({
     );
   }
 
-  const branch = status?.branch ?? undefined;
-  const header = useMemo(() => ({ title: t("rustV2.pr.title"), subtitle: branch }), [branch, t]);
+  const bookmark = status?.bookmark ?? undefined;
+  const header = useMemo(
+    () => ({ title: t("rustV2.pr.title"), subtitle: bookmark }),
+    [bookmark, t],
+  );
   return (
     <AdaptiveModalSheet visible onClose={onClose} header={header} testID="rust-pull-request-sheet">
       <View style={styles.body}>

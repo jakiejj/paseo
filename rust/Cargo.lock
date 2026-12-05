@@ -2192,6 +2192,7 @@ dependencies = [
  "async-trait",
  "futures",
  "paseo-core",
+ "paseo-jj",
  "paseo-protocol",
  "paseo-workspaces",
  "rusqlite",

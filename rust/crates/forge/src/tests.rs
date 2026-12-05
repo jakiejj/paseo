@@ -1,5 +1,6 @@
-//! Drives the crate through a real `Ctx` with `paseo-workspaces`, real git
-//! repositories in temp dirs and a scripted gh fed recorded JSON.
+//! Drives the crate through a real `Ctx` with `paseo-workspaces`, real jj
+//! repositories (colocated, pushing to a bare git remote) in temp dirs and a
+//! scripted gh fed recorded JSON.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -83,16 +84,29 @@ struct Env {
     gh: Arc<FakeGh>,
 }
 
-fn sh(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+fn run(bin: &str, dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(bin)
         .args(args)
         .current_dir(dir)
         .output();
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => panic!("git {args:?}: {}", String::from_utf8_lossy(&o.stderr)),
-        Err(e) => panic!("git {args:?}: {e}"),
+        Ok(o) => panic!("{bin} {args:?}: {}", String::from_utf8_lossy(&o.stderr)),
+        Err(e) => panic!("{bin} {args:?}: {e}"),
     }
+}
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    run("git", dir, args)
+}
+
+fn jj(dir: &Path, args: &[&str]) -> String {
+    run("jj", dir, args)
+}
+
+/// The commit a bookmark points at, as jj has it.
+fn bookmark_commit(dir: &Path, name: &str) -> String {
+    jj(dir, &["log", "--no-graph", "-r", name, "-T", "commit_id"])
 }
 
 fn client() -> Caller {
@@ -122,14 +136,11 @@ async fn env() -> anyhow::Result<Env> {
         sh(&repo, args);
     }
     // Paseo opens only jj repos; users colocate once.
-    let jj = std::process::Command::new("jj")
-        .args(["git", "init", "--colocate"])
-        .current_dir(&repo)
-        .output()?;
-    assert!(
-        jj.status.success(),
-        "{}",
-        String::from_utf8_lossy(&jj.stderr)
+    jj(&repo, &["git", "init", "--colocate"]);
+    jj(&repo, &["config", "set", "--repo", "user.name", "Test"]);
+    jj(
+        &repo,
+        &["config", "set", "--repo", "user.email", "t@example.com"],
     );
     let config = Config {
         home: tmp.path().join("home"),
@@ -163,29 +174,32 @@ impl Env {
             .await
     }
 
-    /// A daemon-made workspace on `branch` with one commit; returns (id, path,
-    /// HEAD). jj workspaces have no branch checked out: the git branch is made
-    /// here, as a user would, until forge keys on bookmarks (docs/jj.md chunk 7).
-    async fn worktree(&self, branch: &str) -> anyhow::Result<(String, PathBuf, String)> {
+    /// A daemon-made workspace with bookmark `bookmark` and one described
+    /// change, pushed; returns (id, path, the bookmark's commit).
+    async fn worktree(&self, bookmark: &str) -> anyhow::Result<(String, PathBuf, String)> {
+        let (id, path) = self.unpushed(bookmark).await?;
+        self.call("jj.git.push", json!({"workspace_id": id}))
+            .await?;
+        let head = bookmark_commit(&path, bookmark);
+        Ok((id, path, head))
+    }
+
+    /// Like [`Env::worktree`], before the first push: the bookmark is only a
+    /// name.
+    async fn unpushed(&self, bookmark: &str) -> anyhow::Result<(String, PathBuf)> {
         let opened = self
             .call("project.open", json!({"path": self.repo}))
             .await?;
         let w = self
             .call(
                 "workspace.create",
-                json!({"project_id": opened["project"]["id"], "bookmark": branch}),
+                json!({"project_id": opened["project"]["id"], "bookmark": bookmark}),
             )
             .await?;
         let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
-        sh(&path, &["checkout", "-q", "-b", branch]);
         std::fs::write(path.join("b.txt"), "two\n")?;
-        sh(&path, &["add", "-A"]);
-        sh(
-            &path,
-            &["commit", "-q", "-m", "Add feature", "-m", "Details here."],
-        );
-        let head = sh(&path, &["rev-parse", "HEAD"]);
-        Ok((w["id"].as_str().unwrap_or_default().into(), path, head))
+        jj(&path, &["commit", "-m", "Add feature\n\nDetails here."]);
+        Ok((w["id"].as_str().unwrap_or_default().into(), path))
     }
 }
 
@@ -194,20 +208,38 @@ fn merged_at(head: &str) -> GhOutput {
 }
 
 #[tokio::test]
-async fn status_reads_the_branch_pr_in_the_workspace_dir() -> anyhow::Result<()> {
+async fn status_reads_the_bookmark_pr_in_the_workspace_dir() -> anyhow::Result<()> {
     let e = env().await?;
+    // Not pushed: no bookmark, and gh is not asked.
+    let (draft, _) = e.unpushed("feat/draft").await?;
+    let s = e.call("forge.status", json!({"workspace": draft})).await?;
+    assert_eq!(s.get("bookmark"), None, "{s}");
+    assert_eq!(s["pr"], Value::Null);
+    assert!(e.gh.calls("pr view").is_empty());
+
     let (id, path, _) = e.worktree("feat/login").await?;
     e.gh.then("pr view", GhOutput::ok(OPEN));
     let s = e.call("forge.status", json!({"workspace": id})).await?;
     assert_eq!(s["workspace_id"], json!(id));
-    assert_eq!(s["branch"], json!("feat/login"));
+    assert_eq!(s["bookmark"], json!("feat/login"));
     assert_eq!(s["pr"]["number"], json!(42));
     assert_eq!(s["pr"]["state"], json!("open"));
     assert_eq!(s["pr"]["checks_state"], json!("failure"));
     assert_eq!(s["pr"]["review_decision"], json!("review_required"));
     let calls = e.gh.calls("pr view");
     assert_eq!(calls[0].0, path);
-    assert!(calls[0].1.contains(&"--json".to_string()));
+    // jj leaves git's HEAD detached: gh is told which branch.
+    assert_eq!(&calls[0].1[..4], ["pr", "view", "feat/login", "--json"]);
+
+    // A workspace that is not a git worktree (git older than 2.42) has no
+    // `.git`: gh runs in the project's Main workspace instead.
+    let mut w = e.ctx.workspace(&id).await?;
+    if let Some(j) = w.jj.as_mut() {
+        j.colocated = false;
+    }
+    e.gh.then("pr view", GhOutput::ok(OPEN));
+    e.forge.fetch(&w).await?;
+    assert_eq!(e.gh.calls("pr view")[1].0, e.repo);
 
     e.gh.then(
         "pr view",
@@ -263,7 +295,18 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
         json!(false)
     );
 
-    // Open, then merged at HEAD: archived and the worktree removed.
+    // Merged at the bookmark, but with work committed on top of it: kept.
+    std::fs::write(path.join("c.txt"), "three\n")?;
+    jj(&path, &["commit", "-m", "More"]);
+    e.gh.then("pr view", GhOutput::ok(OPEN));
+    e.forge.watch_pass().await;
+    e.gh.then("pr view", merged_at(&head));
+    e.forge.watch_pass().await;
+    assert!(path.exists());
+
+    // Open, then merged at the bookmark with nothing on top: archived and
+    // the directory removed.
+    jj(&path, &["abandon", "@-"]);
     e.gh.then("pr view", GhOutput::ok(OPEN));
     e.forge.watch_pass().await;
     e.gh.then("pr view", merged_at(&head));
@@ -273,8 +316,8 @@ async fn auto_archive_needs_open_to_merged_and_the_merged_head() -> anyhow::Resu
         json!(true)
     );
     assert!(!path.exists());
-    // The branch stays (archive never deletes branches).
-    sh(&e.repo, &["rev-parse", "--verify", "feat/login"]);
+    // The bookmark stays (archive never deletes bookmarks).
+    assert_eq!(bookmark_commit(&e.repo, "feat/login"), head);
     Ok(())
 }
 
@@ -307,7 +350,7 @@ async fn watches_only_flagged_workspaces() -> anyhow::Result<()> {
 #[tokio::test]
 async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     let e = env().await?;
-    let (id, path, _) = e.worktree("feat/gen").await?;
+    let (id, path) = e.unpushed("feat/gen").await?;
     let mut events = e.ctx.events.subscribe();
     e.ctx.services.put::<dyn LlmService>(Arc::new(FakeLlm));
     e.gh.set(
@@ -322,11 +365,8 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     assert_eq!(r["number"], json!(43));
     assert_eq!(r["status"]["pr"]["number"], json!(42));
     // Create pushed the bookmark through `jj.git.push` first.
-    let remote_ref = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "refs/heads/feat/gen"])
-        .current_dir(&e.remote)
-        .output()?;
-    assert!(remote_ref.status.success());
+    let head = bookmark_commit(&path, "feat/gen");
+    assert_eq!(sh(&e.remote, &["rev-parse", "refs/heads/feat/gen"]), head);
     let mut pushed = false;
     while let Ok(ev) = events.try_recv() {
         pushed |= ev.kind == "jj.pushed";
@@ -342,6 +382,7 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
+    assert_eq!(at("--head").as_deref(), Some("feat/gen"));
     assert_eq!(at("--title").as_deref(), Some("Add the feature"));
     assert_eq!(at("--body").as_deref(), Some("Adds it.\n\n- feature"));
     assert!(args.contains(&"--draft".to_string()));
@@ -350,9 +391,9 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn create_without_llm_fills_from_commits() -> anyhow::Result<()> {
+async fn create_without_llm_fills_from_change_descriptions() -> anyhow::Result<()> {
     let e = env().await?;
-    let (id, _, _) = e.worktree("feat/fill").await?;
+    let (id, path, _) = e.worktree("feat/fill").await?;
     e.gh.set(
         "pr create",
         GhOutput::ok("https://github.com/acme/app/pull/44"),
@@ -367,10 +408,33 @@ async fn create_without_llm_fills_from_commits() -> anyhow::Result<()> {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    // One commit since main: its subject and body, like `gh pr create --fill`.
+    // One change since main: its subject and body, like `gh pr create --fill`.
+    assert_eq!(at("--head").as_deref(), Some("feat/fill"));
     assert_eq!(at("--title").as_deref(), Some("Add feature"));
     assert_eq!(at("--body").as_deref(), Some("Details here."));
     assert_eq!(at("--base").as_deref(), Some("main"));
+
+    // Two changes: the bookmark moves to the newer one, and the text is the
+    // bookmark name and a list, oldest first.
+    std::fs::write(path.join("c.txt"), "three\n")?;
+    jj(&path, &["commit", "-m", "Second change"]);
+    e.call("forge.pr.create", json!({"workspace": id})).await?;
+    let (_, args) = e.gh.calls("pr create").remove(1);
+    let at = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    assert_eq!(at("--title").as_deref(), Some("feat/fill"));
+    assert_eq!(
+        at("--body").as_deref(),
+        Some("- Add feature\n- Second change")
+    );
+    assert_eq!(
+        sh(&e.remote, &["rev-parse", "refs/heads/feat/fill"]),
+        bookmark_commit(&path, "feat/fill")
+    );
 
     // A given title is used as is; an existing PR is a conflict.
     e.gh.then(
@@ -385,7 +449,7 @@ async fn create_without_llm_fills_from_commits() -> anyhow::Result<()> {
         .await
         .err();
     assert_eq!(err.map(|e| e.code).as_deref(), Some("conflict"));
-    let (_, args) = e.gh.calls("pr create").remove(1);
+    let (_, args) = e.gh.calls("pr create").remove(2);
     assert!(args.windows(2).any(|w| w == ["--title", "Mine"]));
     Ok(())
 }
@@ -465,7 +529,7 @@ async fn topic_snapshot_then_refresh_after_push() -> anyhow::Result<()> {
         .await?;
     let snap = sub.snapshot.clone().unwrap_or_default();
     assert_eq!(snap["pr"], Value::Null);
-    assert_eq!(snap["branch"], json!("feat/topic"));
+    assert_eq!(snap["bookmark"], json!("feat/topic"));
 
     // A push through the daemon refreshes at once (the poll is an hour here).
     e.gh.set("pr view", GhOutput::ok(OPEN));

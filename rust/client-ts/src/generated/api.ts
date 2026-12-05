@@ -345,7 +345,7 @@ export interface Methods {
     params: T.WriteParams;
     result: T.Written;
   };
-  /** Push the branch and open a pull request; title and body generated when omitted */
+  /** Push the workspace's bookmark and open a pull request for it; title and body generated when omitted */
   "forge.pr.create": {
     params: T.ForgePrCreateParams;
     result: T.Created;
@@ -355,7 +355,7 @@ export interface Methods {
     params: T.MergeParams;
     result: T.ForgeStatus;
   };
-  /** Pull request for the workspace's branch, its checks and review state (gh) */
+  /** Pull request for the workspace's bookmark, its checks and review state (gh) */
   "forge.status": {
     params: T.ForgeStatusParams;
     result: T.ForgeStatus;
@@ -1091,9 +1091,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "file.upload": { perm: "client", mcp: false, doc: "Start a file upload (into a workspace, or staged for attachments without workspace_id); stream bytes on the returned channel" },
   "file.upload.finish": { perm: "client", mcp: false, doc: "Wait for an upload to land; fails if it was short, long or stalled" },
   "file.write": { perm: "agent", mcp: false, doc: "Write a file in a workspace atomically (max 5 MiB; creates parent dirs; if_mtime makes it conditional)" },
-  "forge.pr.create": { perm: "agent", mcp: true, doc: "Push the branch and open a pull request; title and body generated when omitted" },
+  "forge.pr.create": { perm: "agent", mcp: true, doc: "Push the workspace's bookmark and open a pull request for it; title and body generated when omitted" },
   "forge.pr.merge": { perm: "client", mcp: false, doc: "Merge the workspace's open pull request (merge, squash or rebase)" },
-  "forge.status": { perm: "agent", mcp: true, doc: "Pull request for the workspace's branch, its checks and review state (gh)" },
+  "forge.status": { perm: "agent", mcp: true, doc: "Pull request for the workspace's bookmark, its checks and review state (gh)" },
   "fs.entry.create": { perm: "agent", mcp: false, doc: "Create an empty file or a directory; existing paths are `conflict`" },
   "fs.entry.delete": { perm: "agent", mcp: false, doc: "Delete a file, symlink or directory (recursively)" },
   "fs.entry.duplicate": { perm: "agent", mcp: false, doc: "Copy a file or directory (symlinks stay links)" },

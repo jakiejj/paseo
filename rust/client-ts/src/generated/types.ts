@@ -837,22 +837,32 @@ export interface FinishParams {
 }
 
 export interface ForgePrCreateParams {
-  /** Target branch; default the repository's default branch. */
+  /**
+   * Target branch; default the repository's default branch, which is
+   * what jj's `trunk()` follows.
+   */
   base?: string | null;
   /** Generated with the title when omitted. */
   body?: string | null;
   draft?: boolean | null;
-  /** Generated with the branch's commits (spec 2.17) when omitted. */
+  /**
+   * Generated from the bookmark's change descriptions (spec 2.17) when
+   * omitted.
+   */
   title?: string | null;
   workspace: string;
 }
 
 /** `forge.status` result and `forge.status` topic payload. */
 export interface ForgeStatus {
-  branch?: string;
   /**
-   * The branch's pull request (open, else the latest closed or merged one);
-   * `None` when there is none.
+   * The workspace's bookmark, once it is on a remote; absent before the
+   * first push ("Not pushed").
+   */
+  bookmark?: string;
+  /**
+   * The bookmark's pull request (open, else the latest closed or merged
+   * one); `None` when there is none.
    */
   pr: PullRequest | null;
   workspace_id: string;

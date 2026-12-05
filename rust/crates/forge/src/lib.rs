@@ -2,23 +2,30 @@
 //! status, create and merge, the `forge.status` topic and change-request
 //! watches that archive a workspace when its pull request merges.
 //!
+//! A pull request points at the workspace's jj bookmark (docs/jj.md,
+//! "Changed methods"): create pushes it through `jj.git.push` and passes
+//! `--head`, status asks gh for that bookmark's pull request, and the
+//! change-request watch compares the merged head with the bookmark's commit.
+//! jj workspaces keep git's `HEAD` detached, so nothing here reads it.
+//!
 //! Every `gh` call goes through a [`GhRunner`] so tests run on recorded
-//! output. gh runs in the workspace directory and finds the repository and
-//! the branch's pull request from there.
+//! output. gh runs in a git checkout of the repository: the workspace when it
+//! is colocated, else the project's Main workspace.
 
 pub mod gh;
 pub mod model;
 mod store;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use paseo_core::services::LlmService;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, internal, lock};
-use paseo_protocol::types::Workspace;
+use paseo_jj::{Bookmark, Change, Jj, Tools};
+use paseo_protocol::types::{Workspace, WorkspaceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,7 +67,8 @@ pub struct WsParams {
 pub struct CreateParams {
     #[serde(alias = "workspace_id")]
     pub workspace: String,
-    /// Generated with the branch's commits (spec 2.17) when omitted.
+    /// Generated from the bookmark's change descriptions (spec 2.17) when
+    /// omitted.
     #[serde(default)]
     pub title: Option<String>,
     /// Generated with the title when omitted.
@@ -68,7 +76,8 @@ pub struct CreateParams {
     pub body: Option<String>,
     #[serde(default)]
     pub draft: Option<bool>,
-    /// Target branch; default the repository's default branch.
+    /// Target branch; default the repository's default branch, which is
+    /// what jj's `trunk()` follows.
     #[serde(default)]
     pub base: Option<String>,
 }
@@ -109,9 +118,8 @@ struct AuthCache {
 
 /// How long a `gh auth status` answer is reused.
 const AUTH_TTL: Duration = Duration::from_secs(300);
-const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Caps on what goes into PR text generation.
-const MAX_COMMITS: usize = 50;
+const MAX_CHANGES: usize = 50;
 const MAX_GEN_INPUT: usize = 12_000;
 
 /// A workspace's poller: (holders, wake, stop).
@@ -180,21 +188,44 @@ impl Forge {
         Ok(w)
     }
 
-    /// `gh pr view` for the workspace's branch; `pr: None` without one.
+    /// The checkout gh runs in: the workspace when it is a git worktree too,
+    /// else the project's Main workspace (non-colocated workspaces, on hosts
+    /// with git older than 2.42, have no `.git`).
+    async fn gh_dir(&self, w: &Workspace) -> ApiResult<PathBuf> {
+        if w.jj.as_ref().is_none_or(|j| j.colocated) {
+            return Ok(PathBuf::from(&w.path));
+        }
+        let list: Vec<Workspace> = self
+            .ctx
+            .call_internal("workspace.list", json!({ "project_id": w.project_id }))
+            .await?;
+        list.into_iter()
+            .find(|m| m.kind == WorkspaceKind::Main)
+            .map(|m| PathBuf::from(m.path))
+            .ok_or_else(|| {
+                ApiError::failed_precondition("the project has no Main workspace for gh to run in")
+            })
+    }
+
+    /// `gh pr view <bookmark>` once the workspace's bookmark is on a remote;
+    /// `bookmark: None` and `pr: None` before that.
     pub async fn fetch(&self, w: &Workspace) -> ApiResult<ForgeStatus> {
-        let dir = Path::new(&w.path);
-        let branch = current_branch(dir).await.or_else(|| w.bookmark.clone());
         let mut status = ForgeStatus {
             workspace_id: w.id.clone(),
-            branch,
+            bookmark: None,
             pr: None,
         };
-        if status.branch.is_none() {
-            return Ok(status); // detached HEAD: no branch, no PR
+        let Some(bm) = bookmark(w).await? else {
+            return Ok(status);
+        };
+        if bm.remotes.is_empty() {
+            return Ok(status); // not pushed: gh has nothing to look up
         }
+        let dir = self.gh_dir(w).await?;
         let out = self
-            .gh(dir, &["pr", "view", "--json", model::PR_FIELDS])
+            .gh(&dir, &["pr", "view", &bm.name, "--json", model::PR_FIELDS])
             .await?;
+        status.bookmark = Some(bm.name);
         if !out.success() {
             if gh::classify(&out.stderr) == gh::GhFailure::NoPullRequest {
                 return Ok(status);
@@ -250,7 +281,8 @@ impl Forge {
     }
 
     /// Record the PR state; archive on an open-to-merged transition when the
-    /// workspace asked for it and its HEAD is the merged head (spec 3.8d).
+    /// workspace asked for it, its bookmark is at the merged head, and no
+    /// work sits on top of the bookmark (spec 3.8d).
     async fn observe(&self, w: &Workspace, status: &ForgeStatus) {
         let Some(pr) = &status.pr else {
             return;
@@ -277,14 +309,8 @@ impl Forge {
         if !w.auto_archive_on_merge || w.archived {
             return;
         }
-        let head = git_out(Path::new(&w.path), &["rev-parse", "HEAD"]).await;
-        if head.is_none() || head.as_deref() != pr.head_sha.as_deref() {
-            tracing::info!(
-                workspace_id = %w.id,
-                head = ?head,
-                pr_head = ?pr.head_sha,
-                "forge: not archiving, HEAD is not the merged head"
-            );
+        if let Err(why) = merged_and_done(w, pr.head_sha.as_deref()).await {
+            tracing::info!(workspace_id = %w.id, pr_head = ?pr.head_sha, "forge: not archiving, {why}");
             return;
         }
         match self
@@ -395,43 +421,41 @@ impl Forge {
 
     async fn create(&self, caller: &Caller, p: CreateParams) -> ApiResult<Created> {
         let w = self.workspace(caller, &p.workspace).await?;
-        let dir = Path::new(&w.path);
-        let branch = current_branch(dir)
-            .await
-            .ok_or_else(|| ApiError::bad_request("HEAD is detached; check out a branch first"))?;
-        // gh needs the branch on the remote. Until forge keys on bookmarks
-        // (docs/jj.md chunk 7), push the bookmark named like the branch; a
-        // workspace that is not a jj workspace yet is not pushed.
-        match self
+        // gh needs the head on the remote: set the workspace's bookmark on the
+        // top of its stack and push it.
+        let pushed: Pushed = self
             .ctx
-            .call_internal::<Value>(
-                "jj.git.push",
-                json!({ "workspace_id": w.id, "bookmark": branch }),
-            )
-            .await
-        {
-            Ok(_) => {}
-            Err(e)
-                if e.code == paseo_protocol::code::UNKNOWN_METHOD
-                    || e.code == paseo_protocol::code::FAILED_PRECONDITION => {}
-            Err(e) => return Err(e),
+            .call_internal("jj.git.push", json!({ "workspace_id": w.id }))
+            .await?;
+        let base = clean(p.base.clone());
+        if base.as_deref().is_some_and(|b| b.starts_with('-')) {
+            return Err(ApiError::bad_request("base must be a branch name"));
         }
-        let base = p.base.clone().filter(|b| !b.trim().is_empty());
         let (title, body) = match (clean(p.title), p.body) {
             (Some(t), Some(b)) => (t, b),
             (title, body) => {
-                let (gt, gb) = self.pr_text(dir, &branch, base.as_deref()).await;
+                let (gt, gb) = self.pr_text(&w, &pushed, base.as_deref()).await;
                 (title.unwrap_or(gt), body.unwrap_or(gb))
             }
         };
-        let mut args = vec!["pr", "create", "--title", &title, "--body", &body];
+        let dir = self.gh_dir(&w).await?;
+        let mut args = vec![
+            "pr",
+            "create",
+            "--head",
+            &pushed.bookmark,
+            "--title",
+            &title,
+            "--body",
+            &body,
+        ];
         if p.draft.unwrap_or(false) {
             args.push("--draft");
         }
         if let Some(b) = &base {
             args.extend(["--base", b.as_str()]);
         }
-        let out = self.gh(dir, &args).await?;
+        let out = self.gh(&dir, &args).await?;
         if !out.success() {
             return Err(gh::error("pr create", &out));
         }
@@ -452,18 +476,38 @@ impl Forge {
         })
     }
 
-    /// Title and body from the branch's commits: through the LLM (2.17) when
-    /// one is configured, else like `gh pr create --fill` (one commit: its
-    /// subject and body; several: the branch name and a commit list).
-    async fn pr_text(&self, dir: &Path, branch: &str, base: Option<&str>) -> (String, String) {
-        let commits = branch_commits(dir, base).await;
+    /// Title and body from the pushed changes' descriptions: through the LLM
+    /// (2.17) when one is configured, else like `gh pr create --fill` (one
+    /// change: its subject and body; several: the bookmark and a list).
+    async fn pr_text(
+        &self,
+        w: &Workspace,
+        pushed: &Pushed,
+        base: Option<&str>,
+    ) -> (String, String) {
+        let ws = match jj_workspace(w).await {
+            Ok(ws) => Some(ws),
+            Err(e) => {
+                tracing::warn!(workspace_id = %w.id, "forge: PR text: {}", e.message);
+                None
+            }
+        };
+        let range = pr_range(&pushed.commit_id, base);
+        let commits = match &ws {
+            Some(ws) => pr_commits(ws, &range).await,
+            None => Vec::new(),
+        };
         if let Some(llm) = self.ctx.services.get::<dyn LlmService>() {
-            match generate(llm.as_ref(), dir, branch, base, &commits).await {
+            let stat = match &ws {
+                Some(ws) => diff_stat(ws, &range).await,
+                None => None,
+            };
+            match generate(llm.as_ref(), &pushed.bookmark, base, &commits, stat).await {
                 Ok(t) => return t,
                 Err(e) => tracing::warn!("forge: PR text generation failed: {}", e.message),
             }
         }
-        fill_text(branch, &commits)
+        fill_text(&pushed.bookmark, &commits)
     }
 
     async fn merge(&self, caller: &Caller, p: MergeParams) -> ApiResult<ForgeStatus> {
@@ -473,7 +517,7 @@ impl Forge {
         let before = self.refresh(&w.id).await?;
         let pr = before
             .pr
-            .ok_or_else(|| ApiError::not_found("the branch has no pull request"))?;
+            .ok_or_else(|| ApiError::not_found("the bookmark has no pull request"))?;
         if pr.state != PrState::Open {
             return Err(ApiError::bad_request(format!(
                 "pull request #{} is {}",
@@ -494,7 +538,8 @@ impl Forge {
             // Merge what the user saw, not a commit pushed since.
             args.extend(["--match-head-commit", sha.as_str()]);
         }
-        let out = self.gh(Path::new(&w.path), &args).await?;
+        let dir = self.gh_dir(&w).await?;
+        let out = self.gh(&dir, &args).await?;
         if !out.success() {
             return Err(gh::error("pr merge", &out));
         }
@@ -504,7 +549,7 @@ impl Forge {
             // Archived on merge: the directory is gone.
             Err(_) => Ok(ForgeStatus {
                 workspace_id: w.id,
-                branch: before.branch,
+                bookmark: before.bookmark,
                 pr: None,
             }),
         }
@@ -515,78 +560,133 @@ fn clean(s: Option<String>) -> Option<String> {
     s.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-async fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.args(args)
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// What `jj.git.push` answers.
+#[derive(Debug, Deserialize)]
+struct Pushed {
+    bookmark: String,
+    commit_id: String,
 }
 
-async fn current_branch(dir: &Path) -> Option<String> {
-    git_out(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+/// jj on the daemon's `PATH`, looked up once per process.
+async fn host_jj() -> ApiResult<Jj> {
+    static TOOLS: tokio::sync::OnceCell<Tools> = tokio::sync::OnceCell::const_new();
+    TOOLS
+        .get_or_init(|| Tools::detect_from_env(None))
         .await
-        .filter(|b| !b.is_empty())
+        .jj()
 }
 
-/// A commit on the branch: subject and body.
+/// The jj workspace behind `w`; `failed_precondition` for a directory that
+/// is not one (a plain directory, or a git worktree from before jj).
+async fn jj_workspace(w: &Workspace) -> ApiResult<paseo_jj::Workspace> {
+    let name = w.jj.as_ref().map(|j| j.name.clone()).ok_or_else(|| {
+        ApiError::failed_precondition(format!("{} is not a jj workspace", w.path))
+    })?;
+    Ok(paseo_jj::Workspace::new(host_jj().await?, &w.path, name))
+}
+
+/// The workspace's bookmark as jj has it; `None` before jj knows it (it
+/// exists once pushed or set) or when `w` is not a jj workspace. Main has no
+/// stored bookmark and pushes under its directory name, as `jj.git.push`
+/// does.
+async fn bookmark(w: &Workspace) -> ApiResult<Option<Bookmark>> {
+    if w.jj.is_none() {
+        return Ok(None);
+    }
+    let name = w.bookmark.clone().unwrap_or_else(|| {
+        Path::new(&w.path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let ws = jj_workspace(w).await?;
+    Ok(ws.bookmarks().await?.into_iter().find(|b| b.name == name))
+}
+
+/// Ok when the workspace is done with the merged pull request: its bookmark
+/// is at `head`, and nothing non-empty sits between the bookmark and `@`.
+/// Else why not.
+async fn merged_and_done(w: &Workspace, head: Option<&str>) -> Result<(), String> {
+    let bm = bookmark(w).await.map_err(|e| e.message)?;
+    let at = bm.as_ref().and_then(|b| b.commit_id.as_deref());
+    if at.is_none() || at != head {
+        return Err(format!("the bookmark is at {at:?}, not the merged head"));
+    }
+    let ws = jj_workspace(w).await.map_err(|e| e.message)?;
+    let since = format!("{}..@ ~ empty()", at.unwrap_or_default());
+    match ws.log(&since, 1, false).await {
+        Ok(after) if after.is_empty() => Ok(()),
+        Ok(_) => Err("the workspace has changes after the bookmark".into()),
+        Err(e) => Err(e.message),
+    }
+}
+
+/// The changes a pull request from `commit` into `base` carries: ancestors of
+/// `commit` not on trunk, nor on `base` when one is given.
+fn pr_range(commit: &str, base: Option<&str>) -> String {
+    let mut on = "trunk()".to_string();
+    if let Some(b) = base {
+        // A jj string literal: JSON's escapes are a subset jj reads.
+        let q = serde_json::Value::from(b).to_string();
+        on.push_str(&format!(
+            " | bookmarks(exact:{q}) | remote_bookmarks(exact:{q})"
+        ));
+    }
+    format!("::{commit} ~ ::({on})")
+}
+
+/// A change on the bookmark: its description's first line and the rest.
 #[derive(Debug, Clone)]
 struct Commit {
     subject: String,
     body: String,
 }
 
-/// Commits on HEAD not on `base` (or `origin/HEAD`), oldest first; just HEAD
-/// when neither resolves.
-async fn branch_commits(dir: &Path, base: Option<&str>) -> Vec<Commit> {
-    let mut range = None;
-    for b in base.into_iter().chain(["origin/HEAD"]) {
-        let spec = format!("{b}^{{commit}}");
-        if !b.starts_with('-')
-            && git_out(dir, &["rev-parse", "-q", "--verify", &spec])
-                .await
-                .is_some()
-        {
-            range = Some(format!("{b}..HEAD"));
-            break;
+/// The described changes in `range`, oldest first, at most [`MAX_CHANGES`].
+async fn pr_commits(ws: &paseo_jj::Workspace, range: &str) -> Vec<Commit> {
+    match ws.log(range, MAX_CHANGES, false).await {
+        Ok(changes) => changes.iter().rev().filter_map(commit).collect(),
+        Err(e) => {
+            tracing::warn!("forge: changes for the PR text: {}", e.message);
+            Vec::new()
         }
     }
-    let max = format!("-{MAX_COMMITS}");
-    let args: Vec<&str> = match &range {
-        Some(r) => vec!["log", "--reverse", &max, "--format=%s%x1f%b%x1e", r],
-        None => vec!["log", "-1", "--format=%s%x1f%b%x1e"],
-    };
-    parse_log(&git_out(dir, &args).await.unwrap_or_default())
 }
 
-fn parse_log(s: &str) -> Vec<Commit> {
-    s.split('\x1e')
-        .filter_map(|rec| {
-            let rec = rec.trim_start_matches('\n');
-            let (subject, body) = rec.split_once('\x1f')?;
-            let subject = subject.trim().to_string();
-            (!subject.is_empty()).then(|| Commit {
-                subject,
-                body: body.trim().to_string(),
-            })
-        })
-        .collect()
+fn commit(c: &Change) -> Option<Commit> {
+    let (subject, body) = c
+        .description
+        .split_once('\n')
+        .unwrap_or((&c.description, ""));
+    let subject = subject.trim();
+    (!subject.is_empty()).then(|| Commit {
+        subject: subject.to_string(),
+        body: body.trim().to_string(),
+    })
 }
 
-fn fill_text(branch: &str, commits: &[Commit]) -> (String, String) {
+/// `jj diff --stat` over `range`.
+async fn diff_stat(ws: &paseo_jj::Workspace, range: &str) -> Option<String> {
+    let out = ws
+        .read()
+        .run(&["diff", "--stat", &format!("--revisions={range}")])
+        .await;
+    match out {
+        Ok(s) if !s.trim().is_empty() => Some(s.trim_end().to_string()),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::debug!("forge: diff stat for the PR text: {}", e.message);
+            None
+        }
+    }
+}
+
+fn fill_text(bookmark: &str, commits: &[Commit]) -> (String, String) {
     match commits {
         [one] => (one.subject.clone(), one.body.clone()),
-        [] => (branch.to_string(), String::new()),
+        [] => (bookmark.to_string(), String::new()),
         many => (
-            branch.to_string(),
+            bookmark.to_string(),
             many.iter()
                 .map(|c| format!("- {}", c.subject))
                 .collect::<Vec<_>>()
@@ -597,16 +697,16 @@ fn fill_text(branch: &str, commits: &[Commit]) -> (String, String) {
 
 async fn generate(
     llm: &dyn LlmService,
-    dir: &Path,
-    branch: &str,
+    bookmark: &str,
     base: Option<&str>,
     commits: &[Commit],
+    stat: Option<String>,
 ) -> ApiResult<(String, String)> {
-    let mut input = format!("Branch: {branch}\n");
+    let mut input = format!("Bookmark: {bookmark}\n");
     if let Some(b) = base {
         input.push_str(&format!("Base: {b}\n"));
     }
-    input.push_str("\nCommits (oldest first):\n");
+    input.push_str("\nChanges (oldest first):\n");
     for c in commits {
         input.push_str(&format!("- {}\n", c.subject));
         if !c.body.is_empty() {
@@ -615,22 +715,17 @@ async fn generate(
             }
         }
     }
-    let stat_base = base.map(|b| format!("{b}...HEAD"));
-    let stat_args: Vec<&str> = match &stat_base {
-        Some(r) => vec!["diff", "--stat", r],
-        None => vec!["show", "--stat", "--format=", "HEAD"],
-    };
-    if let Some(stat) = git_out(dir, &stat_args).await {
+    if let Some(stat) = stat {
         input.push_str("\nChanged files:\n");
         input.push_str(&stat);
     }
     let input: String = input.chars().take(MAX_GEN_INPUT).collect();
     let v = llm
         .generate_json(
-            "You write GitHub pull request titles and descriptions from a branch's commits. \
+            "You write GitHub pull request titles and descriptions from a branch's changes. \
              Title: imperative mood, at most 72 characters, no trailing period. \
              Body: GitHub Markdown, one short paragraph saying what changed and why, then a \
-             bullet list of the notable changes. Do not invent details the commits do not show. \
+             bullet list of the notable changes. Do not invent details the changes do not show. \
              Reply with JSON {\"title\": string, \"body\": string}.",
             &input,
             json!({
@@ -692,7 +787,7 @@ pub fn init_with(
     reg.method(
         "forge.status",
         MethodOpts::agent(
-            "Pull request for the workspace's branch, its checks and review state (gh)",
+            "Pull request for the workspace's bookmark, its checks and review state (gh)",
         )
         .mcp(),
         move |req, p: WsParams| {
@@ -707,7 +802,7 @@ pub fn init_with(
     reg.method(
         "forge.pr.create",
         MethodOpts::agent(
-            "Push the branch and open a pull request; title and body generated when omitted",
+            "Push the workspace's bookmark and open a pull request for it; title and body generated when omitted",
         )
         .mcp(),
         move |req, p: CreateParams| {

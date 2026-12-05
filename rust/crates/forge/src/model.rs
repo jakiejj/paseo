@@ -150,10 +150,12 @@ pub struct PullRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct ForgeStatus {
     pub workspace_id: String,
+    /// The workspace's bookmark, once it is on a remote; absent before the
+    /// first push ("Not pushed").
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    /// The branch's pull request (open, else the latest closed or merged one);
-    /// `None` when there is none.
+    pub bookmark: Option<String>,
+    /// The bookmark's pull request (open, else the latest closed or merged
+    /// one); `None` when there is none.
     #[serde(default)]
     pub pr: Option<PullRequest>,
 }

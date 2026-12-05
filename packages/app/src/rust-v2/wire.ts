@@ -151,7 +151,7 @@ export type PullRequest = z.infer<typeof pullRequestSchema>;
 export const forgeStatusSchema = parses<GeneratedForgeStatus>()(
   z.object({
     workspace_id: z.string(),
-    branch: optionalString,
+    bookmark: optionalString,
     pr: pullRequestSchema.nullable(),
   }),
 );
