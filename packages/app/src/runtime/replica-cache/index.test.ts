@@ -452,6 +452,52 @@ describe("ReplicaCache", () => {
     },
   );
 
+  it("keeps a workspace's latest active tab across cache reopen", async () => {
+    // The tab is what the sidebar dot and a click on the workspace both read. A cache that drops it
+    // leaves the dot on a stale source after a restart, since the cursor says nothing has changed.
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const tab = {
+      kind: "agent" as const,
+      id: "agt_child",
+      status: "running" as const,
+      activityAt: 9,
+    };
+    const baseline = directory();
+    baseline.workspaces.set(
+      "workspace-1",
+      normalizeWorkspaceDescriptor({ ...workspacePayload(), latestTab: tab }),
+    );
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.workspaces.get("workspace-1")?.latestTab).toEqual(tab);
+  });
+
+  it("refetches a workspace cached without its latest tab", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory();
+    baseline.workspaces.set(
+      "workspace-1",
+      normalizeWorkspaceDescriptor({
+        ...workspacePayload(),
+        latestTab: { kind: "terminal", id: "term_1", status: "done", activityAt: 1 },
+      }),
+    );
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+    const key = `${SERVER_ID}:workspace:workspace-1`;
+    const row = storage.rows.get(key)!;
+    const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    delete payload.latestTab;
+    storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.workspaces.size).toBe(0);
+  });
+
   it("refetches workspaces cached without background visibility after a directory read", async () => {
     const cached = await cacheWithoutBackgroundVisibility();
 

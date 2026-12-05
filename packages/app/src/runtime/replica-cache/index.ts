@@ -338,6 +338,13 @@ const WorkspaceGitRuntimeSchema = z
   .nullable()
   .optional();
 
+const StoredLatestTabSchema = z.strictObject({
+  kind: z.enum(["agent", "terminal"]),
+  id: z.string(),
+  status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
+  activityAt: z.number(),
+});
+
 const StoredWorkspaceSchema = z.strictObject({
   parentWorkspaceId: z.string().optional(),
   // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
@@ -355,6 +362,9 @@ const StoredWorkspaceSchema = z.strictObject({
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
   // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
   background: z.boolean(),
+  // Require the tab (null when there is none) for the same reason: a row without it would keep the
+  // dot and the click on different sources until the workspace next changed.
+  latestTab: StoredLatestTabSchema.nullable(),
   name: z.string(),
   title: z.string().nullable(),
   pinnedAt: z.string().nullable(),
@@ -836,7 +846,12 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
 }
 
 function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
-  return normalizeWorkspaceDescriptor({ ...stored, createdAt: stored.createdAt ?? undefined });
+  // A stored null is "a Rust host with no tab"; undefined is kept for hosts that never report one.
+  return normalizeWorkspaceDescriptor({
+    ...stored,
+    createdAt: stored.createdAt ?? undefined,
+    latestTab: stored.latestTab ?? undefined,
+  });
 }
 
 function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
@@ -855,6 +870,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     projectKind: workspace.projectKind,
     workspaceKind: workspace.workspaceKind,
     background: workspace.background ?? false,
+    latestTab: workspace.latestTab ?? null,
     name: workspace.name,
     title: workspace.title ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
