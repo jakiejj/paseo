@@ -174,3 +174,16 @@ export function flattenSectionGroups(
 ): SidebarWorkspacePlacement[] {
   return groups.flatMap((group) => group.workspaces);
 }
+
+/**
+ * The rows a sectioned list shows: every group's rows except those of a project folded in that
+ * section. Keyboard order and the visible-row reader walk this, so folded rows are skipped.
+ */
+export function unfoldedSectionWorkspaces(
+  groups: readonly SidebarSectionGroup[],
+  foldedProjectKeys: ReadonlySet<string>,
+): SidebarWorkspacePlacement[] {
+  return groups.flatMap((group) =>
+    foldedProjectKeys.has(group.projectViewKey) ? [] : group.workspaces,
+  );
+}

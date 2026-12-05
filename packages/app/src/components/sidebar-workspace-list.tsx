@@ -73,7 +73,12 @@ import {
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import type { SidebarSectionGroup, SidebarSections } from "@/components/sidebar/sidebar-sections";
+import {
+  unfoldedSectionWorkspaces,
+  type SidebarSectionGroup,
+  type SidebarSections,
+} from "@/components/sidebar/sidebar-sections";
+import type { FoldableSidebarSection } from "@/stores/sidebar-collapsed-sections-store/state";
 import { SidebarWorkspaceFavoriteButton } from "@/components/sidebar/sidebar-workspace-favorite-button";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
@@ -104,6 +109,8 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import { SidebarSectionProjectHeader } from "@/components/sidebar/sidebar-section-project-header";
+import { foldedProjectStatus } from "@/components/sidebar/folded-project-status";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import {
   createWorkspaceVisibilityPolicy,
@@ -1459,7 +1466,11 @@ function WorkspaceRowItem({
     if (!workspace.serverId) {
       return;
     }
-    navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
+    navigateToWorkspace({
+      serverId: workspace.serverId,
+      workspaceId: workspace.workspaceId,
+      openOnDrivingTab: true,
+    });
   }, [workspace.serverId, workspace.workspaceId]);
 
   return (
@@ -2013,17 +2024,27 @@ const SHOW_ALL_POLICY = { kind: "all" } as const;
 function SidebarSectionList({
   title,
   testID,
+  section,
   collapsed,
   onToggle,
   groups,
   renderRow,
+  foldedProjectKeys,
+  onToggleProjectFold,
+  workspaceEntriesByKey,
+  projectIconByProjectViewKey,
 }: {
   title: string;
   testID: string;
+  section: FoldableSidebarSection;
   collapsed: boolean;
   onToggle: () => void;
   groups: readonly SidebarSectionGroup[];
   renderRow: (workspace: SidebarWorkspacePlacement) => ReactElement;
+  foldedProjectKeys: ReadonlySet<string>;
+  onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
 }) {
   if (groups.length === 0) return null;
   return (
@@ -2036,14 +2057,28 @@ function SidebarSectionList({
       />
       {collapsed ? null : (
         <View style={styles.workspaceListContainer}>
-          {groups.map((group) => (
-            <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
-              <Text style={styles.sectionProjectLabel} numberOfLines={1}>
-                {group.projectName}
-              </Text>
-              {group.workspaces.map((workspace) => renderRow(workspace))}
-            </View>
-          ))}
+          {groups.map((group) => {
+            const folded = foldedProjectKeys.has(group.projectViewKey);
+            const entries = group.workspaces.flatMap((workspace) => {
+              const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
+              return entry ? [entry] : [];
+            });
+            return (
+              <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
+                <SidebarSectionProjectHeader
+                  section={section}
+                  projectViewKey={group.projectViewKey}
+                  displayName={group.projectName}
+                  iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
+                  folded={folded}
+                  statusBucket={foldedProjectStatus(entries)}
+                  onToggleProjectFold={onToggleProjectFold}
+                  testID={`${testID}-header-project-${group.projectViewKey}`}
+                />
+                {folded ? null : group.workspaces.map((workspace) => renderRow(workspace))}
+              </View>
+            );
+          })}
         </View>
       )}
     </View>
@@ -2298,6 +2333,15 @@ function ProjectModeList({
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
+  const foldedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.foldedFavoriteProjectKeys,
+  );
+  const foldedRecentProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.foldedRecentProjectKeys,
+  );
+  const toggleSectionProjectFold = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleSectionProjectFold,
+  );
   const toggleSectionCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleSectionCollapsed,
   );
@@ -2373,8 +2417,10 @@ function ProjectModeList({
   const visibleOrderInput = {
     favorites,
     favoritesCollapsed,
+    foldedFavoriteProjectKeys,
     recent,
     recentCollapsed,
+    foldedRecentProjectKeys,
     projectsHidden,
     pinnedCollapsed,
     leadingPinnedChat,
@@ -2394,8 +2440,11 @@ function ProjectModeList({
       const current = visibleOrderInputRef.current;
       const keys: string[] = [];
       if (!current.favoritesCollapsed) {
-        for (const group of current.favorites) {
-          for (const item of group.workspaces) keys.push(item.workspaceKey);
+        for (const item of unfoldedSectionWorkspaces(
+          current.favorites,
+          current.foldedFavoriteProjectKeys,
+        )) {
+          keys.push(item.workspaceKey);
         }
       }
       if (!current.pinnedCollapsed) {
@@ -2405,8 +2454,11 @@ function ProjectModeList({
         }
       }
       if (!current.recentCollapsed) {
-        for (const group of current.recent) {
-          for (const item of group.workspaces) keys.push(item.workspaceKey);
+        for (const item of unfoldedSectionWorkspaces(
+          current.recent,
+          current.foldedRecentProjectKeys,
+        )) {
+          keys.push(item.workspaceKey);
         }
       }
       if (current.projectsHidden) return keys;
@@ -2769,10 +2821,15 @@ function ProjectModeList({
       <SidebarSectionList
         title={t("rustV2.workspaceList.favorites")}
         testID="sidebar-favorites-section"
+        section="favorites"
         collapsed={favoritesCollapsed}
         onToggle={toggleFavoritesCollapsed}
         groups={favorites}
         renderRow={renderSectionRow}
+        foldedProjectKeys={foldedFavoriteProjectKeys}
+        onToggleProjectFold={toggleSectionProjectFold}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        projectIconByProjectViewKey={projectIconByProjectViewKey}
       />
       {pinnedChats.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
@@ -2813,10 +2870,15 @@ function ProjectModeList({
       <SidebarSectionList
         title={t("rustV2.workspaceList.recent")}
         testID="sidebar-recent-section"
+        section="recent"
         collapsed={recentCollapsed}
         onToggle={toggleRecentCollapsed}
         groups={recent}
         renderRow={renderSectionRow}
+        foldedProjectKeys={foldedRecentProjectKeys}
+        onToggleProjectFold={toggleSectionProjectFold}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        projectIconByProjectViewKey={projectIconByProjectViewKey}
       />
       {isRustDaemonAdapterBuild ? null : listHeader}
       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
@@ -2871,14 +2933,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   pinnedSection: {
     marginBottom: theme.spacing[1],
-  },
-  // The project label over its rows in Favorites and Recent; it sits where a project header does.
-  sectionProjectLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    paddingHorizontal: theme.spacing[2],
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1],
   },
   // Three times the gap a row keeps from its neighbour, so the break between two groups reads as
   // a break rather than as one more row of pitch. Kept equal to `statusGroupBlockExpanded` — the

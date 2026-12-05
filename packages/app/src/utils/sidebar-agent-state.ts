@@ -20,7 +20,7 @@ export function isSidebarActiveAgent(input: AgentStateBucketInput): boolean {
 // collapsed project row we want an actively-working project to keep showing the loader,
 // so "running" outranks "attention" here. needs_input and failed still win over both;
 // done stays last.
-const STATUS_BUCKET_PRIORITY: readonly SidebarStateBucket[] = [
+export const STATUS_BUCKET_PRIORITY: readonly SidebarStateBucket[] = [
   "needs_input",
   "failed",
   "running",

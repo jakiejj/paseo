@@ -12,8 +12,10 @@ import {
   type CollapsibleSidebarSection,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
+  toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
+  type FoldableSidebarSection,
 } from "./state";
 
 interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
@@ -22,6 +24,7 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   toggleSectionCollapsed: (section: CollapsibleSidebarSection) => void;
   toggleShowAllProjects: () => void;
+  toggleSectionProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
 }
 
 export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsState>()(
@@ -33,6 +36,8 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       collapsedFavorites: false,
       collapsedRecent: false,
       showAllProjects: false,
+      foldedFavoriteProjectKeys: new Set(),
+      foldedRecentProjectKeys: new Set(),
       toggleProjectCollapsed: (projectKey) =>
         set((state) => toggleProjectCollapsed(state, projectKey)),
       setProjectCollapsed: (projectKey, collapsed) =>
@@ -41,6 +46,8 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
         set((state) => toggleWorkspaceGroupCollapsed(state, workspaceGroupKey)),
       toggleSectionCollapsed: (section) => set((state) => toggleSectionCollapsed(state, section)),
       toggleShowAllProjects: () => set((state) => toggleShowAllProjects(state)),
+      toggleSectionProjectFold: (section, projectViewKey) =>
+        set((state) => toggleSectionProjectFold(state, section, projectViewKey)),
     }),
     {
       name: "sidebar-collapsed-sections",

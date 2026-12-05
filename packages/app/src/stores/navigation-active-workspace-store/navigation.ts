@@ -23,6 +23,8 @@ export interface NavigateToWorkspaceInput {
   serverId: string;
   workspaceId: string;
   target?: WorkspaceTabTarget;
+  /** The sidebar or command center picked it: with no `target`, land on the dot's agent tab. */
+  openOnDrivingTab?: boolean;
   surface?: "sidebar";
   pin?: boolean;
   placement?: WorkspaceTabPlacement;

@@ -88,6 +88,12 @@ export function SidebarModelProvider({
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
+  const foldedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.foldedFavoriteProjectKeys,
+  );
+  const foldedRecentProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.foldedRecentProjectKeys,
+  );
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
   const recentWindow = useSidebarViewStore((state) => state.recentWindow);
@@ -188,6 +194,8 @@ export function SidebarModelProvider({
       pinnedCollapsed,
       favoritesCollapsed,
       recentCollapsed,
+      foldedFavoriteProjectKeys,
+      foldedRecentProjectKeys,
       projectsHidden: isRustDaemonAdapterBuild && !showAllProjects,
       now,
       localActivityAtByKey,
@@ -200,6 +208,8 @@ export function SidebarModelProvider({
     [
       favoritesCollapsed,
       recentCollapsed,
+      foldedFavoriteProjectKeys,
+      foldedRecentProjectKeys,
       showAllProjects,
       recentWindow,
       now,

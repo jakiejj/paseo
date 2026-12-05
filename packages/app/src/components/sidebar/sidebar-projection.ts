@@ -21,8 +21,8 @@ import {
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import {
-  flattenSectionGroups,
   splitSidebarSections,
+  unfoldedSectionWorkspaces,
   type SidebarSections,
 } from "./sidebar-sections";
 
@@ -56,6 +56,9 @@ export interface SidebarProjectionInput {
   pinnedCollapsed: boolean;
   favoritesCollapsed: boolean;
   recentCollapsed: boolean;
+  /** Projects folded inside Favorites and inside Recent (`projectViewKey`). */
+  foldedFavoriteProjectKeys: ReadonlySet<string>;
+  foldedRecentProjectKeys: ReadonlySet<string>;
   /** Rust builds: project mode's groups sit behind Show more and are not shown yet. */
   projectsHidden: boolean;
   /** Epoch ms the Recent window counts back from. */
@@ -97,9 +100,15 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 
   // Shortcut order is the rendered order: Favorites, Pinned, Recent, then the groups.
   const shortcutSections: SidebarShortcutSection[] = [
-    { workspaces: flattenSectionGroups(sections.favorites), collapsed: input.favoritesCollapsed },
+    {
+      workspaces: unfoldedSectionWorkspaces(sections.favorites, input.foldedFavoriteProjectKeys),
+      collapsed: input.favoritesCollapsed,
+    },
     { workspaces: pinnedGroups.pinnedChats, collapsed: input.pinnedCollapsed },
-    { workspaces: flattenSectionGroups(sections.recent), collapsed: input.recentCollapsed },
+    {
+      workspaces: unfoldedSectionWorkspaces(sections.recent, input.foldedRecentProjectKeys),
+      collapsed: input.recentCollapsed,
+    },
   ];
   if (input.groupMode === "project") {
     shortcutSections.push(

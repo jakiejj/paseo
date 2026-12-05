@@ -8,7 +8,13 @@ export interface CollapsedProjectsState {
   collapsedRecent: boolean;
   /** Rust builds: the project groups below Recent are shown (Show more). Off by default. */
   showAllProjects: boolean;
+  /** Projects folded inside Favorites and inside Recent, by `projectViewKey`; per section. */
+  foldedFavoriteProjectKeys: Set<string>;
+  foldedRecentProjectKeys: Set<string>;
 }
+
+/** The Rust sidebar sections whose project groups fold. */
+export type FoldableSidebarSection = "favorites" | "recent";
 
 /** The sidebar sections that collapse as a whole, each remembered as one flag. */
 export type CollapsibleSidebarSection = "pinned" | "favorites" | "recent";
@@ -27,6 +33,8 @@ export interface PersistedCollapsedProjects {
   collapsedFavorites?: boolean;
   collapsedRecent?: boolean;
   showAllProjects?: boolean;
+  foldedFavoriteProjectKeys?: string[];
+  foldedRecentProjectKeys?: string[];
 }
 
 export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProjects> =
@@ -39,6 +47,8 @@ export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProje
     collapsedFavorites: z.boolean().optional(),
     collapsedRecent: z.boolean().optional(),
     showAllProjects: z.boolean().optional(),
+    foldedFavoriteProjectKeys: z.array(z.string()).optional(),
+    foldedRecentProjectKeys: z.array(z.string()).optional(),
   });
 
 export function toggleSectionCollapsed(
@@ -47,6 +57,23 @@ export function toggleSectionCollapsed(
 ): CollapsedProjectsState {
   const flag = SECTION_FLAG[section];
   return { ...state, [flag]: !state[flag] };
+}
+
+const FOLD_FIELD = {
+  favorites: "foldedFavoriteProjectKeys",
+  recent: "foldedRecentProjectKeys",
+} as const satisfies Record<FoldableSidebarSection, keyof CollapsedProjectsState>;
+
+export function toggleSectionProjectFold(
+  state: CollapsedProjectsState,
+  section: FoldableSidebarSection,
+  projectViewKey: string,
+): CollapsedProjectsState {
+  const field = FOLD_FIELD[section];
+  const next = new Set(state[field]);
+  if (next.has(projectViewKey)) next.delete(projectViewKey);
+  else next.add(projectViewKey);
+  return { ...state, [field]: next };
 }
 
 export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedProjectsState {
@@ -100,6 +127,8 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
   showAllProjects: boolean;
+  foldedFavoriteProjectKeys: string[];
+  foldedRecentProjectKeys: string[];
 } {
   return {
     collapsedProjectKeys: Array.from(state.collapsedProjectKeys),
@@ -108,6 +137,8 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
     collapsedFavorites: state.collapsedFavorites,
     collapsedRecent: state.collapsedRecent,
     showAllProjects: state.showAllProjects,
+    foldedFavoriteProjectKeys: Array.from(state.foldedFavoriteProjectKeys),
+    foldedRecentProjectKeys: Array.from(state.foldedRecentProjectKeys),
   };
 }
 
@@ -132,13 +163,21 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
   const restoredFavorites = persisted.collapsedFavorites ?? current.collapsedFavorites;
   const restoredRecent = persisted.collapsedRecent ?? current.collapsedRecent;
   const restoredShowAll = persisted.showAllProjects ?? current.showAllProjects;
+  const restoredFoldedFavorites = deserializeCollapsedKeys(
+    persisted.foldedFavoriteProjectKeys ?? Array.from(current.foldedFavoriteProjectKeys),
+  );
+  const restoredFoldedRecent = deserializeCollapsedKeys(
+    persisted.foldedRecentProjectKeys ?? Array.from(current.foldedRecentProjectKeys),
+  );
   if (
     areSetsEqual(current.collapsedProjectKeys, restoredProjects) &&
     areSetsEqual(current.collapsedWorkspaceGroupKeys, restoredWorkspaceGroups) &&
     current.collapsedPinned === restoredPinned &&
     current.collapsedFavorites === restoredFavorites &&
     current.collapsedRecent === restoredRecent &&
-    current.showAllProjects === restoredShowAll
+    current.showAllProjects === restoredShowAll &&
+    areSetsEqual(current.foldedFavoriteProjectKeys, restoredFoldedFavorites) &&
+    areSetsEqual(current.foldedRecentProjectKeys, restoredFoldedRecent)
   ) {
     return current;
   }
@@ -150,6 +189,8 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
     collapsedFavorites: restoredFavorites,
     collapsedRecent: restoredRecent,
     showAllProjects: restoredShowAll,
+    foldedFavoriteProjectKeys: restoredFoldedFavorites,
+    foldedRecentProjectKeys: restoredFoldedRecent,
   };
 }
 

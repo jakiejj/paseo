@@ -87,6 +87,8 @@ function projectionInput(options?: {
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
     favoritesCollapsed: false,
     recentCollapsed: false,
+    foldedFavoriteProjectKeys: new Set<string>(),
+    foldedRecentProjectKeys: new Set<string>(),
     projectsHidden: false,
     now: 0,
     localActivityAtByKey: {},
@@ -194,7 +196,12 @@ describe("buildSidebarProjection", () => {
   describe("sections (Rust builds)", () => {
     const DAY = 24 * 60 * 60 * 1000;
     const NOW = 100 * DAY;
-    function sectionsInput(overrides: { projectsHidden?: boolean; favoritesCollapsed?: boolean }) {
+    function sectionsInput(overrides: {
+      projectsHidden?: boolean;
+      favoritesCollapsed?: boolean;
+      foldedFavoriteProjectKeys?: ReadonlySet<string>;
+      foldedRecentProjectKeys?: ReadonlySet<string>;
+    }) {
       const favorite = makeWorkspace("favorite");
       favorite.entry.favorite = true;
       const recent = makeWorkspace("recent");
@@ -216,6 +223,8 @@ describe("buildSidebarProjection", () => {
         recentWindowMs: DAY,
         projectsHidden: overrides.projectsHidden ?? false,
         favoritesCollapsed: overrides.favoritesCollapsed ?? false,
+        foldedFavoriteProjectKeys: overrides.foldedFavoriteProjectKeys ?? new Set<string>(),
+        foldedRecentProjectKeys: overrides.foldedRecentProjectKeys ?? new Set<string>(),
       };
     }
 
@@ -237,6 +246,21 @@ describe("buildSidebarProjection", () => {
         sectionsInput({ projectsHidden: true, favoritesCollapsed: true }),
       );
       expect(ids(projection.shortcutModel.shortcutTargets)).toEqual(["busy", "recent"]);
+    });
+
+    it("skips the rows of a project folded in one section, and only there", () => {
+      // The fixture's favorite and recent rows share one project, "project".
+      const favoriteFolded = buildSidebarProjection(
+        sectionsInput({ foldedFavoriteProjectKeys: new Set(["project"]) }),
+      );
+      expect(ids(favoriteFolded.shortcutModel.shortcutTargets)).toEqual(["busy", "recent", "idle"]);
+      // The fold hides rows; it does not move them out of the section.
+      expect(ids(flattenSectionGroups(favoriteFolded.sections.favorites))).toEqual(["favorite"]);
+
+      const recentFolded = buildSidebarProjection(
+        sectionsInput({ foldedRecentProjectKeys: new Set(["project"]) }),
+      );
+      expect(ids(recentFolded.shortcutModel.shortcutTargets)).toEqual(["favorite", "idle"]);
     });
   });
 });

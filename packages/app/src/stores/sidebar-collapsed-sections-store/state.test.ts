@@ -6,6 +6,7 @@ import {
   setProjectCollapsed,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
+  toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
 } from "@/stores/sidebar-collapsed-sections-store/state";
@@ -18,6 +19,8 @@ function emptyState(): CollapsedProjectsState {
     collapsedFavorites: false,
     collapsedRecent: false,
     showAllProjects: false,
+    foldedFavoriteProjectKeys: new Set(),
+    foldedRecentProjectKeys: new Set(),
   };
 }
 
@@ -42,6 +45,8 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedFavorites: false,
       collapsedRecent: true,
       showAllProjects: true,
+      foldedFavoriteProjectKeys: new Set(["alpha"]),
+      foldedRecentProjectKeys: new Set(),
     };
 
     expect(serializeCollapsedProjects(state)).toEqual({
@@ -51,7 +56,26 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedFavorites: false,
       collapsedRecent: true,
       showAllProjects: true,
+      foldedFavoriteProjectKeys: ["alpha"],
+      foldedRecentProjectKeys: [],
     });
+  });
+
+  it("folds a project inside one section without folding it in the other", () => {
+    const folded = toggleSectionProjectFold(emptyState(), "favorites", "alpha");
+    expect(Array.from(folded.foldedFavoriteProjectKeys)).toEqual(["alpha"]);
+    expect(folded.foldedRecentProjectKeys.has("alpha")).toBe(false);
+    const unfolded = toggleSectionProjectFold(folded, "favorites", "alpha");
+    expect(unfolded.foldedFavoriteProjectKeys.size).toBe(0);
+  });
+
+  it("restores folds per section and keeps the rest when the stored value has none", () => {
+    const restored = mergePersistedCollapsedProjects(
+      { foldedRecentProjectKeys: ["beta"] },
+      emptyState(),
+    );
+    expect(Array.from(restored.foldedRecentProjectKeys)).toEqual(["beta"]);
+    expect(restored.foldedFavoriteProjectKeys.size).toBe(0);
   });
 
   it("toggles and restores each section's collapse flag on its own", () => {

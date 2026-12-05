@@ -128,7 +128,7 @@ const KEYBOARD_SHOULD_PERSIST_TAPS = "always" as const;
 function createWorkspaceResultAction(serverId: string, workspaceId: string) {
   return () => {
     clearCommandCenterFocusRestoreElement();
-    navigateToWorkspace({ serverId, workspaceId });
+    navigateToWorkspace({ serverId, workspaceId, openOnDrivingTab: true });
   };
 }
 
