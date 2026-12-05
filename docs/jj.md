@@ -1,6 +1,6 @@
 # jj
 
-Paseo RS (the Rust daemon in `rust/` and the RS app in `packages/app/src/rust-v2`) runs on [Jujutsu](https://jj-vcs.github.io/jj/). This doc is the design: what the daemon does with jj, the API and app views that replace the git ones, how workspaces are created, what agents are told, and how the work splits. It is not built yet. The TS daemon is unaffected.
+Paseo RS (the Rust daemon in `rust/` and the RS app in `packages/app/src/rust-v2`) runs on [Jujutsu](https://jj-vcs.github.io/jj/). This doc is the design: what the daemon does with jj, the API and app views that replace the git ones, how workspaces are created, what agents are told, and how the work splits. Chunks 7 and 8 of the [work breakdown](#work-breakdown) are not built yet: the forge and `workspace.move` still read git branches. The TS daemon is unaffected.
 
 RS is a new project, so nothing here keeps compatibility with the TS daemon or with RS's own git-era API.
 
@@ -21,16 +21,7 @@ RS is a new project, so nothing here keeps compatibility with the TS daemon or w
 | 11  | v1 restore is per-file ("restore files") plus repo-wide operation restore. Whole-stack restore for one workspace waits.                            | Repo-wide restore already covers the rare whole-stack case; per-workspace stack restore needs its own conflict handling.  |
 | 12  | Migration drops pre-jj git checkpoints.                                                                                                            | They only exist in the RS dogfood store; converting them costs more than they are worth.                                  |
 
-Terms used below, and in the UI:
-
-| Term         | Meaning                                                                                                                          |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Change       | A jj change, named by its change id (`kpqxywon`, shown as its shortest unique prefix). Survives rewrites; the commit id doesn't. |
-| Working copy | The change a workspace has checked out (`@`). Files on disk are always in it; there is no "uncommitted" state.                   |
-| Stack        | The mutable changes between trunk and `@`: `trunk()..@`.                                                                         |
-| Bookmark     | A jj bookmark. The thing that gets pushed and that a pull request points at. Replaces "branch".                                  |
-| Operation    | One entry in the repo's op log. Every jj command that changes anything, including a snapshot, makes one.                         |
-| Checkpoint   | An operation Paseo labelled, by hand or at the end of an agent turn.                                                             |
+The jj terms used below and in the UI (Change, Stack, Bookmark, Operation, Checkpoint) are defined in [glossary.md](glossary.md).
 
 ## Architecture
 
@@ -382,12 +373,12 @@ RS users today have projects in RS's `paseo.db`, with daemon-made git worktrees 
 
 1. **Repos.** Run `jj git init --colocate` once in each repo root (1.5 s for this repo). git branches become bookmarks, and `origin/*` becomes tracked remote bookmarks. Until you do, `project.open` refuses the repo, and the jj methods of a stored project that isn't jj yet answer `failed_precondition`. The first jj command that moves `@` detaches git `HEAD` in the main checkout. Anything else watching that checkout's branch, including a TS daemon during the [TS→RS cutover](../rust/README.md), sees a detached HEAD from then on. Colocate the dogfood repo on bakery only after that session moves to RS.
 2. **Worktree workspaces.** Daemon-made git worktrees stay as workspaces without `jj`: files, terminals and agents work, jj methods don't. Archiving one removes it with `git worktree remove`; its branch stays as a bookmark. Start new work in a new workspace.
-3. **Checkpoints.** `refs/paseo/checkpoints/*` and the `checkpoints` table are dropped. Pre-jj checkpoints aren't carried over; the refs are deleted with `git update-ref -d`, and jj never imported them. To keep them, keep a copy of `.git` before upgrading.
+3. **Checkpoints.** Pre-jj checkpoints aren't carried over: the daemon stops reading the `checkpoints` table and `refs/paseo/checkpoints/*`, and deletes neither. jj never imports those refs. To reclaim the space, run `git for-each-ref --format='delete %(refname)' refs/paseo/checkpoints | git update-ref --stdin` in the repo.
 4. **Forge state.** `forge_pr_state` rows stay; `ForgeStatus` reads the bookmark that `jj git init` made from the branch.
 
 ## Work breakdown
 
-The chunks below can run in parallel once chunk 1's types and the API tables above are agreed. Each chunk updates `rust/API.md` and `rust/README.md` for what it changes, and adds tests to the crate's existing suites. Tests use a real `jj` in temp repos (see [testing.md](testing.md): real dependencies over mocks). CI installs a pinned jj release binary (chunk 10).
+The chunks below can run in parallel once chunk 1's types and the API tables above are agreed. Each chunk updates `rust/API.md` and `rust/README.md` for what it changes, and adds tests to the crate's existing suites. Tests use a real `jj` in temp repos (see [testing.md](testing.md): real dependencies over mocks). CI installs a pinned jj release binary in the `rust` job of `.github/workflows/ci.yml`; bump its version and checksum there and in `docker/base/Dockerfile` together.
 
 | #   | Chunk                                 | Files                                                                                                                                                                                                                                                                            | Tests                                                                                                                                                                                                                                  | Depends on                             |
 | --- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |

@@ -21,7 +21,7 @@ set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.provider
 
 Both adapters support ACP's steering extension, so their agents report the `steer` capability: `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. Stopping a single background task (`agent.task.stop`) is not supported by any provider yet.
 
-Workspaces are jj workspaces: the `jj.*` methods need jj 0.48 or later on the daemon host's `PATH`, and answer `failed_precondition` for a project without a `.jj` directory. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
+Projects are jj repos or plain directories, workspaces are jj workspaces, and checkpoints are labelled jj operations ([docs/jj.md](../docs/jj.md)). The daemon host needs jj 0.48 or later on its `PATH`. A git repo without `.jj` is refused: run `jj git init --colocate` once in its root, and Paseo never does it for you. Colocation keeps `.git`, so `gh`, editors and build scripts still work. A plain directory opens without version control, and its `jj.*` calls answer `failed_precondition`. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
 
 Agents in a jj workspace run with `jj` and `git` shims first on their `PATH`: links in `$PASEO_RS_HOME/shims` to the `paseo` binary, refreshed at every `daemon run`. The `jj` shim serializes jj commands per working copy and records the agent as the author of its operations; the `git` shim allows read-only git only. They steer agents, they don't sandbox them (API.md, "Agents in jj workspaces").
 
