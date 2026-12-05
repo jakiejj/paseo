@@ -1,0 +1,11 @@
+# Paseo RS continuous build and deploy on bakery (docs/rs-ci.md). Installed as a user unit.
+[Unit]
+Description=Paseo RS build and deploy loop
+
+[Service]
+Type=oneshot
+Environment=RS_CI_REPO=%h/github/paseo
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/bin/bash %h/.local/bin/rs-ci.sh bakery run

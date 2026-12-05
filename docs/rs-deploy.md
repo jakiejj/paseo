@@ -2,6 +2,8 @@
 
 Every host switches Paseo RS to a new build the same way: `paseo daemon upgrade <binary or .app>`. The daemon does the rest. A build that does not prove itself in a five-minute trial is dropped and the old one serves again. Agents keep working either way. The code is in `rust/crates/daemon/src/upgrade/`.
 
+Builds from `fork/main` deploy automatically on a timer; see [rs-ci.md](rs-ci.md). This page covers one upgrade.
+
 ## Deploy
 
 | Host           | Command                                                                                        |
