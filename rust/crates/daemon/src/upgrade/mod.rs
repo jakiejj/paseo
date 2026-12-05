@@ -358,7 +358,7 @@ pub struct Upgrader {
 
 impl Upgrader {
     pub fn new(process: Process) -> Self {
-        Self {
+        let up = Self {
             process,
             busy: AtomicBool::new(false),
             plan: Mutex::new(None),
@@ -366,7 +366,10 @@ impl Upgrader {
             hashing: std::sync::Once::new(),
             stop_requested: AtomicBool::new(false),
             active: Mutex::new(None),
-        }
+        };
+        // Hash now: a candidate runs from its staging path, and a pass moves that away.
+        up.sha256();
+        up
     }
 
     /// A stop signal arrived; see [`Upgrader::take_plan`].
@@ -401,8 +404,8 @@ impl Upgrader {
         None
     }
 
-    /// This binary's sha256. The first call starts hashing it in the
-    /// background and returns `None` until that is done.
+    /// This binary's sha256, hashed in the background from [`Upgrader::new`]
+    /// (`None` until that is done).
     pub fn sha256(&self) -> Option<String> {
         self.hashing.call_once(|| {
             let slot = self.build.clone();
@@ -570,7 +573,8 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
     let from_sha = match up.sha256() {
         Some(s) => s,
         None => {
-            let exe = std::env::current_exe().map_err(internal)?;
+            // The stable path: this process may run from a staging path a pass has moved.
+            let exe = up.process.exe();
             tokio::task::spawn_blocking(move || sha256_file(&exe))
                 .await
                 .map_err(internal)?

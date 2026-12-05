@@ -57,7 +57,14 @@ else
   C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
   export PASEO_BUILD_REVISION="$C"
   SRC="$WORK/src"
-  [ -d "$SRC" ] || git -C "$REPO" worktree add -q --detach "$SRC" "$C"
+  # The source worktree is rebuilt whenever it is missing or its git link is broken (its .git
+  # file points into the repo's worktree metadata, which a removed checkout can take with it).
+  if [ ! -e "$SRC/.git" ] || ! git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+    log "recreating the source worktree at $SRC"
+    rm -rf "$SRC"
+    git -C "$REPO" worktree prune
+    git -C "$REPO" worktree add -q --detach "$SRC" "$C"
+  fi
   git -C "$SRC" checkout -q --detach "$C"
   log "building $C in $SRC"
   (cd "$SRC" && unset CARGO_TARGET_DIR && npm ci --no-audit --no-fund && npm run build:app-deps:clean \
