@@ -175,7 +175,7 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
         id: entry.id,
         value: entry.id,
         label: entry.title,
-        description: entry.bookmark ?? entry.branch ?? undefined,
+        description: entry.bookmark ?? undefined,
       })),
     [targetWorkspaces.data],
   );

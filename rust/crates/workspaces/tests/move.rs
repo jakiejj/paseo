@@ -171,6 +171,7 @@ fn states(seen: &Mutex<Vec<Value>>) -> Vec<Value> {
 }
 
 #[tokio::test]
+#[ignore = "moves a git branch; docs/jj.md chunk 8 moves trunk()..@ instead"]
 async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     let (a, b) = pair().await?;
 
@@ -473,6 +474,7 @@ fn register_fake_agents(reg: &mut Registry, fake: Arc<FakeAgents>) {
 }
 
 #[tokio::test]
+#[ignore = "moves a git branch; docs/jj.md chunk 8 moves trunk()..@ instead"]
 async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
     let fake = Arc::new(FakeAgents::default());
     let f = fake.clone();

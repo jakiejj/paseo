@@ -144,8 +144,44 @@ impl Jj {
         JjCmd::new(self, root, Mode::Write)
     }
 
+    /// `jj git init [--colocate|--no-colocate]` in `dir`, which has no
+    /// `.jj` yet: no `-R`, and no lock to take.
+    pub async fn git_init(&self, dir: &Path, colocate: bool) -> ApiResult<()> {
+        let mut pre = self.base_args();
+        pre.extend(["git", "init"].map(OsString::from));
+        let flag = if colocate {
+            "--colocate"
+        } else {
+            "--no-colocate"
+        };
+        Proc {
+            program: &self.bin,
+            name: "jj",
+            cwd: dir,
+            pre,
+            timeout: LOCAL_TIMEOUT,
+            lane: Lane::Normal,
+            ok_codes: &[0],
+            lock_root: None,
+        }
+        .output(&[flag])
+        .await
+        .map(drop)
+    }
+
     /// The flags every daemon jj command starts with.
     fn global_args(&self, root: &Path, mode: Mode) -> Vec<OsString> {
+        let mut a = self.base_args();
+        a.push("-R".into());
+        a.push(root.as_os_str().to_owned());
+        if mode == Mode::Read {
+            a.push("--ignore-working-copy".into());
+        }
+        a
+    }
+
+    /// [`Self::global_args`] without the repository.
+    fn base_args(&self) -> Vec<OsString> {
         let mut a: Vec<OsString> = [
             "--no-pager",
             "--color",
@@ -165,11 +201,6 @@ impl Jj {
                 .replace('"', "\\\"");
             a.push("--config".into());
             a.push(format!("git.executable-path=\"{path}\"").into());
-        }
-        a.push("-R".into());
-        a.push(root.as_os_str().to_owned());
-        if mode == Mode::Read {
-            a.push("--ignore-working-copy".into());
         }
         a
     }

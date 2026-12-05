@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::status::{snapshot, write};
 use super::watch::op_heads_dir;
-use super::{JjWs, Vcs, jj_name, jj_ws};
+use super::{JjWs, Vcs, jj_ws};
 use crate::store;
 
 pub const TOPIC: &str = "jj.ops";
@@ -533,7 +533,7 @@ async fn op_log(
         check_op_id(b)?;
     }
     let labels = labels(ctx, &jw.w.project_id, Some(&jw.w.id)).await?;
-    let name = jj_name(&jw.w);
+    let name = jw.ws.name().to_string();
     let keep = |op: &paseo_jj::Operation| match scope {
         JjOpScope::Repo => true,
         JjOpScope::Workspace => {

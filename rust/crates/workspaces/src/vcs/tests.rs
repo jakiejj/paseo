@@ -56,12 +56,6 @@ async fn colocated() -> anyhow::Result<(Env, String, String)> {
     }
     .build()
     .await?;
-    jj(&e.repo, &["git", "init", "--colocate"]);
-    jj(&e.repo, &["config", "set", "--repo", "user.name", "Test"]);
-    jj(
-        &e.repo,
-        &["config", "set", "--repo", "user.email", "t@example.com"],
-    );
     let (pid, wid) = e.open().await?;
     Ok((e, pid, wid))
 }
@@ -106,13 +100,17 @@ async fn add_workspace(
     let w = paseo_protocol::types::Workspace {
         id: paseo_core::ids::new_id("wks"),
         project_id: project_id.into(),
-        kind: paseo_protocol::types::WorkspaceKind::Worktree,
+        kind: paseo_protocol::types::WorkspaceKind::Added,
         path: dir.to_string_lossy().into_owned(),
         title: name.into(),
-        branch: None,
+        jj: Some(paseo_protocol::types::WorkspaceJjInfo {
+            name: name.into(),
+            colocated: false,
+        }),
+        bookmark: None,
+        populate: None,
         archived: false,
         created_by_daemon: true,
-        base: None,
         created_at: paseo_core::ids::now_ms(),
         auto_archive_on_merge: false,
         favorite: false,
@@ -144,6 +142,7 @@ async fn status_reads_without_snapshotting_or_an_operation() -> anyhow::Result<(
 async fn status_of_a_project_without_jj_is_a_failed_precondition() -> anyhow::Result<()> {
     let e = Setup {
         name: "plain",
+        git: false,
         ..Setup::default()
     }
     .build()
@@ -671,7 +670,7 @@ async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow:
     commit_file(&e.repo, "f.txt", "x\n", "to push");
     let mut events = e.ctx.events.subscribe();
     let pushed = e.call("jj.git.push", json!({"workspace_id": wid})).await?;
-    // The stub default (chunk 3 stores the real one): the directory name.
+    // The Main workspace has no bookmark of its own: the directory name.
     assert_eq!(pushed["bookmark"], json!("myrepo"), "{pushed}");
     assert_eq!(
         pushed["commit_id"],

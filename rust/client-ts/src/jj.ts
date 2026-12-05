@@ -4,31 +4,7 @@
 //
 // Times are ms since the epoch, as everywhere else in the API.
 
-/** The jj side of a `Workspace`. */
-export interface WorkspaceJjInfo {
-  /** jj workspace name: `default` for the Main workspace, else `paseo-<slug>`. */
-  name: string;
-  colocated: boolean;
-}
-
-export type PopulateMethod = "clonefile" | "ficlone" | "refs" | "checkout";
-
-export interface Populate {
-  method: PopulateMethod;
-  ms: number;
-}
-
-/** Fields `Workspace` gains (docs/jj.md, "Types"); `branch` and `base` go. */
-export interface WorkspaceJjFields {
-  jj?: WorkspaceJjInfo;
-  bookmark?: string;
-  populate?: Populate;
-}
-
-/** `Project.git` becomes `Project.jj`. */
-export interface ProjectJjFields {
-  jj?: { colocated: boolean };
-}
+import type { PopulateMethod } from "./generated/types";
 
 // ---------------------------------------------------------------- params and results
 

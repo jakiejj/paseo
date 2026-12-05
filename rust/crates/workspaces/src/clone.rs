@@ -1,6 +1,8 @@
 //! `project.clone` and its `clone` progress topic. Git clones into a hidden
-//! staging directory next to the target and the result is renamed into place,
-//! so the target never holds a half-cloned repo. A failed, timed-out or
+//! staging directory next to the target (`git clone --progress`: jj's clone
+//! prints no parseable progress), jj colocates it (`jj git init --colocate`)
+//! and the result is renamed into place, so the target never holds a
+//! half-cloned repo or one without jj. A failed, timed-out or
 //! cancelled clone (the call's future is dropped) kills git's whole process
 //! group and deletes the staging directory.
 
@@ -332,6 +334,8 @@ pub(crate) async fn clone_into(
     timeout: std::time::Duration,
 ) -> ApiResult<Opened> {
     let dir = target_dir(cfg, p)?;
+    // Before the download: a clone jj can't open is no use.
+    let jj = crate::vcs::host_jj().await?;
     let exists = || ApiError::conflict(format!("{} already exists", dir.display()));
     if non_empty(&dir) {
         return Err(exists());
@@ -418,6 +422,8 @@ pub(crate) async fn clone_into(
         return Err(git::git_error(&args, status.code(), msg.join("\n").trim()));
     }
     staging.pgid = None;
+    // jj records the workspace root; it follows the rename on its next command.
+    jj.git_init(&staging.path, true).await?;
     // The target may have appeared while git ran; an empty dir is replaced.
     if non_empty(&dir) {
         return Err(exists());
@@ -442,7 +448,7 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
     reg.method(
         "project.clone",
         MethodOpts::client(
-            "git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic",
+            "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic",
         ),
         move |req, p: CloneParams| {
             let (cfg, clones) = (cfg.clone(), c.clone());

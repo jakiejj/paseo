@@ -19,14 +19,20 @@ import {
 } from "../src/wire";
 import { FakeCollection, FakeDaemon, FakeError, type Json, until } from "./fake-server";
 
-const project: Project = { id: "p1", path: "/repo", name: "repo", git: true, created_at: 1 };
+const project: Project = {
+  id: "p1",
+  path: "/repo",
+  name: "repo",
+  jj: { colocated: true },
+  created_at: 1,
+};
 const workspace: Workspace = {
   id: "w1",
   project_id: "p1",
   kind: "main",
   path: "/repo",
   title: "repo",
-  branch: "main",
+  jj: { name: "default", colocated: true },
   archived: false,
   created_by_daemon: false,
   created_at: 1,
@@ -589,7 +595,7 @@ describe("subscriptions", () => {
 });
 
 describe("worktree setup", () => {
-  const wt: Workspace = { ...workspace, id: "w2", kind: "worktree", path: "/wt/x", branch: "x" };
+  const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x", bookmark: "x" };
   const run = (status: WorkspaceSetup["status"]): WorkspaceSetup => ({
     workspace_id: "w2",
     status,
@@ -1343,7 +1349,7 @@ describe("bookmark suggestions", () => {
 
 describe("app flows", () => {
   it("adds a project", async () => {
-    const other: Project = { id: "p2", path: "/other", name: "", git: false, created_at: 2 };
+    const other: Project = { id: "p2", path: "/other", name: "", created_at: 2 };
     daemon.methods.set("project.open", (p) => {
       if (p.path === "/missing") throw new FakeError("not_found", "no such directory");
       return { project: other };
@@ -1369,9 +1375,9 @@ describe("app flows", () => {
     const wt: Workspace = {
       ...workspace,
       id: "w2",
-      kind: "worktree",
+      kind: "added",
       path: "/wt/x",
-      branch: "x",
+      bookmark: "x",
       title: "x",
     };
     daemon.methods.set("workspace.create", () => wt);
@@ -1436,7 +1442,7 @@ describe("app flows", () => {
   });
 
   it("reports a failed agent stage and rethrows", async () => {
-    const wt: Workspace = { ...workspace, id: "w2", kind: "worktree", path: "/wt/x" };
+    const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x" };
     daemon.methods.set("workspace.create", () => wt);
     daemon.methods.set("agent.create", () => {
       throw new FakeError("bad_request", "no provider");
@@ -1460,11 +1466,10 @@ describe("v1 mappings", () => {
   const worktree: Workspace = {
     ...workspace,
     id: "w2",
-    kind: "worktree",
+    kind: "added",
     path: "/wt/x",
-    branch: "x",
+    bookmark: "x",
     title: "x",
-    base: "main",
   };
 
   it("maps the daemon's agent capability names onto the app's flags", () => {
@@ -1493,7 +1498,7 @@ describe("v1 mappings", () => {
     expect(rewind.supportsRewindConversation).toBe(false);
   });
 
-  it("maps a jj workspace's bookmark the way a git-era branch is mapped", () => {
+  it("maps an added jj workspace as a worktree whose branch is its bookmark", () => {
     const jjProject: Project = {
       id: "p1",
       path: "/repo",
@@ -1501,22 +1506,17 @@ describe("v1 mappings", () => {
       jj: { colocated: false },
       created_at: 1,
     };
-    const added: Workspace = {
-      ...workspace,
-      id: "w3",
-      kind: "added",
-      path: "/wt/x",
-      bookmark: "x",
-      title: "",
-    };
-    const gitEra = toWorkspaceDescriptor(worktree, jjProject, "running" as never, null);
-    const jj = toWorkspaceDescriptor(added, jjProject, "running" as never, null);
-    expect(jj).toMatchObject({
-      workspaceKind: gitEra.workspaceKind,
+    expect(toWorkspaceDescriptor(worktree, jjProject, "running" as never, null)).toMatchObject({
+      workspaceKind: "worktree",
       projectKind: "git",
       gitRuntime: { currentBranch: "x" },
     });
-    expect(gitEra).toMatchObject({ workspaceKind: "worktree", gitRuntime: { currentBranch: "x" } });
+    const plain: Project = { id: "p2", path: "/plain", name: "plain", created_at: 1 };
+    const main: Workspace = { ...workspace, project_id: "p2", path: "/plain", jj: undefined };
+    expect(toWorkspaceDescriptor(main, plain, "running" as never, null)).toMatchObject({
+      workspaceKind: "directory",
+      projectKind: "directory",
+    });
   });
 
   it("turns on the feature flags for what the adapter maps", async () => {
@@ -2076,7 +2076,7 @@ describe("QA fixes", () => {
 
 describe("projects", () => {
   it("keys a project by the daemon's cross-host key so hosts group, else by its id", () => {
-    const base = { path: "/repo", name: "repo", git: true, created_at: 1 };
+    const base = { path: "/repo", name: "repo", jj: { colocated: true }, created_at: 1 };
     expect(
       toProjectDescriptor({
         ...base,

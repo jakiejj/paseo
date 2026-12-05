@@ -478,7 +478,7 @@ async fn project_and_workspace_commands() -> anyhow::Result<()> {
             "create",
             "--project",
             project,
-            "--branch",
+            "--bookmark",
             "feat-x",
             "--title",
             "Feat X",
@@ -487,7 +487,7 @@ async fn project_and_workspace_commands() -> anyhow::Result<()> {
     .await?;
     assert_eq!(code, 0, "{err}");
     let ws = json_of(&out)?;
-    assert_eq!(ws["branch"], json!("feat-x"), "{out}");
+    assert_eq!(ws["bookmark"], json!("feat-x"), "{out}");
     assert_eq!(ws["title"], json!("Feat X"), "{out}");
     let wid = ws["id"].as_str().context("new workspace id")?;
 

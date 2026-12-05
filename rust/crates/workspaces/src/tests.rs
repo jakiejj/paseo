@@ -1,4 +1,5 @@
-//! Drives the crate through a real `Ctx`, registry and git repositories in temp dirs.
+//! Drives the crate through a real `Ctx`, registry and jj repos (colocated
+//! with git) in temp dirs.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,13 +16,14 @@ use super::*;
 #[path = "../tests/common/mod.rs"]
 pub(crate) mod common;
 
-use common::{Env, Setup, client, next_delta, sh, write};
+use common::{Env, Setup, client, jj, jj_workspaces, next_delta, sh, write};
 
 async fn env_with(config: &str) -> anyhow::Result<Env> {
     Setup {
         name: "myrepo",
         files: &[("a.txt", "one\n"), (".gitignore", "ignored/\n")],
         config,
+        origin: true,
         ..Setup::default()
     }
     .build()
@@ -33,7 +35,7 @@ async fn env() -> anyhow::Result<Env> {
 }
 
 #[tokio::test]
-async fn open_is_idempotent_and_detects_git() -> anyhow::Result<()> {
+async fn open_is_idempotent_and_detects_jj() -> anyhow::Result<()> {
     let e = env().await?;
     let mut sub = e
         .ctx
@@ -48,10 +50,14 @@ async fn open_is_idempotent_and_detects_git() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(r1["project"]["id"], r2["project"]["id"]);
-    assert_eq!(r1["project"]["git"], json!(true));
+    assert_eq!(r1["project"]["jj"], json!({"colocated": true}));
     assert_eq!(r1["project"]["name"], json!("myrepo"));
     assert_eq!(r1["workspace"]["kind"], json!("main"));
-    assert_eq!(r1["workspace"]["branch"], json!("main"));
+    assert_eq!(
+        r1["workspace"]["jj"],
+        json!({"name": "default", "colocated": true})
+    );
+    assert!(r1["workspace"].get("bookmark").is_none(), "{r1}");
     let ev = tokio::time::timeout(Duration::from_secs(5), sub.events.next()).await?;
     assert!(matches!(ev, Some(SubEvent::Delta { delta, .. }) if delta["op"] == "upsert"));
 
@@ -59,8 +65,8 @@ async fn open_is_idempotent_and_detects_git() -> anyhow::Result<()> {
     let r = e
         .call("project.open", json!({"path": plain.path()}))
         .await?;
-    assert_eq!(r["project"]["git"], json!(false));
-    assert!(r["workspace"].get("branch").is_none());
+    assert!(r["project"].get("jj").is_none(), "{r}");
+    assert!(r["workspace"].get("jj").is_none(), "{r}");
     let list = e.call("project.list", Value::Null).await?;
     assert_eq!(list.as_array().map(Vec::len), Some(2));
 
@@ -72,8 +78,44 @@ async fn open_is_idempotent_and_detects_git() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Paseo never converts a repo: a git repo without jj is refused with the
+/// command that converts it, and opens once the user ran it.
 #[tokio::test]
-async fn worktree_create_and_archive() -> anyhow::Result<()> {
+async fn a_git_repo_without_jj_is_refused_until_converted() -> anyhow::Result<()> {
+    let e = Setup {
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    std::fs::create_dir_all(e.repo.join("sub"))?;
+    for path in [e.repo.clone(), e.repo.join("sub")] {
+        let err = e
+            .call("project.open", json!({"path": path}))
+            .await
+            .err()
+            .unwrap_or_else(|| ApiError::internal("opened"));
+        assert_eq!(err.code, paseo_protocol::code::FAILED_PRECONDITION);
+        assert!(
+            err.message.contains("jj git init --colocate"),
+            "{}",
+            err.message
+        );
+        let data = err.data.unwrap_or_default();
+        assert_eq!(data["command"], json!("jj git init --colocate"));
+        assert_eq!(data["path"], json!(e.repo));
+    }
+    assert!(!e.repo.join(".jj").exists(), "Paseo did not convert it");
+    assert_eq!(e.call("project.list", json!({})).await?, json!([]));
+
+    jj(&e.repo, &["git", "init", "--colocate"]);
+    let r = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(r["project"]["jj"], json!({"colocated": true}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_create_and_archive() -> anyhow::Result<()> {
     let marker_dir = tempfile::tempdir()?;
     let marker = marker_dir.path().join("torn-down");
     let e = env().await?;
@@ -92,7 +134,7 @@ async fn worktree_create_and_archive() -> anyhow::Result<()> {
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat/login"}),
+            json!({"project_id": pid, "bookmark": "feat/login"}),
         )
         .await?;
     let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
@@ -101,47 +143,65 @@ async fn worktree_create_and_archive() -> anyhow::Result<()> {
         path.ends_with(format!("worktrees/{hash}/feat-login")),
         "{path:?}"
     );
-    assert!(path.join("a.txt").exists());
-    assert_eq!(w["kind"], json!("worktree"));
+    assert!(path.join("a.txt").exists(), "trunk's files");
+    assert!(
+        !path.join(".paseo").exists(),
+        "Main's uncommitted files stay there"
+    );
+    assert_eq!(w["kind"], json!("added"));
     assert_eq!(w["created_by_daemon"], json!(true));
     assert_eq!(w["title"], json!("feat/login"));
+    assert_eq!(w["bookmark"], json!("feat/login"));
     assert_eq!(
-        w["base"],
-        json!("main"),
-        "no base given: the project's branch"
+        w["jj"],
+        json!({"name": "paseo-feat-login", "colocated": true})
+    );
+    // `clonefile` on APFS, `checkout` where there is no copy-on-write.
+    assert!(
+        w["populate"]["method"].is_string() && w["populate"]["ms"].is_u64(),
+        "{w}"
+    );
+    assert!(jj_workspaces(&e.repo).contains(&"paseo-feat-login".to_string()));
+    // Colocated: git tools work inside it.
+    assert!(
+        sh(&path, &["rev-parse", "--show-toplevel"])
+            .trim()
+            .ends_with("feat-login")
     );
 
-    // Same branch again: the directory gets a suffix, the existing branch is refused by git worktree.
     let generated = e
         .call(
             "workspace.create",
             json!({"project_id": pid, "title": "Fix the Thing"}),
         )
         .await?;
-    assert_eq!(generated["branch"], json!("fix-the-thing"));
-    // The same title again: Paseo's `-1` suffix, for the branch and the directory.
+    assert_eq!(generated["bookmark"], json!("fix-the-thing"));
+    // The same title again: Paseo's `-1` suffix, for the bookmark, the jj
+    // workspace and the directory.
     let again = e
         .call(
             "workspace.create",
             json!({"project_id": pid, "title": "Fix the Thing"}),
         )
         .await?;
-    assert_eq!(again["branch"], json!("fix-the-thing-1"));
+    assert_eq!(again["bookmark"], json!("fix-the-thing-1"));
+    assert_eq!(again["jj"]["name"], json!("paseo-fix-the-thing-1"));
     assert!(
         again["path"]
             .as_str()
             .is_some_and(|p| p.ends_with(&format!("{hash}/fix-the-thing-1"))),
         "{again}"
     );
-    // A slug taken by a directory but not a branch: only the directory moves on.
+    // A slug taken by a directory: only the directory and jj name move on.
     std::fs::create_dir_all(path.with_file_name("taken"))?;
     let taken = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "taken"}),
+            json!({"project_id": pid, "bookmark": "taken"}),
         )
         .await?;
-    assert_eq!(taken["branch"], json!("taken"));
+    assert_eq!(taken["bookmark"], json!("taken"));
+    assert_eq!(taken["jj"]["name"], json!("paseo-taken-1"));
     assert!(
         taken["path"]
             .as_str()
@@ -151,55 +211,53 @@ async fn worktree_create_and_archive() -> anyhow::Result<()> {
     let random = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
-    let name = random["branch"].as_str().unwrap_or_default();
+    let name = random["bookmark"].as_str().unwrap_or_default();
     assert_eq!(name.split('-').count(), 2, "{random}");
     assert_eq!(slugify(name), name);
 
     let wid = w["id"].clone();
     let archived = e.call("workspace.archive", json!({"id": wid})).await?;
     assert_eq!(archived["archived"], json!(true));
-    assert!(!path.exists(), "daemon worktree removed");
+    assert!(!path.exists(), "daemon-made directory removed");
     assert!(marker.exists(), "teardown ran past a failing command");
+    assert!(!jj_workspaces(&e.repo).contains(&"paseo-feat-login".to_string()));
     assert!(
-        sh(&e.repo, &["branch", "--list", "feat/login"]).contains("feat/login"),
-        "branch kept"
+        !sh(&e.repo, &["worktree", "list"]).contains("feat-login"),
+        "jj removed the git worktree"
     );
 
-    // A worktree the daemon did not create is only flagged.
-    let user_wt = e
+    // A workspace the user added is only flagged.
+    let user_ws = e
         .repo
         .parent()
-        .map(|p| p.join("user-wt"))
+        .map(|p| p.join("user-ws"))
         .unwrap_or_default();
-    sh(
+    jj(
         &e.repo,
         &[
-            "worktree",
+            "workspace",
             "add",
-            "-q",
-            "-b",
+            "--name",
             "mine",
-            user_wt.to_str().unwrap_or_default(),
+            user_ws.to_str().unwrap_or_default(),
         ],
     );
-    let foreign = Workspace {
-        id: "wks_foreign".into(),
-        project_id: pid.clone(),
-        kind: WorkspaceKind::Worktree,
-        path: user_wt.to_string_lossy().into(),
-        title: "mine".into(),
-        branch: Some("mine".into()),
-        archived: false,
-        created_by_daemon: false,
-        base: None,
-        created_at: 0,
-        auto_archive_on_merge: false,
-        favorite: false,
-    };
-    store::insert_workspace(&e.ctx, &foreign, store::Insert::default()).await?;
-    e.call("workspace.archive", json!({"id": "wks_foreign"}))
-        .await?;
-    assert!(user_wt.exists());
+    let opened = e.call("project.open", json!({"path": user_ws})).await?;
+    assert_eq!(
+        opened["project"]["id"],
+        json!(pid),
+        "joins its repo's project"
+    );
+    assert_eq!(opened["workspace"]["kind"], json!("added"));
+    assert_eq!(opened["workspace"]["created_by_daemon"], json!(false));
+    assert_eq!(opened["workspace"]["jj"]["name"], json!("mine"));
+    e.call(
+        "workspace.archive",
+        json!({"id": opened["workspace"]["id"]}),
+    )
+    .await?;
+    assert!(user_ws.exists());
+    assert!(jj_workspaces(&e.repo).contains(&"mine".to_string()));
 
     e.call("workspace.archive", json!({"id": main_id})).await?;
     assert!(e.repo.join("a.txt").exists());
@@ -208,6 +266,109 @@ async fn worktree_create_and_archive() -> anyhow::Result<()> {
     // Reopening brings the Main workspace back.
     let r = e.call("project.open", json!({"path": e.repo})).await?;
     assert_eq!(r["workspace"]["archived"], json!(false));
+    Ok(())
+}
+
+/// Archive forgets the jj workspace but keeps its work: the edits nobody
+/// snapshotted yet are recorded first.
+#[tokio::test]
+async fn archive_forgets_the_workspace_and_keeps_its_changes() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "keep"}),
+        )
+        .await?;
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    std::fs::write(dir.join("work.txt"), "unsnapshotted\n")?;
+    e.call("workspace.archive", json!({"id": w["id"]})).await?;
+    assert!(!dir.exists());
+    let found = jj(
+        &e.repo,
+        &[
+            "log",
+            "--no-graph",
+            "-r",
+            "all() ~ ::trunk() & diff_contains(\"unsnapshotted\")",
+            "-T",
+            "description ++ \"|\" ++ diff.summary()",
+        ],
+    );
+    assert!(found.contains("A work.txt"), "{found}");
+
+    // A daemon-made workspace whose directory was deleted by hand: archive
+    // still makes jj forget it.
+    let gone = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "gone"}),
+        )
+        .await?;
+    std::fs::remove_dir_all(gone["path"].as_str().unwrap_or_default())?;
+    e.call("workspace.archive", json!({"id": gone["id"]}))
+        .await?;
+    assert!(!jj_workspaces(&e.repo).contains(&"paseo-gone".to_string()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    write(&e.repo.join("b.txt"), "two\n");
+    write(&e.repo.join("docs/d.txt"), "d\n");
+    jj(&e.repo, &["commit", "-m", "two"]);
+
+    // Default: trunk(), which lacks the local commit.
+    let w = e
+        .call("workspace.create", json!({"project_id": pid}))
+        .await?;
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    assert!(dir.join("a.txt").exists() && !dir.join("b.txt").exists());
+
+    let on = e
+        .call("workspace.create", json!({"project_id": pid, "on": "@-"}))
+        .await?;
+    let dir = PathBuf::from(on["path"].as_str().unwrap_or_default());
+    assert!(dir.join("b.txt").exists(), "{on}");
+    // `@` there is a new empty change on top of `on`.
+    let desc = jj(
+        &dir,
+        &["log", "--no-graph", "-r", "@-", "-T", "description"],
+    );
+    assert_eq!(desc.trim(), "two");
+
+    let sparse = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "on": "@-", "sparse": ["docs"]}),
+        )
+        .await?;
+    let dir = PathBuf::from(sparse["path"].as_str().unwrap_or_default());
+    assert!(dir.join("docs/d.txt").exists(), "{sparse}");
+    assert!(!dir.join("a.txt").exists() && !dir.join("b.txt").exists());
+
+    for (params, code) in [
+        (json!({"on": "nope("}), "bad_request"),
+        (json!({"on": "all()"}), "bad_request"),
+        (json!({"on": "--help"}), "bad_request"),
+        (json!({"sparse": ["../x"]}), "bad_request"),
+        (json!({"sparse": []}), "bad_request"),
+        (json!({"bookmark": "a@b"}), "bad_request"),
+        (json!({"bookmark": "a..b"}), "bad_request"),
+    ] {
+        let mut p = params.clone();
+        p["project_id"] = json!(pid);
+        assert_eq!(e.code("workspace.create", p).await, code, "{params}");
+    }
+    let list = e.call("workspace.list", json!({"project_id": pid})).await?;
+    assert_eq!(
+        list.as_array().map(Vec::len),
+        Some(4),
+        "nothing left from refusals"
+    );
     Ok(())
 }
 
@@ -227,11 +388,11 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
         .await?;
     assert_eq!(same["archived"], json!(false));
 
-    // Archive removes a daemon-made worktree: unarchive names the branch.
+    // Archive removes a daemon-made workspace: unarchive points at its changes.
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat/undo"}),
+            json!({"project_id": pid, "bookmark": "feat/undo"}),
         )
         .await?;
     let wid = w["id"].clone();
@@ -243,7 +404,7 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
         .map(|e| (e.code, e.message));
     let (code, message) = err.unwrap_or_default();
     assert_eq!(code, paseo_protocol::code::CONFLICT, "{message}");
-    assert!(message.contains("feat/undo"), "{message}");
+    assert!(message.contains("changes stay"), "{message}");
     let still = e.call("workspace.list", json!({"archived": true})).await?;
     assert!(
         still
@@ -264,7 +425,12 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
     let e = env().await?;
     sh(
         &e.repo,
-        &["remote", "add", "origin", "git@GitHub.com:Owner/Repo.git"],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@GitHub.com:Owner/Repo.git",
+        ],
     );
     let (pid, _) = e.open().await?;
     let p = e.call("project.list", json!({})).await?[0].clone();
@@ -303,128 +469,21 @@ async fn projects_are_found_by_remote() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn base_is_only_stored_for_new_branches() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, _) = e.open().await?;
-    sh(&e.repo, &["branch", "already-here"]);
-    let w = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "already-here", "base": "main"}),
-        )
-        .await?;
-    assert!(w.get("base").is_none(), "existing branch: no base {w}");
-    let got = e.call("workspace.get", json!({"id": w["id"]})).await?;
-    assert!(got.get("base").is_none(), "{got}");
-    let fresh = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "brand-new", "base": "main"}),
-        )
-        .await?;
-    assert_eq!(fresh["base"], json!("main"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn existing_branch_held_by_a_deleted_worktree_is_freed() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, _) = e.open().await?;
-    let elsewhere = tempfile::tempdir()?;
-    let live = elsewhere.path().join("live");
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    // A daemon worktree whose directory was deleted is freed.
-    let made = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "held"}),
-        )
-        .await?;
-    std::fs::remove_dir_all(made["path"].as_str().unwrap_or_default())?;
-    let w = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "held"}),
-        )
-        .await?;
-    assert_eq!(w["branch"], json!("held"));
-
-    sh(
-        &e.repo,
-        &["worktree", "add", "-q", "-b", "busy", "--", &s(&live)],
-    );
-    let err = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "busy"}),
-        )
-        .await
-        .err()
-        .map(|e| e.message)
-        .unwrap_or_default();
-    assert!(err.contains("already checked out"), "{err}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_users_moved_worktree_is_never_removed() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, _) = e.open().await?;
-    let elsewhere = tempfile::tempdir()?;
-    let wt = elsewhere.path().join("mine");
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    sh(
-        &e.repo,
-        &["worktree", "add", "-q", "-b", "mine", "--", &s(&wt)],
-    );
-    // Moved without `git worktree move`: git sees it as missing (prunable).
-    let moved = elsewhere.path().join("moved");
-    std::fs::rename(&wt, &moved)?;
-    let err = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "mine"}),
-        )
-        .await
-        .err()
-        .map(|e| (e.code, e.message))
-        .unwrap_or_default();
-    assert_eq!(err.0, "bad_request", "{err:?}");
-    assert!(
-        err.1.contains("held by a missing worktree") && err.1.contains("git worktree repair"),
-        "{err:?}"
-    );
-    // Its metadata survives, so `git worktree repair` can reconnect it.
-    sh(&moved, &["worktree", "repair"]);
-    assert_eq!(sh(&moved, &["branch", "--show-current"]).trim(), "mine");
-    let list = sh(&e.repo, &["worktree", "list", "--porcelain"]);
-    assert!(list.contains("moved"), "{list}");
-    Ok(())
-}
-
-#[tokio::test]
 async fn project_remove_archives_its_workspaces() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "doomed"}),
+            json!({"project_id": pid, "bookmark": "doomed"}),
         )
         .await?;
     let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
     assert!(path.exists());
     e.call("project.remove", json!({"id": pid})).await?;
-    assert!(!path.exists(), "daemon worktree removed");
+    assert!(!path.exists(), "daemon-made directory removed");
     assert!(e.repo.join("a.txt").exists(), "project folder untouched");
-    assert!(
-        sh(&e.repo, &["branch", "--list", "doomed"]).contains("doomed"),
-        "branch kept"
-    );
-    assert!(
-        !sh(&e.repo, &["worktree", "list"]).contains("doomed"),
-        "worktree pruned"
-    );
+    assert_eq!(jj_workspaces(&e.repo), vec!["default".to_string()]);
     for archived in [false, true] {
         let list = e
             .call("workspace.list", json!({"archived": archived}))
@@ -484,7 +543,7 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
         .call_local(
             agent.clone(),
             "workspace.create",
-            json!({"project_id": pid, "branch": "x"}),
+            json!({"project_id": pid, "bookmark": "x"}),
             None,
             None,
         )
@@ -567,7 +626,7 @@ async fn file_ops_and_escape() -> anyhow::Result<()> {
         Some("ignored"),
         "dirs first: {names:?}"
     );
-    assert!(names.contains(&"a.txt") && !names.contains(&".git"));
+    assert!(names.contains(&"a.txt") && !names.contains(&".git") && !names.contains(&".jj"));
     let l = e
         .call("file.list", json!({"workspace_id": wid, "path": "src"}))
         .await?;
@@ -672,7 +731,7 @@ async fn service_and_autoname() -> anyhow::Result<()> {
         .await?;
     // Main's title is the folder name, not a placeholder: kept.
     assert_eq!(named.title, "myrepo");
-    assert_eq!(named.branch.as_deref(), Some("main"));
+    assert_eq!(named.bookmark, None);
 
     let r = e
         .call("workspace.rename", json!({"id": w.id, "title": "  New  "}))
@@ -733,12 +792,12 @@ async fn workspaces_topic_follows_create_rename_archive() -> anyhow::Result<()> 
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "topic-test"}),
+            json!({"project_id": pid, "bookmark": "topic-test"}),
         )
         .await?;
     let item = upsert_of(&mut sub, &w["id"]).await?;
-    assert_eq!(item["kind"], json!("worktree"));
-    assert_eq!(item["branch"], json!("topic-test"));
+    assert_eq!(item["kind"], json!("added"));
+    assert_eq!(item["bookmark"], json!("topic-test"));
 
     e.call(
         "workspace.rename",
@@ -779,6 +838,12 @@ async fn project_create_makes_a_new_dir_under_home_only() -> anyhow::Result<()> 
         home_p.join("fresh").to_string_lossy().as_ref()
     );
     assert!(home_p.join("fresh").is_dir());
+    assert_eq!(
+        o.project.jj.map(|j| j.colocated),
+        Some(true),
+        "a colocated jj repo"
+    );
+    assert!(home_p.join("fresh/.jj").is_dir() && home_p.join("fresh/.git").is_dir());
 
     let code = |r: ApiResult<Opened>| r.err().map(|e| e.code).unwrap_or_default();
     // Inside a repository the new dir would open as the enclosing repo: refused.
@@ -856,7 +921,7 @@ async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
     let first = e.call("workspace.create", params.clone()).await?;
     let retry = e.call("workspace.create", params).await?;
     assert_eq!(first["id"], retry["id"]);
-    assert_eq!(first["branch"], retry["branch"]);
+    assert_eq!(first["bookmark"], retry["bookmark"]);
     let other = e
         .call("workspace.create", json!({"project_id": pid, "op": "op-2"}))
         .await?;
@@ -865,13 +930,13 @@ async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
     assert_eq!(
         list.as_array().map(Vec::len),
         Some(3),
-        "main + two worktrees"
+        "main + two workspaces"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn autoname_renames_placeholder_branch_once() -> anyhow::Result<()> {
+async fn autoname_renames_placeholder_bookmark_and_jj_workspace_once() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     struct Fake;
@@ -888,9 +953,18 @@ async fn autoname_renames_placeholder_branch_once() -> anyhow::Result<()> {
     let named = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "mine"}),
+            json!({"project_id": pid, "bookmark": "mine"}),
         )
         .await?;
+    let pushed = e
+        .call("workspace.create", json!({"project_id": pid}))
+        .await?;
+    // jj has this one's bookmark already (as after a push): its name stays.
+    let pushed_name = pushed["bookmark"].as_str().unwrap_or_default();
+    jj(
+        &PathBuf::from(pushed["path"].as_str().unwrap_or_default()),
+        &["bookmark", "create", pushed_name, "-r", "@"],
+    );
     let autoname = |id: &Value| {
         e.ctx.call_internal::<Workspace>(
             "workspace.autoname",
@@ -899,41 +973,35 @@ async fn autoname_renames_placeholder_branch_once() -> anyhow::Result<()> {
     };
 
     let w = autoname(&placeholder["id"]).await?;
-    assert_eq!(w.branch.as_deref(), Some("fix/login-bug"));
+    assert_eq!(w.bookmark.as_deref(), Some("fix/login-bug"));
     assert_eq!(w.title, "Fix login bug");
     assert_eq!(w.path, placeholder["path"].as_str().unwrap_or_default());
-    let dir = PathBuf::from(&w.path);
-    assert_eq!(
-        sh(&dir, &["branch", "--show-current"]).trim(),
-        "fix/login-bug"
-    );
-    assert!(
-        sh(
-            &e.repo,
-            &[
-                "branch",
-                "--list",
-                placeholder["branch"].as_str().unwrap_or("?")
-            ]
-        )
-        .trim()
-        .is_empty()
-    );
+    let jj_name = w.jj.as_ref().map(|j| j.name.clone()).unwrap_or_default();
+    assert_eq!(jj_name, "paseo-fix-login-bug");
+    let names = jj_workspaces(&e.repo);
+    assert!(names.contains(&jj_name), "{names:?}");
+    let old = placeholder["jj"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!names.contains(&old), "{names:?}");
 
-    // Once only: a second first prompt keeps the name.
+    // Once only: a second first prompt keeps the names.
     let again = autoname(&placeholder["id"]).await?;
-    assert_eq!(again.branch.as_deref(), Some("fix/login-bug"));
-    assert_eq!(
-        sh(&dir, &["branch", "--show-current"]).trim(),
-        "fix/login-bug"
-    );
+    assert_eq!(again.bookmark.as_deref(), Some("fix/login-bug"));
+    assert_eq!(again.jj, w.jj);
 
-    // A branch the caller chose is never renamed.
+    // A bookmark the caller chose is never renamed.
     let w = autoname(&named["id"]).await?;
-    assert_eq!(w.branch.as_deref(), Some("mine"));
+    assert_eq!(w.bookmark.as_deref(), Some("mine"));
+    assert_eq!(w.jj.map(|j| j.name).as_deref(), Some("paseo-mine"));
+
+    // Pushed: the bookmark and the jj workspace keep their names.
+    let w = autoname(&pushed["id"]).await?;
+    assert_eq!(w.bookmark.as_deref(), Some(pushed_name));
     assert_eq!(
-        sh(&PathBuf::from(&w.path), &["branch", "--show-current"]).trim(),
-        "mine"
+        w.jj.map(|j| j.name),
+        pushed["jj"]["name"].as_str().map(String::from)
     );
     Ok(())
 }
@@ -958,21 +1026,21 @@ async fn autoname_replaces_only_a_placeholder_title() -> anyhow::Result<()> {
             .call_internal::<Workspace>("workspace.autoname", json!({"id": id, "text": text}))
     };
 
-    // No title given: the branch stands in and autoname replaces it, once.
+    // No title given: the bookmark stands in and autoname replaces it, once.
     let placeholder = e
         .call("workspace.create", json!({"project_id": pid}))
         .await?;
-    assert_eq!(placeholder["title"], placeholder["branch"]);
+    assert_eq!(placeholder["title"], placeholder["bookmark"]);
     let w = autoname(&placeholder["id"], "first").await?;
     assert_eq!(w.title, "Task: first");
     let w = autoname(&placeholder["id"], "second").await?;
     assert_eq!(w.title, "Task: first", "an earlier auto-title stays");
 
-    // A branch the caller named still gets a real title.
+    // A bookmark the caller named still gets a real title.
     let branch_only = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "named-branch"}),
+            json!({"project_id": pid, "bookmark": "named-branch"}),
         )
         .await?;
     assert_eq!(autoname(&branch_only["id"], "x").await?.title, "Task: x");
@@ -1058,50 +1126,78 @@ async fn autoname_uses_the_agents_provider_without_an_llm() -> anyhow::Result<()
     Ok(())
 }
 
+/// `on: name@remote` continues a remote bookmark: jj tracks it, and the
+/// workspace pushes back to it.
 #[tokio::test]
-async fn create_checks_out_a_remote_only_branch_tracking_it() -> anyhow::Result<()> {
+async fn create_on_a_remote_bookmark_tracks_it() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     let remotes = tempfile::tempdir()?;
-    // `origin` has `foo`; a second remote, `upstream`, has `bar`.
-    for (remote, branch) in [("origin", "foo"), ("upstream", "bar")] {
-        let bare = remotes.path().join(format!("{remote}.git"));
-        sh(
-            remotes.path(),
-            &["init", "-q", "--bare", &bare.to_string_lossy()],
-        );
-        sh(&e.repo, &["remote", "add", remote, &bare.to_string_lossy()]);
-        sh(&e.repo, &["checkout", "-q", "-b", branch]);
-        std::fs::write(e.repo.join(format!("{branch}.txt")), "x\n")?;
-        sh(&e.repo, &["add", "-A"]);
-        sh(&e.repo, &["commit", "-q", "-m", branch]);
-        sh(&e.repo, &["push", "-q", remote, branch]);
-        sh(&e.repo, &["checkout", "-q", "main"]);
-        sh(&e.repo, &["branch", "-q", "-D", branch]);
-    }
-    for (remote, branch) in [("origin", "foo"), ("upstream", "bar")] {
-        let w = e
-            .call(
-                "workspace.create",
-                json!({"project_id": pid, "branch": branch}),
-            )
-            .await?;
-        assert_eq!(w["branch"], json!(branch));
-        assert!(w.get("base").is_none(), "{w}");
-        let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-        assert!(
-            dir.join(format!("{branch}.txt")).exists(),
-            "remote's commit"
-        );
-        assert_eq!(
-            sh(&dir, &["rev-parse", "HEAD"]),
-            sh(&e.repo, &["rev-parse", &format!("{remote}/{branch}")])
-        );
-        assert_eq!(
-            sh(&dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(),
-            format!("{remote}/{branch}")
-        );
-    }
+    // `upstream` has `bar`, which this repo has never seen locally.
+    let bare = remotes.path().join("upstream.git");
+    sh(
+        remotes.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &e.repo.to_string_lossy(),
+            &bare.to_string_lossy(),
+        ],
+    );
+    let other = remotes.path().join("other");
+    sh(
+        remotes.path(),
+        &[
+            "clone",
+            "-q",
+            &bare.to_string_lossy(),
+            &other.to_string_lossy(),
+        ],
+    );
+    sh(&other, &["checkout", "-q", "-b", "bar"]);
+    std::fs::write(other.join("bar.txt"), "x\n")?;
+    sh(&other, &["add", "-A"]);
+    sh(
+        &other,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.x",
+            "commit",
+            "-q",
+            "-m",
+            "bar",
+        ],
+    );
+    sh(&other, &["push", "-q", "origin", "bar"]);
+    jj(
+        &e.repo,
+        &["git", "remote", "add", "upstream", &bare.to_string_lossy()],
+    );
+    jj(&e.repo, &["git", "fetch", "--remote", "upstream"]);
+
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "on": "bar@upstream"}),
+        )
+        .await?;
+    assert_eq!(w["bookmark"], json!("bar"));
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    assert!(dir.join("bar.txt").exists(), "the remote's commit");
+    let tracked = jj(
+        &e.repo,
+        &[
+            "bookmark",
+            "list",
+            "--tracked",
+            "-T",
+            "name ++ \"@\" ++ remote ++ \"\\n\"",
+        ],
+    );
+    assert!(tracked.contains("bar@upstream"), "{tracked}");
     Ok(())
 }
 
@@ -1267,37 +1363,29 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn a_linked_worktree_opens_as_a_workspace_of_its_repository() -> anyhow::Result<()> {
-    let e = env().await?;
-    let parent = e.repo.parent().map(Path::to_path_buf).unwrap_or_default();
-    sh(&e.repo, &["worktree", "add", "-b", "feat", "../wt-feat"]);
-    sh(&e.repo, &["worktree", "add", "-b", "old", "../wt-old"]);
-    let main = e.call("project.open", json!({"path": e.repo})).await?;
-    let wt = e
-        .call("project.open", json!({"path": parent.join("wt-feat")}))
-        .await?;
-    assert_eq!(wt["project"]["id"], main["project"]["id"]);
-    assert_eq!(wt["workspace"]["kind"], json!("worktree"));
-    assert_eq!(wt["workspace"]["branch"], json!("feat"));
-    let again = e
-        .call("project.open", json!({"path": parent.join("wt-feat/")}))
-        .await?;
-    assert_eq!(again["workspace"]["id"], wt["workspace"]["id"]);
-
-    // An older build opened a worktree as its own project: startup folds it in.
-    let old = parent.join("wt-old").canonicalize()?;
-    let (stale, stale_ws) =
-        store::insert_project(&e.ctx, &old.to_string_lossy(), "wt-old", true, None, None).await?;
-    merge_worktree_projects(&e.ctx).await?;
-    let projects = store::projects(&e.ctx).await?;
-    assert_eq!(projects.len(), 1, "{projects:?}");
-    assert!(projects.iter().all(|p| p.id != stale.id));
-    let moved = store::workspace(&e.ctx, &stale_ws.id).await?;
+async fn startup_refresh_picks_up_a_converted_repo() -> anyhow::Result<()> {
+    let e = Setup {
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    // As a pre-jj store left it: a project with no jj.
+    let (p, main) =
+        store::insert_project(&e.ctx, &e.repo.to_string_lossy(), "repo", None, None).await?;
+    assert_eq!(p.jj, None);
+    refresh_projects(&e.ctx).await?;
     assert_eq!(
-        Some(moved.project_id.as_str()),
-        main["project"]["id"].as_str()
+        store::project(&e.ctx, &p.id).await?.jj,
+        None,
+        "not converted yet"
     );
-    assert_eq!(moved.kind, WorkspaceKind::Worktree);
+    jj(&e.repo, &["git", "init", "--colocate"]);
+    refresh_projects(&e.ctx).await?;
+    let p = store::project(&e.ctx, &p.id).await?;
+    assert_eq!(p.jj.map(|j| j.colocated), Some(true));
+    let main = store::workspace(&e.ctx, &main.id).await?;
+    assert_eq!(main.jj.map(|j| j.name).as_deref(), Some("default"));
     Ok(())
 }
 

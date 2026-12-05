@@ -193,7 +193,7 @@ export type HostInfo = z.infer<typeof hostInfoSchema>;
 export const movedSchema = parses<GeneratedMoved>()(
   z.object({
     host: z.string(),
-    workspace: z.object({ id: z.string(), title: z.string(), branch: optionalString }),
+    workspace: z.object({ id: z.string(), title: z.string(), bookmark: optionalString }),
     cloned: z.boolean(),
     carried: z.boolean(),
     source_archived: z.boolean(),
@@ -224,8 +224,6 @@ export const workspaceSchema = parses<Workspace>()(
     title: z.string(),
     /** The bookmark push and pull requests use; absent until the first push names one. */
     bookmark: optionalString,
-    // COMPAT(jj-workspace): added 2026-12-04, remove once docs/jj.md chunk 3 lands.
-    branch: optionalString,
     archived: z.boolean(),
     auto_archive_on_merge: z.boolean().optional(),
     favorite: z.boolean().optional(),

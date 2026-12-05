@@ -1404,15 +1404,18 @@ export interface NotifyConfigSetParams {
 export type Nullable_WorkspaceSetup = WorkspaceSetup | null;
 
 export interface OpenParams {
-  /** Absolute path of a directory (git repository or not). */
+  /**
+   * Absolute path of a directory: a jj repo or workspace, or a directory
+   * with no version control. A git repo without jj is refused.
+   */
   path: string;
 }
 
 export interface Opened {
   project: Project;
   /**
-   * The opened folder's workspace: the project's Main one, or a
-   * worktree workspace when the folder is a linked git worktree.
+   * The opened folder's workspace: the project's Main one, or an added
+   * one when the folder is a secondary jj workspace.
    */
   workspace: Workspace;
 }
@@ -1563,6 +1566,26 @@ export interface PluginList {
   plugins: PluginEntry[];
 }
 
+/**
+ * What populating a new workspace did: `ms` covers filling the directory
+ * (the clone, if any, plus jj adopting or writing the files).
+ */
+export interface Populate {
+  method: PopulateMethod;
+  ms: number;
+}
+
+/** How a new workspace got its files (docs/jj.md, "Methods, best first"). */
+export type PopulateMethod =
+  /** macOS APFS `clonefile(2)`: copy-on-write, ignored files included. */
+  | "clonefile"
+  /** Linux `FICLONE` per file (btrfs, XFS with reflink, bcachefs). */
+  | "ficlone"
+  /** Windows block cloning per file (ReFS, Dev Drive). */
+  | "refs"
+  /** No copy-on-write: jj wrote the tracked files from the store. */
+  | "checkout";
+
 export interface Post {
   /** `user`, an agent ref, or `daemon`. */
   author_id: string;
@@ -1665,9 +1688,12 @@ export interface ProfilesReplaceParams {
 
 export interface Project {
   created_at: number;
-  /** True when `path` is a git repository. */
-  git: boolean;
   id: string;
+  /**
+   * Set when `path` is a jj repo; absent for a plain directory. Paseo
+   * refuses git repos without jj (docs/jj.md, decision 1).
+   */
+  jj?: ProjectJj;
   /**
    * Cross-host identity: the same key on two hosts means the same
    * repository, so clients group them as one project. `remote:<remote>`
@@ -1710,6 +1736,11 @@ export interface ProjectConfig {
   /** Scripts in the order the file lists them. */
   scripts: NamedScript[];
   worktree: WorktreeHooks;
+}
+
+export interface ProjectJj {
+  /** A `.git` sits next to `.jj`, so git tools work in the project. */
+  colocated: boolean;
 }
 
 export interface ProjectListParams {
@@ -2746,7 +2777,7 @@ export interface UnlinkParams {
 
 export interface UpdateParams {
   /**
-   * Archive the workspace (and its daemon-made worktree) when its pull
+   * Archive the workspace (and its daemon-made directory) when its pull
    * request merges; `paseo-forge` watches it.
    */
   auto_archive_on_merge?: boolean | null;
@@ -2808,15 +2839,17 @@ export interface WebCodeResult {
 export interface Workspace {
   archived: boolean;
   /**
-   * Archive this workspace (and its daemon-made worktree) when its pull
+   * Archive this workspace (and its daemon-made directory) when its pull
    * request merges (V7 change-request watch). Set with `workspace.update`.
    */
   auto_archive_on_merge?: boolean;
-  /** The ref a worktree branched from (what its changes compare against). */
-  base?: string;
-  branch?: string;
+  /**
+   * The bookmark push and pull requests use. Only a name: jj gets the
+   * bookmark on the first push.
+   */
+  bookmark?: string;
   created_at: number;
-  /** True when the daemon created this worktree; archive deletes only those. */
+  /** True when the daemon created this workspace; archive deletes only those. */
   created_by_daemon: boolean;
   /**
    * Starred by a user; clients pin favorites above the project groups. Set with
@@ -2824,8 +2857,12 @@ export interface Workspace {
    */
   favorite?: boolean;
   id: string;
+  /** Absent for a plain directory and for git worktrees made before jj. */
+  jj?: WorkspaceJjInfo;
   kind: WorkspaceKind;
   path: string;
+  /** Set on workspaces `workspace.create` made. */
+  populate?: Populate;
   project_id: string;
   title: string;
 }
@@ -2847,16 +2884,35 @@ export type WorkspaceChange =
   };
 
 export interface WorkspaceCreateParams {
-  /** Start point for a new branch; default the project's HEAD. */
-  base?: string | null;
-  /** New branch name (an existing local branch is checked out instead); generated when absent. */
-  branch?: string | null;
+  /**
+   * The bookmark push and pull requests use. Default: generated from the
+   * title, and renamed by autoname until it is pushed.
+   */
+  bookmark?: string | null;
+  /**
+   * Workspace (id) whose files a copy-on-write populate clones, and whose
+   * uncommitted work the new workspace keeps (a fork). Default: the Main
+   * workspace, with its uncommitted work dropped.
+   */
+  from_workspace?: string | null;
+  /**
+   * Revset naming one change the workspace starts on: its `@` is a new
+   * change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
+   * is tracked, and becomes the workspace's bookmark unless `bookmark` is
+   * given.
+   */
+  on?: string | null;
   /**
    * Idempotency key: a retried create with the same `op` returns the
    * workspace the first call made instead of making another.
    */
   op?: string | null;
   project_id: string;
+  /**
+   * Check out only these paths (directories or files, relative to the
+   * root); default everything.
+   */
+  sparse?: string[] | null;
   title?: string | null;
 }
 
@@ -2884,11 +2940,28 @@ export interface WorkspaceJj {
   workspace_id: string;
 }
 
+/** The jj workspace behind a Paseo workspace. */
+export interface WorkspaceJjInfo {
+  /** The workspace is also a git worktree (detached `HEAD`). */
+  colocated: boolean;
+  /**
+   * jj's workspace name: `default` for Main, `paseo-<slug>` for workspaces
+   * the daemon adds.
+   */
+  name: string;
+}
+
 export type WorkspaceKind =
-  /** The project's own directory (main checkout or plain directory). */
+  /**
+   * The project's own directory: jj's `default` workspace, or a plain
+   * directory.
+   */
   | "main"
-  /** A git worktree the daemon created. */
-  | "worktree";
+  /**
+   * A secondary jj workspace (`jj workspace add`), or a git worktree from
+   * before jj.
+   */
+  | "added";
 
 export interface WorkspaceListParams {
   /** `false` (default) lists active workspaces, `true` archived ones. */

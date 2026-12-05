@@ -832,9 +832,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         .get::<crate::jj::JjAgents>()
                         .ok_or_else(|| ApiError::internal("paseo-agents: init was not called"))?;
                     let base = jj.fork_base(&ws).await?;
-                    // `on` and `from_workspace` are docs/jj.md's
-                    // `workspace.create`; `base` serves it until chunk 3
-                    // replaces `base` with them.
                     let v = req
                         .ctx
                         .call(
@@ -845,7 +842,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                                 "project_id": ws.project_id,
                                 "on": base,
                                 "from_workspace": ws.id,
-                                "base": base,
                             }),
                         )
                         .await?;

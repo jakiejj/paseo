@@ -54,8 +54,7 @@ pub fn root(ws_path: &Path) -> Option<&Path> {
 /// [`INSTRUCTIONS`] for `ws`, or `None` outside jj.
 pub fn instructions(ws: &Workspace) -> Option<String> {
     root(Path::new(&ws.path))?;
-    // STUB for chunk 3: `Workspace.bookmark` replaces `branch` there.
-    let bookmark = ws.branch.as_deref().unwrap_or("<bookmark>");
+    let bookmark = ws.bookmark.as_deref().unwrap_or("<bookmark>");
     Some(INSTRUCTIONS.replace("<bookmark>", bookmark))
 }
 

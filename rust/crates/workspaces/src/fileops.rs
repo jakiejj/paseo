@@ -129,14 +129,17 @@ pub struct Chunk {
 
 // ---------------------------------------------------------------- paths
 
-/// True when `path` (under `root`) is `.git` or inside it. Callers check the
-/// lexical path and again once symlinks are resolved. Case-insensitive:
-/// on macOS and Windows `.GIT/hooks` is `.git/hooks`.
+/// True when `path` (under `root`) is `.git` or `.jj`, or inside one. Callers
+/// check the lexical path and again once symlinks are resolved.
+/// Case-insensitive: on macOS and Windows `.GIT/hooks` is `.git/hooks`.
 pub(crate) fn under_git(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root)
         .unwrap_or(path)
         .components()
-        .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(".git")))
+        .any(|c| {
+            matches!(c, Component::Normal(n)
+                if n.eq_ignore_ascii_case(".git") || n.eq_ignore_ascii_case(".jj"))
+        })
 }
 
 /// `rel` joined to the canonical root (see [`files::lexical`]), refusing the

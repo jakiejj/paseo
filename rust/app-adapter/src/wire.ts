@@ -63,10 +63,8 @@ export interface Project {
   id: string;
   path: string;
   name: string;
-  /** Present on a jj repo (docs/jj.md). */
+  /** Present on a jj repo (docs/jj.md); absent for a plain directory. */
   jj?: { colocated: boolean };
-  // COMPAT(jj-project): added 2026-12-04, remove once docs/jj.md chunk 3 lands (git-era `git`).
-  git?: boolean;
   created_at: number;
   /** Normalized `host/owner/repo` of the `origin` (else first) remote. */
   remote?: string;
@@ -78,17 +76,15 @@ export interface Workspace {
   id: string;
   project_id: string;
   /** `main` (jj's `default` workspace at the project root) or `added`. */
-  // COMPAT(jj-workspace): added 2026-12-04, remove `worktree`, `branch` and `base` once docs/jj.md
-  // chunk 3 lands.
-  kind: "main" | "added" | "worktree";
+  kind: "main" | "added";
   path: string;
   title: string;
-  /** The bookmark push and pull requests use; absent until the first push names one. */
+  /** The jj workspace behind it; absent for a plain directory. */
+  jj?: { name: string; colocated: boolean };
+  /** The bookmark push and pull requests use (a name; jj gets it on the first push). */
   bookmark?: string;
-  branch?: string;
   archived: boolean;
   created_by_daemon: boolean;
-  base?: string;
   created_at: number;
 }
 

@@ -3,7 +3,9 @@
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
-use paseo_protocol::types::{Project, Workspace, WorkspaceKind};
+use paseo_protocol::types::{
+    Populate, Project, ProjectJj, Workspace, WorkspaceJjInfo, WorkspaceKind,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
@@ -22,6 +24,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         crate::vcs::ops::migrate,
         // 3: favorites.
         add_favorite,
+        // 4: jj (docs/jj.md): branches become bookmarks, worktrees jj workspaces.
+        jj,
     ],
 };
 
@@ -95,8 +99,31 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const PROJECT_COLS: &str = "id, path, name, git, created_at, remote";
-const WS_COLS: &str = "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base, auto_archive_on_merge, favorite";
+/// Step 4. A git worktree's branch is a bookmark once its repo is
+/// converted (`jj git init` imports branches), so `branch` carries over as
+/// `bookmark`. The Main workspace's branch was whatever it had checked out,
+/// usually trunk: never a default push target, so it goes.
+fn jj(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE projects DROP COLUMN git;
+         -- NULL: not a jj repo (a plain directory, or git not converted yet).
+         ALTER TABLE projects ADD COLUMN jj_colocated INTEGER;
+         ALTER TABLE workspaces RENAME COLUMN branch TO bookmark;
+         ALTER TABLE workspaces RENAME COLUMN auto_branch TO auto_bookmark;
+         ALTER TABLE workspaces DROP COLUMN base;
+         -- NULL: no jj workspace (a plain directory, or a pre-jj git worktree).
+         ALTER TABLE workspaces ADD COLUMN jj_name TEXT;
+         ALTER TABLE workspaces ADD COLUMN jj_colocated INTEGER NOT NULL DEFAULT 0;
+         -- `Populate` as JSON.
+         ALTER TABLE workspaces ADD COLUMN populate TEXT;
+         UPDATE workspaces SET kind='added' WHERE kind='worktree';
+         UPDATE workspaces SET bookmark=NULL, auto_bookmark=0 WHERE kind='main';",
+    )?;
+    Ok(())
+}
+
+const PROJECT_COLS: &str = "id, path, name, jj_colocated, created_at, remote";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -104,7 +131,9 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         id: r.get(0)?,
         path: r.get(1)?,
         name: r.get(2)?,
-        git: r.get(3)?,
+        jj: r
+            .get::<_, Option<bool>>(3)?
+            .map(|colocated| ProjectJj { colocated }),
         created_at: r.get(4)?,
         key: remote.as_deref().and_then(crate::remote::project_key),
         remote,
@@ -113,30 +142,40 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
 
 fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
     let kind: String = r.get(2)?;
+    let populate: Option<String> = r.get(11)?;
     Ok(Workspace {
         id: r.get(0)?,
         project_id: r.get(1)?,
-        kind: if kind == "worktree" {
-            WorkspaceKind::Worktree
+        kind: if kind == "added" {
+            WorkspaceKind::Added
         } else {
             WorkspaceKind::Main
         },
         path: r.get(3)?,
         title: r.get(4)?,
-        branch: r.get(5)?,
+        bookmark: r.get(5)?,
         archived: r.get(6)?,
         created_by_daemon: r.get(7)?,
         created_at: r.get(8)?,
-        base: r.get(9)?,
-        auto_archive_on_merge: r.get(10)?,
-        favorite: r.get(11)?,
+        jj: r
+            .get::<_, Option<String>>(9)?
+            .map(|name| -> rusqlite::Result<WorkspaceJjInfo> {
+                Ok(WorkspaceJjInfo {
+                    name,
+                    colocated: r.get(10)?,
+                })
+            })
+            .transpose()?,
+        populate: populate.and_then(|p| serde_json::from_str::<Populate>(&p).ok()),
+        auto_archive_on_merge: r.get(12)?,
+        favorite: r.get(13)?,
     })
 }
 
 fn kind_str(k: WorkspaceKind) -> &'static str {
     match k {
         WorkspaceKind::Main => "main",
-        WorkspaceKind::Worktree => "worktree",
+        WorkspaceKind::Added => "added",
     }
 }
 
@@ -176,15 +215,22 @@ pub async fn projects_by_remote(ctx: &Ctx, remote: &str) -> ApiResult<Vec<Projec
         .map_err(internal)
 }
 
-/// Record a project's normalized remote; publishes the row when it changed.
-pub async fn set_project_remote(ctx: &Ctx, id: &str, remote: Option<String>) -> ApiResult<Project> {
+/// Record what a reopen found: whether the project is a jj repo now, and its
+/// normalized remote. Publishes the row when it changed.
+pub async fn refresh_project(
+    ctx: &Ctx,
+    id: &str,
+    jj: Option<ProjectJj>,
+    remote: Option<String>,
+) -> ApiResult<Project> {
     let id = id.to_string();
+    let colocated = jj.map(|j| j.colocated);
     let found = ctx
         .changes
         .write(move |tx| {
             let n = tx.execute(
-                "UPDATE projects SET remote=?2 WHERE id=?1 AND remote IS NOT ?2",
-                params![id, remote],
+                "UPDATE projects SET remote=?2, jj_colocated=?3 WHERE id=?1 AND (remote IS NOT ?2 OR jj_colocated IS NOT ?3)",
+                params![id, remote, colocated],
             )?;
             let q = format!("SELECT {PROJECT_COLS} FROM projects WHERE id=?1");
             let p = tx.query_row(&q, [&id], project_row).optional()?;
@@ -210,13 +256,13 @@ pub async fn projects(ctx: &Ctx) -> ApiResult<Vec<Project>> {
         .map_err(internal)
 }
 
-/// Insert a project together with its Main workspace.
+/// Insert a project together with its Main workspace (`main_jj`: the jj
+/// workspace at the project root).
 pub async fn insert_project(
     ctx: &Ctx,
     path: &str,
     name: &str,
-    git: bool,
-    branch: Option<String>,
+    main_jj: Option<WorkspaceJjInfo>,
     remote: Option<String>,
 ) -> ApiResult<(Project, Workspace)> {
     let now = now_ms();
@@ -224,7 +270,9 @@ pub async fn insert_project(
         id: new_id("prj"),
         path: path.into(),
         name: name.into(),
-        git,
+        jj: main_jj.as_ref().map(|j| ProjectJj {
+            colocated: j.colocated,
+        }),
         created_at: now,
         key: remote.as_deref().and_then(crate::remote::project_key),
         remote,
@@ -235,10 +283,11 @@ pub async fn insert_project(
         kind: WorkspaceKind::Main,
         path: path.into(),
         title: name.into(),
-        branch,
+        jj: main_jj,
+        bookmark: None,
+        populate: None,
         archived: false,
         created_by_daemon: false,
-        base: None,
         created_at: now,
         auto_archive_on_merge: false,
         favorite: false,
@@ -247,8 +296,8 @@ pub async fn insert_project(
     ctx.changes
         .write(move |tx| {
             tx.execute(
-                "INSERT INTO projects (id, path, name, git, created_at, remote) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![pp.id, pp.path, pp.name, pp.git, pp.created_at, pp.remote],
+                "INSERT INTO projects (id, path, name, jj_colocated, created_at, remote) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![pp.id, pp.path, pp.name, pp.jj.map(|j| j.colocated), pp.created_at, pp.remote],
             )?;
             insert_ws_row(tx, &ww, &Insert::default())?;
             tx.upsert(PROJECTS, &pp)?;
@@ -289,35 +338,6 @@ pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
     }
 }
 
-/// Fold project `from` into `into`: its workspaces move over as worktrees
-/// (ids kept, so agents stay attached) and `from` is forgotten. Repairs
-/// worktree folders that were once opened as projects of their own.
-pub async fn merge_project(ctx: &Ctx, from: &str, into: &str) -> ApiResult<Vec<Workspace>> {
-    let (from, into) = (from.to_string(), into.to_string());
-    ctx.changes
-        .write(move |tx| {
-            tx.execute(
-                "UPDATE workspaces SET project_id=?2, kind='worktree' WHERE project_id=?1",
-                params![from, into],
-            )?;
-            let q =
-                format!("SELECT {WS_COLS} FROM workspaces WHERE project_id=?1 ORDER BY created_at");
-            let all = tx
-                .prepare(&q)?
-                .query_map([&into], ws_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            for w in &all {
-                tx.upsert(WORKSPACES, w)?;
-            }
-            if tx.execute("DELETE FROM projects WHERE id=?1", [&from])? > 0 {
-                tx.remove(PROJECTS, &from)?;
-            }
-            Ok(all)
-        })
-        .await
-        .map_err(internal)
-}
-
 /// The workspace at `path`, archived or not.
 pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Workspace>> {
     let path = path.to_string();
@@ -337,17 +357,34 @@ pub struct Insert {
     pub created_by: Option<String>,
     /// `workspace.create`'s idempotency key.
     pub create_op: Option<String>,
-    /// The branch is a generated placeholder that autoname may rename.
-    pub auto_branch: bool,
+    /// The bookmark name is a generated placeholder that autoname may rename.
+    pub auto_bookmark: bool,
     /// The title is a placeholder the daemon picked, which autoname may replace.
     pub title_auto: bool,
 }
 
 fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO workspaces (id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, created_by, base, create_op, auto_branch, title_auto)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-        params![w.id, w.project_id, kind_str(w.kind), w.path, w.title, w.branch, w.archived, w.created_by_daemon, w.created_at, x.created_by, w.base, x.create_op, x.auto_branch, x.title_auto],
+        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+        params![
+            w.id,
+            w.project_id,
+            kind_str(w.kind),
+            w.path,
+            w.title,
+            w.bookmark,
+            w.archived,
+            w.created_by_daemon,
+            w.created_at,
+            x.created_by,
+            w.jj.as_ref().map(|j| &j.name),
+            w.jj.as_ref().is_some_and(|j| j.colocated),
+            w.populate.map(|p| json!(p).to_string()),
+            x.create_op,
+            x.auto_bookmark,
+            x.title_auto
+        ],
     )
 }
 
@@ -375,10 +412,11 @@ pub enum WsField {
         title: String,
         old: String,
     },
-    Branch(String),
+    Bookmark(String),
     Archived(bool),
-    /// The ref `git.status` and `git.log since_base` compare against.
-    Base(String),
+    /// The jj workspace behind it (its name changes on autoname, and a Main
+    /// workspace gains one when its repo is converted).
+    Jj(Option<WorkspaceJjInfo>),
     /// Archive when the workspace's pull request merges (paseo-forge watches it).
     AutoArchiveOnMerge(bool),
     /// Starred (Favorites group).
@@ -389,8 +427,7 @@ pub enum WsField {
 /// current row either way.
 pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspace> {
     let id = id.to_string();
-    let branch = matches!(field, WsField::Branch(_));
-    let (found, changed) = ctx
+    let found = ctx
         .changes
         .write(move |tx| {
             let n = match &field {
@@ -402,14 +439,17 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                     "UPDATE workspaces SET title=?2, title_auto=0 WHERE id=?1 AND title=?3 AND title_auto=1 AND archived=0",
                     params![id, title, old],
                 )?,
-                WsField::Branch(b) => tx.execute(
-                    "UPDATE workspaces SET branch=?2 WHERE id=?1 AND branch IS NOT ?2",
+                WsField::Bookmark(b) => tx.execute(
+                    "UPDATE workspaces SET bookmark=?2 WHERE id=?1 AND bookmark IS NOT ?2",
                     params![id, b],
                 )?,
-                WsField::Base(b) => tx.execute(
-                    "UPDATE workspaces SET base=?2 WHERE id=?1 AND base IS NOT ?2",
-                    params![id, b],
-                )?,
+                WsField::Jj(j) => {
+                    let (name, colocated) = (j.as_ref().map(|j| &j.name), j.as_ref().is_some_and(|j| j.colocated));
+                    tx.execute(
+                        "UPDATE workspaces SET jj_name=?2, jj_colocated=?3 WHERE id=?1 AND (jj_name IS NOT ?2 OR jj_colocated<>?3)",
+                        params![id, name, colocated],
+                    )?
+                }
                 WsField::AutoArchiveOnMerge(a) => tx.execute(
                     "UPDATE workspaces SET auto_archive_on_merge=?2 WHERE id=?1 AND auto_archive_on_merge<>?2",
                     params![id, a],
@@ -428,20 +468,11 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
             if let (Some(w), true) = (&w, n > 0) {
                 tx.upsert(WORKSPACES, w)?;
             }
-            Ok((w, n > 0))
+            Ok(w)
         })
         .await
         .map_err(internal)?;
-    let w = found.ok_or_else(|| ApiError::not_found("no such workspace"))?;
-    // Lifecycle hooks (`checkout_changed`): a switch, a rename, or a branch
-    // change the `git.status` watcher noticed.
-    if branch && changed {
-        ctx.events.emit(
-            "workspace.checkout_changed",
-            json!({"workspace_id": w.id, "branch": w.branch}),
-        );
-    }
-    Ok(w)
+    found.ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
 /// The workspace an earlier `workspace.create` with this `op` made.
@@ -454,16 +485,16 @@ pub async fn workspace_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Workspace>
         .map_err(internal)
 }
 
-/// Take the right to rename workspace `id`'s placeholder branch `branch`:
-/// true once, while the branch is still that placeholder and the workspace
-/// is active.
-pub async fn claim_auto_branch(ctx: &Ctx, id: &str, branch: &str) -> ApiResult<bool> {
-    let (id, branch) = (id.to_string(), branch.to_string());
+/// Take the right to rename workspace `id`'s placeholder bookmark
+/// `bookmark`: true once, while the bookmark is still that placeholder and
+/// the workspace is active.
+pub async fn claim_auto_bookmark(ctx: &Ctx, id: &str, bookmark: &str) -> ApiResult<bool> {
+    let (id, bookmark) = (id.to_string(), bookmark.to_string());
     ctx.db
         .call(move |c| {
             Ok(c.execute(
-                "UPDATE workspaces SET auto_branch=0 WHERE id=?1 AND branch=?2 AND auto_branch=1 AND archived=0",
-                [&id, &branch],
+                "UPDATE workspaces SET auto_bookmark=0 WHERE id=?1 AND bookmark=?2 AND auto_bookmark=1 AND archived=0",
+                [&id, &bookmark],
             )? > 0)
         })
         .await
@@ -488,13 +519,13 @@ pub async fn created_by(ctx: &Ctx, id: &str, agent: &str) -> ApiResult<bool> {
 }
 
 /// Whether autoname has anything left to replace: an active workspace whose
-/// title or branch is still a placeholder.
+/// title or bookmark is still a placeholder.
 pub async fn has_placeholder(ctx: &Ctx, id: &str) -> ApiResult<bool> {
     let id = id.to_string();
     ctx.db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT 1 FROM workspaces WHERE id=?1 AND archived=0 AND (title_auto=1 OR auto_branch=1)",
+                "SELECT 1 FROM workspaces WHERE id=?1 AND archived=0 AND (title_auto=1 OR auto_bookmark=1)",
                 [&id],
                 |_| Ok(()),
             )
@@ -563,6 +594,7 @@ mod migration_tests {
         assert!(!columns(&c)?.contains(&"favorite".to_string()));
         add_favorite(&c)?;
         assert!(columns(&c)?.contains(&"favorite".to_string()));
+        jj(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())
     }
@@ -574,6 +606,50 @@ mod migration_tests {
         add_favorite(&c)?;
         add_favorite(&c)?;
         assert_eq!(columns(&c)?.iter().filter(|n| *n == "favorite").count(), 1);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A v3.0 store: a worktree's branch becomes its bookmark, Main's goes,
+    /// and nothing has a jj workspace until the repo is opened again.
+    #[test]
+    fn jj_step_carries_branches_over_as_bookmarks() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        baseline(&c)?;
+        c.execute_batch(
+            "INSERT INTO projects (id, path, name, git, created_at) VALUES ('prj_1', '/r', 'r', 1, 1);
+             INSERT INTO workspaces (id, project_id, kind, path, title, branch, created_at, base, auto_branch)
+               VALUES ('wks_m', 'prj_1', 'main', '/r', 'r', 'main', 1, NULL, 0),
+                      ('wks_w', 'prj_1', 'worktree', '/w', 'w', 'feat/x', 2, 'main', 1);",
+        )?;
+        add_favorite(&c)?;
+        jj(&c)?;
+        let p = c.query_row(
+            &format!("SELECT {PROJECT_COLS} FROM projects"),
+            [],
+            project_row,
+        )?;
+        assert_eq!(p.jj, None);
+        let q = format!("SELECT {WS_COLS} FROM workspaces ORDER BY created_at");
+        let ws = c
+            .prepare(&q)?
+            .query_map([], ws_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(ws[0].kind, WorkspaceKind::Main);
+        assert_eq!(ws[0].bookmark, None);
+        assert_eq!(ws[1].kind, WorkspaceKind::Added);
+        assert_eq!(ws[1].bookmark.as_deref(), Some("feat/x"));
+        assert_eq!(ws[1].jj, None);
+        let auto: bool = c.query_row(
+            "SELECT auto_bookmark FROM workspaces WHERE id='wks_w'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(auto);
         Ok(())
     }
 }

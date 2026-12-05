@@ -25,6 +25,12 @@ pub struct Setup<'a> {
     pub name: &'a str,
     /// `git init` and commit `files`.
     pub git: bool,
+    /// With `git`: colocate jj (`jj git init --colocate`), as users do once
+    /// per repo.
+    pub jj: bool,
+    /// With `git`: a bare `origin` that has `main`, so `trunk()` is
+    /// `main@origin` (without a remote it is the root commit).
+    pub origin: bool,
     /// `(relative path, content)`.
     pub files: &'a [(&'a str, &'a str)],
     /// Daemon config TOML.
@@ -36,6 +42,8 @@ impl Default for Setup<'_> {
         Self {
             name: "repo",
             git: true,
+            jj: true,
+            origin: false,
             files: &[("a.txt", "one\n")],
             config: "",
         }
@@ -62,6 +70,24 @@ impl Setup<'_> {
             sh(&repo, &["config", "commit.gpgsign", "false"]);
             sh(&repo, &["add", "-A"]);
             sh(&repo, &["commit", "-q", "-m", "init"]);
+            if self.origin {
+                let bare = tmp.path().join("origin.git");
+                sh(
+                    tmp.path(),
+                    &["init", "-q", "--bare", &bare.to_string_lossy()],
+                );
+                sh(&repo, &["remote", "add", "origin", &bare.to_string_lossy()]);
+                sh(&repo, &["push", "-q", "origin", "main"]);
+                sh(&repo, &["fetch", "-q", "origin"]);
+            }
+            if self.jj {
+                jj(&repo, &["git", "init", "--colocate"]);
+                jj(&repo, &["config", "set", "--repo", "user.name", "Test"]);
+                jj(
+                    &repo,
+                    &["config", "set", "--repo", "user.email", "t@example.com"],
+                );
+            }
         }
         let mut config: Config = toml::from_str(self.config)?;
         config.home = tmp.path().join("home");
@@ -135,6 +161,37 @@ pub fn sh(dir: &Path, args: &[&str]) -> String {
         Ok(o) => panic!("git {args:?}: {}", String::from_utf8_lossy(&o.stderr)),
         Err(e) => panic!("git {args:?}: {e}"),
     }
+}
+
+/// Run jj in `dir` and return its stdout; panics on failure.
+pub fn jj(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("jj")
+        .args(["--no-pager", "--color", "never"])
+        .args(args)
+        .current_dir(dir)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => panic!("jj {args:?}: {}", String::from_utf8_lossy(&o.stderr)),
+        Err(e) => panic!("jj {args:?}: {e}"),
+    }
+}
+
+/// jj's workspace names in the repo at `dir`.
+pub fn jj_workspaces(dir: &Path) -> Vec<String> {
+    jj(
+        dir,
+        &[
+            "--ignore-working-copy",
+            "workspace",
+            "list",
+            "-T",
+            "name ++ \"\\n\"",
+        ],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 pub fn git_ok(dir: &Path, args: &[&str]) -> bool {

@@ -169,18 +169,8 @@ struct Flow {
 /// the agent's token.
 async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let addr = &d.addr;
+    // A colocated jj repo, as users convert theirs.
     let repo = common::init_repo(&d.home)?;
-    // Colocate with jj, as Paseo will before opening a git repo.
-    let jj = std::process::Command::new("jj")
-        .args(["git", "init", "--colocate"])
-        .current_dir(&repo)
-        .output()
-        .context("run jj")?;
-    anyhow::ensure!(
-        jj.status.success(),
-        "jj git init: {}",
-        String::from_utf8_lossy(&jj.stderr)
-    );
     let opened = client
         .call("project.open", json!({ "path": repo }), None)
         .await?;
@@ -195,15 +185,15 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let ws = client
         .call(
             "workspace.create",
-            json!({ "project_id": project_id, "branch": "e2e-branch" }),
+            json!({ "project_id": project_id, "bookmark": "e2e-branch" }),
             None,
         )
         .await?;
-    assert_eq!(ws["kind"], "worktree");
-    assert_eq!(ws["branch"], "e2e-branch");
+    assert_eq!(ws["kind"], "added");
+    assert_eq!(ws["bookmark"], "e2e-branch");
     let ws_id = ws["id"].as_str().context("workspace id")?.to_string();
     let ws_path = PathBuf::from(ws["path"].as_str().context("workspace path")?);
-    assert!(ws_path.join("README.md").exists(), "worktree checked out");
+    assert!(ws_path.join("README.md").exists(), "trunk checked out");
 
     // jj.status follows a file write in the Main workspace.
     let mut status = client
@@ -480,7 +470,7 @@ async fn agent_creates_and_uses_a_workspace(
     let made = agent
         .call(
             "workspace.create",
-            json!({ "project_id": project_id, "branch": "agent-made" }),
+            json!({ "project_id": project_id, "bookmark": "agent-made" }),
             None,
         )
         .await?;
@@ -687,7 +677,7 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     let untrusted = client
         .call(
             "workspace.create",
-            json!({ "project_id": project_id, "branch": "setup-untrusted" }),
+            json!({ "project_id": project_id, "bookmark": "setup-untrusted" }),
             None,
         )
         .await?;
@@ -724,7 +714,7 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     let ws = client
         .call(
             "workspace.create",
-            json!({ "project_id": project_id, "branch": "setup-trusted" }),
+            json!({ "project_id": project_id, "bookmark": "setup-trusted" }),
             None,
         )
         .await?;

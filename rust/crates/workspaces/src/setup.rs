@@ -368,10 +368,8 @@ pub(crate) async fn run_for_new(ctx: &Ctx, project_path: &str, w: &Workspace) {
 
 /// `workspace.setup.run`: setup again in a worktree workspace.
 async fn rerun(ctx: &Ctx, w: &Workspace) -> ApiResult<WorkspaceSetup> {
-    if w.kind != WorkspaceKind::Worktree {
-        return Err(ApiError::bad_request(
-            "setup runs only in worktree workspaces",
-        ));
+    if w.kind != WorkspaceKind::Added {
+        return Err(ApiError::bad_request("setup runs only in added workspaces"));
     }
     if w.archived {
         return Err(ApiError::bad_request("workspace is archived"));

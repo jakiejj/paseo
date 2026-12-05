@@ -1,6 +1,6 @@
 # Paseo (Rust)
 
-One binary, `paseo`, that is both the daemon and its CLI. It runs coding agents over ACP, manages projects, worktree workspaces, git and terminals, and joins other hosts into a cluster. The API contract is [API.md](API.md); the design is [DESIGN.md](DESIGN.md).
+One binary, `paseo`, that is both the daemon and its CLI. It runs coding agents over ACP, manages projects, jj workspaces and terminals, and joins other hosts into a cluster. The API contract is [API.md](API.md); the design is [DESIGN.md](DESIGN.md).
 
 ## Build and install
 
@@ -72,12 +72,12 @@ paseo agent respond <id> <request id> <option id>
 paseo agent sessions [--cwd DIR | --workspace ID] [--provider P] [--limit N]   # Claude Code / Codex sessions started outside Paseo
 paseo agent import <session id> [--provider claude] [--cwd DIR | --workspace ID]
 rust/scripts/import-from-ts.py --rs-bin PATH [--dry-run]   # import every Node Paseo agent (Claude Code, Codex) with its title; see the script header
-paseo project open [DIR]               # open a directory as a project; prints it and its Main workspace
+paseo project open [DIR]               # open a jj repo or plain directory as a project; a git repo needs `jj git init --colocate` once
 paseo project ls
 paseo project trust [DIR] [--status | --revoke]   # trust the repo's .paseo/config.toml commands as they are now (see "Trust")
 paseo workspace ls [-a] [--project ID] # -a adds archived workspaces
-paseo workspace create --project ID [--branch B] [--title T]   # a git worktree workspace
-paseo workspace archive <id>           # agents and terminals stop; a daemon-made worktree is removed
+paseo workspace create --project ID [--on REVSET] [--bookmark B] [--title T]   # a jj workspace
+paseo workspace archive <id>           # agents and terminals stop; a daemon-made workspace is forgotten (changes stay) and removed
 paseo terminal ls [--workspace ID]
 paseo terminal create [--cwd DIR | --workspace ID] [--title T] [-- cmd...]
 paseo terminal kill <id>               # it stays listed as exited
@@ -154,6 +154,7 @@ name = "Gemini"
 [workspaces]
 clone_root = "/home/me/code"           # project.clone target; default ~/code
 worktree_root = "/home/me/worktrees"   # default $PASEO_RS_HOME/worktrees
+populate_exclude = ["*.log"]           # gitignore patterns a copy-on-write populate leaves out of new workspaces
 
 [forge]
 status_poll_secs = 60                  # forge.status topic poll while subscribed

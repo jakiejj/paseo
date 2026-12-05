@@ -595,7 +595,7 @@ export interface Methods {
     params: T.ProfilesListParams;
     result: T.AdvisorProfiles;
   };
-  /** git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic */
+  /** git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic */
   "project.clone": {
     params: T.CloneParams;
     result: T.Opened;
@@ -605,7 +605,7 @@ export interface Methods {
     params: T.JjBookmarksParams;
     result: T.ProjectConfig;
   };
-  /** Make a new directory under the home directory and open it as a project */
+  /** Make a new directory under the home directory, make it a colocated jj repo and open it as a project */
   "project.create": {
     params: T.CreateDirParams;
     result: T.Opened;
@@ -615,12 +615,12 @@ export interface Methods {
     params: T.ProjectListParams;
     result: T.Project[];
   };
-  /** Open a folder as a project (idempotent by path) */
+  /** Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused */
   "project.open": {
     params: T.OpenParams;
     result: T.Opened;
   };
-  /** Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made worktrees), then drop it; the project folder and branches are untouched */
+  /** Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched */
   "project.remove": {
     params: T.IdParams;
     result: T.Done;
@@ -830,12 +830,12 @@ export interface Methods {
     params: T.UsageListParams;
     result: T.UsageList;
   };
-  /** Archive a workspace: runs teardown and removes the worktree if the daemon created it */
+  /** Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed */
   "workspace.archive": {
     params: T.IdParams;
     result: T.Workspace;
   };
-  /** Create a git worktree workspace on a new branch; runs worktree.setup (status: workspace.setup.status) */
+  /** Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status) */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
     result: T.Workspace;
@@ -1141,12 +1141,12 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "plugin.logs": { perm: "client", mcp: false, doc: "The end of an external plugin's stderr log" },
   "plugin.reload": { perm: "client", mcp: false, doc: "Re-read [plugins] from config.toml and restart external plugins" },
   "profiles.list": { perm: "agent", mcp: true, doc: "List named launch profiles, including their delegation notes" },
-  "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default) and open it; progress on the `clone` topic" },
+  "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
-  "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory and open it as a project" },
+  "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory, make it a colocated jj repo and open it as a project" },
   "project.list": { perm: "client", mcp: false, doc: "List projects, optionally only those cloned from one remote" },
-  "project.open": { perm: "client", mcp: false, doc: "Open a folder as a project (idempotent by path)" },
-  "project.remove": { perm: "client", mcp: false, doc: "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made worktrees), then drop it; the project folder and branches are untouched" },
+  "project.open": { perm: "client", mcp: false, doc: "Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused" },
+  "project.remove": { perm: "client", mcp: false, doc: "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched" },
   "project.trust": { perm: "client", mcp: false, doc: "Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget)" },
   "project.trust.status": { perm: "client", mcp: false, doc: "Whether the project's gated .paseo/config.toml sections are trusted" },
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
@@ -1188,8 +1188,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "token.revoke": { perm: "client", mcp: false, doc: "Revoke a token by id or name" },
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
-  "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown and removes the worktree if the daemon created it" },
-  "workspace.create": { perm: "agent", mcp: true, doc: "Create a git worktree workspace on a new branch; runs worktree.setup (status: workspace.setup.status)" },
+  "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed" },
+  "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },

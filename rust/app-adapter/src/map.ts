@@ -332,15 +332,15 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
 
 // ---------------------------------------------------------------- workspaces
 
-/** A jj repo (or, from a git-era daemon, a git one); without the project, a workspace with a bookmark. */
+/** A jj repo; without the project, a workspace with a bookmark. */
 function inRepo(ws: Workspace, project: Project | undefined): boolean {
-  if (project) return project.jj !== undefined || project.git === true;
+  if (project) return project.jj !== undefined;
   return workspaceBookmark(ws) !== null;
 }
 
 /** Where the app showed a branch: the workspace's bookmark. */
 function workspaceBookmark(ws: Workspace): string | null {
-  return ws.bookmark ?? ws.branch ?? null;
+  return ws.bookmark ?? null;
 }
 
 export function toPlacement(ws: Workspace, project: Project | undefined): ProjectPlacementPayload {
@@ -437,7 +437,7 @@ export function toProjectDescriptor(project: Project): WorkspaceProjectDescripto
     projectKey: projectKey(project),
     projectDisplayName: project.name || baseName(project.path),
     projectRootPath: project.path,
-    projectKind: project.jj !== undefined || project.git === true ? "git" : "directory",
+    projectKind: project.jj !== undefined ? "git" : "directory",
   };
 }
 

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::git;
+use paseo_jj::Jj;
 
 /// `git@GitHub.com:o/r.git`, `ssh://git@github.com:22/o/r`,
 /// `https://u:tok@github.com/o/r/` -> `github.com/o/r`. Scheme, userinfo and
@@ -125,30 +125,15 @@ fn is_drive_path(s: &str) -> bool {
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
-/// The remote a project is keyed by: `origin`, else the first remote. Raw
-/// URL (may carry credentials: never store or log it unredacted).
-pub async fn url(repo: &Path) -> Option<String> {
-    let names = git::git(repo).run(&["remote"]).await.ok()?;
-    let names: Vec<&str> = names
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let name = names
-        .iter()
-        .find(|n| **n == "origin")
-        .or_else(|| names.first())?;
-    let url = git::git(repo)
-        .run(&["remote", "get-url", "--", name])
-        .await
-        .ok()?;
-    let url = url.trim();
-    (!url.is_empty()).then(|| url.to_string())
+/// The remote a project is keyed by (`origin`, else the first), raw: may
+/// carry credentials, so never store or log it unredacted.
+pub async fn url(jj: &Jj, repo: &Path) -> Option<String> {
+    crate::repo::remote_url(jj, repo).await
 }
 
 /// [`url`], normalized.
-pub async fn normalized(repo: &Path) -> Option<String> {
-    normalize(&url(repo).await?)
+pub async fn normalized(jj: &Jj, repo: &Path) -> Option<String> {
+    normalize(&url(jj, repo).await?)
 }
 
 #[cfg(test)]

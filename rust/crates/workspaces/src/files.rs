@@ -125,7 +125,7 @@ pub fn list(root: &Path, rel: Option<&str>) -> ApiResult<Vec<Entry>> {
         .map_err(|e| ApiError::bad_request(format!("not a directory: {e}")))?
     {
         let Ok(e) = e else { continue };
-        if e.file_name() == ".git" {
+        if e.file_name() == ".git" || e.file_name() == ".jj" {
             continue;
         }
         if let Ok(entry) = entry_of(&root, &e.path()) {
@@ -201,7 +201,7 @@ pub fn search(root: &Path, query: &str, limit: usize) -> ApiResult<Vec<String>> 
         .collect();
     let walker = ignore::WalkBuilder::new(&root)
         .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".jj")
         .build();
     let mut hits: Vec<(i64, String)> = vec![];
     for entry in walker.take(SEARCH_WALK_CAP).flatten() {

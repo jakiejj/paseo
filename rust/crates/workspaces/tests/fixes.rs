@@ -1,4 +1,4 @@
-//! Regression tests for review findings, through a real `Ctx` and git repos.
+//! Regression tests for review findings, through a real `Ctx` and jj repos.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,11 +14,12 @@ use tokio::sync::Notify;
 
 mod common;
 
-use common::{Env, Setup, client, git_ok, next_delta, sh, write};
+use common::{Env, Setup, client, jj, jj_workspaces, next_delta, write};
 
 fn setup() -> Setup<'static> {
     Setup {
         files: &[("a.txt", "one\n"), ("src/lib.rs", "fn a() {}\n")],
+        origin: true,
         ..Setup::default()
     }
 }
@@ -171,12 +172,9 @@ async fn archive_stops_terminals_and_agents_before_removing_the_worktree() -> an
 }
 
 #[tokio::test]
-async fn invalid_branch_names_are_bad_requests() -> anyhow::Result<()> {
+async fn invalid_bookmark_names_are_bad_requests() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
-    // `@{-1}` would expand to the previous branch.
-    sh(&e.repo, &["checkout", "-q", "-b", "prev"]);
-    sh(&e.repo, &["checkout", "-q", "main"]);
     for bad in [
         "../evil",
         "-x",
@@ -186,13 +184,14 @@ async fn invalid_branch_names_are_bad_requests() -> anyhow::Result<()> {
         "a b",
         "@{-1}",
         "@",
+        "x@origin",
         "HEAD",
         "refs/heads/x",
     ] {
         assert_eq!(
             e.code(
                 "workspace.create",
-                json!({"project_id": pid, "branch": bad}),
+                json!({"project_id": pid, "bookmark": bad}),
             )
             .await,
             "bad_request",
@@ -386,156 +385,96 @@ async fn concurrent_creates_with_one_title_both_succeed() -> anyhow::Result<()> 
         e.call("workspace.create", p.clone())
     );
     let (a, b) = (a?, b?);
-    assert_ne!(a["branch"], b["branch"]);
+    assert_ne!(a["bookmark"], b["bookmark"]);
     assert_ne!(a["path"], b["path"]);
-    let mut branches = [a["branch"].clone(), b["branch"].clone()];
+    assert_ne!(a["jj"]["name"], b["jj"]["name"]);
+    let mut branches = [a["bookmark"].clone(), b["bookmark"].clone()];
     branches.sort_by_key(|v| v.to_string());
     assert_eq!(branches, [json!("same-title"), json!("same-title-1")]);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_linked_worktree_project_shares_the_repos_worktree_root() -> anyhow::Result<()> {
+async fn a_users_jj_workspace_opens_into_the_repos_project() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
-    let a = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "title": "one"}),
-        )
-        .await?;
-    // The same repo opened through a worktree made outside Paseo.
+    // The same repo opened through a jj workspace made outside Paseo.
     let linked = e.repo.with_file_name("linked");
-    assert!(git_ok(
+    jj(
         &e.repo,
         &[
-            "worktree",
+            "workspace",
             "add",
-            "-b",
+            "--name",
             "side",
-            "--",
-            &linked.to_string_lossy()
-        ]
-    ));
-    let r = e.call("project.open", json!({"path": linked})).await?;
-    let lid = r["project"]["id"].clone();
-    let b = e
-        .call(
-            "workspace.create",
-            json!({"project_id": lid, "title": "two"}),
-        )
-        .await?;
-    let parent = |w: &Value| {
-        Path::new(w["path"].as_str().unwrap_or_default())
-            .parent()
-            .map(Path::to_path_buf)
-    };
-    assert_eq!(parent(&a), parent(&b), "{a} {b} (linked project {r})");
-    Ok(())
-}
-
-/// Adds a linked worktree on `branch` at `<repo>/../<name>`, outside the daemon.
-fn user_worktree(repo: &Path, name: &str, branch: &str) -> PathBuf {
-    let dir = repo.parent().map(|p| p.join(name)).unwrap_or_default();
-    sh(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            branch,
-            "--",
-            &dir.to_string_lossy(),
+            &linked.to_string_lossy(),
         ],
     );
-    dir
-}
-
-#[tokio::test]
-async fn freeing_a_branch_keeps_other_missing_worktrees() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, _) = e.open().await?;
-    // `held`'s daemon worktree was deleted; `away` is only unmounted for now.
-    let held = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "held"}),
-        )
-        .await?;
-    std::fs::remove_dir_all(held["path"].as_str().unwrap_or_default())?;
-    let away = user_worktree(&e.repo, "away-wt", "away");
-    let parked = away.with_file_name("away-parked");
-    std::fs::rename(&away, &parked)?;
-
-    e.call(
-        "workspace.create",
-        json!({"project_id": pid, "branch": "held"}),
-    )
-    .await?;
-    std::fs::rename(&parked, &away)?;
-    assert!(git_ok(&away, &["status"]), "away's metadata survived");
+    std::fs::create_dir_all(linked.join("deep"))?;
+    for path in [linked.clone(), linked.join("deep")] {
+        let r = e.call("project.open", json!({"path": path})).await?;
+        assert_eq!(r["project"]["id"], json!(pid), "{r}");
+        assert_eq!(r["workspace"]["jj"]["name"], json!("side"));
+        assert_eq!(
+            r["workspace"]["path"],
+            json!(linked.canonicalize()?.to_string_lossy())
+        );
+    }
+    let list = e.call("workspace.list", json!({"project_id": pid})).await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(2), "{list}");
     Ok(())
 }
 
 #[tokio::test]
-async fn archive_keeps_other_missing_worktrees() -> anyhow::Result<()> {
+async fn archive_forgets_only_its_own_jj_workspace() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat"}),
+            json!({"project_id": pid, "bookmark": "feat"}),
         )
         .await?;
-    let away = user_worktree(&e.repo, "away-wt", "away");
+    // A user's workspace whose directory is away (an unmounted drive).
+    let away = e.repo.with_file_name("away");
+    jj(
+        &e.repo,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "away",
+            &away.to_string_lossy(),
+        ],
+    );
     let parked = away.with_file_name("away-parked");
     std::fs::rename(&away, &parked)?;
 
     e.call("workspace.archive", json!({"id": w["id"]})).await?;
     std::fs::rename(&parked, &away)?;
-    assert!(git_ok(&away, &["status"]), "away's metadata survived");
-
-    // A daemon worktree deleted by hand loses its metadata on archive.
-    let gone = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "gone"}),
-        )
-        .await?;
-    let gone_dir = PathBuf::from(gone["path"].as_str().unwrap_or_default());
-    std::fs::remove_dir_all(&gone_dir)?;
-    e.call("workspace.archive", json!({"id": gone["id"]}))
-        .await?;
-    let list = sh(&e.repo, &["worktree", "list", "--porcelain"]);
-    assert!(!list.contains(&*gone_dir.to_string_lossy()), "{list}");
+    let names = jj_workspaces(&e.repo);
+    assert!(names.contains(&"away".to_string()), "{names:?}");
+    assert!(!names.contains(&"paseo-feat".to_string()), "{names:?}");
+    jj(&away, &["status"]);
     Ok(())
 }
 
-/// DESIGN D5: worktree ownership lives in the database. After a restart on a
-/// wiped database the daemon's old worktrees are ordinary worktrees: never
-/// adopted as daemon-made, never removed by an archive or a project removal,
-/// and their branches stay checked out there. Only a stale one (directory
-/// gone) under the project's worktree dir is still cleared to free its branch.
+/// DESIGN D5: workspace ownership lives in the database. After a restart on
+/// a wiped database the daemon's old workspaces are ordinary jj workspaces:
+/// never adopted as daemon-made, never forgotten or removed by an archive or
+/// a project removal.
 #[tokio::test]
-async fn worktrees_survive_a_wiped_database() -> anyhow::Result<()> {
+async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
     let kept = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "kept"}),
+            json!({"project_id": pid, "bookmark": "kept"}),
         )
         .await?;
     let kept_dir = PathBuf::from(kept["path"].as_str().unwrap_or_default());
     write(&kept_dir.join("wip.txt"), "uncommitted\n");
-    let stale = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "stale"}),
-        )
-        .await?;
-    let stale_dir = PathBuf::from(stale["path"].as_str().unwrap_or_default());
 
     // Same home, fresh database.
     let ctx =
@@ -564,51 +503,30 @@ async fn worktrees_survive_a_wiped_database() -> anyhow::Result<()> {
         "nothing adopted as daemon-made: {listed:?}"
     );
 
-    // The old worktree still holds its branch.
-    let err = call(
-        "workspace.create",
-        json!({"project_id": pid, "branch": "kept"}),
-    )
-    .await
-    .err()
-    .map(|e| (e.code, e.message))
-    .unwrap_or_default();
-    assert_eq!(err.0, "bad_request", "{err:?}");
-    assert!(err.1.contains("already checked out"), "{err:?}");
-
-    // A new worktree never reuses the old directory.
+    // A new workspace never reuses the old directory or jj name.
     let fresh = call(
         "workspace.create",
-        json!({"project_id": pid, "branch": "KEPT"}),
+        json!({"project_id": pid, "bookmark": "kept"}),
     )
     .await?;
     assert_ne!(fresh["path"], kept["path"], "{fresh}");
-
-    // A stale one under the worktree dir is still cleared to free its branch.
-    std::fs::remove_dir_all(&stale_dir)?;
-    call(
-        "workspace.create",
-        json!({"project_id": pid, "branch": "stale"}),
-    )
-    .await?;
+    assert_eq!(fresh["jj"]["name"], json!("paseo-kept-1"));
 
     // Removing the project archives what this database knows; the old
-    // worktree is untouched.
+    // workspace is untouched.
     call("project.remove", json!({"id": pid})).await?;
     assert_eq!(
         std::fs::read_to_string(kept_dir.join("wip.txt"))?,
         "uncommitted\n"
     );
-    let list = sh(&e.repo, &["worktree", "list", "--porcelain"]);
-    assert!(list.contains(&*kept_dir.to_string_lossy()), "{list}");
-    assert!(git_ok(&kept_dir, &["status"]));
+    assert!(jj_workspaces(&e.repo).contains(&"paseo-kept".to_string()));
 
-    // Opened on its own, the old worktree joins its repository's project as
-    // a worktree nobody made here: archiving and removing it leave it on disk.
+    // Opened on its own, the old workspace joins its repo's project as one
+    // nobody made here: archiving and removing it leave it on disk.
     let own = call("project.open", json!({"path": kept_dir})).await?;
     assert_eq!(own["project"]["path"], json!(e.repo.to_string_lossy()));
     assert_eq!(own["workspace"]["path"], json!(kept_dir.to_string_lossy()));
-    assert_eq!(own["workspace"]["kind"], json!("worktree"));
+    assert_eq!(own["workspace"]["kind"], json!("added"));
     assert_ne!(own["workspace"]["created_by_daemon"], json!(true), "{own}");
     call("workspace.archive", json!({"id": own["workspace"]["id"]})).await?;
     call("project.remove", json!({"id": own["project"]["id"]})).await?;
@@ -616,7 +534,8 @@ async fn worktrees_survive_a_wiped_database() -> anyhow::Result<()> {
         std::fs::read_to_string(kept_dir.join("wip.txt"))?,
         "uncommitted\n"
     );
-    assert!(git_ok(&kept_dir, &["status"]));
+    assert!(jj_workspaces(&e.repo).contains(&"paseo-kept".to_string()));
     ctx.cancel.cancel();
+
     Ok(())
 }

@@ -172,17 +172,21 @@ enum WorkspaceCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Create a git worktree workspace.
+    /// Create a jj workspace.
     Create {
         #[arg(long)]
         project: String,
-        /// Branch to check out or create (default: from the title, else a random name).
+        /// Revset of the change to start on (default: trunk()).
         #[arg(long)]
-        branch: Option<String>,
+        on: Option<String>,
+        /// Bookmark to push (default: from the title, else a random name).
+        #[arg(long)]
+        bookmark: Option<String>,
         #[arg(long)]
         title: Option<String>,
     },
-    /// Archive a workspace: its agents and terminals stop, a daemon-made worktree is removed.
+    /// Archive a workspace: its agents and terminals stop; a daemon-made one is
+    /// forgotten by jj (its changes stay) and its directory removed.
     Archive { id: String },
 }
 
@@ -968,10 +972,11 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             }
             WorkspaceCmd::Create {
                 project,
-                branch,
+                on,
+                bookmark,
                 title,
             } => {
-                let p = json!({ "project_id": project, "branch": branch, "title": title });
+                let p = json!({ "project_id": project, "on": on, "bookmark": bookmark, "title": title });
                 api.show(View::Workspace, "workspace.create", p).await?
             }
             WorkspaceCmd::Archive { id } => {

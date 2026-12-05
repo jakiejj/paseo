@@ -183,7 +183,7 @@ impl Forge {
     /// `gh pr view` for the workspace's branch; `pr: None` without one.
     pub async fn fetch(&self, w: &Workspace) -> ApiResult<ForgeStatus> {
         let dir = Path::new(&w.path);
-        let branch = current_branch(dir).await.or_else(|| w.branch.clone());
+        let branch = current_branch(dir).await.or_else(|| w.bookmark.clone());
         let mut status = ForgeStatus {
             workspace_id: w.id.clone(),
             branch,
@@ -420,9 +420,7 @@ impl Forge {
         let (title, body) = match (clean(p.title), p.body) {
             (Some(t), Some(b)) => (t, b),
             (title, body) => {
-                let (gt, gb) = self
-                    .pr_text(dir, &branch, base.as_deref().or(w.base.as_deref()))
-                    .await;
+                let (gt, gb) = self.pr_text(dir, &branch, base.as_deref()).await;
                 (title.unwrap_or(gt), body.unwrap_or(gb))
             }
         };

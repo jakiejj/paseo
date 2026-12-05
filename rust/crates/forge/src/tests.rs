@@ -121,6 +121,16 @@ async fn env() -> anyhow::Result<Env> {
     ] {
         sh(&repo, args);
     }
+    // Paseo opens only jj repos; users colocate once.
+    let jj = std::process::Command::new("jj")
+        .args(["git", "init", "--colocate"])
+        .current_dir(&repo)
+        .output()?;
+    assert!(
+        jj.status.success(),
+        "{}",
+        String::from_utf8_lossy(&jj.stderr)
+    );
     let config = Config {
         home: tmp.path().join("home"),
         ..Config::default()
@@ -153,7 +163,9 @@ impl Env {
             .await
     }
 
-    /// A daemon worktree on `branch` with one commit; returns (id, path, HEAD).
+    /// A daemon-made workspace on `branch` with one commit; returns (id, path,
+    /// HEAD). jj workspaces have no branch checked out: the git branch is made
+    /// here, as a user would, until forge keys on bookmarks (docs/jj.md chunk 7).
     async fn worktree(&self, branch: &str) -> anyhow::Result<(String, PathBuf, String)> {
         let opened = self
             .call("project.open", json!({"path": self.repo}))
@@ -161,10 +173,11 @@ impl Env {
         let w = self
             .call(
                 "workspace.create",
-                json!({"project_id": opened["project"]["id"], "branch": branch}),
+                json!({"project_id": opened["project"]["id"], "bookmark": branch}),
             )
             .await?;
         let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
+        sh(&path, &["checkout", "-q", "-b", branch]);
         std::fs::write(path.join("b.txt"), "two\n")?;
         sh(&path, &["add", "-A"]);
         sh(
@@ -308,14 +321,17 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     assert_eq!(r["url"], json!("https://github.com/acme/app/pull/43"));
     assert_eq!(r["number"], json!(43));
     assert_eq!(r["status"]["pr"]["number"], json!(42));
-    // A git worktree is not a jj workspace, so nothing was pushed: create
-    // pushes through `jj.git.push`, which only jj workspaces take.
+    // Create pushed the bookmark through `jj.git.push` first.
     let remote_ref = std::process::Command::new("git")
         .args(["rev-parse", "--verify", "refs/heads/feat/gen"])
         .current_dir(&e.remote)
         .output()?;
-    assert!(!remote_ref.status.success());
-    assert!(events.try_recv().is_err(), "no jj.pushed");
+    assert!(remote_ref.status.success());
+    let mut pushed = false;
+    while let Ok(ev) = events.try_recv() {
+        pushed |= ev.kind == "jj.pushed";
+    }
+    assert!(pushed, "jj.pushed");
 
     let calls = e.gh.calls("pr create");
     let (cwd, args) = &calls[0];

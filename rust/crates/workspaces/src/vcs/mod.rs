@@ -20,7 +20,7 @@ use std::sync::Arc;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Registry};
 use paseo_jj::model::Change;
 use paseo_jj::{Jj, Tools};
-use paseo_protocol::types::{Workspace, WorkspaceKind};
+use paseo_protocol::types::Workspace;
 use serde::Deserialize;
 
 use crate::store;
@@ -33,14 +33,24 @@ pub struct Vcs {
     ops_watchers: Arc<ops::OpsWatchers>,
 }
 
+/// jj and git on the daemon's `PATH`, looked up once per process.
+pub(crate) async fn tools() -> &'static Tools {
+    static TOOLS: tokio::sync::OnceCell<Tools> = tokio::sync::OnceCell::const_new();
+    TOOLS.get_or_init(|| Tools::detect_from_env(None)).await
+}
+
+/// The host's jj, or `failed_precondition` with the install hint.
+pub(crate) async fn host_jj() -> ApiResult<Jj> {
+    tools().await.jj()
+}
+
 impl Vcs {
     /// Look up jj on the daemon's `PATH`. A missing or too-old jj is kept as
     /// an error: every method that needs it answers `failed_precondition`
     /// with the install hint, and the daemon keeps running.
     pub async fn detect() -> Vcs {
-        let tools = Tools::detect_from_env(None).await;
         Vcs {
-            jj: tools.jj(),
+            jj: host_jj().await,
             watchers: Arc::default(),
             ops_watchers: Arc::default(),
         }
@@ -56,22 +66,11 @@ pub struct WsParams {
     pub workspace_id: String,
 }
 
-/// The jj workspace behind a Paseo workspace.
-///
-/// STUB for chunk 3 (projects and workspaces on jj): that chunk stores each
-/// workspace's jj name and colocation on `Workspace` and this function reads
-/// them. Until then the Main workspace is jj's `default` and a worktree
-/// workspace is `paseo-<dir>`, which is what chunk 3 will also name them.
-pub(crate) fn jj_workspace(jj: &Jj, w: &Workspace) -> paseo_jj::Workspace {
-    paseo_jj::Workspace::new(jj.clone(), &w.path, jj_name(w))
-}
-
-/// The jj workspace name of a Paseo workspace (STUB for chunk 3, as above).
-pub(crate) fn jj_name(w: &Workspace) -> String {
-    match w.kind {
-        WorkspaceKind::Main => "default".to_string(),
-        WorkspaceKind::Worktree => format!("paseo-{}", dir_name(&w.path)),
-    }
+/// The jj workspace behind a Paseo workspace, `None` without one (a plain
+/// directory, or a git worktree from before jj).
+pub(crate) fn jj_workspace(jj: &Jj, w: &Workspace) -> Option<paseo_jj::Workspace> {
+    let name = &w.jj.as_ref()?.name;
+    Some(paseo_jj::Workspace::new(jj.clone(), &w.path, name))
 }
 
 /// jj workspace names of one project, mapped to Paseo workspace ids. jj
@@ -84,7 +83,9 @@ impl Names {
     pub(crate) async fn load(ctx: &Ctx, w: &Workspace) -> ApiResult<Names> {
         let all = store::workspaces(ctx, Some(w.project_id.clone()), Some(false)).await?;
         Ok(Names(
-            all.iter().map(|x| (jj_name(x), x.id.clone())).collect(),
+            all.iter()
+                .filter_map(|x| Some((x.jj.as_ref()?.name.clone(), x.id.clone())))
+                .collect(),
         ))
     }
 
@@ -135,12 +136,10 @@ impl JjWs {
     }
 }
 
-/// The bookmark a workspace pushes when the caller names none.
-///
-/// STUB for chunk 3, which stores `Workspace.bookmark`. Until then: the
-/// directory's name.
+/// The bookmark a workspace pushes when the caller names none: its own,
+/// else (the Main workspace, a workspace the user added) the directory's name.
 pub(crate) fn default_bookmark(w: &Workspace) -> String {
-    dir_name(&w.path)
+    w.bookmark.clone().unwrap_or_else(|| dir_name(&w.path))
 }
 
 fn dir_name(path: &str) -> String {
@@ -150,19 +149,20 @@ fn dir_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// A Paseo workspace the caller may use, as a jj workspace. A workspace whose
-/// directory has no `.jj` (a project not colocated yet) answers
-/// `failed_precondition`.
+/// A Paseo workspace the caller may use, as a jj workspace. A workspace with
+/// no jj workspace behind it answers `failed_precondition`.
 pub(crate) async fn jj_ws(ctx: &Ctx, caller: &Caller, vcs: &Vcs, id: &str) -> ApiResult<JjWs> {
     let w = crate::ws_for(ctx, caller, id).await?;
     let jj = vcs.jj()?;
-    if !Path::new(&w.path).join(".jj").is_dir() {
-        return Err(ApiError::failed_precondition(format!(
-            "{} is not a jj workspace; colocate its project first",
-            w.path
-        )));
-    }
-    let ws = jj_workspace(&jj, &w);
+    let ws = jj_workspace(&jj, &w)
+        .filter(|_| Path::new(&w.path).join(".jj").is_dir())
+        .ok_or_else(|| {
+            ApiError::failed_precondition(format!(
+                "{} is not a jj workspace. If its project is a git repository, run `{}` in it and open it again",
+                w.path,
+                crate::repo::CONVERT
+            ))
+        })?;
     let names = Names::load(ctx, &w).await?;
     Ok(JjWs { w, ws, names })
 }

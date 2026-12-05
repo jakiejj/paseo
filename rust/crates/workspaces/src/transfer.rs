@@ -123,8 +123,6 @@ pub struct ReceiveParams {
     pub remote: String,
     pub branch: String,
     pub title: String,
-    #[serde(default)]
-    pub base: Option<String>,
     /// The bundle carries `refs/paseo/move/<move id>` with the working tree.
     pub snapshot: bool,
     #[serde(default)]
@@ -335,15 +333,19 @@ async fn move_workspace(
         return Err(ApiError::bad_request("the workspace is archived"));
     }
     let project = store::project(ctx, &w.project_id).await?;
-    if !project.git {
-        return Err(ApiError::bad_request("only git workspaces can move"));
+    if project.jj.is_none() {
+        return Err(ApiError::bad_request("only jj workspaces can move"));
     }
     let repo = PathBuf::from(&project.path);
     let dir = PathBuf::from(&w.path);
-    let branch = git::current_branch(&dir).await.ok_or_else(|| {
-        ApiError::bad_request("the workspace has a detached HEAD; check out a branch first")
-    })?;
-    let remote_url = remote::url(&repo).await.ok_or_else(|| {
+    // The bookmark travels as the git branch it exports to. docs/jj.md
+    // chunk 8 moves `trunk()..@` instead.
+    let branch = w
+        .bookmark
+        .clone()
+        .ok_or_else(|| ApiError::bad_request("the workspace has no bookmark; set one first"))?;
+    let jj = crate::vcs::host_jj().await?;
+    let remote_url = remote::url(&jj, &repo).await.ok_or_else(|| {
         ApiError::bad_request(
             "the project has no git remote; the target host finds or clones the project by it",
         )
@@ -402,7 +404,6 @@ async fn move_workspace(
         remote: remote_key,
         branch,
         title: w.title.clone(),
-        base: w.base.clone(),
         snapshot: out.snap_ref.is_some(),
         clone_id: p.clone_id.clone(),
         dir: p.dir.clone(),
@@ -689,16 +690,12 @@ impl Drop for InGuard {
 }
 
 /// The branch the moved work lands on: `wanted` when it is free or
-/// fast-forwards to `sha` without being checked out anywhere, else a new
-/// `wanted-N`. Creates or updates the branch ref.
+/// fast-forwards to `sha`, else a new `wanted-N`. Creates or updates the
+/// branch ref.
 async fn land_branch(repo: &Path, wanted: &str, sha: &str) -> ApiResult<String> {
-    let held = git::worktrees(repo)
-        .await?
-        .iter()
-        .any(|w| w.usable() && w.branch.as_deref() == Some(wanted));
     let head = format!("refs/heads/{wanted}");
     if let Some(old) = verify(repo, &head).await {
-        if old == sha && !held {
+        if old == sha {
             return Ok(wanted.into());
         }
         let ff = git::git(repo)
@@ -707,13 +704,16 @@ async fn land_branch(repo: &Path, wanted: &str, sha: &str) -> ApiResult<String> 
             .await?
             .status
             .success();
-        if ff && !held {
+        if ff {
             git::git(repo)
                 .run(&["update-ref", &head, sha, &old])
                 .await?;
             return Ok(wanted.into());
         }
-        let name = crate::unique_branch(repo, wanted).await?;
+        let out = git::git(repo)
+            .run(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"])
+            .await?;
+        let name = crate::slug::unique_branch(&out.lines().map(str::to_string).collect(), wanted);
         git::git(repo)
             .run(&["update-ref", &format!("refs/heads/{name}"), sha, ""])
             .await?;
@@ -795,7 +795,7 @@ async fn receive_inner(
     let found = store::projects_by_remote(ctx, &p.remote)
         .await?
         .into_iter()
-        .find(|pr| pr.git && Path::new(&pr.path).is_dir());
+        .find(|pr| pr.jj.is_some() && Path::new(&pr.path).is_dir());
     let (project, cloned) = match found {
         Some(pr) => (pr, false),
         None => {
@@ -839,7 +839,7 @@ async fn receive_inner(
         verified?;
     }
 
-    progress(run, "Creating worktree", None, None);
+    progress(run, "Creating workspace", None, None);
     let mut fetch = vec![
         "fetch".to_string(),
         "-q".into(),
@@ -862,19 +862,13 @@ async fn receive_inner(
         &caller,
         CreateParams {
             project_id: project.id.clone(),
-            branch: Some(branch),
-            base: None,
+            on: Some(sha),
+            bookmark: Some(branch),
             title: Some(p.title.clone()),
-            op: None,
+            ..CreateParams::default()
         },
     )
     .await?;
-    // Keep the source's comparison base when it means something here.
-    if let Some(base) = &p.base
-        && verify(&repo, base).await.is_some()
-    {
-        store::set_field(ctx, &w.id, store::WsField::Base(base.clone())).await?;
-    }
     let mut carried = false;
     if p.snapshot {
         let dir = Path::new(&w.path);

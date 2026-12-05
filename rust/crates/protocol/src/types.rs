@@ -15,8 +15,10 @@ pub struct Project {
     /// Absolute path of the main checkout or directory.
     pub path: String,
     pub name: String,
-    /// True when `path` is a git repository.
-    pub git: bool,
+    /// Set when `path` is a jj repo; absent for a plain directory. Paseo
+    /// refuses git repos without jj (docs/jj.md, decision 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jj: Option<ProjectJj>,
     pub created_at: Timestamp,
     /// Normalized URL of the repository's `origin` (else first) remote,
     /// `host/owner/repo` (no scheme, user, port or `.git`; host lowercased).
@@ -33,12 +35,30 @@ pub struct Project {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ProjectJj {
+    /// A `.git` sits next to `.jj`, so git tools work in the project.
+    pub colocated: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceKind {
-    /// The project's own directory (main checkout or plain directory).
+    /// The project's own directory: jj's `default` workspace, or a plain
+    /// directory.
     Main,
-    /// A git worktree the daemon created.
-    Worktree,
+    /// A secondary jj workspace (`jj workspace add`), or a git worktree from
+    /// before jj.
+    Added,
+}
+
+/// The jj workspace behind a Paseo workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct WorkspaceJjInfo {
+    /// jj's workspace name: `default` for Main, `paseo-<slug>` for workspaces
+    /// the daemon adds.
+    pub name: String,
+    /// The workspace is also a git worktree (detached `HEAD`).
+    pub colocated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -48,16 +68,21 @@ pub struct Workspace {
     pub kind: WorkspaceKind,
     pub path: String,
     pub title: String,
+    /// Absent for a plain directory and for git worktrees made before jj.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
+    pub jj: Option<WorkspaceJjInfo>,
+    /// The bookmark push and pull requests use. Only a name: jj gets the
+    /// bookmark on the first push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
+    /// Set on workspaces `workspace.create` made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub populate: Option<Populate>,
     pub archived: bool,
-    /// True when the daemon created this worktree; archive deletes only those.
+    /// True when the daemon created this workspace; archive deletes only those.
     pub created_by_daemon: bool,
-    /// The ref a worktree branched from (what its changes compare against).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
     pub created_at: Timestamp,
-    /// Archive this workspace (and its daemon-made worktree) when its pull
+    /// Archive this workspace (and its daemon-made directory) when its pull
     /// request merges (V7 change-request watch). Set with `workspace.update`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_archive_on_merge: bool,

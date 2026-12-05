@@ -138,7 +138,7 @@ pub fn render(view: View, v: &Value) -> String {
         View::Attention => fields(v, &["id", "kind", "target", "title"]),
         View::Projects => fields(v, &["id", "name", "path"]),
         View::Workspaces => table(
-            &["ID", "PROJECT", "KIND", "BRANCH", "TITLE", "PATH"],
+            &["ID", "PROJECT", "KIND", "BOOKMARK", "TITLE", "PATH"],
             &rows(v, |w| {
                 let kind = if w["archived"] == Value::Bool(true) {
                     format!("{} (archived)", s(&w["kind"]))
@@ -149,7 +149,7 @@ pub fn render(view: View, v: &Value) -> String {
                     s(&w["id"]),
                     s(&w["project_id"]),
                     kind,
-                    s(&w["branch"]),
+                    s(&w["bookmark"]),
                     s(&w["title"]),
                     s(&w["path"]),
                 ]

@@ -93,5 +93,22 @@ pub fn init_repo(dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::write(repo.join("README.md"), "hi\n")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "-qm", "init"])?;
+    // An origin with `main`, so `trunk()` (where workspaces start) has it.
+    let origin = dir.join("origin.git");
+    git(dir, &["init", "-q", "--bare", &origin.to_string_lossy()])?;
+    git(
+        &repo,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    )?;
+    git(&repo, &["push", "-q", "origin", "main"])?;
+    git(&repo, &["fetch", "-q", "origin"])?;
+    // Paseo opens only jj repos; users colocate once.
+    let out = std::process::Command::new("jj")
+        .args(["git", "init", "--colocate"])
+        .current_dir(&repo)
+        .output()?;
+    if !out.status.success() {
+        bail!("jj git init: {}", String::from_utf8_lossy(&out.stderr));
+    }
     Ok(repo)
 }
