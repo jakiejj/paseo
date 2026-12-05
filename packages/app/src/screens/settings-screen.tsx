@@ -1245,7 +1245,9 @@ function SettingsSidebar({
               style={sidebarStyles.historyHeader}
               testID="settings-sidebar-header"
             >
-              {windowOwnsTopLeft ? null : <ExitSettingsButton tooltipSide="bottom" />}
+              {/* The layout's window-corner toggle is off on the settings route, so the exit
+                  button takes the sidebar toggle's place here, beside the window controls too. */}
+              <ExitSettingsButton tooltipSide="bottom" extraMutedIdleIcon={windowOwnsTopLeft} />{" "}
               <NavigationHistoryButtons extraMutedIcons={windowOwnsTopLeft} />
             </WindowChromeSafeArea>
           </View>
