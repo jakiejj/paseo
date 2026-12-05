@@ -5,7 +5,7 @@
 // `ChangesPanelView` draws a status it is given; `JjChangesPanel` reads it and owns the actions
 // and sheets.
 
-import { MoreVertical, RotateCcw } from "lucide-react-native";
+import { RotateCcw } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
@@ -13,16 +13,9 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
 import { ICON_SIZE } from "@/styles/theme";
 import type { TopicSource } from "@/subscriptions/source";
@@ -53,9 +46,9 @@ import { CommitSheet } from "./commit-sheet";
 import { ConflictView, type ConflictTarget } from "./conflict-view";
 import { JjDiffSheet } from "./diff-files";
 import { FileStatusIcon } from "./file-status-icon";
+import { RowKebab, useRowHover } from "./row-kebab";
 import { StackRow, type StackRowAction } from "./stack-row";
 
-const ThemedKebab = withUnistyles(MoreVertical);
 const ThemedRestore = withUnistyles(RotateCcw);
 
 // ---------------------------------------------------------------- view
@@ -324,15 +317,6 @@ function PanelHeader({
   );
 }
 
-function renderKebabIcon({ hovered }: { hovered?: boolean }): ReactElement {
-  return (
-    <ThemedKebab
-      size={ICON_SIZE.sm}
-      uniProps={hovered ? foregroundIconColorMapping : mutedIconColorMapping}
-    />
-  );
-}
-
 const restoreIcon = <ThemedRestore size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 
 function WorkingCopyFileRow({
@@ -347,14 +331,9 @@ function WorkingCopyFileRow({
   onRestore: (file: JjFile) => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
-  const [isHovered, setIsHovered] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const hover = useRowHover();
   const handleOpen = useCallback(() => onOpen(file), [file, onOpen]);
   const handleRestore = useCallback(() => onRestore(file), [file, onRestore]);
-  const showKebab = isHovered || isNative || isCompact || menuOpen;
   const rowStyle = useCallback(
     ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.fileRow,
@@ -366,12 +345,7 @@ function WorkingCopyFileRow({
   const path =
     file.old_path && file.old_path !== file.path ? `${file.old_path} → ${file.path}` : file.path;
   return (
-    <View
-      style={styles.rowContainer}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      testID={`jj-file-${file.path}`}
-    >
+    <View style={styles.rowContainer} {...hover.handlers} testID={`jj-file-${file.path}`}>
       <PressHighlight
         accessibilityRole="button"
         accessibilityLabel={file.path}
@@ -383,34 +357,19 @@ function WorkingCopyFileRow({
         <Text style={styles.filePath} numberOfLines={1}>
           {path}
         </Text>
-        <View
-          style={[styles.kebabSlot, !showKebab && styles.hidden]}
-          pointerEvents={showKebab ? "auto" : "none"}
+        <RowKebab
+          rowHovered={hover.hovered}
+          accessibilityLabel={t("rustV2.jj.file.actions")}
+          width={200}
+          testID={`jj-file-kebab-${file.path}`}
         >
-          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-            <DropdownMenuTrigger
-              hitSlop={8}
-              style={kebabTriggerStyle}
-              accessibilityRole="button"
-              accessibilityLabel={t("rustV2.jj.file.actions")}
-              testID={`jj-file-kebab-${file.path}`}
-            >
-              {renderKebabIcon}
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" width={200}>
-              <DropdownMenuItem leading={restoreIcon} onSelect={handleRestore}>
-                {t("rustV2.jj.file.restore")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </View>
+          <DropdownMenuItem leading={restoreIcon} onSelect={handleRestore}>
+            {t("rustV2.jj.file.restore")}
+          </DropdownMenuItem>
+        </RowKebab>
       </PressHighlight>
     </View>
   );
-}
-
-function kebabTriggerStyle({ hovered = false }: { hovered?: boolean }) {
-  return [styles.kebabTrigger, hovered && styles.kebabTriggerHovered];
 }
 
 /** An expanded stack change's files, read with `jj.diff`. */
@@ -865,22 +824,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontFamily: theme.fontFamily.mono,
-  },
-  kebabSlot: {
-    width: 22,
-    height: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  hidden: {
-    opacity: 0,
-  },
-  kebabTrigger: {
-    padding: 2,
-    borderRadius: 4,
-  },
-  kebabTriggerHovered: {
-    backgroundColor: theme.colors.surface2,
   },
   changeFilesState: {
     flexDirection: "row",

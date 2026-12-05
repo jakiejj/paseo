@@ -10,7 +10,6 @@ import {
   Bookmark,
   ChevronRight,
   GitBranchPlus,
-  MoreVertical,
   PenLine,
   Pencil,
   Scissors,
@@ -18,25 +17,18 @@ import {
   Upload,
   Waypoints,
 } from "lucide-react-native";
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { changeIdParts, changeSubject } from "../model";
 import type { Change } from "../wire";
+import { RowKebab, RowKebabPlaceholder, useRowHover } from "./row-kebab";
 
 export type StackRowAction =
   | "describe"
@@ -69,7 +61,6 @@ export interface StackRowProps {
 }
 
 const ThemedChevron = withUnistyles(ChevronRight);
-const ThemedKebab = withUnistyles(MoreVertical);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedNew = withUnistyles(GitBranchPlus);
 const ThemedEdit = withUnistyles(PenLine);
@@ -95,13 +86,8 @@ export function StackRow({
   children,
   testID,
 }: StackRowProps): ReactElement {
-  const isCompact = useIsCompactFormFactor();
-  const [isHovered, setIsHovered] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const hover = useRowHover();
   const handlePress = useCallback(() => onToggle?.(change), [change, onToggle]);
-  const showKebab = isHovered || isNative || isCompact || menuOpen;
   const accessibilityState = useMemo(
     () => (isTrunk ? undefined : { expanded }),
     [expanded, isTrunk],
@@ -117,12 +103,7 @@ export function StackRow({
   );
 
   return (
-    <View
-      style={styles.container}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      testID={rowTestID}
-    >
+    <View style={styles.container} {...hover.handlers} testID={rowTestID}>
       <PressHighlight
         accessibilityRole="button"
         accessibilityState={accessibilityState}
@@ -142,23 +123,17 @@ export function StackRow({
           <RowBadges change={change} />
           <ChangeStat change={change} testID={`${rowTestID}-stat`} />
           {isTrunk ? (
-            <View style={styles.kebabSlot} />
+            <RowKebabPlaceholder />
           ) : (
-            <View
-              style={[styles.kebabSlot, !showKebab && styles.hidden]}
-              pointerEvents={showKebab ? "auto" : "none"}
-            >
-              <StackRowMenu
-                change={change}
-                isWorkingCopy={isWorkingCopy}
-                isOtherWorkingCopy={otherWorkspaces.length > 0}
-                canSquash={canSquash}
-                open={menuOpen}
-                onOpenChange={setMenuOpen}
-                onAction={onAction}
-                testID={`${rowTestID}-kebab`}
-              />
-            </View>
+            <StackRowMenu
+              change={change}
+              rowHovered={hover.hovered}
+              isWorkingCopy={isWorkingCopy}
+              isOtherWorkingCopy={otherWorkspaces.length > 0}
+              canSquash={canSquash}
+              onAction={onAction}
+              testID={`${rowTestID}-kebab`}
+            />
           )}
           <RowChevron hidden={isTrunk} expanded={expanded} />
         </View>
@@ -271,15 +246,6 @@ function ChangeStat({ change, testID }: { change: Change; testID: string }): Rea
   );
 }
 
-function renderKebabIcon({ hovered }: { hovered?: boolean }): ReactElement {
-  return (
-    <ThemedKebab
-      size={ICON_SIZE.sm}
-      uniProps={hovered ? foregroundIconColorMapping : mutedIconColorMapping}
-    />
-  );
-}
-
 const describeIcon = <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const newIcon = <ThemedNew size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const editIcon = <ThemedEdit size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
@@ -292,81 +258,68 @@ const abandonIcon = <ThemedTrash size={ICON_SIZE.sm} uniProps={destructiveColor}
 
 function StackRowMenu({
   change,
+  rowHovered,
   isWorkingCopy,
   isOtherWorkingCopy,
   canSquash,
-  open,
-  onOpenChange,
   onAction,
   testID,
 }: {
   change: Change;
+  rowHovered: boolean;
   isWorkingCopy: boolean;
   isOtherWorkingCopy: boolean;
   canSquash: boolean;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   onAction?: (action: StackRowAction, change: Change) => void;
   testID: string;
 }): ReactElement {
   const { t } = useTranslation();
   const select = (action: StackRowAction) => () => onAction?.(action, change);
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger
-        hitSlop={8}
-        style={kebabTriggerStyle}
-        accessibilityRole="button"
-        accessibilityLabel={t("rustV2.jj.row.actions")}
-        testID={testID}
+    <RowKebab
+      rowHovered={rowHovered}
+      accessibilityLabel={t("rustV2.jj.row.actions")}
+      testID={testID}
+    >
+      <DropdownMenuItem leading={describeIcon} onSelect={select("describe")}>
+        {t("rustV2.jj.row.describe")}
+      </DropdownMenuItem>
+      <DropdownMenuItem leading={newIcon} onSelect={select("new")}>
+        {t("rustV2.jj.row.newOnTop")}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        leading={editIcon}
+        disabled={isWorkingCopy || isOtherWorkingCopy}
+        onSelect={select("edit")}
       >
-        {renderKebabIcon}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" width={220}>
-        <DropdownMenuItem leading={describeIcon} onSelect={select("describe")}>
-          {t("rustV2.jj.row.describe")}
-        </DropdownMenuItem>
-        <DropdownMenuItem leading={newIcon} onSelect={select("new")}>
-          {t("rustV2.jj.row.newOnTop")}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          leading={editIcon}
-          disabled={isWorkingCopy || isOtherWorkingCopy}
-          onSelect={select("edit")}
-        >
-          {t("rustV2.jj.row.edit")}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          leading={squashIcon}
-          disabled={!canSquash || change.empty}
-          onSelect={select("squash")}
-        >
-          {t("rustV2.jj.row.squash")}
-        </DropdownMenuItem>
-        <DropdownMenuItem leading={splitIcon} disabled={change.empty} onSelect={select("split")}>
-          {t("rustV2.jj.row.split")}
-        </DropdownMenuItem>
-        <DropdownMenuItem leading={rebaseIcon} onSelect={select("rebase")}>
-          {t("rustV2.jj.row.rebaseOntoTrunk")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem leading={bookmarkIcon} onSelect={select("bookmark")}>
-          {t("rustV2.jj.row.setBookmark")}
-        </DropdownMenuItem>
-        <DropdownMenuItem leading={pushIcon} disabled={change.empty} onSelect={select("push")}>
-          {t("rustV2.jj.row.push")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem leading={abandonIcon} destructive onSelect={select("abandon")}>
-          {t("rustV2.jj.row.abandon")}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        {t("rustV2.jj.row.edit")}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        leading={squashIcon}
+        disabled={!canSquash || change.empty}
+        onSelect={select("squash")}
+      >
+        {t("rustV2.jj.row.squash")}
+      </DropdownMenuItem>
+      <DropdownMenuItem leading={splitIcon} disabled={change.empty} onSelect={select("split")}>
+        {t("rustV2.jj.row.split")}
+      </DropdownMenuItem>
+      <DropdownMenuItem leading={rebaseIcon} onSelect={select("rebase")}>
+        {t("rustV2.jj.row.rebaseOntoTrunk")}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem leading={bookmarkIcon} onSelect={select("bookmark")}>
+        {t("rustV2.jj.row.setBookmark")}
+      </DropdownMenuItem>
+      <DropdownMenuItem leading={pushIcon} disabled={change.empty} onSelect={select("push")}>
+        {t("rustV2.jj.row.push")}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem leading={abandonIcon} destructive onSelect={select("abandon")}>
+        {t("rustV2.jj.row.abandon")}
+      </DropdownMenuItem>
+    </RowKebab>
   );
-}
-
-function kebabTriggerStyle({ hovered = false }: { hovered?: boolean }) {
-  return [styles.kebabTrigger, hovered && styles.kebabTriggerHovered];
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -465,22 +418,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   deletions: {
     color: theme.colors.statusDanger,
-  },
-  kebabSlot: {
-    width: 22,
-    height: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  hidden: {
-    opacity: 0,
-  },
-  kebabTrigger: {
-    padding: 2,
-    borderRadius: 4,
-  },
-  kebabTriggerHovered: {
-    backgroundColor: theme.colors.surface2,
   },
   chevronSlot: {
     width: ICON_SIZE.sm,
