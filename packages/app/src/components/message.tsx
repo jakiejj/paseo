@@ -1154,7 +1154,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   agentId,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
-  const selectionMenu = useAssistantSelectionMenu(messageId);
   const chips = useReplyReactions(serverId ?? "", agentId ?? "", messageId, reactions);
   const renderedMessage = useMemo(
     () =>
@@ -1163,6 +1162,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
+  const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
   const containerRef = useRef<View>(null);
   const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
   const fullMessageByteLength = useMemo(

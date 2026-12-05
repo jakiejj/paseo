@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  occurrenceAtOffset,
   QUICK_EMOJIS,
   appendQuote,
   findQuoteSpans,
@@ -86,5 +87,20 @@ describe("findQuoteSpans", () => {
   it("finds nothing when the quote is edited or empty", () => {
     expect(findQuoteSpans("The reply says yes.", "says no")).toEqual([]);
     expect(findQuoteSpans("The reply says yes.", "  ")).toEqual([]);
+  });
+});
+
+describe("occurrenceAtOffset", () => {
+  it("counts the matches that start at or after the selection's offset", () => {
+    const source = "Say yes to **yes** and yes.\n\n- yes again";
+    expect(occurrenceAtOffset(source, "yes", 0)).toBe(0);
+    expect(occurrenceAtOffset(source, "yes", 5)).toBe(1);
+    expect(occurrenceAtOffset(source, "yes", 20)).toBe(3);
+    expect(occurrenceAtOffset(source, "yes", 26)).toBeUndefined();
+  });
+
+  it("ignores block markers and inline syntax the native view does not show", () => {
+    expect(occurrenceAtOffset("# Title\n\n> **bold** text", "bold text", 0)).toBe(0);
+    expect(occurrenceAtOffset("# Title\n\n> **bold** text", "bold text", 8)).toBeUndefined();
   });
 });

@@ -8,7 +8,7 @@ interface AssistantSelectionCopySurfaceProps {
   /** Quote the selected reply text. Native offers it in the text view's selection menu. */
   onQuote?: (markdown: string) => void;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
-  onReact?: (messageId: string, emoji: string, markdown: string) => void;
+  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
 
 export function AssistantSelectionCopySurface({

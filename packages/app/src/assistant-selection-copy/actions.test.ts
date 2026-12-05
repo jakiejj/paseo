@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildSelectionMenu } from "./actions";
 
-const event = (text: string) => ({
+const event = (text: string, start = 0) => ({
   text,
-  selection: { start: 0, end: text.length },
+  selection: { start, end: start + text.length },
 });
 
 describe("buildSelectionMenu", () => {
@@ -25,7 +25,17 @@ describe("buildSelectionMenu", () => {
     menu?.[1]?.onPress?.(event("some text"));
     menu?.[0]?.onPress?.(event("   "));
     expect(onReact).toHaveBeenCalledTimes(1);
-    expect(onReact).toHaveBeenCalledWith("m1", "👎", "some text");
+    expect(onReact).toHaveBeenCalledWith("m1", "👎", "some text", undefined);
+  });
+
+  it("reacts with the occurrence of the selection when the reply source is known", () => {
+    const onReact = vi.fn();
+    const source = "Say yes to **yes** and yes.\n\n- yes again";
+    const menu = buildSelectionMenu({ onReact }, "m1", { quote: "Quote" }, source);
+    menu?.[0]?.onPress?.(event("yes", 4));
+    menu?.[0]?.onPress?.(event("yes", 19));
+    expect(onReact).toHaveBeenNthCalledWith(1, "m1", "👍", "yes", 0);
+    expect(onReact).toHaveBeenNthCalledWith(2, "m1", "👍", "yes", 2);
   });
 
   it("leaves the emojis out where the message has no id", () => {

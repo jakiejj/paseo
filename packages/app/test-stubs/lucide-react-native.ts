@@ -188,3 +188,5 @@ export const Pause = StubIcon;
 export const Rocket = StubIcon;
 export const Summary = StubIcon;
 export const TestTube = StubIcon;
+export const KeyRound = StubIcon;
+export const Cable = StubIcon;

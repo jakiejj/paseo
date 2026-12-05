@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TextContextMenuItem as ContextMenuItem } from "react-native-enriched-markdown";
-import { QUICK_EMOJIS } from "./quote";
+import { occurrenceAtOffset, QUICK_EMOJIS } from "./quote";
 
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
 export interface AssistantSelectionActions {
@@ -24,12 +24,14 @@ interface SelectionMenuLabels {
 
 /**
  * The native selection menu's items: Quote, then one item per quick emoji. The event's `text` is
- * what the text view reports as selected.
+ * what the text view reports as selected. `source` is the reply's Markdown; with it the emoji
+ * replies carry the occurrence of the selection, as the web surface does.
  */
 export function buildSelectionMenu(
   actions: AssistantSelectionActions | null,
   messageId: string | undefined,
   labels: SelectionMenuLabels,
+  source?: string,
 ): ContextMenuItem[] | undefined {
   if (!actions) return undefined;
   const items: ContextMenuItem[] = [];
@@ -46,8 +48,11 @@ export function buildSelectionMenu(
     for (const emoji of QUICK_EMOJIS) {
       items.push({
         text: emoji,
-        onPress: ({ text }) => {
-          if (text.trim()) onReact(messageId, emoji, text);
+        onPress: ({ text, selection }) => {
+          if (!text.trim()) return;
+          const occurrence =
+            source === undefined ? undefined : occurrenceAtOffset(source, text, selection.start);
+          onReact(messageId, emoji, text, occurrence);
         },
       });
     }
@@ -58,12 +63,13 @@ export function buildSelectionMenu(
 /** The selection menu for the reply `messageId`; undefined where the surface offers no actions. */
 export function useAssistantSelectionMenu(
   messageId: string | undefined,
+  source?: string,
 ): ContextMenuItem[] | undefined {
   const { t } = useTranslation();
   const actions = useContext(AssistantSelectionActionsContext);
   const quote = t("message.actions.quote");
   return useMemo(
-    () => buildSelectionMenu(actions, messageId, { quote }),
-    [actions, messageId, quote],
+    () => buildSelectionMenu(actions, messageId, { quote }, source),
+    [actions, messageId, quote, source],
   );
 }
