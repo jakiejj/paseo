@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub mod dump;
 #[cfg(feature = "cluster")]
 pub mod et;
+pub mod listeners;
 pub mod logfile;
 pub mod pair;
 pub mod pidfile;
@@ -21,6 +22,7 @@ pub mod service;
 pub mod shim;
 pub mod status;
 pub mod update;
+pub mod upgrade;
 
 /// Built without the `cluster` feature there is no ET transport: an `et://`
 /// `--url` fails with a clear error instead.
@@ -59,27 +61,62 @@ pub const BOOTSTRAP_TTL: Duration = Duration::from_secs(600);
 /// Optional crates sit behind Cargo features of the same name (README
 /// "Smaller builds"); a compiled-out crate is neither registered nor started.
 pub async fn build(config: Config) -> anyhow::Result<Ctx> {
+    build_with(config, upgrade::Process::default()).await
+}
+
+/// [`build`] for one kind of process. A `sandbox` daemon (the upgrade
+/// preflight, `daemon run --sandbox`) reaches nothing outside its home: no
+/// agent resume or adapter reaping (the rows may be a copy of a live
+/// database whose pids are running), no catalog probes, schedules,
+/// heartbeats or notifications, no cluster dialing or ET, no forge polling,
+/// and no agent hooks written into provider configs.
+pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow::Result<Ctx> {
+    if process.sandbox {
+        sandbox_config(&mut config);
+    }
+    let sandbox = process.sandbox;
     let db = paseo_core::db::Db::open(&config.home.join("paseo.db"))?;
     // Every crate's missing steps in one transaction, before any crate
     // touches its tables; a database from a newer build fails here.
     db.migrate(&migrations())?;
     let ctx = Ctx::with_db(config, db)?;
-    let reg = registry(&ctx).await?;
+    let reg = registry_with(&ctx, process).await?;
     ctx.install_registry(reg);
     paseo_core::hooks::start(&ctx);
     paseo_terminals::start(&ctx).await?;
     paseo_plugins::start(&ctx).await?;
-    paseo_agents::start(&ctx).await?;
-    #[cfg(feature = "extras")]
-    paseo_extras::start(&ctx).await?;
+    if !sandbox {
+        paseo_agents::start(&ctx).await?;
+        #[cfg(feature = "extras")]
+        paseo_extras::start(&ctx).await?;
+    }
     #[cfg(feature = "skills")]
     paseo_skills::start(&ctx).await?;
-    #[cfg(feature = "forge")]
-    paseo_forge::start(&ctx).await?;
-    #[cfg(feature = "cluster")]
-    paseo_cluster::start(&ctx).await?;
+    if !sandbox {
+        #[cfg(feature = "forge")]
+        paseo_forge::start(&ctx).await?;
+        #[cfg(feature = "cluster")]
+        paseo_cluster::start(&ctx).await?;
+    }
     ctx.changes.spawn_pruner(ctx.cancel.clone());
     Ok(ctx)
+}
+
+/// The config settings a sandbox overrides (see [`build_with`]).
+fn sandbox_config(config: &mut Config) {
+    config.server.et_listen = Some("off".into());
+    let mut set = |section: &str, key: &str, v: toml::Value| {
+        let entry = config
+            .sections
+            .entry(section.into())
+            .or_insert_with(|| toml::Value::Table(Default::default()));
+        if let toml::Value::Table(t) = entry {
+            t.insert(key.into(), v);
+        }
+    };
+    set("agents", "resume_on_startup", toml::Value::Boolean(false));
+    set("agents", "probe", toml::Value::Boolean(false));
+    set("terminals", "agent_hooks", toml::Value::Boolean(false));
 }
 
 /// The migration lists of every crate in this build that owns tables (W2).
@@ -108,9 +145,14 @@ pub fn migrations() -> Vec<&'static paseo_core::db::Migrations> {
 /// any of them. `build` uses it; so does `paseo-codegen`, which reads the
 /// methods and topics to write the TypeScript client.
 pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
+    registry_with(ctx, upgrade::Process::default()).await
+}
+
+async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<Registry> {
     let mut reg = ctx.new_registry();
     status::register(&mut reg);
     update::init(ctx, &mut reg);
+    upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;
     paseo_terminals::init(ctx, &mut reg).await?;
     paseo_plugins::init(ctx, &mut reg).await?;
@@ -130,6 +172,30 @@ pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
     Ok(reg)
 }
 
+/// How a run of the daemon ended.
+pub enum RunEnd {
+    /// Ctrl-C or SIGTERM.
+    Stopped,
+    /// `daemon.update.apply`: re-exec this binary ([`update::restart_into`]).
+    Restart(std::path::PathBuf),
+    /// `daemon.upgrade.start` drained this daemon: stand by for the
+    /// candidate ([`upgrade::handover::standby`]).
+    Handover(Box<upgrade::Plan>),
+    /// This candidate failed its trial and drained; the standby serves again.
+    HandedBack,
+}
+
+/// What `daemon run` gives one run of the daemon.
+#[derive(Default)]
+pub struct RunOpts {
+    pub process: upgrade::Process,
+    /// Serve on these; `None` binds `[server] listen` and the local socket.
+    pub listeners: Option<listeners::RunListeners>,
+    /// Set when this daemon is an upgrade candidate: its trial runs.
+    #[cfg(unix)]
+    pub link: Option<std::sync::Arc<upgrade::handover::Link>>,
+}
+
 /// Build and serve until shutdown (Ctrl-C or SIGTERM), then stop terminals and
 /// agents before returning so the process does not exit under them.
 ///
@@ -137,6 +203,14 @@ pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
 /// [`pidfile::PidLock`] around this. Returns the binary to restart into when
 /// `daemon.update.apply` ended the run ([`update::restart_into`]).
 pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
+    Ok(match run_with(config, RunOpts::default()).await? {
+        RunEnd::Restart(b) => Some(b),
+        _ => None,
+    })
+}
+
+/// [`run`] with the process's sockets and upgrade role; see [`RunEnd`].
+pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     // Agents in jj workspaces get these first on PATH (paseo-agents adds them).
     match std::env::current_exe() {
         Ok(exe) => {
@@ -146,23 +220,98 @@ pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
         }
         Err(e) => tracing::warn!("installing the jj/git shims: {e}"),
     }
-    let ctx = build(config).await?;
+    let ctx = build_with(config, opts.process).await?;
     let cancel = ctx.cancel.clone();
+    #[cfg(unix)]
+    let link = opts.link.clone();
     tokio::spawn(async move {
         shutdown_signal().await;
+        // A candidate stopped mid-trial tells the standby to stop too.
+        #[cfg(unix)]
+        if let Some(l) = &link
+            && !l.decided()
+        {
+            let _ = l.send(&upgrade::handover::Msg::Stop).await;
+        }
         cancel.cancel();
     });
-    let res = tokio::try_join!(
-        paseo_core::server::serve(ctx.clone()),
-        serve_local(ctx.clone()),
-    )
-    .map(|_| ());
+    #[cfg(unix)]
+    if let Some(l) = &opts.link {
+        let _ = l.send(&upgrade::handover::Msg::Ready).await;
+        tokio::spawn(upgrade::trial::run(ctx.clone(), l.clone()));
+    }
+    let res = match opts.listeners {
+        Some(l) => serve_listeners(&ctx, l).await,
+        None => tokio::try_join!(
+            paseo_core::server::serve(ctx.clone()),
+            serve_local(ctx.clone()),
+        )
+        .map(|_| ()),
+    };
     shutdown(&ctx).await;
     res?;
-    Ok(ctx
+    #[cfg(unix)]
+    if opts.link.as_ref().is_some_and(|l| l.handed_back()) {
+        return Ok(RunEnd::HandedBack);
+    }
+    if let Some(plan) = ctx
         .services
-        .get::<update::Updater>()
-        .and_then(|u| u.take_restart()))
+        .get::<upgrade::Upgrader>()
+        .and_then(|u| u.take_plan())
+    {
+        return Ok(RunEnd::Handover(Box::new(plan)));
+    }
+    Ok(
+        match ctx
+            .services
+            .get::<update::Updater>()
+            .and_then(|u| u.take_restart())
+        {
+            Some(b) => RunEnd::Restart(b),
+            None => RunEnd::Stopped,
+        },
+    )
+}
+
+async fn serve_listeners(ctx: &Ctx, l: listeners::RunListeners) -> anyhow::Result<()> {
+    for t in &l.tcp {
+        if let Ok(a) = t.local_addr() {
+            tracing::info!("listening on {a}");
+        }
+    }
+    let tcp = futures_join(
+        l.tcp
+            .into_iter()
+            .map(|t| paseo_core::server::serve_on(ctx.clone(), t)),
+    );
+    #[cfg(unix)]
+    let local = async {
+        match l.unix {
+            Some(u) => {
+                // Without it the CLI falls back to TCP and a token; not fatal.
+                if let Err(e) = paseo_core::server::serve_unix_on(ctx.clone(), u).await {
+                    tracing::warn!("local socket: {e:#}");
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    };
+    #[cfg(not(unix))]
+    let local = async { anyhow::Ok(()) };
+    tokio::try_join!(tcp, local).map(|_| ())
+}
+
+/// Run every future; the first error wins.
+async fn futures_join<F>(futs: impl Iterator<Item = F>) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let handles: Vec<_> = futs.map(tokio::spawn).collect();
+    for h in handles {
+        h.await??;
+    }
+    Ok(())
 }
 
 /// The local socket (`$PASEO_RS_HOME/paseo.sock`): local CLI calls without a

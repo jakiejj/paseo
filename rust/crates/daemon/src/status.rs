@@ -34,6 +34,17 @@ pub struct DaemonStatus {
     #[serde(default)]
     pub pty_holders: Vec<paseo_terminals::HolderStatus>,
     pub providers: Vec<ProviderStatus>,
+    /// This daemon's binary (`paseo daemon upgrade`): its sha256, and the
+    /// label it was installed with. Absent until hashed after start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::upgrade::DaemonBuild>,
+    /// The binary the upgrade that installed this one replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_build: Option<crate::upgrade::DaemonBuild>,
+    /// The newest upgrade attempt: in progress (`preflight`, `draining`,
+    /// `trial`) or finished (`pass`, `fail`, `preflight_failed`, `aborted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_upgrade: Option<crate::upgrade::UpgradeRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -133,6 +144,7 @@ async fn len_of(ctx: &Ctx, method: &str, params: Value) -> Option<usize> {
 
 async fn status(ctx: &Ctx, started: Instant, last: &LastProviders) -> DaemonStatus {
     let providers = providers(ctx, last).await;
+    let (build, previous_build, last_upgrade) = crate::upgrade::status(ctx);
     DaemonStatus {
         host_id: ctx.host_id.clone(),
         host_name: ctx.host_name.clone(),
@@ -159,5 +171,8 @@ async fn status(ctx: &Ctx, started: Instant, last: &LastProviders) -> DaemonStat
             .map(|m| m.holders())
             .unwrap_or_default(),
         providers,
+        build,
+        previous_build,
+        last_upgrade,
     }
 }

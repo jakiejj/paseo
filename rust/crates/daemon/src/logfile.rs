@@ -104,6 +104,32 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RotatingLog {
     }
 }
 
+/// ERROR events and panics this process logged; the upgrade trial fails on
+/// any ([`crate::upgrade`]).
+pub static ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts ERROR events into [`ERRORS`].
+struct CountErrors;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountErrors {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() == tracing::Level::ERROR {
+            ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Count panics into [`ERRORS`] and log them (a panicking task otherwise
+/// leaves only stderr), then run the default hook.
+fn count_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!("panicked: {info}");
+        default(info);
+    }));
+}
+
 /// Log to `$home/daemon.log` (rotated), and to stderr when someone reads it:
 /// a terminal, or systemd's journal (`JOURNAL_STREAM`). Under launchd stderr
 /// goes to a file that never rotates, so it gets nothing.
@@ -129,7 +155,9 @@ pub fn init(home: &Path) -> anyhow::Result<()> {
                 .with_writer(file),
         )
         .with(stderr)
+        .with(CountErrors)
         .try_init()?;
+    count_panics();
     Ok(())
 }
 

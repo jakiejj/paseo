@@ -1,0 +1,452 @@
+//! `paseo daemon upgrade` across real processes: the built `paseo` binary
+//! runs as the daemon on a temp home, upgrades to a copy of itself, and the
+//! canary is the scripted ACP agent (this test binary, launched with
+//! `PASEO_E2E_FAKE_ACP=1`; `$FAKE_ACP_LIE` makes it answer wrong).
+//!
+//! - pass: a turn running when the upgrade starts finishes on the old
+//!   daemon, a prompt sent while it drains queues and runs on the new one,
+//!   the binary is installed with `.previous` kept, the old process becomes
+//!   the anchor, and a stop ends both with status 0.
+//! - fail: preflight passes, the canary answers wrong, the standby serves
+//!   again under its own pid with the binary untouched and a terminal still
+//!   alive, and the same candidate is refused without `force`.
+
+#[path = "../../agents/tests/fixtures/fake_acp.rs"]
+mod fake_acp;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use paseo_core::client::Client;
+use serde_json::json;
+
+const FAKE_ENV: &str = "PASEO_E2E_FAKE_ACP";
+
+fn main() -> ExitCode {
+    if std::env::var_os(FAKE_ENV).is_some() {
+        fake_acp::main();
+        return ExitCode::SUCCESS;
+    }
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let filter = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
+    let mut ok = true;
+    for (name, f) in [
+        ("upgrade_passes_and_installs", 0),
+        ("upgrade_fails_and_hands_back", 1),
+    ] {
+        if filter.as_deref().is_some_and(|x| !name.contains(x)) {
+            continue;
+        }
+        let r = rt.block_on(async {
+            match f {
+                0 => passes().await,
+                _ => fails().await,
+            }
+        });
+        match &r {
+            Ok(()) => println!("test {name} ... ok"),
+            Err(e) => eprintln!("test {name} ... FAILED: {e:#}"),
+        }
+        ok &= r.is_ok();
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+struct Host {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    /// The stable path the "service" runs.
+    bin: PathBuf,
+    port: u16,
+    daemon: tokio::process::Child,
+    pid: u32,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Whatever is left: the daemon, a candidate, pty-holders.
+        // Every process here runs a binary under the temp dir.
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", &self._dir.path().display().to_string()])
+            .status();
+    }
+}
+
+fn free_port() -> anyhow::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
+async fn start(lie: bool) -> anyhow::Result<Host> {
+    let dir = tempfile::Builder::new().prefix("pu").tempdir_in("/tmp")?;
+    let home = dir.path().join("h");
+    std::fs::create_dir_all(&home)?;
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let bin = bin_dir.join("paseo");
+    std::fs::copy(env!("CARGO_BIN_EXE_paseo"), &bin)?;
+    let port = free_port()?;
+    let lie_env = if lie { ", FAKE_ACP_LIE = \"1\"" } else { "" };
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
+             [terminals]\nagent_hooks = false\n\n\
+             [agents]\nprobe = false\n\n\
+             [agents.providers.fake]\ncommand = {:?}\nname = \"Fake\"\nenv = {{ {FAKE_ENV} = \"1\"{lie_env} }}\n\n\
+             [upgrade]\ntrial_secs = 4\nhealth_every_secs = 1\ndrain_secs = 30\n\
+             canary_provider = \"fake\"\ncanary_timeout_secs = 30\n",
+            std::env::current_exe()?.to_string_lossy(),
+        ),
+    )?;
+    let daemon = tokio::process::Command::new(&bin)
+        .args(["daemon", "run"])
+        .env_clear()
+        .envs(
+            std::env::vars().filter(|(k, _)| !k.starts_with("PASEO") && !k.starts_with("FAKE_ACP")),
+        )
+        .env("PASEO_RS_HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(dir.path().join("out.log"))?)
+        .stderr(std::fs::File::create(dir.path().join("err.log"))?)
+        .spawn()?;
+    let pid = daemon.id().context("no pid")?;
+    let host = Host {
+        _dir: dir,
+        home,
+        bin,
+        port,
+        daemon,
+        pid,
+    };
+    host.client().await?;
+    Ok(host)
+}
+
+impl Host {
+    async fn client(&self) -> anyhow::Result<Client> {
+        let sock = self.home.join("paseo.sock");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok(c) = Client::connect_unix(&sock).await
+                && c.call("daemon.status", json!({}), None).await.is_ok()
+            {
+                return Ok(c);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("no daemon on {}", sock.display());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    fn owner(&self) -> Option<u32> {
+        paseo_daemon::pidfile::running(&self.home).ok().flatten()
+    }
+
+    async fn outcome(
+        &self,
+        attempt: &str,
+        limit: Duration,
+    ) -> anyhow::Result<paseo_daemon::upgrade::UpgradeRecord> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            if let Some(r) = paseo_daemon::upgrade::history(&self.home)
+                .into_iter()
+                .rev()
+                .find(|r| r.attempt == attempt)
+                && r.outcome.finished()
+            {
+                return Ok(r);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!(
+                    "{attempt}: no outcome; history {:?}",
+                    paseo_daemon::upgrade::history(&self.home)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn phase(
+        &self,
+        attempt: &str,
+        want: paseo_daemon::upgrade::UpgradeOutcome,
+    ) -> anyhow::Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while !paseo_daemon::upgrade::history(&self.home)
+            .iter()
+            .any(|r| r.attempt == attempt && r.outcome == want)
+        {
+            if tokio::time::Instant::now() >= deadline {
+                bail!("{attempt} never reached {want:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// `daemon stop`, then the process the test started must exit with
+    /// status 0 (the anchor mirrors a clean stop).
+    async fn stop(mut self) -> anyhow::Result<()> {
+        let out = tokio::process::Command::new(&self.bin)
+            .args(["daemon", "stop", "--kill-terminals"])
+            .env("PASEO_RS_HOME", &self.home)
+            .output()
+            .await?;
+        if !out.status.success() {
+            bail!("daemon stop: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let status = tokio::time::timeout(Duration::from_secs(30), self.daemon.wait())
+            .await
+            .context("the service process did not exit after the stop")??;
+        if !status.success() {
+            bail!("the service process exited with {status}");
+        }
+        let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
+        let bad: Vec<&str> = log
+            .lines()
+            .filter(|l| paseo_daemon::upgrade::preflight::is_error_line(l))
+            .collect();
+        if !bad.is_empty() {
+            bail!("errors in the daemon log: {bad:?}");
+        }
+        Ok(())
+    }
+}
+
+async fn workspace(c: &Client, dir: &Path) -> anyhow::Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let r = c.call("project.open", json!({ "path": dir }), None).await?;
+    Ok(r["workspace"]["id"]
+        .as_str()
+        .context("workspace id")?
+        .to_string())
+}
+
+async fn agent(c: &Client, ws: &str, prompt: Option<&str>) -> anyhow::Result<String> {
+    let mut p = json!({ "workspace_id": ws, "provider": "fake" });
+    if let Some(t) = prompt {
+        p["prompt"] = json!(t);
+    }
+    let r = c.call("agent.create", p, None).await?;
+    Ok(r["id"]
+        .as_str()
+        .or_else(|| r["agent"]["id"].as_str())
+        .context("agent id")?
+        .to_string())
+}
+
+async fn turn_ends(c: &Client, id: &str) -> anyhow::Result<Vec<String>> {
+    let items = c
+        .call(
+            "agent.timeline.get",
+            json!({ "id": id, "limit": 500 }),
+            None,
+        )
+        .await?;
+    Ok(items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["kind"] == json!("turn_end"))
+        .map(|i| i["data"]["reason"].as_str().unwrap_or_default().to_string())
+        .collect())
+}
+
+fn command_of(pid: u32) -> String {
+    std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+async fn passes() -> anyhow::Result<()> {
+    let h = start(false).await?;
+    let c = h.client().await?;
+    let ws = workspace(&c, &h.home.join("..").join("work")).await?;
+    let busy = agent(&c, &ws, Some("long")).await?;
+    let idle = agent(&c, &ws, None).await?;
+    let original = paseo_daemon::upgrade::sha256_file(&h.bin)?;
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({
+                "candidate": env!("CARGO_BIN_EXE_paseo"),
+                "install": h.bin,
+                "label": "t1",
+                "skip_preflight": true,
+                "force": true,
+            }),
+            None,
+        )
+        .await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    h.phase(&attempt, paseo_daemon::upgrade::UpgradeOutcome::Draining)
+        .await?;
+    // No turn starts while draining: the prompt queues.
+    let q = c
+        .call(
+            "agent.prompt",
+            json!({ "id": idle, "text": "hello after the drain" }),
+            None,
+        )
+        .await?;
+    if q["queued"] != json!(true) {
+        bail!("a prompt during the drain started a turn: {q}");
+    }
+    let rec = h.outcome(&attempt, Duration::from_secs(120)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
+        bail!("expected a pass: {rec:?}");
+    }
+    let owner = h.owner().context("no daemon owns the home")?;
+    if owner == h.pid {
+        bail!("the old process still owns the home");
+    }
+    let anchor = command_of(h.pid);
+    if !anchor.contains("daemon anchor") {
+        bail!("the service process is not the anchor: {anchor:?}");
+    }
+    if !PathBuf::from(format!("{}.previous", h.bin.display())).exists()
+        || PathBuf::from(format!("{}.candidate", h.bin.display())).exists()
+    {
+        bail!(
+            "expected {0}.previous and no {0}.candidate",
+            h.bin.display()
+        );
+    }
+    if paseo_daemon::upgrade::sha256_file(&PathBuf::from(format!("{}.previous", h.bin.display())))?
+        != original
+    {
+        bail!(".previous is not the replaced binary");
+    }
+    // Same port, new daemon; the running turn finished before the handover
+    // and the queued prompt ran on the new daemon.
+    let c = h.client().await?;
+    let tcp = reqwest::get(format!("http://127.0.0.1:{}/health", h.port)).await?;
+    if !tcp.status().is_success() {
+        bail!("/health on the same port: {}", tcp.status());
+    }
+    let ends = turn_ends(&c, &busy).await?;
+    if ends.iter().any(|r| r == "interrupted") || ends.is_empty() {
+        bail!("the running turn did not finish before the handover: {ends:?}");
+    }
+    c.call(
+        "agent.wait",
+        json!({ "id": idle, "timeout_ms": 20000 }),
+        None,
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while turn_ends(&c, &idle).await?.is_empty() {
+        if tokio::time::Instant::now() >= deadline {
+            bail!("the prompt queued during the drain never ran");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = c.call("daemon.status", json!({}), None).await?;
+        if st["last_upgrade"]["outcome"] == json!("pass")
+            && st["build"]["label"] == json!("t1")
+            && st["previous_build"]["sha256"] == json!(original)
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!("daemon.status does not show the upgrade: {st}");
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    c.shutdown().await;
+    h.stop().await
+}
+
+async fn fails() -> anyhow::Result<()> {
+    let h = start(true).await?;
+    let c = h.client().await?;
+    let ws = workspace(&c, &h.home.join("..").join("work")).await?;
+    let t = c
+        .call(
+            "terminal.create",
+            json!({ "workspace_id": ws, "command": "sh", "args": ["-c", "echo ok-$((6*7)); sleep 600"] }),
+            None,
+        )
+        .await?;
+    let tid = t["id"].as_str().context("terminal id")?.to_string();
+    let original = paseo_daemon::upgrade::sha256_file(&h.bin)?;
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({
+                "candidate": env!("CARGO_BIN_EXE_paseo"),
+                "install": h.bin,
+                "label": "bad",
+                "force": true,
+            }),
+            None,
+        )
+        .await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    let rec = h.outcome(&attempt, Duration::from_secs(180)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Fail
+        || !rec.reason.as_deref().unwrap_or_default().contains("canary")
+    {
+        bail!("expected a canary fail: {rec:?}");
+    }
+    let c = h.client().await?;
+    if h.owner() != Some(h.pid) {
+        bail!(
+            "the standby ({}) does not serve again; owner {:?}",
+            h.pid,
+            h.owner()
+        );
+    }
+    if paseo_daemon::upgrade::sha256_file(&h.bin)? != original
+        || PathBuf::from(format!("{}.previous", h.bin.display())).exists()
+        || PathBuf::from(format!("{}.candidate", h.bin.display())).exists()
+    {
+        bail!("a failed upgrade touched the installed binary");
+    }
+    let cap = c
+        .call("terminal.capture", json!({ "id": tid }), None)
+        .await?;
+    if !cap.to_string().contains("ok-42") {
+        bail!("the terminal did not survive the handover and handback: {cap}");
+    }
+    let st = c.call("daemon.status", json!({}), None).await?;
+    if st["last_upgrade"]["outcome"] != json!("fail") {
+        bail!("daemon.status does not show the fail: {st}");
+    }
+    let again = c
+        .call(
+            "daemon.upgrade.start",
+            json!({ "candidate": env!("CARGO_BIN_EXE_paseo"), "install": h.bin }),
+            None,
+        )
+        .await;
+    match again {
+        Err(e) if e.to_string().contains("failed before") => {}
+        other => bail!("the failed candidate was not skipped: {other:?}"),
+    }
+    c.shutdown().await;
+    h.stop().await
+}

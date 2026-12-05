@@ -226,7 +226,49 @@ enum DaemonCmd {
         /// Adds to `[server] allowed_origins` (the desktop app passes its own origin).
         #[arg(long = "allow-origin", value_delimiter = ',')]
         allow_origin: Vec<String>,
+        /// Upgrade preflight mode: reach nothing outside the home dir (no
+        /// agent resume, schedules, cluster, ET, forge polling or agent hooks).
+        #[arg(long)]
+        sandbox: bool,
+        /// UpgradeStarted by an upgrade handover: the control socket is stdin.
+        #[arg(long, hide = true)]
+        handover: bool,
+        /// UpgradeStarted by another daemon, not by the service.
+        #[arg(long, hide = true)]
+        child: bool,
+        /// This daemon's stable binary path, once its upgrade passes.
+        #[arg(long, hide = true)]
+        exe: Option<PathBuf>,
     },
+    /// Switch to a new daemon binary: preflight it in a sandbox, drain, hand
+    /// over to it with the old daemon standing by, and after a trial
+    /// (default 5 minutes) keep it, or go back to the old one. Agents keep
+    /// working either way. See `last_upgrade` in `daemon status`.
+    Upgrade {
+        /// The new `paseo` binary, or a macOS app bundle holding it.
+        candidate: PathBuf,
+        /// The stable path to replace on a pass (default: the running
+        /// daemon's binary, or the bundle holding it).
+        #[arg(long)]
+        install: Option<PathBuf>,
+        /// A name for the build in the history, such as its commit.
+        #[arg(long)]
+        label: Option<String>,
+        /// Override `[upgrade] trial_secs`.
+        #[arg(long)]
+        trial_secs: Option<u64>,
+        #[arg(long)]
+        skip_preflight: bool,
+        /// Try a candidate an earlier attempt failed.
+        #[arg(long)]
+        force: bool,
+        /// Wait for the outcome; exit 0 on a pass, 1 otherwise.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Follow the daemon across upgrades for the service manager (internal).
+    #[command(hide = true)]
+    Anchor,
     /// Show daemon diagnostics (`daemon.status`).
     Status,
     /// Save a bug-report bundle (`daemon.diagnostics`): log tail, config
@@ -597,6 +639,149 @@ impl Api {
     }
 }
 
+/// Take the pid file lock, waiting up to `wait` for another daemon (one
+/// handing over) to let go of it.
+async fn acquire_lock(
+    config: &Config,
+    wait: Duration,
+) -> anyhow::Result<paseo_daemon::pidfile::PidLock> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match paseo_daemon::pidfile::acquire(&config.home, &config.server.listen.to_string()) {
+            Ok(l) => return Ok(l),
+            Err(e) if tokio::time::Instant::now() >= deadline => return Err(e),
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// `paseo daemon run`: serve until stopped, and across upgrades stand by,
+/// serve again after a failed one, or hand the pid to the anchor after a
+/// passed one (`paseo_daemon::upgrade`).
+async fn daemon_run(
+    config: Config,
+    process: paseo_daemon::upgrade::Process,
+    handover: bool,
+    args: Vec<String>,
+) -> anyhow::Result<i32> {
+    use paseo_daemon::RunEnd;
+    #[cfg(unix)]
+    let (mut link, received) = if handover {
+        let (l, r) = paseo_daemon::upgrade::handover::Link::connect()?;
+        (Some(l), r)
+    } else {
+        (None, paseo_daemon::listeners::Received::default())
+    };
+    #[cfg(not(unix))]
+    let received = {
+        let _ = handover;
+        paseo_daemon::listeners::Received::default()
+    };
+    // Lock before logging, so a second daemon never touches the log.
+    let wait = if handover {
+        Duration::from_secs(60)
+    } else {
+        Duration::ZERO
+    };
+    let mut lock = Some(acquire_lock(&config, wait).await?);
+    paseo_daemon::logfile::init(&config.home)?;
+    #[cfg(unix)]
+    if !handover && !process.sandbox {
+        paseo_daemon::upgrade::handover::recover_interrupted(&config.home);
+    }
+    let listeners = paseo_daemon::listeners::Listeners::open(&config, received)?;
+    loop {
+        tracing::info!(pid = std::process::id(), home = %config.home.display(), "starting");
+        let opts = paseo_daemon::RunOpts {
+            process: process.clone(),
+            listeners: Some(listeners.for_run()?),
+            #[cfg(unix)]
+            link: link.take(),
+        };
+        match paseo_daemon::run_with(config.clone(), opts).await? {
+            RunEnd::Stopped => {
+                tracing::info!("stopped");
+                listeners.remove_socket_file();
+                #[cfg(unix)]
+                paseo_daemon::upgrade::handover::record_clean_exit(&config.home);
+                return Ok(0);
+            }
+            RunEnd::Restart(binary) => {
+                tracing::info!("stopped");
+                // The new binary takes the lock again under the same pid.
+                drop(lock);
+                return Ok(paseo_daemon::update::restart_into(&binary));
+            }
+            RunEnd::HandedBack => {
+                tracing::info!("handed back to the standby");
+                return Ok(0);
+            }
+            #[cfg(unix)]
+            RunEnd::Handover(plan) => {
+                use paseo_daemon::upgrade::handover::{Verdict, standby};
+                tracing::info!(attempt = %plan.record.attempt, "standing by for the candidate");
+                let installed = plan.install.installed_exe();
+                drop(lock.take());
+                match standby(&config.home, *plan, &listeners, &args).await {
+                    Verdict::Pass if process.child => return Ok(0),
+                    Verdict::Pass => return Ok(exec_anchor(&config, &installed).await),
+                    Verdict::Stop => return Ok(0),
+                    Verdict::Fail => {
+                        tracing::info!("serving again after the failed upgrade");
+                        lock = Some(acquire_lock(&config, Duration::from_secs(60)).await?);
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            RunEnd::Handover(_) => return Ok(0),
+        }
+    }
+}
+
+/// Become the anchor (see `paseo_daemon::upgrade::handover`), keeping this
+/// pid: exec the installed binary, or run it here when that fails.
+#[cfg(unix)]
+async fn exec_anchor(config: &Config, installed: &std::path::Path) -> i32 {
+    use std::os::unix::process::CommandExt as _;
+    tracing::info!("the upgrade passed; this process becomes the anchor");
+    let err = std::process::Command::new(installed)
+        .args(["daemon", "anchor"])
+        .exec();
+    tracing::warn!(
+        "exec {} daemon anchor: {err}; anchoring in place",
+        installed.display()
+    );
+    paseo_daemon::upgrade::handover::anchor(&config.home).await
+}
+
+/// `daemon upgrade --wait`: follow the attempt in the local history.
+async fn wait_upgrade(
+    home: &std::path::Path,
+    attempt: &str,
+) -> anyhow::Result<paseo_daemon::upgrade::UpgradeRecord> {
+    let mut last = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3 * 3600);
+    loop {
+        let rec = paseo_daemon::upgrade::history(home)
+            .into_iter()
+            .rev()
+            .find(|r| r.attempt == attempt);
+        if let Some(r) = rec {
+            if last != Some(r.outcome) {
+                eprintln!("{attempt}: {:?}", r.outcome);
+                last = Some(r.outcome);
+            }
+            if r.outcome.finished() {
+                return Ok(r);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("{attempt}: no outcome after 3 hours");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 async fn real_main() -> anyhow::Result<i32> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("hooks") {
@@ -620,10 +805,22 @@ async fn real_main() -> anyhow::Result<i32> {
     // Commands that work without a running daemon.
     let local = match &cli.cmd {
         Cmd::Daemon {
+            cmd: DaemonCmd::Anchor,
+        } => {
+            #[cfg(unix)]
+            return Ok(paseo_daemon::upgrade::handover::anchor(&config.home).await);
+            #[cfg(not(unix))]
+            anyhow::bail!("the anchor needs a Unix host");
+        }
+        Cmd::Daemon {
             cmd:
                 DaemonCmd::Run {
                     listen,
                     allow_origin,
+                    sandbox,
+                    handover,
+                    child,
+                    exe,
                 },
         } => {
             let mut config = config;
@@ -635,19 +832,20 @@ async fn real_main() -> anyhow::Result<i32> {
                     config.server.allowed_origins.push(origin.clone());
                 }
             }
-            // Lock before logging, so a second daemon never touches the log.
-            let lock =
-                paseo_daemon::pidfile::acquire(&config.home, &config.server.listen.to_string())?;
-            paseo_daemon::logfile::init(&config.home)?;
-            tracing::info!(pid = std::process::id(), home = %config.home.display(), "starting");
-            let restart = paseo_daemon::run(config).await?;
-            tracing::info!("stopped");
-            if let Some(binary) = restart {
-                // The new binary takes the lock again under the same pid.
-                drop(lock);
-                return Ok(paseo_daemon::update::restart_into(&binary));
+            // What a handover candidate gets besides the handover flags.
+            let mut args = Vec::new();
+            for l in listen {
+                args.extend(["--listen".to_string(), l.clone()]);
             }
-            return Ok(0);
+            for o in allow_origin {
+                args.extend(["--allow-origin".to_string(), o.clone()]);
+            }
+            let process = paseo_daemon::upgrade::Process {
+                exe: exe.clone(),
+                child: *child,
+                sandbox: *sandbox,
+            };
+            return daemon_run(config, process, *handover, args).await;
         }
         Cmd::Daemon {
             cmd: DaemonCmd::Install { print },
@@ -769,6 +967,59 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         Cmd::Daemon {
             cmd: DaemonCmd::Status,
         } => api.show(View::Status, "daemon.status", Value::Null).await?,
+        Cmd::Daemon {
+            cmd:
+                DaemonCmd::Upgrade {
+                    candidate,
+                    install,
+                    label,
+                    trial_secs,
+                    skip_preflight,
+                    force,
+                    wait,
+                },
+        } => {
+            let abs = |p: &PathBuf| -> anyhow::Result<String> {
+                Ok(std::path::absolute(p)?.display().to_string())
+            };
+            let r = api
+                .call(
+                    "daemon.upgrade.start",
+                    json!({
+                        "candidate": abs(&candidate)?,
+                        "install": install.as_ref().map(abs).transpose()?,
+                        "label": label,
+                        "trial_secs": trial_secs,
+                        "skip_preflight": skip_preflight,
+                        "force": force,
+                    }),
+                )
+                .await?;
+            let attempt = r["attempt"].as_str().unwrap_or_default().to_string();
+            if wait {
+                if api.host.is_some() {
+                    anyhow::bail!("--wait follows this host's history; drop --host");
+                }
+                let rec = wait_upgrade(&Config::home_dir(), &attempt).await?;
+                if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
+                    code = 1;
+                }
+                let text = format!(
+                    "{attempt}: {:?}{}",
+                    rec.outcome,
+                    rec.reason
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default()
+                );
+                Output::Text(text, serde_json::to_value(&rec)?)
+            } else {
+                Output::Text(
+                    format!("{attempt}: started; follow it with `paseo daemon status`"),
+                    r,
+                )
+            }
+        }
         Cmd::Daemon {
             cmd: DaemonCmd::Diagnostics { out, log_lines },
         } => {

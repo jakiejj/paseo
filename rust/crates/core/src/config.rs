@@ -33,6 +33,7 @@ pub const SECTIONS: &[&str] = &[
     "skills",
     "terminals",
     "update",
+    "upgrade",
     "workspaces",
 ];
 

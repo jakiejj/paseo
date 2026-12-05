@@ -54,7 +54,7 @@ ring.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers: raw mode and window size for `terminal attach`, SIGTERM for `daemon stop`.
-rustix = { version = "1", features = ["termios", "process", "stdio"] }
+rustix = { version = "1", features = ["termios", "process", "stdio", "net"] }
 
 [dev-dependencies]
 async-trait.workspace = true
@@ -66,6 +66,13 @@ reqwest.workspace = true
 [[test]]
 name = "e2e"
 path = "tests/e2e.rs"
+harness = false
+
+# Real daemon processes upgrading on a temp home; doubles as the fake ACP
+# canary agent like e2e.
+[[test]]
+name = "upgrade"
+path = "tests/upgrade.rs"
 harness = false
 
 [features]

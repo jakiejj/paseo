@@ -606,18 +606,38 @@ export interface Cursor {
   row: number;
 }
 
+/** A daemon binary. */
+export interface DaemonBuild {
+  /** What the deployer called it (a commit), when one was given. */
+  label?: string;
+  /** sha256 of the binary, lowercase hex. */
+  sha256: string;
+}
+
 export interface DaemonStatus {
   /** Active (unarchived) agents; null when the count failed. */
   agents: number | null;
+  /**
+   * This daemon's binary (`paseo daemon upgrade`): its sha256, and the
+   * label it was installed with. Absent until hashed after start.
+   */
+  build?: DaemonBuild;
   /** `PASEO_RS_HOME`: the home dir holding config, database and log. */
   home: string;
   host_id: string;
   host_name: string;
+  /**
+   * The newest upgrade attempt: in progress (`preflight`, `draining`,
+   * `trial`) or finished (`pass`, `fail`, `preflight_failed`, `aborted`).
+   */
+  last_upgrade?: UpgradeRecord;
   /** `[server] listen` (comma-separated when several). */
   listen: string;
   /** The live log; written only when the daemon runs as `paseo daemon run`. */
   log_file: string;
   pid: number;
+  /** The binary the upgrade that installed this one replaced. */
+  previous_build?: DaemonBuild;
   providers: ProviderStatus[];
   /**
    * The pty-holders this daemon is connected to (they own the terminals'
@@ -2800,6 +2820,75 @@ export interface UpdateParams {
   /** Star or unstar the workspace (shared by every device). */
   favorite?: boolean | null;
   id: string;
+}
+
+export type UpgradeOutcome =
+  | "preflight" | "draining" | "trial"
+  /** The candidate passed and is installed. */
+  | "pass"
+  /**
+   * The candidate failed its trial; the previous binary serves again.
+   * Its sha256 is skipped by later upgrades unless forced.
+   */
+  | "fail"
+  /** The candidate failed preflight; nothing changed. */
+  | "preflight_failed"
+  /**
+   * Stopped during the attempt (a service stop, `daemon stop`); the
+   * previous binary stays installed.
+   */
+  | "aborted";
+
+export interface UpgradeParams {
+  /**
+   * Path, on this host, of the new `paseo` binary, or of a macOS app
+   * bundle holding it.
+   */
+  candidate: string;
+  /** Try a candidate an earlier attempt failed. */
+  force?: boolean;
+  /**
+   * The stable path to replace on a pass. Default: this daemon's binary,
+   * or for a bundle the bundle holding it.
+   */
+  install?: string | null;
+  /** A name for the candidate in the history, such as its commit. */
+  label?: string | null;
+  /** Skip the sandbox preflight. */
+  skip_preflight?: boolean;
+  /** Override `[upgrade] trial_secs`. */
+  trial_secs?: number | null;
+}
+
+/**
+ * One line of `upgrade/history.jsonl`; the last line of an attempt is its
+ * current state.
+ */
+export interface UpgradeRecord {
+  attempt: string;
+  /**
+   * After a fail: the candidate had migrated the database past what the
+   * previous binary reads, so the pre-handover snapshot was restored and
+   * writes made during the trial are in `upgrade/<attempt>.failed.db`.
+   */
+  db_restored?: boolean;
+  /** Unix millis, once the outcome is final. */
+  ended_at?: number;
+  from: DaemonBuild;
+  /** The stable path the candidate replaces on a pass. */
+  install: string;
+  outcome: UpgradeOutcome;
+  reason?: string;
+  /** Unix millis. */
+  started_at: number;
+  to: DaemonBuild;
+  /** The trial ends around then (Unix millis), while `outcome` is `trial`. */
+  trial_ends_at?: number;
+}
+
+export interface UpgradeStarted {
+  attempt: string;
+  record: UpgradeRecord;
 }
 
 export interface UploadParams {

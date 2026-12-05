@@ -800,6 +800,10 @@ impl AgentRt {
 
     // ----- prompts and turns -----
 
+    fn draining(&self) -> bool {
+        self.ctx.services.get::<Drain>().is_some_and(|d| d.on())
+    }
+
     pub async fn prompt(self: &Arc<Self>, p: Prompt) -> ApiResult<PromptResult> {
         self.prompt_with_op(p, None).await
     }
@@ -814,7 +818,7 @@ impl AgentRt {
             return Err(ApiError::conflict("agent is archived"));
         }
         let id = new_id("prm");
-        if st.busy {
+        if st.busy || self.draining() {
             let mut queue = st.queue.clone();
             queue.push_back(Arc::new(Queued {
                 id: id.clone(),
@@ -870,7 +874,7 @@ impl AgentRt {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
-        if st.busy {
+        if st.busy || self.draining() {
             let Some(mut p) = prompt else {
                 return Err(ApiError::conflict(
                     "the agent is running; send a prompt with the switch to queue it",
@@ -1130,8 +1134,10 @@ impl AgentRt {
         Ok(q)
     }
 
+    /// The next queued prompt, taken off the queue. `None` while the daemon
+    /// drains for an upgrade ([`Drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
-        if st.queue.is_empty() {
+        if st.queue.is_empty() || self.draining() {
             return None;
         }
         match self.remove_queue_at(st, 0).await {
@@ -1164,6 +1170,11 @@ impl AgentRt {
             .iter()
             .position(|q| q.id == prompt)
             .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
+        if !st.busy && self.draining() {
+            return Err(ApiError::conflict(
+                "the daemon is handing over to an upgrade; queued prompts run after it",
+            ));
+        }
         if !st.busy {
             let q = Arc::unwrap_or_clone(self.remove_queue_at(&mut st, i).await?);
             let Some(me) = self.me.upgrade() else {
@@ -3073,6 +3084,22 @@ impl Handler for AgentRt {
 
 // ----- the manager -----
 
+/// Set while the daemon drains for an upgrade handover: no new turn starts.
+/// Prompts queue (and stay queued, persisted, for the next daemon); turns
+/// already running go on to their end. A service on the [`Ctx`].
+#[derive(Default)]
+pub struct Drain(std::sync::atomic::AtomicBool);
+
+impl Drain {
+    pub fn set(&self, on: bool) {
+        self.0.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn on(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 pub struct Agents {
     ctx: Ctx,
     pub providers: Arc<Providers>,
@@ -3367,6 +3394,15 @@ impl Agents {
                 Err(e)
             }
         }
+    }
+
+    /// Agents with a turn running or starting (`busy`), for the upgrade
+    /// drain. One whose state is locked right now counts as busy.
+    pub fn busy(&self) -> usize {
+        let rts: Vec<Arc<AgentRt>> = paseo_core::lock(&self.map).values().cloned().collect();
+        rts.iter()
+            .filter(|rt| rt.st.try_lock().map_or(true, |st| st.busy))
+            .count()
     }
 
     /// Restart recovery: interrupted turns are ended and the agents become

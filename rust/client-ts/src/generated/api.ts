@@ -285,6 +285,11 @@ export interface Methods {
     params: T.Empty;
     result: T.CheckResult;
   };
+  /** Switch this host to a new daemon binary: preflight, drain, hand over, trial; installs it on a pass, goes back on a fail (see daemon.status last_upgrade) */
+  "daemon.upgrade.start": {
+    params: T.UpgradeParams;
+    result: T.UpgradeStarted;
+  };
   /** Drop a dictation clip */
   "dictation.cancel": {
     params: T.SessionParams;
@@ -1079,6 +1084,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "daemon.status": { perm: "client", mcp: false, doc: "Daemon process diagnostics: version, uptime, paths, counts, providers" },
   "daemon.update.apply": { perm: "client", mcp: false, doc: "Download a release, verify its signature, swap the binary in and restart into it" },
   "daemon.update.check": { perm: "client", mcp: false, doc: "Ask the release feed for newer versions of this host's daemon" },
+  "daemon.upgrade.start": { perm: "client", mcp: false, doc: "Switch this host to a new daemon binary: preflight, drain, hand over, trial; installs it on a pass, goes back on a fail (see daemon.status last_upgrade)" },
   "dictation.cancel": { perm: "client", mcp: false, doc: "Drop a dictation clip" },
   "dictation.finish": { perm: "client", mcp: false, doc: "Wait for the uploaded clip and transcribe it" },
   "dictation.start": { perm: "client", mcp: false, doc: "Start a dictation clip; stream audio on the returned channel" },

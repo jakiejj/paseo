@@ -155,21 +155,32 @@ pub async fn serve_on(ctx: Ctx, listener: tokio::net::TcpListener) -> anyhow::Re
 #[cfg(unix)]
 pub async fn serve_unix(ctx: Ctx, path: &std::path::Path) -> anyhow::Result<()> {
     let listener = bind_unix(path).await?;
-    let owner = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path)?.uid()
-    };
-    tracing::info!("listening on {}", path.display());
+    let res = serve_unix_on(ctx, listener).await;
+    let _ = std::fs::remove_file(path);
+    res
+}
+
+/// Serve on an already bound local socket until `ctx.cancel` fires. Leaves
+/// the socket file alone: the daemon's upgrade handover keeps the listener
+/// open across daemons, so only the process that owns it removes the file.
+#[cfg(unix)]
+pub async fn serve_unix_on(ctx: Ctx, listener: tokio::net::UnixListener) -> anyhow::Result<()> {
+    // The socket file is created by this user in a 0700 home, so its owner
+    // is this process's user.
+    let owner = rustix::process::getuid().as_raw();
+    if let Ok(addr) = listener.local_addr()
+        && let Some(p) = addr.as_pathname()
+    {
+        tracing::info!("listening on {}", p.display());
+    }
     let app = router(ctx.clone());
     let cancel = ctx.cancel.clone();
-    let res = axum::serve(
+    axum::serve(
         UnixTrackedListener { listener, owner },
         app.into_make_service_with_connect_info::<Peer>(),
     )
     .with_graceful_shutdown(async move { cancel.cancelled().await })
-    .await;
-    let _ = std::fs::remove_file(path);
-    res?;
+    .await?;
     Ok(())
 }
 

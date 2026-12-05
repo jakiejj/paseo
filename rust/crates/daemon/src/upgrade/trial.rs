@@ -1,0 +1,328 @@
+//! The candidate's trial: for `trial_secs` it serves for real while it
+//! checks that it works, then reports a verdict to the standby.
+//!
+//! It fails, as soon as one is seen, on:
+//! - a health check: `daemon.status` over the local socket, `GET /health`
+//!   and `daemon.status` over the WebSocket with a short-lived token;
+//! - an `agent.error` event (a turn that ended in an error, a session that
+//!   would not resume);
+//! - an ERROR event or a panic in this process ([`crate::logfile::ERRORS`]);
+//! - the canary: a fresh agent (`[upgrade] canary_provider`, Haiku by
+//!   default) is told to run a shell command and reply with its output, and
+//!   must reply with exactly what the command prints;
+//! - at the end, a cluster host reachable before the handover that is not
+//!   reachable now.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use paseo_core::client::Client;
+use paseo_core::{Caller, Ctx};
+use serde_json::{Value, json};
+
+use super::UpgradeConfig;
+use super::handover::{Link, Msg};
+
+/// Run the trial and act on its verdict. A pass keeps this daemon serving;
+/// a fail drains it and ends the run, so the standby serves again.
+pub async fn run(ctx: Ctx, link: Arc<Link>) {
+    let cfg = super::UpgradeConfig::load(&ctx).unwrap_or_default();
+    let verdict = tokio::select! {
+        v = judge(&ctx, &link, &cfg) => v,
+        _ = ctx.cancel.cancelled() => return,
+    };
+    match verdict {
+        Ok(()) => {
+            tracing::info!(attempt = %link.attempt, "upgrade trial passed");
+            if link.send(&Msg::Pass).await.is_err() {
+                tracing::warn!("upgrade: the standby is gone; serving on");
+                return;
+            }
+            match tokio::time::timeout(Duration::from_secs(60), link.recv()).await {
+                Ok(Some(Msg::Installed)) => tracing::info!("upgrade: installed"),
+                Ok(Some(Msg::InstallFailed { reason })) => hand_back(&ctx, &link, reason).await,
+                _ => tracing::warn!("upgrade: no word from the standby after the pass; serving on"),
+            }
+        }
+        Err(reason) => hand_back(&ctx, &link, reason).await,
+    }
+}
+
+async fn hand_back(ctx: &Ctx, link: &Link, reason: String) {
+    tracing::warn!(attempt = %link.attempt, "upgrade trial failed: {reason}; handing back");
+    super::drain(ctx, Duration::from_secs(link.drain_secs)).await;
+    let _ = link.send(&Msg::Fail { reason }).await;
+    ctx.cancel.cancel();
+}
+
+async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String> {
+    let mut events = ctx.events.subscribe();
+    let end = tokio::time::Instant::now() + Duration::from_secs(link.trial_secs);
+    let probe = Probe::new(ctx).await?;
+    let canary = {
+        let (ctx, cfg) = (ctx.clone(), cfg.clone());
+        tokio::spawn(async move {
+            if cfg.canary {
+                canary(&ctx, &cfg).await
+            } else {
+                Ok(())
+            }
+        })
+    };
+    let mut canary = Some(canary);
+    let mut tick = tokio::time::interval(Duration::from_secs(cfg.health_every_secs.max(1)));
+    let res = loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(end) => break Ok(()),
+            _ = tick.tick() => {
+                if let Err(e) = probe.check().await {
+                    break Err(e);
+                }
+                let errors = crate::logfile::ERRORS.load(Ordering::Relaxed);
+                if errors > 0 {
+                    break Err(format!("{errors} error(s) or panic(s) in the daemon log"));
+                }
+            }
+            ev = events.recv() => match ev {
+                Ok(e) if e.kind == "agent.error" => {
+                    break Err(format!("agent error: {}", e.data));
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => {}
+            },
+            r = async {
+                match canary.as_mut() {
+                    Some(c) => c.await,
+                    None => std::future::pending().await,
+                }
+            }, if canary.is_some() => {
+                canary = None;
+                match r {
+                    Ok(Ok(())) => tracing::info!("upgrade canary answered correctly"),
+                    Ok(Err(e)) => break Err(format!("canary: {e}")),
+                    Err(e) => break Err(format!("canary: {e}")),
+                }
+            }
+        }
+    };
+    probe.close().await;
+    res?;
+    if let Some(c) = canary {
+        match c.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("canary: {e}")),
+            Err(e) => return Err(format!("canary: {e}")),
+        }
+    }
+    let now = super::reachable_peers(ctx).await;
+    let missing: Vec<&String> = link.peers.iter().filter(|p| !now.contains(p)).collect();
+    if !missing.is_empty() {
+        return Err(format!("cluster hosts not reachable again: {missing:?}"));
+    }
+    Ok(())
+}
+
+/// The ways clients reach this daemon.
+struct Probe {
+    ctx: Ctx,
+    token_id: Option<String>,
+    secret: Option<String>,
+}
+
+impl Probe {
+    async fn new(ctx: &Ctx) -> Result<Self, String> {
+        let (token_id, secret) = match ctx
+            .auth
+            .issue_client_expiring("upgrade-trial", Duration::from_secs(3600))
+            .await
+        {
+            Ok((info, secret)) => (Some(info.id), Some(secret)),
+            Err(e) => return Err(format!("issue a trial token: {e:#}")),
+        };
+        Ok(Self {
+            ctx: ctx.clone(),
+            token_id,
+            secret,
+        })
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            let sock = self.ctx.config.home.join(paseo_core::server::SOCKET_FILE);
+            if sock.exists() {
+                let c = Client::connect_unix(&sock)
+                    .await
+                    .map_err(|e| format!("local socket: {e:#}"))?;
+                let r = call(&c, "daemon.status").await;
+                c.shutdown().await;
+                r.map_err(|e| format!("local socket: {e}"))?;
+            }
+        }
+        if let Some(url) = self.ctx.loopback_url("/health") {
+            let ok = reqwest::Client::new()
+                .get(&url)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status());
+            ok.map_err(|e| format!("{url}: {e}"))?;
+            if let (Some(ws), Some(secret)) = (self.ctx.loopback_url("/ws"), &self.secret) {
+                let ws = ws.replacen("http://", "ws://", 1);
+                let c = tokio::time::timeout(Duration::from_secs(10), Client::connect(&ws, secret))
+                    .await
+                    .map_err(|_| format!("{ws}: connect timed out"))?
+                    .map_err(|e| format!("{ws}: {e:#}"))?;
+                let r = call(&c, "daemon.status").await;
+                c.shutdown().await;
+                r.map_err(|e| format!("{ws}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(&self) {
+        if let Some(id) = &self.token_id {
+            let _ = self.ctx.auth.delete_expiring(id).await;
+        }
+    }
+}
+
+async fn call(c: &Client, method: &str) -> Result<Value, String> {
+    tokio::time::timeout(Duration::from_secs(20), c.call(method, json!({}), None))
+        .await
+        .map_err(|_| format!("{method}: no answer in 20s"))?
+        .map_err(|e| format!("{method}: {e}"))
+}
+
+async fn local(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> {
+    ctx.call_local(Caller::Internal, method, params, None, None)
+        .await
+        .map_err(|e| format!("{method}: {}", e.message))
+}
+
+/// What the canary's command prints, and the command.
+fn canary_task(seed: u64) -> (String, String) {
+    let (a, b) = (11 + seed % 89, 13 + (seed / 89) % 97);
+    (
+        format!("paseo-canary-{}", a * b),
+        format!("printf 'paseo-canary-%s\\n' $(({a}*{b}))"),
+    )
+}
+
+pub fn canary_prompt(cmd: &str) -> String {
+    format!(
+        "Daemon upgrade check. Run this shell command and reply with only its output, \
+         nothing else:\n\n```sh\n{cmd}\n```"
+    )
+}
+
+async fn canary(ctx: &Ctx, cfg: &UpgradeConfig) -> Result<(), String> {
+    let seed = u64::try_from(super::now_ms()).unwrap_or(0) ^ u64::from(std::process::id());
+    let (expect, cmd) = canary_task(seed);
+    let dir = super::dir(&ctx.config.home).join("canary");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let opened = local(ctx, "project.open", json!({ "path": dir })).await?;
+    let ws = opened["workspace"]["id"]
+        .as_str()
+        .ok_or("project.open returned no workspace")?
+        .to_string();
+    let mut p = json!({
+        "workspace_id": ws,
+        "provider": cfg.canary_provider,
+        "title": "Upgrade canary",
+        "prompt": canary_prompt(&cmd),
+    });
+    if let Some(m) = cfg.canary_model() {
+        p["model"] = json!(m);
+    }
+    let created = local(ctx, "agent.create", p).await?;
+    let id = created["id"]
+        .as_str()
+        .or_else(|| created["agent"]["id"].as_str())
+        .ok_or("agent.create returned no id")?
+        .to_string();
+    let res = answer(ctx, &id, Duration::from_secs(cfg.canary_timeout_secs)).await;
+    let _ = local(ctx, "agent.archive", json!({ "id": id })).await;
+    let _ = local(ctx, "agent.delete", json!({ "id": id })).await;
+    let text = res?;
+    if text.trim() == expect {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected {expect:?}, the agent replied {:?}",
+            truncate(&text)
+        ))
+    }
+}
+
+/// Wait for the canary's turn to end, allowing whatever it asks permission
+/// for, and return its last reply.
+async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("no answer within {}s", limit.as_secs()));
+        }
+        let pending = local(ctx, "agent.permissions", json!({ "id": id })).await?;
+        for req in pending.as_array().into_iter().flatten() {
+            let options = req["options"].as_array().cloned().unwrap_or_default();
+            let allow = options
+                .iter()
+                .find(|o| o["kind"] == json!("allow_once"))
+                .or_else(|| {
+                    options
+                        .iter()
+                        .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("allow")))
+                });
+            if let (Some(o), Some(rid)) = (allow, req["request_id"].as_str()) {
+                let _ = local(
+                    ctx,
+                    "agent.permission.respond",
+                    json!({ "id": id, "request_id": rid, "option_id": o["id"] }),
+                )
+                .await;
+            }
+        }
+        let a = local(ctx, "agent.wait", json!({ "id": id, "timeout_ms": 1000 })).await?;
+        let status = a["status"].as_str().unwrap_or_default();
+        if matches!(status, "idle" | "error") {
+            let items = local(ctx, "agent.timeline.get", json!({ "id": id, "limit": 100 })).await?;
+            let last = items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|i| i["kind"] == json!("assistant_message"))
+                .and_then(|i| i["data"]["text"].as_str().map(String::from));
+            return match (status, last) {
+                ("error", _) => Err("the canary agent errored".into()),
+                (_, Some(t)) => Ok(t),
+                (_, None) => Err("the canary agent did not reply".into()),
+            };
+        }
+    }
+}
+
+fn truncate(s: &str) -> String {
+    s.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_canary_needs_the_command_run() {
+        let (expect, cmd) = canary_task(12345);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        assert_eq!(out, expect);
+        // The answer is not in the prompt.
+        assert!(!canary_prompt(&cmd).contains(&expect));
+    }
+}

@@ -203,6 +203,32 @@ pub fn render(view: View, v: &Value) -> String {
                 count("terminals"),
                 count("workspaces"),
             );
+            let short = |b: &Value| {
+                let sha: String = s(&b["sha256"]).chars().take(12).collect();
+                match b["label"].as_str() {
+                    Some(l) => format!("{l} ({sha})"),
+                    None => sha,
+                }
+            };
+            if v["build"].is_object() {
+                out.push_str(&format!("\nbuild     {}", short(&v["build"])));
+            }
+            if v["previous_build"].is_object() {
+                out.push_str(&format!("\nprevious  {}", short(&v["previous_build"])));
+            }
+            let u = &v["last_upgrade"];
+            if u.is_object() {
+                out.push_str(&format!(
+                    "\nupgrade   {} {} -> {}{}",
+                    s(&u["outcome"]),
+                    short(&u["from"]),
+                    short(&u["to"]),
+                    u["reason"]
+                        .as_str()
+                        .map(|r| format!(": {r}"))
+                        .unwrap_or_default(),
+                ));
+            }
             for h in v["pty_holders"].as_array().into_iter().flatten() {
                 out.push_str(&format!(
                     "\npty-holder {} (pid {}, {} terminals) {}",

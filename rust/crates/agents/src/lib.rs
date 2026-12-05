@@ -34,7 +34,7 @@ use std::time::Duration;
 use paseo_core::{Ctx, Registry};
 
 pub use crate::providers::{AgentsConfig, ProviderConfig};
-pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
+pub use crate::runtime::{Agents, Drain, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
 
 /// How often idle adapters are checked for shutdown, at most (a shorter
@@ -45,6 +45,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     store::init_schema(ctx)?;
     let agents = Arc::new(Agents::new(ctx.clone(), providers::Providers::load(ctx)?));
     ctx.services.put(agents.clone());
+    ctx.services.put(Arc::new(runtime::Drain::default()));
     ctx.services.put(Arc::new(jj::JjAgents::new(ctx)));
     let provider_llm: Arc<dyn paseo_core::services::ProviderLlm> =
         Arc::new(provider_llm::AgentProviderLlm {

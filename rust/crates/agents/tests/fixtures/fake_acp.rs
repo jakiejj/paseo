@@ -26,6 +26,9 @@
 //!   adapters do for background work that finishes between turns
 //! - contains "Reply with only a JSON object" (checked first): a thought,
 //!   then `{"summary", "title", "branch"}` in a Markdown fence
+//! - contains "Run this shell command and reply with only its output" (the
+//!   daemon upgrade canary): runs the command in the ```sh fence and replies
+//!   with its output; with `$FAKE_ACP_LIE` it replies with something else
 //! - anything else: thought, streamed echo, a tool call, a plan
 //!
 //! Every message received is appended to `$FAKE_ACP_LOG` when set; the
@@ -234,6 +237,27 @@ impl Fake {
                 "agent_message_chunk",
                 "\"title\": \"Fake title\", \"branch\": \"fix/fake\"}\n```",
             );
+            return "end_turn";
+        }
+        // The daemon upgrade canary: run the fenced command, reply with its
+        // output (with `$FAKE_ACP_LIE`, reply with something else).
+        if text.contains("Run this shell command and reply with only its output") {
+            let cmd = text
+                .split("```sh\n")
+                .nth(1)
+                .and_then(|r| r.split("\n```").next())
+                .unwrap_or_default();
+            let out = std::process::Command::new("sh")
+                .args(["-c", cmd])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            let reply = if std::env::var_os("FAKE_ACP_LIE").is_some() {
+                "I would rather not".to_string()
+            } else {
+                out
+            };
+            chunk(sid, "agent_message_chunk", &reply);
             return "end_turn";
         }
         if text.contains("crash") {

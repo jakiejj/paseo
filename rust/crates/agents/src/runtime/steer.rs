@@ -121,7 +121,7 @@ impl AgentRt {
             return Err(ApiError::conflict("agent is archived"));
         }
         let id = q.id.clone();
-        if st.busy {
+        if st.busy || self.draining() {
             let mut queue = st.queue.clone();
             queue.push_front(Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;

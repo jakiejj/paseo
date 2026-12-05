@@ -78,6 +78,31 @@ impl Db {
         Ok(db)
     }
 
+    /// Whether a build with `sets` could open the database at `path`
+    /// without a downgrade: its file format and every owner's step count are
+    /// no newer than `sets` know. Reads only; a missing file is fine. The
+    /// upgrade handback uses it to tell whether the candidate migrated the
+    /// file past what the previous binary reads.
+    pub fn check_readable(path: &Path, sets: &[&Migrations]) -> anyhow::Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let format: i32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if format > FORMAT_VERSION {
+            anyhow::bail!("database format {format} is newer than this build's {FORMAT_VERSION}");
+        }
+        let has_table: bool = c.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_table {
+            pending(&c, sets)?;
+        }
+        Ok(())
+    }
+
     pub fn open_in_memory() -> anyhow::Result<Self> {
         Self::setup(Connection::open_in_memory()?)
     }
