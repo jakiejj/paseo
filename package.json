@@ -56,6 +56,7 @@
     "build:apk:arm64": "node scripts/build-apk.mjs arm64",
     "build:apk:rs": "node scripts/build-apk.mjs arm64 --rust",
     "build:ios-sim:rs": "node scripts/build-ios-simulator.mjs",
+    "build:ios-device:rs": "node scripts/build-ios-device.mjs",
     "build:highlight": "npm run build --workspace=@getpaseo/highlight",
     "build:highlight:clean": "npm run build:clean --workspace=@getpaseo/highlight",
     "build:plugin": "npm run build --workspace=@getpaseo/plugin",

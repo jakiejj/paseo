@@ -1,0 +1,208 @@
+// Builds Paseo RS (the `rust` app variant, against the Rust daemon) for a physical iPhone,
+// signed for development, and installs and launches it when a phone is connected. Run on a Mac
+// with Xcode signed in to an Apple ID (Xcode → Settings → Accounts).
+//
+//   IOS_TEAM_ID       Apple developer team ID (required; the OU of your "Apple Development" cert)
+//   IOS_DEVICE_ID     devicectl identifier or hardware UDID of the target iPhone (optional; default:
+//                     the only available paired iPhone, or build-only when there is none)
+//   IOS_CONFIGURATION Release (default; bundled JS, no Metro needed) or Debug
+//
+// A personal (free) team cannot sign the Push Notifications capability, so IOS_PERSONAL_TEAM=1
+// drops aps-environment from the entitlements. The Rust daemon sends notifications through ntfy.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+if (process.platform !== "darwin") {
+  throw new Error("The iOS device build needs macOS with Xcode.");
+}
+const teamId = process.env.IOS_TEAM_ID;
+if (!teamId) {
+  throw new Error("Set IOS_TEAM_ID to your Apple developer team ID.");
+}
+const configuration = process.env.IOS_CONFIGURATION || "Release";
+const bundleId = "sh.paseo.rs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const app = path.join(root, "packages/app");
+const ios = path.join(app, "ios");
+const env = {
+  ...process.env,
+  APP_VARIANT: "rust",
+  // CocoaPods crashes (Encoding::CompatibilityError) under a non-UTF-8 locale.
+  LANG: "en_US.UTF-8",
+  LC_ALL: "en_US.UTF-8",
+  EXPO_PUBLIC_SNAPSHOT_REVISION: execFileSync(
+    "git",
+    ["rev-parse", "--short", "HEAD"],
+    {
+      cwd: root,
+      encoding: "utf8",
+    }
+  ).trim(),
+};
+
+function run(command, args, cwd) {
+  const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+function findDevice() {
+  const out = path.join(tmpdir(), `paseo-devices-${process.pid}.json`);
+  const result = spawnSync(
+    "xcrun",
+    ["devicectl", "list", "devices", "--json-output", out],
+    {
+      stdio: "ignore",
+    }
+  );
+  if (result.status !== 0 || !existsSync(out)) return undefined;
+  const devices = JSON.parse(readFileSync(out, "utf8")).result.devices.filter(
+    (d) =>
+      d.hardwareProperties?.platform === "iOS" &&
+      d.connectionProperties?.pairingState === "paired" &&
+      d.connectionProperties?.tunnelState !== "unavailable"
+  );
+  const wanted = process.env.IOS_DEVICE_ID;
+  if (wanted) {
+    return devices.find(
+      (d) => d.identifier === wanted || d.hardwareProperties.udid === wanted
+    );
+  }
+  if (devices.length > 1) {
+    throw new Error(
+      `Several iPhones are available; set IOS_DEVICE_ID to one of: ${devices
+        .map((d) => `${d.identifier} (${d.deviceProperties.name})`)
+        .join(", ")}`
+    );
+  }
+  return devices[0];
+}
+
+// expo-modules-jsi is a Swift package with swift-tools-version 6.2, so Xcode 26 or newer.
+const swift = execFileSync("xcrun", ["swift", "--version"], {
+  encoding: "utf8",
+});
+const [, major, minor] = swift.match(/Swift version (\d+)\.(\d+)/) ?? [];
+if (Number(major) < 6 || (Number(major) === 6 && Number(minor) < 2)) {
+  throw new Error(
+    `The selected Xcode has Swift ${major}.${minor}; this app needs Swift 6.2 (Xcode 26+). ` +
+      "Install Xcode 26 and select it (sudo xcode-select -s, or DEVELOPER_DIR=...)."
+  );
+}
+
+run("npm", ["run", "build:app-deps"], root);
+// ios/ is generated. Regenerate it so the bundle ID and name always match the variant.
+// expo prebuild only warns when its `pod install` fails, so install pods ourselves to fail loudly.
+run(
+  "npx",
+  ["expo", "prebuild", "--platform", "ios", "--clean", "--no-install"],
+  app
+);
+run("pod", ["install", "--repo-update"], ios);
+// pod install pins NODE_BINARY to node's resolved Cellar path, which breaks when Homebrew upgrades
+// node; point Xcode's script phases at whatever `node` is on PATH now.
+const nodeBinary = execFileSync("sh", ["-c", "command -v node"], {
+  encoding: "utf8",
+}).trim();
+writeFileSync(
+  path.join(ios, ".xcode.env.local"),
+  `export NODE_BINARY=${nodeBinary}\n`
+);
+
+const workspace = readdirSync(ios).find((name) =>
+  name.endsWith(".xcworkspace")
+);
+if (!workspace) throw new Error(`No .xcworkspace in ${ios}`);
+const scheme = workspace.replace(/\.xcworkspace$/, "");
+
+if (process.env.IOS_PERSONAL_TEAM === "1") {
+  const entitlements = path.join(ios, scheme, `${scheme}.entitlements`);
+  if (existsSync(entitlements)) {
+    const text = readFileSync(entitlements, "utf8");
+    writeFileSync(
+      entitlements,
+      text.replace(
+        /\s*<key>aps-environment<\/key>\s*<string>[^<]*<\/string>/,
+        ""
+      )
+    );
+  }
+}
+
+// Building for a specific device lets Xcode register it with the team and fold it into the
+// development provisioning profile; the generic destination only builds.
+const device = findDevice();
+const destination = device
+  ? `platform=iOS,id=${device.hardwareProperties.udid}`
+  : "generic/platform=iOS";
+const derivedData = path.join(ios, "build");
+run(
+  "xcodebuild",
+  [
+    "-workspace",
+    workspace,
+    "-scheme",
+    scheme,
+    "-configuration",
+    configuration,
+    "-destination",
+    destination,
+    "-derivedDataPath",
+    derivedData,
+    "-allowProvisioningUpdates",
+    `DEVELOPMENT_TEAM=${teamId}`,
+    "CODE_SIGN_STYLE=Automatic",
+    "CODE_SIGN_IDENTITY=Apple Development",
+    "build",
+  ],
+  ios
+);
+
+const products = path.join(
+  derivedData,
+  `Build/Products/${configuration}-iphoneos`
+);
+const bundle = readdirSync(products).find((name) => name.endsWith(".app"));
+if (!bundle) throw new Error(`No .app in ${products}`);
+const appPath = path.join(products, bundle);
+console.log(
+  `\nDevice app: ${appPath}\nWorkspace: ${path.join(ios, workspace)}\n`
+);
+
+if (!device) {
+  console.log(
+    "No paired iPhone is available. Connect and unlock it, then run this again, or install with:\n" +
+      `  xcrun devicectl device install app --device <id> ${appPath}`
+  );
+  process.exit(0);
+}
+run(
+  "xcrun",
+  [
+    "devicectl",
+    "device",
+    "install",
+    "app",
+    "--device",
+    device.identifier,
+    appPath,
+  ],
+  root
+);
+run(
+  "xcrun",
+  [
+    "devicectl",
+    "device",
+    "process",
+    "launch",
+    "--device",
+    device.identifier,
+    bundleId,
+  ],
+  root
+);
