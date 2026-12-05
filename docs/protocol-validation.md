@@ -14,6 +14,14 @@ Generated validators preserve unknown keys where Zod object parsing strips them.
 
 Provider model normalization is a parser-side compatibility shim in the client consumers that need it. Newer daemons normalize at the provider registry source.
 
+## Schemas Outside the Socket
+
+Evaluating `packages/protocol/src/messages.ts` builds about 11,800 Zod schemas: 56 MB of heap in Node. One value import from `@getpaseo/protocol/messages` pays for all of them at startup, so a process that does not parse session messages with Zod must not have one. That covers the app built against the Rust adapter and the desktop main process.
+
+- Schemas that clients parse away from the socket (cached replicas, drafts, provider and usage snapshots, server info) are in `payload-schemas.ts`. The tunnel handshake is in `network-tunnel/handshake.ts`. `messages.ts` re-exports both.
+- In `packages/app` and `packages/desktop`, import values from those modules and only types from `messages`.
+- When the app needs another schema, move it and everything it depends on into `payload-schemas.ts`. Do not import it from `messages`.
+
 ## Codegen Ownership
 
 The protocol package owns generation.
