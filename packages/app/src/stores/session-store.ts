@@ -1,3 +1,4 @@
+import type { WorkspaceTab } from "@/view-models/workspace";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -94,10 +95,12 @@ export interface WorkspaceDescriptor {
   autoArchiveOnMerge?: boolean;
   /** Rust hosts: starred by the user (`workspace.update`), shared by every device. */
   favorite?: boolean;
+  /** Rust hosts: the tab the status comes from (`latestActiveTab`); null when there is none. */
+  latestTab?: WorkspaceTab | null;
 }
 
 export function normalizeWorkspaceDescriptor(
-  payload: WorkspaceDescriptorPayload,
+  payload: WorkspaceDescriptorPayload & { latestTab?: WorkspaceTab | null },
 ): WorkspaceDescriptor {
   const statusEnteredAtRaw = payload.statusEnteredAt;
   const statusEnteredAt: Date | null =
@@ -133,6 +136,7 @@ export function normalizeWorkspaceDescriptor(
     metadata: payload.metadata ?? {},
     status: payload.status,
     statusEnteredAt,
+    latestTab: payload.latestTab,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),

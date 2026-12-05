@@ -15,6 +15,11 @@ export function deriveEffectiveWorkspaceStatus(input: {
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
 }): EffectiveWorkspaceStatus {
+  // Rust hosts: the status is the latest active tab's, the same tab a click lands on. Nothing
+  // overrides it, so the dot and the landing cannot disagree.
+  if (input.workspace.latestTab !== undefined) {
+    return { status: input.workspace.status, enteredAt: input.workspace.statusEnteredAt };
+  }
   if (input.workspace.status !== "done") {
     return { status: input.workspace.status, enteredAt: input.workspace.statusEnteredAt };
   }

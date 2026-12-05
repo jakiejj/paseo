@@ -1,13 +1,21 @@
-// The tab a workspace opens on when the user picks it from the sidebar or command center and names
-// no tab. The tab is the root agent whose state drives the workspace's dot, so the tab matches the
-// dot the user clicked. Restores, history and explicit targets never use it (`navigation.ts`).
+// The tab a click on a workspace lands on when it names none. It is the workspace's latest active
+// tab, the one its sidebar dot is drawn from (`latestActiveTab`, carried on the descriptor). Restores,
+// history and explicit targets never use it (`navigation.ts`).
 
 import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTab } from "@/view-models/workspace";
 
-/** Null when no root agent drives the workspace (empty, or terminal-only): the remembered tab stays. */
+/** The tab as the target the workspace opens: an agent or a terminal. */
+export function tabTarget(tab: WorkspaceTab): WorkspaceTabTarget {
+  return tab.kind === "agent"
+    ? { kind: "agent", agentId: tab.id }
+    : { kind: "terminal", terminalId: tab.id };
+}
+
+/** Fallback for hosts without a latest-tab descriptor (the TypeScript daemon): the root agent. */
 export function drivingAgentTarget(
   activity: WorkspaceAgentActivity | undefined,
 ): WorkspaceTabTarget | null {
@@ -21,5 +29,9 @@ export function openTargetFor(serverId: string, workspaceId: string): WorkspaceT
     workspaces: session.workspaces,
     workspaceId,
   });
+  const descriptor = session.workspaces.get(workspaceKey ?? workspaceId);
+  if (descriptor && descriptor.latestTab !== undefined) {
+    return descriptor.latestTab ? tabTarget(descriptor.latestTab) : null;
+  }
   return drivingAgentTarget(session.workspaceAgentActivity.get(workspaceKey ?? workspaceId));
 }

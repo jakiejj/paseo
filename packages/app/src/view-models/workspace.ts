@@ -21,26 +21,72 @@ type SetupStatus = NonNullable<WorkspaceDescriptor["setupStatus"]>;
 const NOT_WORKSPACE_WORK = new Set(["project_untrusted", "thread_post"]);
 
 /**
- * The sidebar status of a workspace, from its agents, terminals and attention items. Terminals
- * count like agents (docs/terminal-activity.md): a running command is running, a prompt is needs
- * input, and `terminal_waiting` is finished.
+ * One tab of a workspace that can carry activity: an agent (root or child) or a terminal. The
+ * sidebar's dot and a click's landing tab both come from the same one (`latestActiveTab`), so they
+ * cannot disagree.
+ */
+export type WorkspaceTab =
+  | { kind: "agent"; id: string; status: WorkspaceStatus; activityAt: number }
+  | { kind: "terminal"; id: string; status: WorkspaceStatus; activityAt: number };
+
+function agentTabStatus(agent: WireAgent): WorkspaceStatus {
+  if (agent.status === "blocked") return "needs_input";
+  if (agent.status === "error") return "failed";
+  if (agent.status === "running" || agent.status === "starting") return "running";
+  return "done";
+}
+
+function terminalTabStatus(terminal: WireTerminal): WorkspaceStatus {
+  if (terminal.activity === "needs_input") return "needs_input";
+  if (terminal.activity === "running") return "running";
+  return "done";
+}
+
+/**
+ * The workspace's latest active tab: the agent or terminal whose activity is most recent. An
+ * agent's activity time is its last turn, else when it was created, so renames and model switches
+ * never move it; a terminal's is when it was created. Ties keep the earlier tab. Null when the
+ * workspace has no agent or terminal.
+ */
+export function latestActiveTab(
+  agents: readonly WireAgent[],
+  terminals: readonly WireTerminal[],
+): WorkspaceTab | null {
+  let best: WorkspaceTab | null = null;
+  const consider = (tab: WorkspaceTab) => {
+    if (best === null || tab.activityAt > best.activityAt) best = tab;
+  };
+  for (const agent of agents) {
+    if (agent.archived) continue;
+    consider({
+      kind: "agent",
+      id: agent.id,
+      status: agentTabStatus(agent),
+      activityAt: agent.last_turn_at ?? agent.created_at,
+    });
+  }
+  for (const terminal of terminals) {
+    consider({
+      kind: "terminal",
+      id: terminal.id,
+      status: terminalTabStatus(terminal),
+      activityAt: terminal.created_at,
+    });
+  }
+  return best;
+}
+
+/**
+ * The sidebar status of a workspace: the latest active tab's status. A done tab still reads as
+ * attention while the workspace has attention items that are about its work.
  */
 export function workspaceStatus(
   agents: readonly WireAgent[],
   attention: readonly WireAttention[],
   terminals: readonly WireTerminal[],
 ): WorkspaceStatus {
-  if (
-    agents.some((a) => a.status === "blocked") ||
-    terminals.some((t) => t.activity === "needs_input")
-  )
-    return "needs_input";
-  if (agents.some((a) => a.status === "error")) return "failed";
-  if (
-    agents.some((a) => a.status === "running" || a.status === "starting") ||
-    terminals.some((t) => t.activity === "running")
-  )
-    return "running";
+  const tab = latestActiveTab(agents, terminals);
+  if (tab && tab.status !== "done") return tab.status;
   if (attention.some((a) => !NOT_WORKSPACE_WORK.has(a.kind))) return "attention";
   return "done";
 }
@@ -144,6 +190,8 @@ export function toWorkspaceDescriptor(
     pinnedAt: null,
     labels: [],
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
+    // The tab the status came from; a click lands on it (see `openTargetFor`).
+    latestTab: latestActiveTab(ctx.agents, ctx.terminals),
     // The sidebar's Recent section reads this as the last activity: the later of the newest turn
     // and the last open, or null when neither has happened.
     statusEnteredAt: Number.isFinite(activityAt) ? new Date(activityAt) : null,
