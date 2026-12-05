@@ -428,22 +428,6 @@ export interface CheckResult {
 
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped";
 
-export interface Checkpoint {
-  /** The checkpoint's commit; its parent is HEAD at the time it was taken. */
-  commit: string;
-  created_at: number;
-  /** `<host>/<agent id>` for an agent, else the client's name. */
-  created_by: string;
-  id: string;
-  label?: string;
-  workspace: string;
-}
-
-export interface CheckpointParams {
-  label?: string | null;
-  workspace: string;
-}
-
 /** All checks together. */
 export type ChecksState =
   | "pending" | "success" | "failure"
@@ -890,7 +874,10 @@ export interface ForkParams {
   /** Default the source's provider. */
   provider?: string | null;
   title?: string | null;
-  /** Start in a new worktree branched from the source workspace's HEAD. */
+  /**
+   * Start in a new workspace on top of the source workspace's working
+   * copy (`@`), with its files: the fork carries the source's work.
+   */
   worktree?: boolean | null;
 }
 
@@ -1126,6 +1113,63 @@ export interface JjFile {
   old_path?: string;
   path: string;
   status: FileStatus;
+}
+
+export interface JjOpIdParams {
+  op_id: string;
+}
+
+export interface JjOpLabelParams {
+  label?: string | null;
+  workspace_id: string;
+}
+
+export interface JjOpLogParams {
+  /** An operation id: list the ones before it. */
+  before?: string | null;
+  /** Default 100. */
+  limit?: number | null;
+  /** Default `workspace`. */
+  scope?: JjOpScope;
+  workspace_id: string;
+}
+
+export interface JjOpRestoreParams {
+  /**
+   * `repo` scope: restore even when other workspaces or bookmarks would
+   * rewind.
+   */
+  force?: boolean;
+  op_id: string;
+  /** Default `workspace`. */
+  scope?: JjOpScope;
+  workspace_id: string;
+}
+
+export interface JjOpRestored {
+  /** The operation right before the restore; restoring it undoes the restore. */
+  before: Operation;
+  /** The operation the restore made. */
+  op: Operation;
+}
+
+export interface JjOpRevertParams {
+  op_id: string;
+  workspace_id: string;
+}
+
+export interface JjOpReverted {
+  op: Operation;
+}
+
+export type JjOpScope =
+  /** Only this workspace's operations, or its files. */
+  | "workspace"
+  /** The whole repo. */
+  | "repo";
+
+export interface JjOpsParams {
+  project_id: string;
 }
 
 export interface JjOutput {
@@ -1372,6 +1416,52 @@ export interface Opened {
    */
   workspace: Workspace;
 }
+
+/** One entry in the repo's op log, with Paseo's label when it has one. */
+export interface Operation {
+  /** The agent that ran it, or whose turn the checkpoint ends. */
+  agent_id?: string;
+  /** The command line jj recorded (`attributes.args`). */
+  args?: string;
+  /** When the operation finished, in ms since the epoch. */
+  at: number;
+  /** jj's own description, e.g. `commit 48e88d12...`, `snapshot working copy`. */
+  description: string;
+  id: string;
+  is_snapshot: boolean;
+  /** Set when the operation is a checkpoint. */
+  kind?: OperationKind;
+  label?: string;
+  parents: string[];
+  /** The 12-character prefix jj prints. */
+  short_id: string;
+  /** An agent id, `paseo`, or the user's name. */
+  username: string;
+  /** The jj workspace the operation ran in; absent for repo-level ones. */
+  workspace_name?: string;
+}
+
+/**
+ * [`CollectionDelta`] with a typed item: the schema of a collection topic's
+ * delta (`Registry::topic_events`). Serializes the same.
+ */
+export type OperationChange =
+  /** Insert or replace the item with this `id`. */
+  | {
+    item: Operation;
+    op: "upsert";
+  }
+  /** Drop the item with this `id`. */
+  | {
+    id: string;
+    op: "remove";
+  };
+
+export type OperationKind =
+  /** A user or a `jj.op.label` call. */
+  | "manual"
+  /** The end of an agent turn. */
+  | "turn";
 
 export interface OptIdParams {
   id?: string | null;
@@ -1886,13 +1976,6 @@ export interface RestoreParams {
   workspace_id: string;
 }
 
-export interface Restored {
-  /** Taken just before; restore it to undo. */
-  before: Checkpoint;
-  /** The checkpoint the working tree now matches. */
-  restored: Checkpoint;
-}
-
 export type ReviewDecision = "approved" | "changes_requested" | "review_required";
 
 export interface RevokeParams {
@@ -1906,6 +1989,11 @@ export interface RevokeResult {
 }
 
 export interface RewindParams {
+  /**
+   * Also restore the workspace's files to the agent's last turn checkpoint
+   * at or before `rev` (a workspace-scope `jj.op.restore`).
+   */
+  files?: boolean;
   id: string;
   /** Last timeline rev the new agent keeps. */
   rev: number;
@@ -2757,10 +2845,6 @@ export type WorkspaceChange =
     id: string;
     op: "remove";
   };
-
-export interface WorkspaceCheckpointsParams {
-  workspace: string;
-}
 
 export interface WorkspaceCreateParams {
   /** Start point for a new branch; default the project's HEAD. */

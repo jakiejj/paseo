@@ -6,6 +6,7 @@
 mod bookmarks;
 mod changes;
 mod conflict;
+pub(crate) mod ops;
 mod status;
 mod watch;
 
@@ -29,6 +30,7 @@ use crate::store;
 pub struct Vcs {
     jj: ApiResult<Jj>,
     watchers: Arc<watch::Watchers>,
+    ops_watchers: Arc<ops::OpsWatchers>,
 }
 
 impl Vcs {
@@ -40,6 +42,7 @@ impl Vcs {
         Vcs {
             jj: tools.jj(),
             watchers: Arc::default(),
+            ops_watchers: Arc::default(),
         }
     }
 
@@ -64,7 +67,7 @@ pub(crate) fn jj_workspace(jj: &Jj, w: &Workspace) -> paseo_jj::Workspace {
 }
 
 /// The jj workspace name of a Paseo workspace (STUB for chunk 3, as above).
-fn jj_name(w: &Workspace) -> String {
+pub(crate) fn jj_name(w: &Workspace) -> String {
     match w.kind {
         WorkspaceKind::Main => "default".to_string(),
         WorkspaceKind::Worktree => format!("paseo-{}", dir_name(&w.path)),
@@ -92,6 +95,11 @@ impl Names {
             .filter_map(|n| self.0.get(&n).cloned())
             .collect();
         c
+    }
+
+    /// The Paseo workspace id of jj workspace `name`.
+    pub(crate) fn id(&self, name: &str) -> Option<&String> {
+        self.0.get(name)
     }
 
     pub(crate) fn changes(&self, cs: Vec<Change>) -> Vec<Change> {
@@ -159,9 +167,12 @@ pub(crate) async fn jj_ws(ctx: &Ctx, caller: &Caller, vcs: &Vcs, id: &str) -> Ap
     Ok(JjWs { w, ws, names })
 }
 
-/// Register every jj method and the `jj.status` topic.
-pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
+/// Register every jj method and the `jj.status` and `jj.ops` topics, and
+/// start labelling turn checkpoints.
+pub fn register(ctx: &Ctx, reg: &mut Registry, vcs: Arc<Vcs>) {
     status::register(reg, vcs.clone());
     changes::register(reg, vcs.clone());
-    bookmarks::register(reg, vcs);
+    bookmarks::register(reg, vcs.clone());
+    ops::register(reg, vcs.clone(), vcs.ops_watchers.clone());
+    ops::spawn_turn_labels(ctx, vcs);
 }

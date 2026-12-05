@@ -55,7 +55,7 @@ export interface Methods {
     params: T.IdParams;
     result: T.Deleted;
   };
-  /** Start a new agent from this agent's transcript up to a rev, in the same workspace or a new worktree */
+  /** Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy */
   "agent.fork": {
     params: T.ForkParams;
     result: T.Agent;
@@ -130,7 +130,7 @@ export interface Methods {
     params: T.AgentRenameParams;
     result: T.Agent;
   };
-  /** Rewind the conversation: archive the agent and fork it at `rev` in the same workspace (files are left alone) */
+  /** Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev` */
   "agent.rewind": {
     params: T.RewindParams;
     result: T.Agent;
@@ -515,6 +515,31 @@ export interface Methods {
     params: T.LogParams;
     result: T.Change[];
   };
+  /** Add a checkpoint: snapshot the workspace, then label the current operation */
+  "jj.op.label": {
+    params: T.JjOpLabelParams;
+    result: T.Operation;
+  };
+  /** The op log, newest first, with checkpoint labels: this workspace's operations (default) or the whole repo's */
+  "jj.op.log": {
+    params: T.JjOpLogParams;
+    result: T.Operation[];
+  };
+  /** Restore to an operation: `workspace` scope adds a change on top of @ with the workspace's files then; `repo` scope is `jj op restore`, refused with `conflict` when other workspaces or bookmarks would rewind (unless `force`). Returns `before`: restore it to undo */
+  "jj.op.restore": {
+    params: T.JjOpRestoreParams;
+    result: T.JjOpRestored;
+  };
+  /** Undo one operation (`jj op revert`), keeping everything after it */
+  "jj.op.revert": {
+    params: T.JjOpRevertParams;
+    result: T.JjOpReverted;
+  };
+  /** Remove a checkpoint's label; the operation stays in the op log */
+  "jj.op.unlabel": {
+    params: T.JjOpIdParams;
+    result: T.Done;
+  };
   /** A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing */
   "jj.status": {
     params: T.JjBookmarksParams;
@@ -810,21 +835,6 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
-  /** Save the working tree (tracked and untracked files, not ignored ones) as a checkpoint; the index, stash and branch stay untouched */
-  "workspace.checkpoint": {
-    params: T.CheckpointParams;
-    result: T.Checkpoint;
-  };
-  /** Delete a checkpoint and its ref */
-  "workspace.checkpoint.delete": {
-    params: T.IdParams;
-    result: T.Done;
-  };
-  /** A workspace's checkpoints, newest first */
-  "workspace.checkpoints": {
-    params: T.WorkspaceCheckpointsParams;
-    result: T.Checkpoint[];
-  };
   /** Create a git worktree workspace on a new branch; runs worktree.setup (status: workspace.setup.status) */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
@@ -849,11 +859,6 @@ export interface Methods {
   "workspace.rename": {
     params: T.AgentRenameParams;
     result: T.Workspace;
-  };
-  /** Set the working tree to a checkpoint (after taking a "before restore" one); conflict while an agent in the workspace runs a turn */
-  "workspace.restore": {
-    params: T.IdParams;
-    result: T.Restored;
   };
   /** Run the project's worktree.setup again in a worktree workspace */
   "workspace.setup.run": {
@@ -939,6 +944,12 @@ export interface Topics {
     snapshot: T.HostStatus[];
     delta: T.HostStatusChange;
   };
+  /** A project's operations: the newest 500 with labels, then an upsert per new or relabelled operation */
+  "jj.ops": {
+    params: T.JjOpsParams;
+    snapshot: T.Operation[];
+    delta: T.OperationChange;
+  };
   /** A workspace's jj status: snapshot first, then the full status after every operation that touches the repo */
   "jj.status": {
     params: T.JjBookmarksParams;
@@ -1022,7 +1033,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
   "agent.delete": { perm: "agent", mcp: true, doc: "Delete an archived agent and its timeline" },
-  "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new worktree" },
+  "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy" },
   "agent.get": { perm: "agent", mcp: true, doc: "One agent: its status, provider, model, mode and title" },
   "agent.handoff": { perm: "agent", mcp: true, doc: "Continue this agent's work in a new agent (another provider, model or host): fork at the latest rev, then archive the source" },
   "agent.import": { perm: "client", mcp: false, doc: "Adopt a provider session started outside Paseo, with its history" },
@@ -1037,7 +1048,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
   "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
-  "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace (files are left alone)" },
+  "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },
   "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
   "agent.set_mode": { perm: "client", mcp: false, doc: "Switch the agent's mode" },
@@ -1114,6 +1125,11 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "jj.git.fetch": { perm: "client", mcp: false, doc: "Fetch from a remote through jj (the network lane)" },
   "jj.git.push": { perm: "agent", mcp: true, doc: "Push a bookmark through jj: by default the workspace's bookmark, set on the top non-empty committed change of the stack" },
   "jj.log": { perm: "agent", mcp: true, doc: "Changes in a revset, newest first; default the stack and its trunk" },
+  "jj.op.label": { perm: "agent", mcp: true, doc: "Add a checkpoint: snapshot the workspace, then label the current operation" },
+  "jj.op.log": { perm: "agent", mcp: true, doc: "The op log, newest first, with checkpoint labels: this workspace's operations (default) or the whole repo's" },
+  "jj.op.restore": { perm: "client", mcp: false, doc: "Restore to an operation: `workspace` scope adds a change on top of @ with the workspace's files then; `repo` scope is `jj op restore`, refused with `conflict` when other workspaces or bookmarks would rewind (unless `force`). Returns `before`: restore it to undo" },
+  "jj.op.revert": { perm: "client", mcp: false, doc: "Undo one operation (`jj op revert`), keeping everything after it" },
+  "jj.op.unlabel": { perm: "client", mcp: false, doc: "Remove a checkpoint's label; the operation stays in the op log" },
   "jj.status": { perm: "agent", mcp: true, doc: "A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing" },
   "notify.config.get": { perm: "client", mcp: false, doc: "Notification settings of this host: enabled, ntfy topic and server" },
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
@@ -1173,15 +1189,11 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
   "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown and removes the worktree if the daemon created it" },
-  "workspace.checkpoint": { perm: "agent", mcp: true, doc: "Save the working tree (tracked and untracked files, not ignored ones) as a checkpoint; the index, stash and branch stay untouched" },
-  "workspace.checkpoint.delete": { perm: "agent", mcp: false, doc: "Delete a checkpoint and its ref" },
-  "workspace.checkpoints": { perm: "agent", mcp: true, doc: "A workspace's checkpoints, newest first" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a git worktree workspace on a new branch; runs worktree.setup (status: workspace.setup.status)" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
-  "workspace.restore": { perm: "client", mcp: false, doc: "Set the working tree to a checkpoint (after taking a \"before restore\" one); conflict while an agent in the workspace runs a turn" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },
   "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive while the workspace directory still exists; its agents stay archived" },
@@ -1199,6 +1211,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "forge.status": { perm: "client", mcp: false, doc: "forge.status of a workspace, polled every 60 s and after each push; delta = full new status" },
   "fs.file": { perm: "agent", mcp: false, doc: "A file's content: snapshot = file.read result, delta = new content" },
   "hosts": { perm: "client", mcp: false, doc: "Collection of hosts with reachability" },
+  "jj.ops": { perm: "client", mcp: false, doc: "A project's operations: the newest 500 with labels, then an upsert per new or relabelled operation" },
   "jj.status": { perm: "client", mcp: false, doc: "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo" },
   "projects": { perm: "client", mcp: false, doc: "Projects: snapshot then upsert/remove deltas" },
   "terminal.output": { perm: "client", mcp: false, doc: "Terminal output (binary): snapshot {cols, rows, replay}, then raw bytes" },

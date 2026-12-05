@@ -1,6 +1,5 @@
 //! Projects, workspaces, worktrees, git, diffs and files (spec §3). Method names: API.md.
 
-mod checkpoints;
 mod clone;
 mod download;
 mod entries;
@@ -31,7 +30,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use checkpoints::{Checkpoint, snapshot_tree, snapshot_worktree};
 pub use clone::CloneProgress;
 pub use files::{Entry, FileContent};
 pub use remote::normalize as normalize_remote;
@@ -202,17 +200,6 @@ impl ScopeProvider for CreatedBy {
             .await
             .unwrap_or(false)
     }
-}
-
-/// Workspace and its path for a git-only method; used by checkpoints.rs.
-async fn git_ws(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<(Workspace, PathBuf)> {
-    let w = ws_for(ctx, caller, id).await?;
-    let p = store::project(ctx, &w.project_id).await?;
-    if !p.git {
-        return Err(ApiError::bad_request("not a git repository"));
-    }
-    let dir = PathBuf::from(&w.path);
-    Ok((w, dir))
 }
 
 fn dir_name(path: &Path) -> String {
@@ -727,11 +714,7 @@ async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
             }
         }
     }
-    if let Ok(project) = store::project(ctx, &w.project_id).await
-        && project.git
-    {
-        checkpoints::forget_workspace(ctx, Path::new(&project.path), id).await;
-    }
+    vcs::ops::forget_workspace(ctx, id).await;
     if w.kind == WorkspaceKind::Worktree && w.created_by_daemon {
         let project = store::project(ctx, &w.project_id).await?;
         let dir = PathBuf::from(&w.path);
@@ -1193,8 +1176,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
     setup::register(ctx, reg);
 
-    vcs::register(reg, Arc::new(vcs::Vcs::detect().await));
-    checkpoints::register(reg);
+    vcs::register(ctx, reg, Arc::new(vcs::Vcs::detect().await));
     register_files(reg);
     fileops::register(reg);
     fileops::spawn_staged_sweeper(ctx);

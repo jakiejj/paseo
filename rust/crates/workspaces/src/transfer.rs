@@ -2,7 +2,7 @@
 //! its uncommitted changes, to another host in the cluster. No shared remote
 //! needs the branch: the commits travel as a `git bundle`.
 //!
-//! 1. The source snapshots the working tree (`checkpoints::snapshot_worktree`)
+//! 1. The source snapshots the working tree (`snapshot_worktree`)
 //!    to `refs/paseo/move/<move id>` when asked to carry uncommitted work, and
 //!    writes a bundle of the branch (and that ref) relative to the project's
 //!    default branch.
@@ -38,7 +38,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::clone::{self, Clones, RunGuard};
-use crate::{CloneParams, CreateParams, WorkspacesConfig, checkpoints, git, remote, store};
+use crate::{CloneParams, CreateParams, WorkspacesConfig, git, remote, store};
 
 const BUNDLE_TOPIC: &str = "workspace.move.bundle";
 const RECEIVE: &str = "workspace.move.receive";
@@ -365,8 +365,7 @@ async fn move_workspace(
         if status.trim().is_empty() {
             None
         } else {
-            let commit =
-                checkpoints::snapshot_worktree(&dir, &format!("paseo move {move_id}")).await?;
+            let commit = snapshot_worktree(&dir, &format!("paseo move {move_id}")).await?;
             let r = format!("{MOVE_REF}/{move_id}");
             git::git(&repo).run(&["update-ref", &r, &commit]).await?;
             Some(r)
@@ -943,4 +942,107 @@ pub(crate) fn register(
         },
     );
     reg.topic_events::<BundleSnapshot, BundleDone>(BUNDLE_TOPIC);
+}
+
+// ---------------------------------------------------------------- git snapshot
+//
+// The move's carried work as a git commit, written through a temporary index.
+// Chunk 8 (docs/jj.md) replaces this with `trunk()..@` exported from jj.
+
+/// Removes the temporary index file (and a stale `.lock`) when dropped.
+struct TempIndex(PathBuf);
+
+impl TempIndex {
+    /// A fresh index path inside the worktree's git dir (same filesystem as
+    /// the real index), seeded with a copy of the real index so `git add -A`
+    /// reuses its stat data instead of hashing every file.
+    async fn new(dir: &Path, seed: bool) -> ApiResult<Self> {
+        let git_dir = git::git(dir)
+            .run(&["rev-parse", "--absolute-git-dir"])
+            .await?;
+        let git_dir = PathBuf::from(git_dir.trim());
+        let path = git_dir.join(format!("paseo-index-{}", new_id("tmp")));
+        let t = TempIndex(path);
+        if seed {
+            // Keep the real index's mtime on the copy. Git (built without
+            // USE_NSEC, as distributions ship it) compares stat data to the
+            // second, and treats an entry whose mtime is not older than the
+            // index file as racily clean and compares its content; a fresh
+            // mtime on the copy would make it trust stat data and miss a
+            // same-size edit made in the same second as the staged one.
+            // The mtime comes from the same open file as the bytes: git
+            // replaces the index by rename, and a stat of the path after
+            // the copy could pair an older index with a newer timestamp.
+            let real = git_dir.join("index");
+            let copy = t.0.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let mut src = match std::fs::File::open(&real) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(e),
+                };
+                let mtime = src.metadata()?.modified()?;
+                let mut dst = std::fs::File::create(&copy)?;
+                std::io::copy(&mut src, &mut dst)?;
+                dst.set_modified(mtime)
+            })
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError::from_io(&e))?;
+        }
+        Ok(t)
+    }
+
+    fn git<'a>(&self, dir: &'a Path) -> git::Git<'a> {
+        git::git(dir).env("GIT_INDEX_FILE", self.0.as_os_str())
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+/// Write the working tree of `dir` (tracked and untracked files, honouring
+/// `.gitignore`) to a tree object; returns its id. Never touches the user's
+/// index. `git add -A` runs in the high lane.
+pub async fn snapshot_tree(dir: &Path) -> ApiResult<String> {
+    let idx = TempIndex::new(dir, true).await?;
+    idx.git(dir)
+        .lane(git::Lane::High)
+        .run(&["add", "-A"])
+        .await?;
+    Ok(idx.git(dir).run(&["write-tree"]).await?.trim().to_string())
+}
+
+/// Write the working tree of `dir` to a commit whose parent is HEAD (no
+/// parent on an unborn branch) and return the commit id. Tracked and
+/// untracked files are included, ignored ones are not. Creates no ref and
+/// never touches the user's index, stash or branch; the caller keeps the
+/// commit alive with a ref of its own.
+pub async fn snapshot_worktree(dir: &Path, message: &str) -> ApiResult<String> {
+    let tree = snapshot_tree(dir).await?;
+    let head = git::git(dir)
+        .ok_codes(&[0, 1, 128])
+        .run(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .await?;
+    let head = head.trim();
+    let mut args = vec!["commit-tree", tree.as_str()];
+    if !head.is_empty() {
+        args.extend(["-p", head]);
+    }
+    args.extend(["-m", message]);
+    // A fixed identity: a checkpoint must not fail on an unconfigured user.
+    let out = git::git(dir)
+        .env("GIT_AUTHOR_NAME", "Paseo")
+        .env("GIT_AUTHOR_EMAIL", "paseo@localhost")
+        .env("GIT_COMMITTER_NAME", "Paseo")
+        .env("GIT_COMMITTER_EMAIL", "paseo@localhost")
+        .run(&args)
+        .await?;
+    Ok(out.trim().to_string())
 }

@@ -1427,10 +1427,13 @@ impl AgentRt {
                 end["promoted"] = json!(prompt);
             }
             self.push(&mut st, TimelineKind::TurnEnd, end).await;
-            // Lifecycle hooks (`turn_finished`) listen for this.
+            // Lifecycle hooks (`turn_finished`) and turn checkpoints listen
+            // for this. `rev` is the saved turn-end item's (the last rev
+            // written): `agent.rewind {files}` finds the checkpoint of the
+            // last turn it keeps by it.
             self.ctx.events.emit(
                 "agent.turn_finished",
-                json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason}),
+                json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason, "rev": st.rev}),
             );
             if let Some(next) = self.pop_queue(&mut st).await {
                 if next.switch.is_some() {

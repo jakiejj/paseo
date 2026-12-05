@@ -703,3 +703,286 @@ async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow:
     // (docs/jj.md decision 8), and the test hosts don't all have it yet.
     Ok(())
 }
+
+// ---------------------------------------------------------------- operations
+
+/// Poll `jj.op.log` until `pred` holds for some entry; returns that entry.
+async fn wait_for_op(
+    e: &Env,
+    wid: &str,
+    pred: impl Fn(&serde_json::Value) -> bool,
+) -> anyhow::Result<serde_json::Value> {
+    for _ in 0..100 {
+        let log = e.call("jj.op.log", json!({"workspace_id": wid})).await?;
+        if let Some(op) = log.as_array().into_iter().flatten().find(|o| pred(o)) {
+            return Ok(op.clone());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("no matching operation in jj.op.log")
+}
+
+fn file_at(dir: &Path, rev: &str, path: &str) -> String {
+    jj(
+        dir,
+        &["--ignore-working-copy", "file", "show", "-r", rev, path],
+    )
+}
+
+#[tokio::test]
+async fn turn_end_labels_the_operation_with_the_workspace_files() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    write(&e.repo.join("a.txt"), "turn one\n");
+    e.ctx.events.emit(
+        "agent.turn_finished",
+        json!({"agent_id": "agt_1", "workspace_id": wid, "reason": "end_turn", "rev": 7}),
+    );
+    let op = wait_for_op(&e, &wid, |o| o["kind"] == "turn").await?;
+    assert_eq!(op["agent_id"], "agt_1", "{op}");
+    // The turn's edit was snapshotted into the labelled operation.
+    let at = jj(
+        &e.repo,
+        &[
+            "--ignore-working-copy",
+            "--at-op",
+            op["id"].as_str().unwrap_or_default(),
+            "file",
+            "show",
+            "-r",
+            "@",
+            "a.txt",
+        ],
+    );
+    assert_eq!(at, "turn one\n");
+
+    // agent.rewind {files} finds the last checkpoint at or before a rev.
+    let found = e
+        .call_as(
+            paseo_core::Caller::Internal,
+            "jj.op.turn_checkpoint",
+            json!({"workspace_id": wid, "agent_id": "agt_1", "rev": 9}),
+        )
+        .await?;
+    assert_eq!(found["op_id"], op["id"]);
+    let none = e
+        .call_as(
+            paseo_core::Caller::Internal,
+            "jj.op.turn_checkpoint",
+            json!({"workspace_id": wid, "agent_id": "agt_1", "rev": 6}),
+        )
+        .await?;
+    assert_eq!(none, json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_restore_leaves_other_workspaces_alone_and_before_undoes_it() -> anyhow::Result<()>
+{
+    let (e, pid, wid) = colocated().await?;
+    let side = e.repo.parent().unwrap_or(&e.repo).join("side");
+    let sid = add_workspace(&e, &pid, "paseo-side", &side).await?;
+
+    write(&e.repo.join("a.txt"), "two\n");
+    let cp = e
+        .call("jj.op.label", json!({"workspace_id": wid, "label": "two"}))
+        .await?;
+    assert_eq!(cp["kind"], "manual", "{cp}");
+    assert_eq!(cp["label"], "two", "{cp}");
+
+    write(&e.repo.join("a.txt"), "three\n");
+    commit_file(&side, "b.txt", "side work\n", "side change");
+    let side_before = change_id(&side, "paseo-side@-");
+    let side_commit = jj(
+        &side,
+        &[
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "paseo-side@",
+            "-T",
+            "commit_id",
+        ],
+    );
+
+    let r = e
+        .call(
+            "jj.op.restore",
+            json!({"workspace_id": wid, "op_id": cp["id"]}),
+        )
+        .await?;
+    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "two\n");
+    // The work after the checkpoint is kept as a change under the restore.
+    assert_eq!(file_at(&e.repo, "@-", "a.txt"), "three\n");
+    // The other workspace didn't move.
+    assert_eq!(change_id(&side, "paseo-side@-"), side_before);
+    assert_eq!(
+        jj(
+            &side,
+            &[
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                "paseo-side@",
+                "-T",
+                "commit_id"
+            ]
+        ),
+        side_commit
+    );
+    assert_eq!(std::fs::read_to_string(side.join("b.txt"))?, "side work\n");
+    assert_ne!(r["op"]["id"], r["before"]["id"]);
+
+    // Restoring `before` brings the files back.
+    e.call(
+        "jj.op.restore",
+        json!({"workspace_id": wid, "op_id": r["before"]["id"]}),
+    )
+    .await?;
+    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "three\n");
+
+    // The workspace-scope log has its own operations, not the side's.
+    let log = e.call("jj.op.log", json!({"workspace_id": wid})).await?;
+    let names: Vec<&str> = log
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["workspace_name"].as_str())
+        .collect();
+    assert!(names.iter().all(|n| *n == "default"), "{names:?}");
+    assert!(
+        log.as_array()
+            .is_some_and(|l| l.iter().any(|o| o["id"] == cp["id"]))
+    );
+    let side_log = e.call("jj.op.log", json!({"workspace_id": sid})).await?;
+    assert!(
+        side_log.as_array().is_some_and(|l| !l.is_empty() && l.iter().all(|o| o["workspace_name"] == "paseo-side")),
+        "{side_log}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn repo_restore_refuses_while_other_workspaces_or_bookmarks_moved() -> anyhow::Result<()> {
+    let (e, pid, wid) = colocated().await?;
+    let side = e.repo.parent().unwrap_or(&e.repo).join("side");
+    let sid = add_workspace(&e, &pid, "paseo-side", &side).await?;
+    let cp = e.call("jj.op.label", json!({"workspace_id": wid})).await?;
+
+    commit_file(&side, "b.txt", "side work\n", "side change");
+    jj(&e.repo, &["bookmark", "create", "feat", "-r", "@"]);
+
+    let err = e
+        .call(
+            "jj.op.restore",
+            json!({"workspace_id": wid, "op_id": cp["id"], "scope": "repo"}),
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("repo restore was not refused"))?;
+    assert_eq!(err.code, "conflict", "{err:?}");
+    assert_eq!(
+        err.data,
+        Some(json!({"workspaces": [sid], "bookmarks": ["feat"]})),
+        "{err:?}"
+    );
+    assert!(jj(&e.repo, &["--ignore-working-copy", "bookmark", "list"]).contains("feat"));
+
+    e.call(
+        "jj.op.restore",
+        json!({"workspace_id": wid, "op_id": cp["id"], "scope": "repo", "force": true}),
+    )
+    .await?;
+    assert!(!jj(&e.repo, &["--ignore-working-copy", "bookmark", "list"]).contains("feat"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn revert_undoes_one_operation_and_keeps_later_ones() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    jj(&e.repo, &["describe", "-m", "first"]);
+    let described = op_id(&e.repo);
+    jj(&e.repo, &["bookmark", "create", "keep", "-r", "@"]);
+
+    let r = e
+        .call(
+            "jj.op.revert",
+            json!({"workspace_id": wid, "op_id": described}),
+        )
+        .await?;
+    assert_eq!(r["op"]["id"], json!(op_id(&e.repo)));
+    let desc = jj(
+        &e.repo,
+        &[
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            "description",
+        ],
+    );
+    assert_eq!(desc, "");
+    assert!(jj(&e.repo, &["--ignore-working-copy", "bookmark", "list"]).contains("keep"));
+
+    assert_eq!(
+        e.code(
+            "jj.op.revert",
+            json!({"workspace_id": wid, "op_id": "ffffffffffff"})
+        )
+        .await,
+        "not_found"
+    );
+    assert_eq!(
+        e.code("jj.op.revert", json!({"workspace_id": wid, "op_id": "@-"}))
+            .await,
+        "bad_request"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ops_topic_upserts_new_and_relabelled_operations() -> anyhow::Result<()> {
+    let (e, pid, wid) = colocated().await?;
+    let mut sub = e
+        .ctx
+        .subscribe_local(client(), "jj.ops", json!({"project_id": pid}), None)
+        .await?;
+    let snap = sub.snapshot.clone().unwrap_or_default();
+    assert!(snap.as_array().is_some_and(|a| !a.is_empty()), "{snap}");
+
+    jj(&e.repo, &["describe", "-m", "from a terminal"]);
+    let head = op_id(&e.repo);
+    let mut seen = false;
+    for _ in 0..10 {
+        let d = next_delta(&mut sub).await?;
+        if d["op"] == "upsert" && d["item"]["id"] == json!(head) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "no upsert for the terminal's operation");
+
+    let cp = e
+        .call("jj.op.label", json!({"workspace_id": wid, "label": "mark"}))
+        .await?;
+    e.call("jj.op.unlabel", json!({"op_id": cp["id"]})).await?;
+    let mut labels = vec![];
+    for _ in 0..10 {
+        let d = next_delta(&mut sub).await?;
+        if d["item"]["id"] == cp["id"] {
+            labels.push(d["item"]["label"].clone());
+            if labels.len() == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(labels, vec![json!("mark"), serde_json::Value::Null]);
+    assert_eq!(
+        e.code("jj.op.unlabel", json!({"op_id": cp["id"]})).await,
+        "not_found"
+    );
+    Ok(())
+}

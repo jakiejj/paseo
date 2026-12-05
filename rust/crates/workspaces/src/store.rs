@@ -10,13 +10,16 @@ use serde_json::json;
 pub const PROJECTS: &str = "projects";
 pub const WORKSPACES: &str = "workspaces";
 
-/// This crate's tables (W2): `projects`, `workspaces`, `checkpoints`.
+/// This crate's tables (W2): `projects`, `workspaces`, `jj_op_labels`
+/// (`checkpoints` is the pre-jj one, unused).
 /// Append steps; never edit a released one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "workspaces",
     steps: &[
         // 1: the v3.0 baseline.
         baseline,
+        // 2: checkpoints are labelled jj operations (docs/jj.md).
+        crate::vcs::ops::migrate,
     ],
 };
 

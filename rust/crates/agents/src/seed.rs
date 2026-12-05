@@ -714,6 +714,43 @@ struct RewindParams {
     id: String,
     /// Last timeline rev the new agent keeps.
     rev: u64,
+    /// Also restore the workspace's files to the agent's last turn checkpoint
+    /// at or before `rev` (a workspace-scope `jj.op.restore`).
+    #[serde(default)]
+    files: bool,
+}
+
+#[derive(Deserialize)]
+struct TurnCheckpoint {
+    #[serde(default)]
+    op_id: Option<String>,
+}
+
+/// Restore `agent`'s workspace files to its last turn checkpoint at or before
+/// `rev`. Returns the restore's `before` operation id: restoring it undoes
+/// this.
+async fn restore_turn_files(ctx: &Ctx, agent: &Agent, rev: u64) -> ApiResult<String> {
+    let found: TurnCheckpoint = ctx
+        .call_internal(
+            "jj.op.turn_checkpoint",
+            json!({"workspace_id": agent.workspace_id, "agent_id": agent.id, "rev": rev}),
+        )
+        .await?;
+    let op_id = found.op_id.ok_or_else(|| {
+        ApiError::failed_precondition(format!(
+            "no turn of this agent ended at or before rev {rev}, so there are no files to restore"
+        ))
+    })?;
+    let restored: Value = ctx
+        .call_internal(
+            "jj.op.restore",
+            json!({"workspace_id": agent.workspace_id, "op_id": op_id}),
+        )
+        .await?;
+    Ok(restored["before"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
 }
 
 struct NewFrom<'a> {
@@ -901,7 +938,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.rewind",
         MethodOpts::agent(
-            "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace (files are left alone)",
+            "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`",
         )
         .mcp(),
         move |req, p: RewindParams| {
@@ -913,6 +950,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if src.archived {
                     return Err(ApiError::conflict("agent is archived"));
                 }
+                // Files first: a refused restore leaves the agent as it was.
+                let before = if p.files {
+                    Some(restore_turn_files(&req.ctx, &src, p.rev).await?)
+                } else {
+                    None
+                };
                 let new = create_from(
                     &req.ctx,
                     &req.caller,
@@ -930,11 +973,15 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 )
                 .await?;
                 let target = agent_ref(&req.ctx.host_id, &new.id);
-                rt.append(
-                    TimelineKind::System,
-                    json!({"text": format!("Rewound to rev {} as agent {target}.", p.rev), "rewound_to": target}),
-                )
-                .await;
+                let mut item = json!({"text": format!("Rewound to rev {} as agent {target}.", p.rev), "rewound_to": target});
+                if let Some(before) = before {
+                    item["text"] = json!(format!(
+                        "Rewound to rev {} as agent {target}, with the workspace files restored.",
+                        p.rev
+                    ));
+                    item["files_before_op"] = json!(before);
+                }
+                rt.append(TimelineKind::System, item).await;
                 a.archive(&rt).await?;
                 Ok(new)
             }

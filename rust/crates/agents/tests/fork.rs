@@ -46,6 +46,15 @@ async fn env_with(agents_extra: &str) -> anyhow::Result<Env> {
 /// `provider_env` is appended inside the fake provider's `env` table (`, KEY = "v"`).
 /// In `agents_extra`, `{bin}` is the quoted fake agent and `{home}` the home dir.
 async fn env_full(agents_extra: &str, provider_env: &str) -> anyhow::Result<Env> {
+    env_reg(agents_extra, provider_env, |_| {}).await
+}
+
+/// [`env_full`] plus test doubles registered next to the agents crate.
+async fn env_reg(
+    agents_extra: &str,
+    provider_env: &str,
+    extra: impl FnOnce(&mut paseo_core::Registry),
+) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
@@ -65,6 +74,7 @@ async fn env_full(agents_extra: &str, provider_env: &str) -> anyhow::Result<Env>
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
+    extra(&mut reg);
     ctx.install_registry(reg);
     paseo_agents::start(&ctx).await?;
     Ok(Env { dir, ctx })
@@ -697,5 +707,93 @@ async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyho
         "--ignore-working-copy",
     ])?;
     assert_eq!(String::from_utf8_lossy(&file.stdout), "half done\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::Result<()> {
+    use paseo_core::MethodOpts;
+    use std::sync::Mutex;
+    // The workspaces crate's side (jj.op.*) runs against real jj in its own
+    // tests; here it is a double that records what the rewind asked for.
+    let restores: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let first_end: Arc<Mutex<u64>> = Arc::default();
+    let (r, f) = (restores.clone(), first_end.clone());
+    let e = env_reg("", "", move |reg| {
+        reg.method(
+            "jj.op.turn_checkpoint",
+            MethodOpts::internal("test double"),
+            move |_req, p: Value| {
+                let f = f.clone();
+                async move {
+                    let end = *paseo_core::lock(&f);
+                    let rev = p["rev"].as_u64().unwrap_or_default();
+                    ApiResult::Ok(if p["workspace_id"] == WS && end > 0 && rev >= end {
+                        json!({"op_id": "abc123"})
+                    } else {
+                        json!({})
+                    })
+                }
+            },
+        );
+        reg.method(
+            "jj.op.restore",
+            MethodOpts::client("test double"),
+            move |_req, p: Value| {
+                let r = r.clone();
+                async move {
+                    paseo_core::lock(&r).push(p);
+                    ApiResult::Ok(json!({"op": {"id": "after"}, "before": {"id": "def456"}}))
+                }
+            },
+        );
+    })
+    .await?;
+    let mut events = e.ctx.events.subscribe();
+    let a = e.create("first ask").await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let r1 = rev_of_turn_end(&items, 0);
+    // The turn's end carries its rev: turn checkpoints are keyed by it.
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await??;
+        if ev.kind == "agent.turn_finished" && ev.data["agent_id"] == a.id.as_str() {
+            assert_eq!(ev.data["rev"], json!(r1), "{:?}", ev.data);
+            break;
+        }
+    }
+    *paseo_core::lock(&first_end) = r1;
+
+    // Before the first turn ended there is nothing to restore: refused, and
+    // the agent stays.
+    let err = e
+        .call(
+            "agent.rewind",
+            json!({"id": a.id, "rev": r1 - 1, "files": true}),
+        )
+        .await
+        .err();
+    assert_eq!(err.map(|e| e.code), Some("failed_precondition".into()));
+    assert!(!e.agent("agent.get", json!({"id": a.id})).await?.archived);
+    assert!(paseo_core::lock(&restores).is_empty());
+
+    let c = e
+        .agent(
+            "agent.rewind",
+            json!({"id": a.id, "rev": r1, "files": true}),
+        )
+        .await?;
+    assert_eq!(
+        *paseo_core::lock(&restores),
+        vec![json!({"workspace_id": WS, "op_id": "abc123"})]
+    );
+    let last = e
+        .items(&a.id)
+        .await?
+        .last()
+        .map(|i| i.data.clone())
+        .unwrap_or_default();
+    assert_eq!(last["files_before_op"], "def456", "{last}");
+    assert_eq!(last["rewound_to"], format!("{}/{}", e.ctx.host_id, c.id));
     Ok(())
 }
