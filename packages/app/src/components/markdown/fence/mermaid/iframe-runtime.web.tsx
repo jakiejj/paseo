@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiagramColorScheme, MermaidRenderRequest } from "./render-model";
-import { mermaidRuntimeHtml } from "./runtime/html.gen";
 import { parseMermaidRuntimeMessage, type MermaidRuntimeRenderMessage } from "./runtime/messages";
 import { MermaidRuntimeRequestDriver } from "./runtime/request-driver";
 
@@ -10,6 +9,13 @@ export interface MermaidRenderedMessage {
   colorScheme: DiagramColorScheme;
   height: number;
   width: number;
+}
+
+// The runtime document is 3.4 MB. It loads with the first diagram, not with the app.
+let runtimeHtml: Promise<string> | undefined;
+function loadRuntimeHtml(): Promise<string> {
+  runtimeHtml ??= import("./runtime/html.gen").then((module) => module.mermaidRuntimeHtml);
+  return runtimeHtml;
 }
 
 interface MermaidIframeRuntimeProps {
@@ -27,6 +33,18 @@ export function MermaidIframeRuntime({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
+  const [html, setHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    void loadRuntimeHtml().then((loaded) => {
+      if (mounted) setHtml(loaded);
+      return undefined;
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const sendRequest = useCallback((current: MermaidRenderRequest | null) => {
     const target = iframeRef.current?.contentWindow;
@@ -66,6 +84,9 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
+  // The driver holds requests until the frame reports its bridge, so a late frame loses nothing.
+  if (html === null) return null;
+
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
   return (
@@ -75,7 +96,7 @@ export function MermaidIframeRuntime({
       aria-hidden
       inert
       sandbox="allow-scripts"
-      srcDoc={mermaidRuntimeHtml}
+      srcDoc={html}
       tabIndex={-1}
       style={iframeStyle}
     />
