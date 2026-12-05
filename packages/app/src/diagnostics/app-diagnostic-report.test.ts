@@ -84,6 +84,18 @@ describe("app diagnostics report", () => {
     expect(report).toContain("Desktop managed: yes");
   });
 
+  test("reports the daemon's label, the same string the Hosts screen shows", () => {
+    const report = formatServerInfoSection({
+      status: "server_info",
+      serverId: "srv-labelled",
+      hostname: "bakery",
+      version: "0.1.0",
+      versionLabel: "0.1.0-8ca0ae2b8",
+    });
+
+    expect(report).toContain("Version: 0.1.0-8ca0ae2b8");
+  });
+
   test("formats connection rows without raw connection details", () => {
     const host = makeHost();
     const snapshot = makeSnapshot(host);

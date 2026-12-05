@@ -89,6 +89,10 @@ pub struct HostStatus {
     /// The version the host runs, when known (it gossips it with its links).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The build revision the host runs, when known. Display only: shown after the version as
+    /// `<version>-<revision>`, never compared (update checks use `version`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// The host runs an older version than the newest one in the cluster:
     /// it needs `daemon.update.apply` (or `cluster.update`). Such a host
     /// stays linked and routable; the app shows it as "update required".
@@ -109,6 +113,9 @@ pub struct LinkReport {
     /// The version `host` runs, so every member learns every other's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The build revision `host` runs (display only, see [`HostStatus::revision`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// One half of a link to a neighbour. The outbound half is this host's own
@@ -616,6 +623,7 @@ impl Cluster {
                 at: now_ms().max(floor.saturating_add(1)),
                 up,
                 version: Some(self.ctx.version.clone()),
+                revision: paseo_protocol::build_revision().map(String::from),
             };
             known.insert(report.host.clone(), report.clone());
             report
@@ -776,14 +784,16 @@ impl Cluster {
             },
             error: None,
             version: Some(self.ctx.version.clone()),
+            revision: paseo_protocol::build_revision().map(String::from),
             update_required: false,
         }];
         if state.cluster().is_none() {
             return out;
         }
-        let versions: HashMap<String, String> = lock(&self.reports)
+        // Each member's gossiped (version, revision).
+        let gossiped: HashMap<String, (Option<String>, Option<String>)> = lock(&self.reports)
             .values()
-            .filter_map(|r| Some((r.host.clone(), r.version.clone()?)))
+            .map(|r| (r.host.clone(), (r.version.clone(), r.revision.clone())))
             .collect();
         let routes = self.routes(&state);
         let slots = lock(&self.links).clone();
@@ -801,7 +811,7 @@ impl Cluster {
                 .or_else(|| reverse.get(&m.host_id))
                 .filter(|_| route.is_none())
                 .and_then(|s| lock(&s.error).clone());
-            let version = versions.get(&m.host_id).cloned();
+            let (version, revision) = gossiped.get(&m.host_id).cloned().unzip();
             out.push(HostStatus {
                 info: HostInfo {
                     id: m.host_id,
@@ -811,7 +821,8 @@ impl Cluster {
                     hops: route.map(|r| r.0),
                 },
                 error,
-                version,
+                version: version.flatten(),
+                revision: revision.flatten(),
                 update_required: false,
             });
         }

@@ -363,6 +363,8 @@ export const wireHostStatus = z.object({
   /** Runs an older version than the cluster's newest; it stays linked and needs an update. */
   update_required: z.boolean(),
   version: z.string().optional(),
+  /** The build revision, display only: shown after the version as `<version>-<revision>`. */
+  revision: z.string().optional(),
 }) satisfies z.ZodType<HostStatus>;
 export type WireHostStatus = z.infer<typeof wireHostStatus>;
 

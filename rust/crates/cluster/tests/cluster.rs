@@ -991,6 +991,7 @@ fn stale_report(host: &str) -> LinkReport {
         at: paseo_core::ids::now_ms() + 3_600_000,
         up: vec![],
         version: None,
+        revision: None,
     }
 }
 
@@ -1033,6 +1034,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             at: paseo_core::ids::now_ms(),
             up: vec![c.id()],
             version: None,
+            revision: None,
         }],
         &c.id(),
     );
@@ -1255,6 +1257,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             at: i64::MAX,
             up: vec![],
             version: None,
+            revision: None,
         }],
         "hst_0000000000000000",
     );
@@ -1266,6 +1269,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             at: i64::MAX,
             up: vec!["x".into()],
             version: None,
+            revision: None,
         }],
         "hst_0000000000000000",
     );
@@ -1357,6 +1361,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         at: paseo_core::ids::now_ms(),
         up: vec![b.id()],
         version: None,
+        revision: None,
     };
     let params = json!({"reports": [report], "full": false});
     let as_caller = |caller: Caller, p: Value| {
@@ -1467,6 +1472,25 @@ async fn another_version_links_and_shows_update_required() -> anyhow::Result<()>
         .call(&client(), Some(&old_id), "host.info", Value::Null)
         .await?;
     assert_eq!(info["version"], json!("0.0.1"));
+    Ok(())
+}
+
+/// The build revision is display-only and gossiped like the version: a host lists its own
+/// revision and every member's, learned from that member's link report.
+#[tokio::test]
+async fn host_list_carries_each_members_revision() -> anyhow::Result<()> {
+    let expected = paseo_protocol::build_revision().map(String::from);
+    let (a, b, c) = chain().await?;
+    let _ = &b;
+    for h in [&a, &b, &c] {
+        eventually("every host reaches every other", || all_reachable(h, 3)).await?;
+    }
+    let own = host_entry(&a, &a.id()).await;
+    assert_eq!(own["revision"].as_str().map(String::from), expected);
+    // C is not a direct neighbour of A: its revision arrives through a gossiped report.
+    let gossiped = host_entry(&a, &c.id()).await;
+    assert_eq!(gossiped["revision"].as_str().map(String::from), expected);
+    assert_eq!(gossiped["version"], json!(BUILD_VERSION));
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
+import { resolveDaemonVersionLabel } from "@/utils/app-version";
 
 interface DiagnosticEntry {
   label: string;
@@ -81,7 +82,7 @@ export function formatServerInfoSection(serverInfo: ServerInfoStatusPayload | nu
   return formatDiagnosticSection("Server info", [
     { label: "Server ID", value: serverInfo.serverId },
     { label: "Hostname", value: serverInfo.hostname ?? "unknown" },
-    { label: "Version", value: serverInfo.version ?? "unknown" },
+    { label: "Version", value: resolveDaemonVersionLabel(serverInfo) ?? "unknown" },
     {
       label: "Desktop managed",
       value: formatDiagnosticBoolean(serverInfo.desktopManaged),

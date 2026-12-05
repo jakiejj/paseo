@@ -21,8 +21,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
-import { resolveAppVersion } from "@/utils/app-version";
+import { resolveAppVersionLabel, resolveDaemonVersionLabel } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -55,12 +54,10 @@ const changelogLeadingIcon = (
 function HostVersionHint({ host }: { host: HostProfile }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(host.serverId);
-  const daemonVersion = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
+  const daemonVersion = useSessionStore((state) =>
+    resolveDaemonVersionLabel(state.sessions[host.serverId]?.serverInfo),
   );
-  const version = isConnected
-    ? formatVersionWithPrefix(daemonVersion)
-    : t("settings.about.offline");
+  const version = isConnected ? (daemonVersion ?? "\u2014") : t("settings.about.offline");
 
   return (
     <DropdownMenuHint
@@ -99,7 +96,7 @@ export function SidebarHelpMenuItems() {
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const openAppDiagnostic = useAppDiagnosticStore((state) => state.open);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
-  const version = formatVersionWithPrefix(resolveAppVersion());
+  const version = resolveAppVersionLabel() ?? "\u2014";
   const hosts = useHosts();
 
   const openKeyboardShortcuts = useCallback(() => {

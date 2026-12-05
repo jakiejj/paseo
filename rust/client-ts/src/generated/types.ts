@@ -1051,6 +1051,11 @@ export interface HostStatus {
   /** Reachable from this host right now (directly or by hops). */
   reachable: boolean;
   /**
+   * The build revision the host runs, when known. Display only: shown after the version as
+   * `<version>-<revision>`, never compared (update checks use `version`).
+   */
+  revision?: string;
+  /**
    * The host runs an older version than the newest one in the cluster:
    * it needs `daemon.update.apply` (or `cluster.update`). Such a host
    * stays linked and routable; the app shows it as "update required".

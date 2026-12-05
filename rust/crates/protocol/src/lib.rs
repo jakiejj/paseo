@@ -38,6 +38,11 @@ pub fn version_label(version: &str, revision: &str) -> String {
     }
 }
 
+/// The build revision as an optional field: `None` when the build has none. Never compared.
+pub fn build_revision() -> Option<&'static str> {
+    (!BUILD_REVISION.is_empty()).then_some(BUILD_REVISION)
+}
+
 /// [`version_label`] for this binary.
 pub fn build_label() -> String {
     version_label(BUILD_VERSION, BUILD_REVISION)
