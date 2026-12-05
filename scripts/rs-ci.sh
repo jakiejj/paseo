@@ -37,32 +37,41 @@ BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
 BUNDLES=.paseo-rs/ci/bundles
 KEEP_BUNDLES=2
 
-# M2: after a pass, put the installed bundle on bakery (the M1 cannot reach the M2 over the LAN).
+# M2: after a pass, put the installed bundle on bakery. The M1 never sees a partial file: the
+# upload goes to a temp name, bakery checks its sha256, and only then is it renamed into place.
 publish_bundle() { # commit
   local c=$1 app="/Applications/Paseo RS.app" z="$STATE/bundle.zip"
   [ -d "$app" ] || { log "no installed bundle to publish"; return 1; }
   ditto -c -k --sequesterRsrc --keepParent "$app" "$z" || return 1
-  local sha; sha=$(shasum -a 256 "$z" | cut -d' ' -f1)
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/bundle.zip.part; echo $sha > \$d/sha256; mv \$d/bundle.zip.part \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" < "$z" \
-    || { log "publishing $c to bakery failed"; return 1; }
+  local sha tmp; sha=$(shasum -a 256 "$z" | cut -d' ' -f1); tmp="bundle.zip.part.$$"
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/$tmp" < "$z" \
+    || { log "upload of $c failed; nothing published"; rm -f "$z"; return 1; }
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" \
+    || { log "bakery did not verify the upload of $c; nothing published"; rm -f "$z"; return 1; }
   rm -f "$z"
   log "published $c ($sha) to bakery"
 }
 
-# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 when already deployed.
+# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 when already
+# deployed. A sha256 mismatch gets one fresh download; a second mismatch skips the bundle.
 pull_bundle() {
-  local c sha dir
+  local c sha dir attempt
   c=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
   [ -n "$c" ] || return 1
   [ "$c" = "$(get pulled)" ] && return 2
+  [ -e "$STATE/skipped.$c" ] && return 2
   sha=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
   dir="$STATE/pull-$c"; rm -rf "$dir"; mkdir -p "$dir"
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip" || return 1
-  [ "$(shasum -a 256 "$dir/bundle.zip" | cut -d' ' -f1)" = "$sha" ] || { log "sha256 mismatch for $c"; return 1; }
+  for attempt in 1 2; do
+    ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip" || return 1
+    [ "$(shasum -a 256 "$dir/bundle.zip" | cut -d' ' -f1)" = "$sha" ] && break
+    log "sha256 mismatch for $c (download $attempt)"
+    [ "$attempt" = 2 ] && { put "skipped.$c" "sha256 mismatch twice"; return 1; }
+  done
   ditto -x -k "$dir/bundle.zip" "$dir/x" || return 1
   local bin="$dir/x/Paseo RS.app/Contents/Resources/bin/paseo"
   # Only system libraries: a Homebrew dylib would exist on the builder, not on this Mac.
-  if [ "$(otool -L "$bin" | tail -n +2 | grep -v '^[[:space:]]*/usr/lib/\|^[[:space:]]*/System/' | grep -c .)" != 0 ]; then
+  if [ -n "$(otool -L "$bin" | tail -n +2 | grep -v "^[[:space:]]*/usr/lib/\|^[[:space:]]*/System/")" ]; then
     log "bundle $c links libraries outside the system"; return 1
   fi
   echo "$dir/x/Paseo RS.app"
