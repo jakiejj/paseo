@@ -1,0 +1,80 @@
+#!/bin/bash
+# Deploy Paseo RS on this Mac: hand a built app bundle to the running daemon.
+#
+#   paseo-rs-deploy-mac [commit | path/to/Paseo RS.app]
+#
+# With a commit (default fork/main) it builds the bundle in its own worktree
+# of $REPO. The bundle is staged in ~/.paseo-rs-deploy (same volume as
+# /Applications, so the install is a rename), then `daemon upgrade` runs:
+# preflight, drain, handover with the old daemon standing by, a trial on the
+# staged bundle's binary, and only on a pass the bundle moves to $APP (the old
+# one stays as "$APP.previous"; the launchd plist keeps pointing at $APP).
+# A detached follower then restarts the Electron app so it runs the new
+# bundle; the daemon keeps running through that (launchd owns it, not the
+# app). Returns once the upgrade has started: an agent running this must end
+# its turn, or the drain waits for it.
+#
+# Log: ~/.paseo-rs/deploy.log. History: `.../bin/paseo daemon upgrades`.
+set -euo pipefail
+REPO=${PASEO_DEPLOY_REPO:-$HOME/github/paseo-rs-v123}
+WORK=${PASEO_DEPLOY_WORK:-$HOME/.paseo-rs-deploy}
+APP=${PASEO_DEPLOY_APP:-/Applications/Paseo RS.app}
+LIVE_BIN="$APP/Contents/Resources/bin/paseo"
+H=${PASEO_RS_HOME:-$HOME/.paseo-rs}
+LOG=$H/deploy.log
+RESTART_APP=${PASEO_DEPLOY_RESTART_APP:-1}
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [deploy] $*" | tee -a "$LOG"; }
+
+if [ "${1:-}" = --follow ]; then
+  ATTEMPT=${2:?attempt}
+  # The binary path moves on a pass; this copy of the CLI stays put.
+  CLI="$WORK/cli-$ATTEMPT"
+  if "$CLI" daemon upgrades --wait "$ATTEMPT" >>"$LOG" 2>&1; then
+    log "$ATTEMPT passed; restarting the app on the new bundle"
+    if [ "$RESTART_APP" = 1 ] && pgrep -x "Paseo RS" >/dev/null; then
+      /usr/bin/osascript -e 'tell application "Paseo RS" to quit' >>"$LOG" 2>&1 || true
+      for _ in $(seq 60); do pgrep -x "Paseo RS" >/dev/null || break; sleep 1; done
+      /usr/bin/open "$APP"
+    fi
+  else
+    log "$ATTEMPT did not pass; the previous build keeps serving"
+  fi
+  rm -f "$CLI"
+  exit 0
+fi
+
+mkdir -p "$WORK"
+ARG=${1:-fork/main}
+if [ -d "$ARG" ]; then
+  C=$(basename "$(dirname "$ARG")")
+  STAGE="$WORK/stage-$$/Paseo RS.app"
+  mkdir -p "$(dirname "$STAGE")"
+  ditto "$ARG" "$STAGE"
+else
+  git -C "$REPO" fetch -q fork
+  C=$(git -C "$REPO" rev-parse --short "$ARG")
+  SRC="$WORK/src"
+  [ -d "$SRC" ] || git -C "$REPO" worktree add -q --detach "$SRC" "$C"
+  git -C "$SRC" checkout -q --detach "$C"
+  log "building $C in $SRC"
+  (cd "$SRC" && unset CARGO_TARGET_DIR && npm ci --no-audit --no-fund \
+    && PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir) >>"$LOG" 2>&1
+  BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
+  STAGE="$WORK/stage-$C/Paseo RS.app"
+  rm -rf "$(dirname "$STAGE")"; mkdir -p "$(dirname "$STAGE")"
+  ditto "$BUILT" "$STAGE"
+fi
+
+if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/dev/null)"; then
+  log "the running daemon predates daemon upgrade: install $STAGE once by hand (quit the app, swap the bundle, kickstart sh.paseo.rs.daemon)"
+  exit 1
+fi
+
+OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "$C")
+ATTEMPT=$(printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
+cp "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
+log "$C: upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
+# Detached from this shell's session, so an agent's adapter going away does not take it along.
+nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" --follow "$ATTEMPT" >/dev/null 2>>"$LOG" &
+echo "$ATTEMPT"

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Deploy a commit (default fork/main) to this Linux host's Paseo RS daemon.
+#
+#   paseo-rs-deploy [commit]
+#
+# Builds the daemon and the web app, then hands the binary to the running
+# daemon's `daemon upgrade`: preflight, drain, handover with the old daemon
+# standing by, a trial, and the binary installed at $LIVE_BIN only on a pass
+# (docs/rs-deploy.md). A detached follower (a transient systemd unit, so it
+# outlives the agent that ran this) swaps the web app in after the pass.
+# Returns once the upgrade has started: an agent running this must end its
+# turn, or the drain waits for it.
+#
+# Log: ~/.paseo-rs/deploy.log. History: `paseo-rs daemon upgrades`.
+set -euo pipefail
+REPO=${PASEO_DEPLOY_REPO:-$HOME/github/paseo}
+SRC=${PASEO_DEPLOY_SRC:-/mnt/data/paseo-deploy}
+TARGET=${PASEO_DEPLOY_TARGET:-/mnt/data/paseo-rs-target}
+LIVE_BIN=${PASEO_DEPLOY_BIN:-$HOME/.local/bin/paseo-rs}
+H=${PASEO_RS_HOME:-$HOME/.paseo-rs}
+LIVE_WEB=$H/web
+LOG=$H/deploy.log
+log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
+
+# After the verdict: swap the web app in on a pass.
+if [ "${1:-}" = --follow ]; then
+  ATTEMPT=${2:?attempt} WEB=${3:?web dir} C=${4:?commit}
+  if "$LIVE_BIN" daemon upgrades --wait "$ATTEMPT" >>"$LOG" 2>&1; then
+    rm -rf "$LIVE_WEB.new" "$LIVE_WEB.previous"
+    cp -R "$WEB" "$LIVE_WEB.new"
+    [ -d "$LIVE_WEB" ] && mv "$LIVE_WEB" "$LIVE_WEB.previous"
+    mv "$LIVE_WEB.new" "$LIVE_WEB"
+    log "deploy $C: passed; web app swapped in (previous at $LIVE_WEB.previous)"
+  else
+    log "deploy $C: did not pass; the previous build keeps serving ($("$LIVE_BIN" daemon upgrades --last 1 2>&1))"
+  fi
+  rm -rf "$WEB"
+  exit 0
+fi
+
+git -C "$REPO" fetch -q fork
+C=$(git -C "$REPO" rev-parse --short "${1:-fork/main}")
+log "deploy $C: building"
+cd "$SRC"
+git fetch -q "$REPO" "$C" 2>/dev/null || git fetch -q fork
+git checkout -q --detach "$C"
+export PATH=$HOME/.cargo/bin:$PATH
+(cd rust && CARGO_TARGET_DIR=$TARGET nice cargo build --profile deploy -j2 -p paseo-daemon)
+npm ci --no-audit --no-fund
+npm run build:app-deps
+WEB=$H/upgrade/web-$C
+rm -rf "$WEB"
+(cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
+  npx expo export --platform web --output-dir "$WEB")
+
+# Bootstrap: a daemon from before `daemon upgrade` goes through the old script once.
+if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/dev/null)"; then
+  log "deploy $C: the running daemon predates daemon upgrade; using paseo-rs-deploy.legacy"
+  exec "$HOME/.local/bin/paseo-rs-deploy.legacy" "$TARGET/deploy/paseo" "$WEB" "$C"
+fi
+
+OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$C")
+ATTEMPT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
+log "deploy $C: upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
+systemd-run --user --collect --unit="paseo-rs-deploy-$C-$(date +%s)" \
+  "$(readlink -f "$0")" --follow "$ATTEMPT" "$WEB" "$C" >/dev/null
+echo "$ATTEMPT"

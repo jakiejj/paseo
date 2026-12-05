@@ -266,6 +266,15 @@ enum DaemonCmd {
         #[arg(long)]
         wait: bool,
     },
+    /// The upgrade history of this home (`upgrade/history.jsonl`), newest last.
+    Upgrades {
+        /// Wait for this attempt to finish; exit 0 on a pass, 1 otherwise.
+        #[arg(long)]
+        wait: Option<String>,
+        /// How many attempts to show.
+        #[arg(long, default_value_t = 10)]
+        last: usize,
+    },
     /// Follow the daemon across upgrades for the service manager (internal).
     #[command(hide = true)]
     Anchor,
@@ -754,6 +763,27 @@ async fn exec_anchor(config: &Config, installed: &std::path::Path) -> i32 {
     paseo_daemon::upgrade::handover::anchor(&config.home).await
 }
 
+/// One line for an upgrade attempt.
+fn describe(r: &paseo_daemon::upgrade::UpgradeRecord) -> String {
+    let b = |b: &paseo_daemon::upgrade::DaemonBuild| {
+        let sha: String = b.sha256.chars().take(12).collect();
+        b.label
+            .as_ref()
+            .map_or(sha.clone(), |l| format!("{l} ({sha})"))
+    };
+    format!(
+        "{} {:?} {} -> {}{}",
+        r.attempt,
+        r.outcome,
+        b(&r.from),
+        b(&r.to),
+        r.reason
+            .as_deref()
+            .map(|x| format!(": {x}"))
+            .unwrap_or_default()
+    )
+}
+
 /// `daemon upgrade --wait`: follow the attempt in the local history.
 async fn wait_upgrade(
     home: &std::path::Path,
@@ -850,6 +880,28 @@ async fn real_main() -> anyhow::Result<i32> {
         Cmd::Daemon {
             cmd: DaemonCmd::Install { print },
         } => Some(install(&config, *print)?),
+        Cmd::Daemon {
+            cmd: DaemonCmd::Upgrades { wait, last },
+        } => {
+            if let Some(attempt) = wait {
+                let rec = wait_upgrade(&config.home, attempt).await?;
+                let pass = rec.outcome == paseo_daemon::upgrade::UpgradeOutcome::Pass;
+                print_output(
+                    Output::Text(describe(&rec), serde_json::to_value(&rec)?),
+                    cli.json,
+                )?;
+                return Ok(if pass { 0 } else { 1 });
+            }
+            let mut all = paseo_daemon::upgrade::history(&config.home);
+            // The newest state of each attempt.
+            let mut seen = std::collections::HashSet::new();
+            all.reverse();
+            all.retain(|r| seen.insert(r.attempt.clone()));
+            all.truncate(*last);
+            all.reverse();
+            let text = all.iter().map(describe).collect::<Vec<_>>().join("\n");
+            Some(Output::Text(text, serde_json::to_value(&all)?))
+        }
         Cmd::Daemon {
             cmd:
                 DaemonCmd::Stop {
@@ -1004,18 +1056,12 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
                     code = 1;
                 }
-                let text = format!(
-                    "{attempt}: {:?}{}",
-                    rec.outcome,
-                    rec.reason
-                        .as_deref()
-                        .map(|r| format!(" ({r})"))
-                        .unwrap_or_default()
-                );
-                Output::Text(text, serde_json::to_value(&rec)?)
+                Output::Text(describe(&rec), serde_json::to_value(&rec)?)
             } else {
                 Output::Text(
-                    format!("{attempt}: started; follow it with `paseo daemon status`"),
+                    format!(
+                        "{attempt}: started; follow it with `paseo daemon upgrades --wait {attempt}`"
+                    ),
                     r,
                 )
             }

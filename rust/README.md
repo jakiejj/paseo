@@ -55,6 +55,8 @@ paseo daemon run --allow-origin ORIGIN # also admit browsers from ORIGIN (repeat
 paseo daemon stop [--timeout SECS] [--kill-terminals]   # SIGTERM via $PASEO_RS_HOME/daemon.pid, waits for exit (default 30); Unix only
 paseo daemon status                    # daemon.status: version, uptime, pid, paths, counts, providers on PATH; says so when no daemon runs or it does not answer
 paseo daemon install [--print]         # systemd user unit / launchd agent (see "Running as a service")
+paseo daemon upgrade <bin|.app> [--label C] [--wait]   # switch to a new build with a trial and a way back (docs/rs-deploy.md)
+paseo daemon upgrades [--wait ATTEMPT] # the upgrade history of this home
 paseo methods                          # every method and topic (--json adds the schemas)
 paseo call agent.list '{"archived":false}'   # any method; prints its JSON result
 paseo sub agents ['{…}'] [--from SEQ]  # a topic's events as JSON lines; exits 1 when the daemon ends it or it falls behind
@@ -271,6 +273,8 @@ paseo daemon install --print           # print it instead of writing it
 ```
 
 It prints the commands that enable the service. The unit is named `paseo-rs` (launchd label `sh.paseo.rs.daemon`) so it never replaces the TypeScript Paseo's `paseo.service`. On shutdown (SIGTERM or Ctrl-C) the daemon waits up to 10s for agent adapters to stop before it exits. Terminals keep running. Their processes belong to `paseo pty-holder`, a separate process the daemon starts on first terminal use (`setsid`, socket `$PASEO_RS_HOME/pty-<version>.sock`, log `pty-holder.log`). The next daemon reattaches to them and rebuilds each screen from the holder's last 1 MiB of output. After an upgrade the old holder keeps its terminals and exits when the last one is gone; new terminals go to the new holder. The units leave the holder running when the daemon stops (`KillMode=process`, launchd `AbandonProcessGroup`). To end every terminal with the daemon, stop it with `paseo daemon stop --kill-terminals`. `paseo daemon status` lists the holders.
+
+To switch a running service to a new build, use `paseo daemon upgrade` rather than replacing the binary and restarting: see [docs/rs-deploy.md](../docs/rs-deploy.md).
 
 One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid`, which holds its pid and listen address, and a second one exits with an error naming the running pid. Other commands connect to that listen address, so a daemon started with `--listen` needs no `--url`. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
 
