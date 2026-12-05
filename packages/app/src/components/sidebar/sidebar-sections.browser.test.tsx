@@ -24,6 +24,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
+import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -320,5 +321,24 @@ describe("sidebar sections", () => {
 
     act(() => starOf("busy")!.click());
     expect(starToggles.workspaceIds).toEqual(["busy"]);
+  });
+
+  it("a folded project shows its latest workspace's idle dot, labelled with the time", async () => {
+    const groups = document.querySelectorAll<HTMLElement>(
+      '[data-testid^="sidebar-favorites-section-project-"]',
+    );
+    expect(groups.length).toBeGreaterThan(0);
+    const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
+    const dotSelector = `[data-testid="sidebar-section-project-idle-${viewKey}"]`;
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectFolds("favorites", [viewKey]);
+    });
+    await vi.waitFor(() => expect(document.querySelector(dotSelector)).not.toBeNull());
+    // The favorite was active three hours ago: the label carries that time.
+    expect(document.querySelector(dotSelector)?.getAttribute("aria-label")).toMatch(/3/);
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectFolds("favorites", []);
+    });
+    await vi.waitFor(() => expect(document.querySelector(dotSelector)).toBeNull());
   });
 });

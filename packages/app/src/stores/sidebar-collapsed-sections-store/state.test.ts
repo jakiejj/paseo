@@ -6,6 +6,7 @@ import {
   setProjectCollapsed,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
+  setSectionProjectFolds,
   toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
@@ -124,5 +125,22 @@ describe("sidebar collapsed projects transitions", () => {
     expect(mergePersistedCollapsedProjects({ collapsedProjectKeys: [] }, currentState)).toBe(
       currentState,
     );
+  });
+});
+
+describe("setSectionProjectFolds", () => {
+  it("replaces one section's folds; an empty list unfolds only that section", () => {
+    const base = { ...emptyState(), foldedRecentProjectKeys: new Set(["beta"]) };
+    const folded = setSectionProjectFolds(base, "favorites", ["alpha", "gamma"]);
+    expect(Array.from(folded.foldedFavoriteProjectKeys)).toEqual(["alpha", "gamma"]);
+    expect(Array.from(folded.foldedRecentProjectKeys)).toEqual(["beta"]);
+    const unfolded = setSectionProjectFolds(folded, "favorites", []);
+    expect(unfolded.foldedFavoriteProjectKeys.size).toBe(0);
+    expect(Array.from(unfolded.foldedRecentProjectKeys)).toEqual(["beta"]);
+  });
+
+  it("folds the Show more projects through their own set", () => {
+    const folded = setSectionProjectFolds(emptyState(), "projects", ["alpha"]);
+    expect(Array.from(folded.collapsedProjectKeys)).toEqual(["alpha"]);
   });
 });

@@ -66,6 +66,7 @@ import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceFavoriteShortcutHandler } from "@/components/workspace-favorite-shortcut-handler";
 import { WorkspaceOpenReporter } from "@/components/workspace-open-reporter";
+import { SidebarFoldShortcutHandler } from "@/components/sidebar-fold-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
@@ -586,6 +587,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspacePinShortcutHandler />
         <WorkspaceFavoriteShortcutHandler />
         <WorkspaceOpenReporter />
+        <SidebarFoldShortcutHandler />
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />

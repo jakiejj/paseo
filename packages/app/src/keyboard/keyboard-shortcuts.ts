@@ -173,6 +173,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "workspace-next",
     "pin-workspace",
     "favorite-workspace",
+    "fold-all-projects",
     "archive-workspace",
     "undo-archive-workspace",
   ],
@@ -397,6 +398,30 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "undo-archive-workspace",
       section: "workspaces",
       label: "Undo archive workspace",
+    },
+  },
+
+  // --- Fold or unfold all projects ---
+  {
+    id: "sidebar-fold-all-cmd-shift-k-mac",
+    action: "sidebar.projects.toggleFold",
+    combo: "Cmd+Shift+K",
+    when: { mac: true, commandCenter: false },
+    help: {
+      id: "fold-all-projects",
+      section: "workspaces",
+      label: "Fold or unfold all projects",
+    },
+  },
+  {
+    id: "sidebar-fold-all-ctrl-shift-k-non-mac",
+    action: "sidebar.projects.toggleFold",
+    combo: "Ctrl+Shift+K",
+    when: { mac: false, commandCenter: false, terminal: false },
+    help: {
+      id: "fold-all-projects",
+      section: "workspaces",
+      label: "Fold or unfold all projects",
     },
   },
 

@@ -16,6 +16,9 @@ export interface CollapsedProjectsState {
 /** The Rust sidebar sections whose project groups fold. */
 export type FoldableSidebarSection = "favorites" | "recent";
 
+/** Every section that folds projects: Favorites, Recent, and Show more (`collapsedProjectKeys`). */
+export type SidebarFoldSection = FoldableSidebarSection | "projects";
+
 /** The sidebar sections that collapse as a whole, each remembered as one flag. */
 export type CollapsibleSidebarSection = "pinned" | "favorites" | "recent";
 
@@ -74,6 +77,17 @@ export function toggleSectionProjectFold(
   if (next.has(projectViewKey)) next.delete(projectViewKey);
   else next.add(projectViewKey);
   return { ...state, [field]: next };
+}
+
+/** Replace one section's folded projects: every key folds, an empty list unfolds the section. */
+export function setSectionProjectFolds(
+  state: CollapsedProjectsState,
+  section: SidebarFoldSection,
+  projectViewKeys: readonly string[],
+): CollapsedProjectsState {
+  const next = new Set(projectViewKeys);
+  if (section === "projects") return { ...state, collapsedProjectKeys: next };
+  return { ...state, [FOLD_FIELD[section]]: next };
 }
 
 export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedProjectsState {

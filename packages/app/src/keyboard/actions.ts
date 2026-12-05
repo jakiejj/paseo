@@ -60,6 +60,7 @@ export type KeyboardActionId =
   | "workspace.archive.undo"
   | "workspace.pin"
   | "workspace.favorite"
+  | "sidebar.projects.toggleFold"
   | "view.toggle.focus"
   | "theme.cycle"
   | "message-input.action";

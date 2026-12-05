@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowLeftRight,
   CalendarClock,
+  ChevronsDownUp as ChevronsDownUpIcon,
+  ChevronsUpDown as ChevronsUpDownIcon,
   CircleDashed,
   Copy,
   Folder,
@@ -44,7 +46,11 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
 import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterActions } from "./provider";
-import { buildGroupingContribution } from "./root-contributions";
+import { buildFoldAllContributions, buildGroupingContribution } from "./root-contributions";
+import {
+  foldAllSidebarProjects,
+  unfoldAllSidebarProjects,
+} from "@/components/sidebar/sidebar-fold-all";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
@@ -383,6 +389,18 @@ export function CommandCenterRootActions() {
       });
     }
 
+    availableActions.push(
+      ...buildFoldAllContributions({
+        labels: {
+          section: t("shell.commandCenter.actions"),
+          foldAll: t("rustV2.workspaceList.foldAllProjects"),
+          unfoldAll: t("rustV2.workspaceList.unfoldAllProjects"),
+        },
+        icons: { fold: ChevronsDownUpIcon, unfold: ChevronsUpDownIcon },
+        foldAll: foldAllSidebarProjects,
+        unfoldAll: unfoldAllSidebarProjects,
+      }),
+    );
     availableActions.push(
       buildGroupingContribution({
         groupMode,

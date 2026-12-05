@@ -78,6 +78,7 @@ import {
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import { SidebarFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import type { SidebarSections } from "@/components/sidebar/sidebar-sections";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -972,6 +973,7 @@ function DesktopSidebar({
 function WorkspacesSectionHeader() {
   return (
     <SidebarSectionHeader title="Workspaces">
+      <SidebarFoldMenu section="projects" testID="sidebar-projects-fold-menu" />
       <Tooltip delayDuration={300}>
         <TooltipTrigger asChild>
           <View>

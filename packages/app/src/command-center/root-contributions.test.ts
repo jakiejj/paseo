@@ -74,3 +74,24 @@ describe("grouping command center contribution", () => {
     }
   });
 });
+
+describe("buildFoldAllContributions", () => {
+  it("offers fold and unfold for every project, each running its own command", async () => {
+    const { buildFoldAllContributions } = await import("./root-contributions");
+    const calls: string[] = [];
+    const contributions = buildFoldAllContributions({
+      labels: {
+        section: "Actions",
+        foldAll: "Fold all projects",
+        unfoldAll: "Unfold all projects",
+      },
+      icons: {},
+      foldAll: () => calls.push("fold"),
+      unfoldAll: () => calls.push("unfold"),
+    });
+    const titles = contributions.map((c) => (c.presentation as { title: string }).title);
+    expect(titles).toEqual(["Fold all projects", "Unfold all projects"]);
+    for (const contribution of contributions) contribution.run?.();
+    expect(calls).toEqual(["fold", "unfold"]);
+  });
+});

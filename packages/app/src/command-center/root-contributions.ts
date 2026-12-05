@@ -37,3 +37,55 @@ export function buildGroupingContribution(
     },
   };
 }
+
+export interface FoldAllCommandCenterSource {
+  labels: {
+    section: string;
+    foldAll: string;
+    unfoldAll: string;
+  };
+  icons: {
+    fold?: CommandCenterIcon;
+    unfold?: CommandCenterIcon;
+  };
+  foldAll(): void;
+  unfoldAll(): void;
+}
+
+/** Fold and unfold every project in the sidebar, whichever sections show them. */
+export function buildFoldAllContributions(
+  source: FoldAllCommandCenterSource,
+): CommandCenterContribution[] {
+  return [
+    {
+      id: "sidebar-fold-all-projects",
+      group: "actions",
+      groupRank: 0,
+      rank: 9,
+      keywords: ["fold", "collapse", "projects", "sidebar", "all"],
+      visibility: "query",
+      run: () => source.foldAll(),
+      presentation: {
+        kind: "action",
+        title: source.labels.foldAll,
+        sectionTitle: source.labels.section,
+        icon: source.icons.fold,
+      },
+    },
+    {
+      id: "sidebar-unfold-all-projects",
+      group: "actions",
+      groupRank: 0,
+      rank: 10,
+      keywords: ["unfold", "expand", "projects", "sidebar", "all"],
+      visibility: "query",
+      run: () => source.unfoldAll(),
+      presentation: {
+        kind: "action",
+        title: source.labels.unfoldAll,
+        sectionTitle: source.labels.section,
+        icon: source.icons.unfold,
+      },
+    },
+  ];
+}

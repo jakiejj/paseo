@@ -65,7 +65,6 @@ import {
 } from "@/utils/host-routes";
 import {
   shouldShowSidebarHostLabels,
-  useSidebarProjectStatusBucket,
   type SidebarProjectEntry,
   type SidebarWorkspaceEntry,
   type SidebarWorkspacePlacement,
@@ -100,7 +99,6 @@ import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -110,7 +108,17 @@ import {
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarSectionProjectHeader } from "@/components/sidebar/sidebar-section-project-header";
-import { foldedProjectStatus } from "@/components/sidebar/folded-project-status";
+import { SidebarFoldedIdleDot } from "@/components/sidebar/sidebar-folded-idle-dot";
+import { SidebarFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
+import {
+  registerSidebarFoldTargets,
+  type SidebarFoldTargets,
+} from "@/components/sidebar/sidebar-fold-all";
+import {
+  foldedHeaderIndicator,
+  latestActiveWorkspace,
+  type FoldedHeaderIndicator,
+} from "@/components/sidebar/folded-project-status";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import {
   createWorkspaceVisibilityPolicy,
@@ -271,7 +279,8 @@ interface ProjectHeaderRowProps {
   project: SidebarProjectEntry;
   displayName: string;
   iconDataUri: string | null;
-  statusBucket: SidebarStateBucket | null;
+  /** A folded project's indicator (its latest workspace's); null while expanded. */
+  foldedIndicator: FoldedHeaderIndicator | null;
   selected?: boolean;
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
@@ -901,11 +910,28 @@ function NewWorkspaceGhostRow({
   );
 }
 
+/** A folded project's idle dot in its Show more header; nothing for any other indicator. */
+function FoldedHeaderIdleDot({
+  indicator,
+  projectViewKey,
+}: {
+  indicator: FoldedHeaderIndicator | null;
+  projectViewKey: string;
+}) {
+  if (indicator?.kind !== "idle") return null;
+  return (
+    <SidebarFoldedIdleDot
+      activityAt={indicator.activityAt}
+      testID={`sidebar-project-idle-${projectViewKey}`}
+    />
+  );
+}
+
 function ProjectHeaderRow({
   project,
   displayName,
   iconDataUri,
-  statusBucket,
+  foldedIndicator,
   selected = false,
   chevron,
   onPress,
@@ -981,13 +1007,14 @@ function ProjectHeaderRow({
     [isDragging, selected, isHovered],
   );
 
+  const badgeBucket = foldedIndicator?.kind === "badge" ? foldedIndicator.bucket : null;
   const rowChildren = (
     <>
       <View style={styles.projectRowLeft}>
         <ProjectLeadingVisual
           displayName={displayName}
           iconDataUri={iconDataUri}
-          statusBucket={statusBucket}
+          statusBucket={badgeBucket}
           projectViewKey={project.viewKey}
           backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
           chevron={chevron}
@@ -1000,6 +1027,7 @@ function ProjectHeaderRow({
             {displayName}
           </Text>
         </View>
+        <FoldedHeaderIdleDot indicator={foldedIndicator} projectViewKey={project.viewKey} />
       </View>
       <ProjectRowTrailingActions
         projectViewKey={project.viewKey}
@@ -1687,10 +1715,21 @@ function ProjectBlock({
 
   // Collapsed rows hide their workspace rows, so the project row carries the most urgent
   // status among them; expanded rows leave the signal to the child rows themselves.
-  const aggregateStatusBucket = useSidebarProjectStatusBucket({
-    workspaces: project.workspaces,
-    enabled: collapsed,
-  });
+  // A folded project shows its most recently active workspace's indicator; expanded rows carry
+  // their own status.
+  const foldedIndicator = useMemo(
+    () =>
+      foldedHeaderIndicator(
+        collapsed,
+        latestActiveWorkspace(
+          project.workspaces.flatMap((workspace) => {
+            const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
+            return entry ? [entry] : [];
+          }),
+        ),
+      ),
+    [collapsed, project.workspaces, workspaceEntriesByKey],
+  );
 
   const active = isProjectSelectedByRoute({
     selection: activeWorkspaceSelection,
@@ -1901,7 +1940,7 @@ function ProjectBlock({
         project={project}
         displayName={displayName}
         iconDataUri={iconDataUri}
-        statusBucket={aggregateStatusBucket}
+        foldedIndicator={foldedIndicator}
         selected={false}
         chevron={rowModel.chevron}
         onPress={handleToggleCollapsed}
@@ -2054,7 +2093,9 @@ function SidebarSectionList({
         collapsed={collapsed}
         onToggle={onToggle}
         testID={`${testID}-header`}
-      />
+      >
+        <SidebarFoldMenu section={section} testID={`${testID}-fold-menu`} />
+      </SidebarSectionHeader>
       {collapsed ? null : (
         <View style={styles.workspaceListContainer}>
           {groups.map((group) => {
@@ -2071,7 +2112,7 @@ function SidebarSectionList({
                   displayName={group.projectName}
                   iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
                   folded={folded}
-                  statusBucket={foldedProjectStatus(entries)}
+                  foldedIndicator={foldedHeaderIndicator(folded, latestActiveWorkspace(entries))}
                   onToggleProjectFold={onToggleProjectFold}
                   testID={`${testID}-header-project-${group.projectViewKey}`}
                 />
@@ -2413,6 +2454,15 @@ function ProjectModeList({
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: pinnedChatsExpanded,
   });
+
+  // What Fold all acts on: the projects this list shows, read when the command runs.
+  const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
+  foldTargetsRef.current = {
+    favorites: favorites.map((group) => group.projectViewKey),
+    recent: recent.map((group) => group.projectViewKey),
+    projects: unpinnedProjects.map((project) => project.viewKey),
+  };
+  useEffect(() => registerSidebarFoldTargets(() => foldTargetsRef.current), []);
 
   const visibleOrderInput = {
     favorites,

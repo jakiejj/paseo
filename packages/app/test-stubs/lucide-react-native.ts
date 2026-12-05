@@ -190,3 +190,5 @@ export const Summary = StubIcon;
 export const TestTube = StubIcon;
 export const KeyRound = StubIcon;
 export const Cable = StubIcon;
+export const ChevronsDownUp = StubIcon;
+export const ChevronsUpDown = StubIcon;

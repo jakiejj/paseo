@@ -4,6 +4,9 @@ import { rustV2Jj, type RustV2JjResources } from "./rust-v2-jj";
 const en = {
   workspaceList: {
     favorites: "Favorites",
+    foldAllProjects: "Fold all projects",
+    unfoldAllProjects: "Unfold all projects",
+    foldMenu: "Fold projects",
     recent: "Recent",
     favorite: "Add to favorites",
     unfavorite: "Remove from favorites",
@@ -199,6 +202,9 @@ export type RustV2Resources = typeof en;
 const es: RustV2Resources = {
   workspaceList: {
     favorites: "Favoritos",
+    foldAllProjects: "Plegar todos los proyectos",
+    unfoldAllProjects: "Desplegar todos los proyectos",
+    foldMenu: "Plegar proyectos",
     recent: "Recientes",
     favorite: "Añadir a favoritos",
     unfavorite: "Quitar de favoritos",
@@ -394,6 +400,9 @@ const es: RustV2Resources = {
 const fr: RustV2Resources = {
   workspaceList: {
     favorites: "Favoris",
+    foldAllProjects: "Replier tous les projets",
+    unfoldAllProjects: "Déplier tous les projets",
+    foldMenu: "Replier les projets",
     recent: "Récents",
     favorite: "Ajouter aux favoris",
     unfavorite: "Retirer des favoris",
@@ -590,6 +599,9 @@ const fr: RustV2Resources = {
 const ptBR: RustV2Resources = {
   workspaceList: {
     favorites: "Favoritos",
+    foldAllProjects: "Recolher todos os projetos",
+    unfoldAllProjects: "Expandir todos os projetos",
+    foldMenu: "Recolher projetos",
     recent: "Recentes",
     favorite: "Adicionar aos favoritos",
     unfavorite: "Remover dos favoritos",
@@ -783,6 +795,9 @@ const ptBR: RustV2Resources = {
 const ja: RustV2Resources = {
   workspaceList: {
     favorites: "お気に入り",
+    foldAllProjects: "すべてのプロジェクトを折りたたむ",
+    unfoldAllProjects: "すべてのプロジェクトを展開",
+    foldMenu: "プロジェクトを折りたたむ",
     recent: "最近",
     favorite: "お気に入りに追加",
     unfavorite: "お気に入りから削除",
@@ -977,6 +992,9 @@ const ja: RustV2Resources = {
 const ko: RustV2Resources = {
   workspaceList: {
     favorites: "즐겨찾기",
+    foldAllProjects: "모든 프로젝트 접기",
+    unfoldAllProjects: "모든 프로젝트 펼치기",
+    foldMenu: "프로젝트 접기",
     recent: "최근",
     favorite: "즐겨찾기에 추가",
     unfavorite: "즐겨찾기에서 제거",
@@ -1171,6 +1189,9 @@ const ko: RustV2Resources = {
 const zhCN: RustV2Resources = {
   workspaceList: {
     favorites: "收藏",
+    foldAllProjects: "折叠所有项目",
+    unfoldAllProjects: "展开所有项目",
+    foldMenu: "折叠项目",
     recent: "最近",
     favorite: "加入收藏",
     unfavorite: "取消收藏",
@@ -1362,6 +1383,9 @@ const zhCN: RustV2Resources = {
 const ru: RustV2Resources = {
   workspaceList: {
     favorites: "Избранное",
+    foldAllProjects: "Свернуть все проекты",
+    unfoldAllProjects: "Развернуть все проекты",
+    foldMenu: "Свернуть проекты",
     recent: "Недавние",
     favorite: "Добавить в избранное",
     unfavorite: "Убрать из избранного",
@@ -1555,6 +1579,9 @@ const ru: RustV2Resources = {
 const ar: RustV2Resources = {
   workspaceList: {
     favorites: "المفضلة",
+    foldAllProjects: "طيّ كل المشاريع",
+    unfoldAllProjects: "توسيع كل المشاريع",
+    foldMenu: "طيّ المشاريع",
     recent: "الأخيرة",
     favorite: "إضافة إلى المفضلة",
     unfavorite: "إزالة من المفضلة",

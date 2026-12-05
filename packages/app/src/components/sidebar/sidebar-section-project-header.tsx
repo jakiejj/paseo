@@ -1,6 +1,5 @@
 // A project's header inside Favorites or Recent. It folds that project's rows in that section. A
-// folded header shows the project's one status indicator, the same badge a folded project row in
-// Show more shows.
+// folded header shows the indicator of its most recently active workspace.
 
 import { useCallback, useMemo } from "react";
 import { StyleSheet } from "react-native-unistyles";
@@ -8,10 +7,11 @@ import { Text, View } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
+import { SidebarFoldedIdleDot } from "@/components/sidebar/sidebar-folded-idle-dot";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
+import type { FoldedHeaderIndicator } from "@/components/sidebar/folded-project-status";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { FoldableSidebarSection } from "@/stores/sidebar-collapsed-sections-store/state";
 
 export function SidebarSectionProjectHeader({
@@ -20,7 +20,7 @@ export function SidebarSectionProjectHeader({
   displayName,
   iconDataUri,
   folded,
-  statusBucket,
+  foldedIndicator,
   onToggleProjectFold,
   testID,
 }: {
@@ -29,8 +29,8 @@ export function SidebarSectionProjectHeader({
   displayName: string;
   iconDataUri: string | null;
   folded: boolean;
-  /** The folded project's aggregate status; ignored while the rows show. */
-  statusBucket: SidebarStateBucket;
+  /** What a folded header shows; null while expanded. */
+  foldedIndicator: FoldedHeaderIndicator | null;
   onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
   testID: string;
 }) {
@@ -52,7 +52,7 @@ export function SidebarSectionProjectHeader({
         <ProjectLeadingVisual
           displayName={displayName}
           iconDataUri={iconDataUri}
-          statusBucket={folded ? statusBucket : null}
+          statusBucket={foldedIndicator?.kind === "badge" ? foldedIndicator.bucket : null}
           projectViewKey={projectViewKey}
           backdrop={getSidebarRowBackdrop({
             isDragging: false,
@@ -67,6 +67,12 @@ export function SidebarSectionProjectHeader({
       <Text style={styles.title} numberOfLines={1}>
         {displayName}
       </Text>
+      {foldedIndicator?.kind === "idle" ? (
+        <SidebarFoldedIdleDot
+          activityAt={foldedIndicator.activityAt}
+          testID={`sidebar-section-project-idle-${projectViewKey}`}
+        />
+      ) : null}
     </PressHighlight>
   );
 }
