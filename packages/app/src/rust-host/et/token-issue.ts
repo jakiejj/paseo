@@ -8,12 +8,15 @@ export function isValidTokenName(name: string): boolean {
   return TOKEN_NAME.test(name);
 }
 
-/** The remote command; a login shell so `paseo` is on PATH. Throws on a bad name. */
+/**
+ * The remote command; a login shell so `paseo` is on PATH. Prefers `paseo-rs`: hosts that keep the
+ * TypeScript `paseo` CLI install the Rust one under that name. Throws on a bad name.
+ */
 export function tokenIssueCommand(name: string): string {
   if (!isValidTokenName(name)) {
     throw new Error(`Token name ${JSON.stringify(name)}: use letters, digits and . _ : @ -`);
   }
-  return `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name ${name}'`;
+  return `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; exec "$(command -v paseo-rs || echo paseo)" token issue --json --name ${name}'`;
 }
 
 /** A token name for this device: `<prefix>-<random>`, inside the allowed alphabet. */

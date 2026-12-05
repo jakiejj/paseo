@@ -340,11 +340,13 @@ fn check_token_name(name: &str) -> anyhow::Result<()> {
 }
 
 /// The remote command that issues a client token (exactly what the app runs
-/// over its own SSH session). A login shell, so `paseo` is on `PATH`.
+/// over its own SSH session). A login shell, so `paseo` is on `PATH`. Prefers
+/// `paseo-rs`: hosts that keep the TypeScript `paseo` CLI install this one
+/// under that name.
 pub fn token_issue_command(name: &str) -> anyhow::Result<String> {
     check_token_name(name)?;
     Ok(format!(
-        "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" exec paseo token issue --json --name {name}'"
+        "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; exec \"$(command -v paseo-rs || echo paseo)\" token issue --json --name {name}'"
     ))
 }
 
@@ -933,11 +935,48 @@ mod tests {
         Ok(())
     }
 
+    /// Run the token command in a shell whose HOME holds fake `paseo` CLIs.
+    fn run_token_command(bins: &[(&str, &str)]) -> anyhow::Result<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".local/bin");
+        std::fs::create_dir_all(&dir)?;
+        for (name, token) in bins {
+            let path = dir.join(name);
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\necho '{{\"token\":\"{token}\"}}'\n"),
+            )?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(token_issue_command("phone-1")?)
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()?;
+        parse_token_output(&String::from_utf8(out.stdout)?)
+    }
+
+    #[test]
+    fn token_command_prefers_paseo_rs() -> anyhow::Result<()> {
+        // Hosts that keep the TypeScript `paseo` CLI install the Rust one as `paseo-rs`.
+        assert_eq!(
+            run_token_command(&[("paseo-rs", "rs"), ("paseo", "ts")])?,
+            "rs"
+        );
+        assert_eq!(
+            run_token_command(&[("paseo", "rs-as-paseo")])?,
+            "rs-as-paseo"
+        );
+        Ok(())
+    }
+
     #[test]
     fn token_command_and_output() -> anyhow::Result<()> {
         assert_eq!(
             token_issue_command("phone-1")?,
-            "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" exec paseo token issue --json --name phone-1'"
+            "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; exec \"$(command -v paseo-rs || echo paseo)\" token issue --json --name phone-1'"
         );
         for bad in ["", "a b", "x'y", "$(id)", "a;b"] {
             assert!(token_issue_command(bad).is_err(), "{bad}");

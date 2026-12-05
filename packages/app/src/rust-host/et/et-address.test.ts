@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   etHostKeyPinKey,
@@ -80,11 +84,35 @@ describe("parseEtAddress", () => {
 describe("token issue", () => {
   it("builds the same command as the CLI", () => {
     expect(tokenIssueCommand("phone-1")).toBe(
-      `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name phone-1'`,
+      `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; exec "$(command -v paseo-rs || echo paseo)" token issue --json --name phone-1'`,
     );
     for (const bad of ["", "a b", "x'y", "$(id)", "a;b"]) {
       expect(() => tokenIssueCommand(bad)).toThrow();
     }
+  });
+
+  it("prefers paseo-rs over paseo on the host", () => {
+    // Hosts that keep the TypeScript `paseo` CLI install the Rust one as `paseo-rs`.
+    const run = (bins: Record<string, string>) => {
+      const home = mkdtempSync(join(tmpdir(), "paseo-token-"));
+      try {
+        mkdirSync(join(home, ".local/bin"), { recursive: true });
+        for (const [name, token] of Object.entries(bins)) {
+          const file = join(home, ".local/bin", name);
+          writeFileSync(file, `#!/bin/sh\necho '{"token":"${token}"}'\n`);
+          chmodSync(file, 0o755);
+        }
+        const out = execFileSync("sh", ["-c", tokenIssueCommand("phone-1")], {
+          env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin" },
+          encoding: "utf8",
+        });
+        return parseTokenIssueOutput(out);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+    expect(run({ "paseo-rs": "rs", paseo: "ts" })).toBe("rs");
+    expect(run({ paseo: "rs-as-paseo" })).toBe("rs-as-paseo");
   });
 
   it("parses the output after shell noise", () => {
