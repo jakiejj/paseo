@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, type TextInputKeyPressEvent, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { z } from "zod";
 import { create } from "zustand";
@@ -267,6 +267,19 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
   const handleSend = useCallback(() => {
     if (question && !chat.busy && !send.isPending) send.mutate(question);
   }, [chat.busy, question, send]);
+  // A multiline input never submits on Enter by itself, so Enter sends and Shift+Enter adds a line.
+  const handleKeyPress = useCallback(
+    (event: TextInputKeyPressEvent) => {
+      const native = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
+        shiftKey?: boolean;
+        isComposing?: boolean;
+      };
+      if (native.key !== "Enter" || native.shiftKey || native.isComposing) return;
+      event.preventDefault();
+      handleSend();
+    },
+    [handleSend],
+  );
   return (
     <>
       <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
@@ -289,6 +302,9 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
               multiline
               initialValue=""
               onChangeText={setText}
+              autoFocus={textKey > 0}
+              onKeyPress={isWeb ? handleKeyPress : undefined}
+              submitBehavior={isWeb ? undefined : "submit"}
               onSubmitEditing={handleSend}
               placeholder={t("rustV2.sideChat.placeholder")}
               testID="rust-side-chat-input"
