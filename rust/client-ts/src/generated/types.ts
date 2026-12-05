@@ -2062,8 +2062,20 @@ export interface RewindParams {
    */
   files?: boolean;
   id: string;
-  /** Last timeline rev the new agent keeps. */
+  /** Last timeline rev the conversation keeps; the rows after it retire. */
   rev: number;
+}
+
+/** `agent.rewind`'s result. */
+export interface RewindResult {
+  /** The same agent. Its provider session restarts on the transcript left. */
+  agent: Agent;
+  /** With `files`: the restore's `before` operation. Restoring it undoes the restore. */
+  files_before_op?: string;
+  /** Child agents the retired rows spawned; they are archived. */
+  retired_agents: string[];
+  /** Timeline rows that left the conversation. */
+  retired_items: number;
 }
 
 export interface Run {
@@ -2620,6 +2632,11 @@ export type TimelineDelta =
   | {
     item: TimelineItem;
     op: "upsert";
+  }
+  /** Drop the item with this `id`: a rewind retired it. */
+  | {
+    id: string;
+    op: "remove";
   }
   /**
    * Set `item.data.text = item.data.text.slice(0, offset) + text`, and

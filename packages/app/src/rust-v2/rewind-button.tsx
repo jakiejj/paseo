@@ -1,8 +1,7 @@
-// Rewind on the Rust daemon (`agent.rewind {id, rev}`): a new agent continues from before this user
-// message and the current one is archived. Sits beside the TypeScript daemon's RewindMenu in the
-// user message's trailing row; that menu stays hidden on Rust hosts (no rewind capability flags).
+// Rewind on the Rust daemon (`agent.rewind {id, rev}`, in place: see ./rewind.ts). Sits beside the
+// TypeScript daemon's RewindMenu in the user message's trailing row; that menu stays hidden on Rust
+// hosts (no rewind capability flags).
 
-import { useMutation } from "@tanstack/react-query";
 import { Undo2 } from "lucide-react-native";
 import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,11 +16,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { useToast } from "@/contexts/toast-context";
-import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { TopicSource } from "@/subscriptions/source";
-import { rewindPoints } from "./model";
-import { callRust, toRustCallError, useRustSource } from "./source";
-import { agentSchema, timelinePageSchema } from "./wire";
+import { useRustRewind } from "./rewind";
+import { toRustCallError, useRustSource } from "./source";
 
 const RewindIcon = withUnistyles(Undo2, mutedIconColorMapping);
 const MenuIcon = withUnistyles(Undo2, (theme) => ({ color: theme.colors.foreground }));
@@ -40,42 +37,22 @@ export const RustRewindButton = memo(function RustRewindButton({
 }: RustRewindButtonProps) {
   const source = useRustSource(serverId);
   if (!source || !serverId || !agentId || !messageId) return null;
-  return <RewindMenu serverId={serverId} agentId={agentId} messageId={messageId} source={source} />;
+  return <RewindMenu agentId={agentId} messageId={messageId} source={source} />;
 });
 
 function RewindMenu({
-  serverId,
   agentId,
   messageId,
   source,
-}: Required<RustRewindButtonProps> & { source: TopicSource }) {
+}: Required<Omit<RustRewindButtonProps, "serverId">> & { source: TopicSource }) {
   const { t } = useTranslation();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const rewind = useMutation({
-    mutationFn: async () => {
-      const page = await callRust(
-        source,
-        "agent.timeline.page",
-        { id: agentId, limit: 500 },
-        timelinePageSchema,
-      );
-      const point = rewindPoints(page.items).find((entry) => entry.itemId === messageId);
-      if (!point) throw new Error(t("rustV2.agent.rewind.empty"));
-      return callRust(source, "agent.rewind", { id: agentId, rev: point.rev }, agentSchema);
-    },
-    onSuccess: (created) => {
-      setOpen(false);
-      navigateToWorkspace({
-        serverId,
-        workspaceId: created.workspace_id,
-        target: { kind: "agent", agentId: created.id },
-      });
-    },
-    onError: (error) => {
-      setOpen(false);
-      toast.error(t("rustV2.agent.rewind.failed", { message: toRustCallError(error).message }));
-    },
+  const rewind = useRustRewind({
+    source,
+    agentId,
+    messageId,
+    noRewindPointMessage: t("rustV2.agent.rewind.empty"),
   });
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -84,7 +61,17 @@ function RewindMenu({
     },
     [rewind.isPending],
   );
-  const handleSelect = useCallback(() => rewind.mutate(), [rewind]);
+  const handleSelect = useCallback(
+    () =>
+      rewind.mutate(undefined, {
+        onSuccess: () => setOpen(false),
+        onError: (error) => {
+          setOpen(false);
+          toast.error(t("rustV2.agent.rewind.failed", { message: toRustCallError(error).message }));
+        },
+      }),
+    [rewind, t, toast],
+  );
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <View style={styles.triggerSlot} collapsable={false}>

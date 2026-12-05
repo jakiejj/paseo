@@ -272,9 +272,10 @@ export const wireTimelinePage: z.ZodType<WireTimelinePage> = z.object({
 /** An `agent.timeline` delta (the generated `TimelineDelta`, its upsert item as above). */
 export type WireTimelineDelta =
   | { op: "upsert"; item: WireTimelineItem }
-  | Extract<TimelineDelta, { op: "append" }>;
+  | Extract<TimelineDelta, { op: "append" | "remove" }>;
 export const wireTimelineDelta: z.ZodType<WireTimelineDelta> = z.discriminatedUnion("op", [
   z.object({ op: z.literal("upsert"), item: wireTimelineItem }),
+  z.object({ op: z.literal("remove"), id: z.string() }),
   z.object({
     op: z.literal("append"),
     id: z.string(),

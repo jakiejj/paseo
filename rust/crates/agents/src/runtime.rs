@@ -36,6 +36,7 @@ use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::elicitation;
 use crate::procs;
 use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
+use crate::seed::RewindResult;
 use crate::store::{self, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 
@@ -424,6 +425,14 @@ pub struct AgentRt {
     /// Notified on every session update and on cancel, for a turn waiting
     /// on background tools.
     wake: tokio::sync::Notify,
+}
+
+/// What [`AgentRt::rewind`] did to the conversation.
+pub struct Rewound {
+    pub retired: usize,
+    /// When the oldest retired row was made.
+    pub first_created_at: Option<i64>,
+    pub files_before_op: Option<String>,
 }
 
 /// Wakes a turn waiting on background tools once the update is handled.
@@ -1081,6 +1090,79 @@ impl AgentRt {
         .await;
         tracing::info!(agent = %agent_id, from = %from, to = %sw.provider, "provider switched");
         Ok(())
+    }
+
+    /// `agent.rewind`: the rows above `rev` leave the conversation (they stay
+    /// stored), and the provider session ends. The next prompt starts a fresh
+    /// session on the transcript that is left (seed.rs). Same agent, same id.
+    /// Refused while a turn runs: the caller stops it first.
+    pub async fn rewind(self: &Arc<Self>, rev: u64, files: bool) -> ApiResult<Rewound> {
+        let agent = {
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            if st.busy || self.draining() {
+                return Err(ApiError::conflict(
+                    "the agent is running: stop it before rewinding",
+                ));
+            }
+            st.busy = true;
+            st.agent.clone()
+        };
+        let result = self.rewind_idle(&agent, rev, files).await;
+        let mut st = self.st.lock().await;
+        self.run_next_or_idle(&mut st).await;
+        result
+    }
+
+    /// [`Self::rewind`] with `busy` held by the caller.
+    async fn rewind_idle(
+        self: &Arc<Self>,
+        agent: &Agent,
+        rev: u64,
+        files: bool,
+    ) -> ApiResult<Rewound> {
+        // Checked before the files move: a refused rewind leaves them as they were.
+        if !store::kept_at_or_before(&self.ctx, &agent.id, rev).await? {
+            return Err(ApiError::bad_request(format!(
+                "agent {} has no timeline items at or before rev {rev}",
+                agent.id
+            )));
+        }
+        let files_before_op = match files {
+            true => Some(crate::seed::restore_turn_files(&self.ctx, agent, rev).await?),
+            false => None,
+        };
+        let retired = store::retire_after(&self.ctx, &agent.id, rev).await?;
+        let seed = crate::seed::build_for_rewind(&self.ctx, &agent.id).await?;
+        let mut st = self.st.lock().await;
+        if let Some(live) = st.live.take() {
+            self.kill_conn(&live.conn).await;
+        }
+        st.model_cfg = None;
+        st.mode_cfg = None;
+        st.config_options = Value::Null;
+        store::save_config_options(&self.ctx, &agent.id, &Value::Null).await?;
+        match &seed {
+            Some(s) => crate::seed::store_pending(&self.ctx, &agent.id, &s.seed).await?,
+            None => crate::seed::sent(&self.ctx, &agent.id).await,
+        }
+        self.update(&mut st, |a| a.session_id = None).await;
+        let mut marker = json!({
+            "text": format!("Rewound to rev {rev}."),
+            "rewind": {"to_rev": rev, "retired_items": retired.items.len()},
+        });
+        if let Some(before) = &files_before_op {
+            marker["rewind"]["files_before_op"] = json!(before);
+        }
+        self.push(&mut st, TimelineKind::System, marker).await;
+        tracing::info!(agent = %agent.id, rev, retired = retired.items.len(), "agent rewound");
+        Ok(Rewound {
+            retired: retired.items.len(),
+            first_created_at: retired.first_created_at,
+            files_before_op,
+        })
     }
 
     /// Hand the current queue to `agent.queue` subscribers and `ctx.events`
@@ -3655,6 +3737,37 @@ impl Agents {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// `agent.rewind` on `rt`. The children the retired rows spawned (created
+    /// at or after the oldest of them) are archived with them: Paseo does not
+    /// record which tool call spawned a child, so the time is the link.
+    pub async fn rewind(
+        &self,
+        rt: &Arc<AgentRt>,
+        rev: u64,
+        files: bool,
+    ) -> ApiResult<RewindResult> {
+        let done = rt.rewind(rev, files).await?;
+        let me = rt.agent();
+        let mut retired_agents = vec![];
+        if let Some(since) = done.first_created_at {
+            let parent = agent_ref(&self.ctx.host_id, &me.id);
+            for child in store::children(&self.ctx, &parent).await? {
+                if child.created_at < since || child.workspace_id != me.workspace_id {
+                    continue;
+                }
+                let c = self.get(&child.id).await?;
+                self.archive(&c).await?;
+                retired_agents.push(child.id);
+            }
+        }
+        Ok(RewindResult {
+            agent: rt.agent(),
+            retired_items: done.retired,
+            retired_agents,
+            files_before_op: done.files_before_op,
+        })
     }
 
     /// Archive an agent and, recursively, its live children on this host in

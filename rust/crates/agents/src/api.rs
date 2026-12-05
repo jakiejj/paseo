@@ -636,6 +636,8 @@ async fn subagent_session(
 pub enum TimelineDelta {
     /// Insert or replace the item with this `id`.
     Upsert { item: TimelineItem },
+    /// Drop the item with this `id`: a rewind retired it.
+    Remove { id: String },
     /// Set `item.data.text = item.data.text.slice(0, offset) + text`, and
     /// take `rev` when present.
     Append {

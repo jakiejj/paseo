@@ -127,6 +127,14 @@ export function prependTimelinePage(state: AgentTimeline, page: WireTimelinePage
   return mergeTimelineItems(opened, page.items, page.has_more && page.items.length > 0);
 }
 
+/** Drops the item `id` (a rewind retired it). The rows after it keep their order and positions. */
+export function removeTimelineItem(state: AgentTimeline, id: string): AgentTimeline {
+  const at = state.positions.get(id);
+  if (at === undefined) return state;
+  const items = state.items.filter((item) => item.id !== id);
+  return { ...state, items, positions: positionsOf(items) };
+}
+
 function applyAppend(
   state: AgentTimeline,
   delta: { id: string; offset: number; text: string; rev?: number | null },
@@ -191,9 +199,9 @@ export const agentTimelineTopic: TopicDefinition<AgentTimeline> = {
   snapshot: (value) => mergeTimelineItems(EMPTY_TIMELINE, parse(snapshotSchema, value)),
   delta(state, value) {
     const delta = parse(wireTimelineDelta, value);
-    return delta.op === "upsert"
-      ? mergeTimelineItems(state, [delta.item])
-      : applyAppend(state, delta);
+    if (delta.op === "upsert") return mergeTimelineItems(state, [delta.item]);
+    if (delta.op === "remove") return removeTimelineItem(state, delta.id);
+    return applyAppend(state, delta);
   },
   resume: {
     load: (source, params) => loadLatestTimelinePage(source, agentIdOf(params)),
