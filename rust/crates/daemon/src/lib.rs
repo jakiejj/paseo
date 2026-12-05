@@ -225,8 +225,12 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     let cancel = ctx.cancel.clone();
     #[cfg(unix)]
     let link = opts.link.clone();
+    let upgrader = ctx.services.get::<upgrade::Upgrader>();
     tokio::spawn(async move {
         shutdown_signal().await;
+        if let Some(u) = &upgrader {
+            u.stop_requested();
+        }
         // A candidate stopped mid-trial tells the standby to stop too.
         #[cfg(unix)]
         if let Some(l) = &link
@@ -258,7 +262,7 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     if let Some(plan) = ctx
         .services
         .get::<upgrade::Upgrader>()
-        .and_then(|u| u.take_plan())
+        .and_then(|u| u.take_plan(&ctx.config.home))
     {
         return Ok(RunEnd::Handover(Box::new(plan)));
     }

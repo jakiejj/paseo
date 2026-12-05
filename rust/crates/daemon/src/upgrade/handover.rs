@@ -127,6 +127,9 @@ fn hand_back_db(home: &Path, attempt: &str, snap: &Path) -> anyhow::Result<bool>
 /// Run the trial from the standby's side; see the module docs. `args` are
 /// the `daemon run` arguments the candidate gets besides the handover ones.
 pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[String]) -> Verdict {
+    // First, so a stop that comes during the snapshot is not lost.
+    let mut term = signal(tokio::signal::unix::SignalKind::terminate());
+    let mut int = signal(tokio::signal::unix::SignalKind::interrupt());
     let mut rec = plan.record.clone();
     let snap = {
         let (h, a) = (home.to_path_buf(), rec.attempt.clone());
@@ -158,8 +161,6 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     let mut lines = BufReader::new(read).lines();
     let verdict_at =
         tokio::time::Instant::now() + Duration::from_secs(plan.trial_secs) + VERDICT_SLACK;
-    let mut term = signal(tokio::signal::unix::SignalKind::terminate());
-    let mut int = signal(tokio::signal::unix::SignalKind::interrupt());
     let mut ready = false;
     let outcome: Result<(), (String, bool)> = loop {
         tokio::select! {

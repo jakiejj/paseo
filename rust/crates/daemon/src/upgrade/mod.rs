@@ -349,6 +349,11 @@ pub struct Upgrader {
     /// This binary, hashed once in the background.
     build: Arc<OnceLock<String>>,
     hashing: std::sync::Once,
+    /// SIGTERM or Ctrl-C ended this run: a plan made meanwhile is dropped,
+    /// so a stop during the preflight or drain stops the daemon.
+    stop_requested: AtomicBool,
+    /// The attempt this daemon is preparing (preflight, drain).
+    active: Mutex<Option<Plan>>,
 }
 
 impl Upgrader {
@@ -359,12 +364,41 @@ impl Upgrader {
             plan: Mutex::new(None),
             build: Arc::new(OnceLock::new()),
             hashing: std::sync::Once::new(),
+            stop_requested: AtomicBool::new(false),
+            active: Mutex::new(None),
         }
     }
 
-    /// The handover plan, once an upgrade ended the run for one.
-    pub fn take_plan(&self) -> Option<Plan> {
-        lock(&self.plan).take()
+    /// A stop signal arrived; see [`Upgrader::take_plan`].
+    pub fn stop_requested(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// The handover plan, once an upgrade ended the run for one. After a
+    /// stop signal the attempt is recorded as aborted and there is none.
+    pub fn take_plan(&self, home: &Path) -> Option<Plan> {
+        let plan = lock(&self.plan).take();
+        let active = lock(&self.active).take();
+        if !self.stop_requested.load(Ordering::SeqCst) {
+            return plan;
+        }
+        if let Some(p) = plan.or(active)
+            && history(home)
+                .iter()
+                .rev()
+                .find(|r| r.attempt == p.record.attempt)
+                .is_some_and(|r| !r.outcome.finished())
+        {
+            append(
+                home,
+                &p.record.with(
+                    UpgradeOutcome::Aborted,
+                    Some("the daemon was stopped during the upgrade".into()),
+                ),
+            );
+            p.install.discard();
+        }
+        None
     }
 
     /// This binary's sha256. The first call starts hashing it in the
@@ -595,6 +629,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, p: UpgradeParams) -> ApiResult<Upg
 /// Preflight, drain, then end the run with the plan for the handover.
 async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result<(), String> {
     let home = ctx.config.home.clone();
+    *lock(&up.active) = Some(plan.clone());
     if !skip && let Err(e) = preflight::run(ctx, &plan.install.candidate_exe()).await {
         let reason = format!("preflight: {e:#}");
         append(
@@ -622,8 +657,21 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     }
     plan.record = plan.record.with(UpgradeOutcome::Draining, None);
     append(&home, &plan.record);
+    *lock(&up.active) = Some(plan.clone());
     drain(ctx, Duration::from_secs(plan.drain_secs)).await;
     plan.peers = reachable_peers(ctx).await;
+    if ctx.cancel.is_cancelled() {
+        // Stopped while draining: no handover.
+        append(
+            &home,
+            &plan.record.with(
+                UpgradeOutcome::Aborted,
+                Some("the daemon was stopped during the upgrade".into()),
+            ),
+        );
+        plan.install.discard();
+        return Err("the daemon stopped".into());
+    }
     *lock(&up.plan) = Some(plan);
     ctx.cancel.cancel();
     Ok(())

@@ -44,6 +44,7 @@ fn main() -> ExitCode {
     for (name, f) in [
         ("upgrade_passes_and_installs", 0),
         ("upgrade_fails_and_hands_back", 1),
+        ("a_stop_during_the_drain_stops", 2),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -51,7 +52,8 @@ fn main() -> ExitCode {
         let r = rt.block_on(async {
             match f {
                 0 => passes().await,
-                _ => fails().await,
+                1 => fails().await,
+                _ => stop_while_draining().await,
             }
         });
         match &r {
@@ -461,4 +463,50 @@ async fn fails() -> anyhow::Result<()> {
     }
     c.shutdown().await;
     h.stop().await
+}
+
+/// SIGTERM while the drain waits for a turn: the daemon stops instead of
+/// handing over, and the attempt is aborted.
+async fn stop_while_draining() -> anyhow::Result<()> {
+    let mut h = start(false).await?;
+    let c = h.client().await?;
+    let ws = workspace(&c, &h.home.join("..").join("work")).await?;
+    agent(&c, &ws, Some("long")).await?;
+    let original = paseo_daemon::upgrade::sha256_file(&h.bin)?;
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({
+                "candidate": env!("CARGO_BIN_EXE_paseo"),
+                "install": h.bin,
+                "skip_preflight": true,
+                "force": true,
+            }),
+            None,
+        )
+        .await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    h.phase(&attempt, paseo_daemon::upgrade::UpgradeOutcome::Draining)
+        .await?;
+    let pid = i32::try_from(h.pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .context("pid")?;
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM)?;
+    let status = tokio::time::timeout(Duration::from_secs(30), h.daemon.wait())
+        .await
+        .context("the daemon kept running after SIGTERM during the drain")??;
+    if !status.success() {
+        bail!("the daemon exited with {status}");
+    }
+    let rec = h.outcome(&attempt, Duration::from_secs(5)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Aborted {
+        bail!("expected aborted: {rec:?}");
+    }
+    if paseo_daemon::upgrade::sha256_file(&h.bin)? != original
+        || PathBuf::from(format!("{}.candidate", h.bin.display())).exists()
+    {
+        bail!("a stopped upgrade touched the installed binary");
+    }
+    Ok(())
 }
