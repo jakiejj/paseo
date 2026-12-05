@@ -246,6 +246,10 @@ async fn canary(ctx: &Ctx, cfg: &UpgradeConfig) -> Result<(), String> {
     let res = answer(ctx, &id, Duration::from_secs(cfg.canary_timeout_secs)).await;
     let _ = local(ctx, "agent.archive", json!({ "id": id })).await;
     let _ = local(ctx, "agent.delete", json!({ "id": id })).await;
+    // Out of the app's project list again.
+    if let Some(pid) = opened["project"]["id"].as_str() {
+        let _ = local(ctx, "project.remove", json!({ "id": pid })).await;
+    }
     let text = res?;
     if text.trim() == expect {
         Ok(())

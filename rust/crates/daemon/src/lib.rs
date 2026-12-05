@@ -69,7 +69,7 @@ pub async fn build(config: Config) -> anyhow::Result<Ctx> {
 /// agent resume or adapter reaping (the rows may be a copy of a live
 /// database whose pids are running), no catalog probes, schedules,
 /// heartbeats or notifications, no cluster dialing or ET, no forge polling,
-/// and no agent hooks written into provider configs.
+/// and nothing written outside it (agent hooks, skills).
 pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow::Result<Ctx> {
     if process.sandbox {
         sandbox_config(&mut config);
@@ -90,9 +90,10 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
     }
-    #[cfg(feature = "skills")]
-    paseo_skills::start(&ctx).await?;
     if !sandbox {
+        // Writes the selected skills into the agents' real skill dirs.
+        #[cfg(feature = "skills")]
+        paseo_skills::start(&ctx).await?;
         #[cfg(feature = "forge")]
         paseo_forge::start(&ctx).await?;
         #[cfg(feature = "cluster")]

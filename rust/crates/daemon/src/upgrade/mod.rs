@@ -348,23 +348,17 @@ pub struct Upgrader {
     plan: Mutex<Option<Plan>>,
     /// This binary, hashed once in the background.
     build: Arc<OnceLock<String>>,
+    hashing: std::sync::Once,
 }
 
 impl Upgrader {
     pub fn new(process: Process) -> Self {
-        let build = Arc::new(OnceLock::new());
-        let exe = std::env::current_exe().ok();
-        let slot = build.clone();
-        std::thread::spawn(move || {
-            if let Some(sha) = exe.and_then(|e| sha256_file(&e).ok()) {
-                let _ = slot.set(sha);
-            }
-        });
         Self {
             process,
             busy: AtomicBool::new(false),
             plan: Mutex::new(None),
-            build,
+            build: Arc::new(OnceLock::new()),
+            hashing: std::sync::Once::new(),
         }
     }
 
@@ -373,7 +367,18 @@ impl Upgrader {
         lock(&self.plan).take()
     }
 
+    /// This binary's sha256. The first call starts hashing it in the
+    /// background and returns `None` until that is done.
     pub fn sha256(&self) -> Option<String> {
+        self.hashing.call_once(|| {
+            let slot = self.build.clone();
+            let exe = std::env::current_exe().ok();
+            std::thread::spawn(move || {
+                if let Some(sha) = exe.and_then(|e| sha256_file(&e).ok()) {
+                    let _ = slot.set(sha);
+                }
+            });
+        });
         self.build.get().cloned()
     }
 }

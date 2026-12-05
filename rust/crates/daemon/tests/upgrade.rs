@@ -362,6 +362,11 @@ async fn passes() -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    // The canary cleaned up after itself.
+    let projects = c.call("project.list", json!({}), None).await?;
+    if projects.to_string().contains("canary") {
+        bail!("the canary's project is still listed: {projects}");
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let st = c.call("daemon.status", json!({}), None).await?;
