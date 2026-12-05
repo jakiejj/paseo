@@ -65,7 +65,9 @@ http = "1"
 # config) so your git credentials apply. CI has no access: see the `rust` job in
 # .github/workflows/ci.yml for how it builds without this dependency.
 et-tunnel = { git = "https://github.com/jakiejj/et-tunnel-sdk", rev = "165202181df64ee48c00fea35ae557564a10388d" }
-ssh2 = "0.9"
+# OpenSSL is compiled in, so the packaged daemon never depends on a system or Homebrew libssl
+# (a Homebrew OpenSSL upgrade once left the macOS daemon unable to launch).
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 # The embedded ET server (cluster `et_server`) speaks through the same
 # et-core/et-net the tunnel client uses, so the revs must match et-tunnel's.
 et-core = { git = "https://github.com/minpeter/et.rs", rev = "b5a8d4f8c3c33680c2f59f896246e972e5a239e6" }
