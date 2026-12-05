@@ -2,7 +2,7 @@ import type { PluginMessage } from "@getpaseo/plugin/client";
 import { isPluginMessage } from "@getpaseo/plugin/client/host";
 import { useMemo } from "react";
 import { z } from "zod";
-import { HexColorSchema } from "@getpaseo/protocol/messages";
+import { HexColorSchema } from "@getpaseo/protocol/payload-schemas";
 import type { PluginThemeContribution } from "../types";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import {

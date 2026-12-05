@@ -1,9 +1,8 @@
-import {
-  BUILTIN_TOOL_GROUPS,
-  DEFAULT_DAEMON_TOOL_GROUPS,
-  type BuiltInToolGroup,
-  type MutableDaemonConfig,
-  type MutableDaemonConfigPatch,
+import { BUILTIN_TOOL_GROUPS, DEFAULT_DAEMON_TOOL_GROUPS } from "@getpaseo/protocol/tool-groups";
+import type {
+  BuiltInToolGroup,
+  MutableDaemonConfig,
+  MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
 
 export type AgentToolGroupId = BuiltInToolGroup;

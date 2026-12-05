@@ -4,7 +4,7 @@ import {
   type UserComposerAttachment,
 } from "@/attachments/types";
 import { PluginResourceComposerAttachmentSchema } from "@/plugins/attachments";
-import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
+import { AgentAttachmentSchema } from "@getpaseo/protocol/payload-schemas";
 import { z } from "zod";
 
 export const DRAFT_STORE_VERSION = 5;

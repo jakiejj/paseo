@@ -1,12 +1,11 @@
 import { useTranslation } from "react-i18next";
-import {
-  ForgeSearchItemSchema,
-  GitHubSearchItemSchema,
-  type ForgeAuthState,
-  type ForgeSearchItem,
+import { ForgeSearchItemSchema, GitHubSearchItemSchema } from "@getpaseo/protocol/payload-schemas";
+import type {
+  ForgeAuthState,
+  ForgeSearchItem,
   ForgeSearchKind,
-  type ForgeSearchResponse,
-  type GitHubSearchResponse,
+  ForgeSearchResponse,
+  GitHubSearchResponse,
 } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { useFetchQuery } from "@/data/query";

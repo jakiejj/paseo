@@ -1,4 +1,5 @@
-import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/messages";
+import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/daemon-permissions";
+import type { DaemonPermission } from "@getpaseo/protocol/messages";
 
 const READ_ONLY_PERMISSIONS: ReadonlySet<DaemonPermission> = new Set([
   "daemon.read",

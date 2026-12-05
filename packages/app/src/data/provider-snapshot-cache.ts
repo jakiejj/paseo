@@ -8,7 +8,7 @@ import {
   expandProviderSnapshot,
   type CompactProviderSnapshot,
 } from "@getpaseo/protocol/provider-snapshot-codec";
-import { CompactProviderSnapshotSchema } from "@getpaseo/protocol/messages";
+import { CompactProviderSnapshotSchema } from "@getpaseo/protocol/payload-schemas";
 import { z } from "zod";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 type SnapshotPayload = GetProvidersSnapshotResponseMessage["payload"];
