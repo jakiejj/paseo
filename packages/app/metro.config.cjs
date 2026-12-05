@@ -139,6 +139,21 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   return resolveWithRustOverlay(context, moduleName, platform);
 };
 
+// The Rust web build (Paseo RS desktop) evaluates a module when it is first used, not when the
+// bundle loads. Screens the user never opens (terminal, editor grammars, KaTeX, most icons) then
+// cost their source text only: measured 7.5 MB less JS heap after startup. Only modules imported
+// for their side effects (`import "./x"`) still run in import order, so keep registration that
+// other modules depend on in such an import. The TypeScript web build and native builds are
+// unchanged until someone verifies them with this on.
+if (rustAdapterDir) {
+  const getTransformOptions = config.transformer.getTransformOptions;
+  config.transformer.getTransformOptions = async (entryPoints, options, getDependenciesOf) => {
+    const base = (await getTransformOptions?.(entryPoints, options, getDependenciesOf)) ?? {};
+    if (options.platform !== "web") return base;
+    return { ...base, transform: { ...base.transform, inlineRequires: true } };
+  };
+}
+
 if (process.env.PASEO_SERVE_SIM_PREVIEW === "1") {
   const { simMiddleware } = require("serve-sim/middleware");
   const originalEnhanceMiddleware = config.server?.enhanceMiddleware;
