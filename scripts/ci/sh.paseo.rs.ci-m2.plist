@@ -14,6 +14,7 @@
   <dict>
     <key>RS_CI_REPO</key><string>__HOME__/github/paseo-rs-v123</string>
     <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:__HOME__/.cargo/bin:__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>StartInterval</key><integer>300</integer>
   <key>RunAtLoad</key><true/>

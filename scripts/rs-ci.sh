@@ -27,11 +27,46 @@ case $ROLE in
   bakery) PASEO=${RS_CI_PASEO:-$HOME/.local/bin/paseo-rs}
           DEPLOY=$HOME/.local/bin/paseo-rs-deploy ;;
   m1)     PASEO=${RS_CI_PASEO:-/Applications/Paseo RS.app/Contents/Resources/bin/paseo}
-          DEPLOY=; ;;   # disabled: the M1 gets the M2's bundle; see docs/rs-ci.md
+          DEPLOY=$HOME/.local/bin/paseo-rs-deploy-mac ;;   # takes the M2's passed bundle via bakery
   *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac
 
 log() { echo "$(date '+%F %T') [$ROLE] $*" | tee -a "$LOG" >&2; }
+
+BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
+BUNDLES=.paseo-rs/ci/bundles
+KEEP_BUNDLES=2
+
+# M2: after a pass, put the installed bundle on bakery (the M1 cannot reach the M2 over the LAN).
+publish_bundle() { # commit
+  local c=$1 app="/Applications/Paseo RS.app" z="$STATE/bundle.zip"
+  [ -d "$app" ] || { log "no installed bundle to publish"; return 1; }
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$z" || return 1
+  local sha; sha=$(shasum -a 256 "$z" | cut -d' ' -f1)
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/bundle.zip.part; echo $sha > \$d/sha256; mv \$d/bundle.zip.part \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" < "$z" \
+    || { log "publishing $c to bakery failed"; return 1; }
+  rm -f "$z"
+  log "published $c ($sha) to bakery"
+}
+
+# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 when already deployed.
+pull_bundle() {
+  local c sha dir
+  c=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
+  [ -n "$c" ] || return 1
+  [ "$c" = "$(get pulled)" ] && return 2
+  sha=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
+  dir="$STATE/pull-$c"; rm -rf "$dir"; mkdir -p "$dir"
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip" || return 1
+  [ "$(shasum -a 256 "$dir/bundle.zip" | cut -d' ' -f1)" = "$sha" ] || { log "sha256 mismatch for $c"; return 1; }
+  ditto -x -k "$dir/bundle.zip" "$dir/x" || return 1
+  local bin="$dir/x/Paseo RS.app/Contents/Resources/bin/paseo"
+  # Only system libraries: a Homebrew dylib would exist on the builder, not on this Mac.
+  if [ "$(otool -L "$bin" | tail -n +2 | grep -v '^[[:space:]]*/usr/lib/\|^[[:space:]]*/System/' | grep -c .)" != 0 ]; then
+    log "bundle $c links libraries outside the system"; return 1
+  fi
+  echo "$dir/x/Paseo RS.app"
+}
 
 ntfy() { # one message per verdict; the topic comes from the cluster record
   local topic=${RS_CI_NTFY:-}
@@ -69,14 +104,35 @@ if [ "$CMD" = rollback ]; then
 fi
 
 # ---- run ----
-# One run at a time: a running build or trial holds the lock (mkdir is atomic on macOS and Linux).
+# One run at a time. The lock records the owner's pid; a lock whose pid is gone (a killed run) is reclaimed.
 if ! mkdir "$STATE/lock" 2>/dev/null; then
-  # A lock older than 4 hours is left by a killed run.
-  if [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +240 2>/dev/null)" ]; then rm -rf "$STATE/lock"; mkdir "$STATE/lock"; else exit 0; fi
+  owner=$(cat "$STATE/lock/pid" 2>/dev/null)
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then exit 0; fi
+  log "reclaiming a lock left by pid ${owner:-unknown}"
+  rm -rf "$STATE/lock"; mkdir "$STATE/lock" || exit 0
 fi
+echo $$ > "$STATE/lock/pid"
 trap 'rm -rf "$STATE/lock"' EXIT
 if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); building only"; PAUSED=1; else PAUSED=0; fi
-[ "$ROLE" = m1 ] && { log "m1 role is disabled until the host joins the RS cluster"; exit 0; }
+if [ "$ROLE" = m1 ]; then
+  out=$(pull_bundle); rc=$?
+  if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
+  if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
+  c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")
+  log "deploying bundle $c from bakery"
+  if "$DEPLOY" "$out" >>"$LOG" 2>&1; then
+    ATT=$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)
+    date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
+    if "$PASEO" daemon upgrades --wait "$ATT" >>"$LOG" 2>&1; then
+      put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
+    else
+      record "$c" fail "$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)"; ntfy "M1 failed bundle $c"
+    fi
+  else
+    record "$c" build-failed "deploy wrapper failed"; ntfy "M1 could not deploy bundle $c"
+  fi
+  exit 0
+fi
 
 git -C "$REPO" fetch -q fork || { log "fetch failed"; exit 0; }
 TARGET=$(git -C "$REPO" rev-parse --short=9 fork/main)
@@ -115,6 +171,7 @@ if "$PASEO" daemon upgrades --wait "$ATTEMPT" >>"$LOG" 2>&1; then
   put fails 0
   record "$TARGET" pass "$ATTEMPT"
   ntfy "passed $TARGET on $ROLE ($ATTEMPT)"
+  [ "$ROLE" = m2 ] && publish_bundle "$TARGET"
 else
   REASON=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-300)
   echo "$TARGET" >> "$STATE/skipped"

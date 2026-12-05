@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Install the RS CI timer on this host. The PATH each timer runs with is taken from the tools
+# this shell finds (npm, cargo, node) at install time, so no version is written by hand.
+#
+#   scripts/ci/install.sh m2      launchd agent sh.paseo.rs.ci-m2 (macOS)
+#   scripts/ci/install.sh bakery  systemd user timer paseo-rs-ci.timer (Linux)
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROLE=${1:?m2 | bakery}
+# Directories of the tools the loop needs, deduplicated, in the order the shell finds them.
+tool_path() {
+  local d out=""
+  for t in npm node cargo git; do
+    d=$(dirname "$(command -v "$t")" 2>/dev/null) || continue
+    case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
+  done
+  echo "$out:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+}
+install -m 755 "$HERE/../rs-ci.sh" "$HOME/.local/bin/rs-ci.sh"
+P=$(tool_path)
+case $ROLE in
+  m2)
+    PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m2.plist"
+    sed -e "s#__HOME__#$HOME#g" -e "s#<key>PATH</key><string>[^<]*</string>#<key>PATH</key><string>$P</string>#" \
+      "$HERE/sh.paseo.rs.ci-m2.plist" > "$PLIST"
+    plutil -lint "$PLIST" >/dev/null
+    launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m2" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    echo "m2: launchd sh.paseo.rs.ci-m2 installed with PATH $P" ;;
+  m1)
+    PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1.plist"
+    # The M1 role takes the M2's passed bundle from bakery; the template ships disabled.
+    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1.plist" "$PLIST" "$HOME" "$P" <<'PY'
+import plistlib, sys
+src, dst, home, path = sys.argv[1:]
+d = plistlib.load(open(src, "rb"))
+d.pop("Disabled", None)
+d["RunAtLoad"] = True
+d["ProgramArguments"] = [a.replace("__HOME__", home) for a in d["ProgramArguments"]]
+d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__HOME__", home)
+d["EnvironmentVariables"] = {"HOME": home, "PATH": path}
+plistlib.dump(d, open(dst, "wb"))
+PY
+    plutil -lint "$PLIST" >/dev/null
+    launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m1" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    echo "m1: launchd sh.paseo.rs.ci-m1 installed with PATH $P" ;;
+  bakery)
+    UNIT="$HOME/.config/systemd/user"
+    mkdir -p "$UNIT/paseo-rs-ci.service.d"
+    install -m 644 "$HERE/paseo-rs-ci.timer" "$UNIT/paseo-rs-ci.timer"
+    install -m 644 "$HERE/paseo-rs-ci.service" "$UNIT/paseo-rs-ci.service"
+    printf '[Service]\nEnvironment=PATH=%s\n' "$P" > "$UNIT/paseo-rs-ci.service.d/path.conf"
+    systemctl --user daemon-reload
+    systemctl --user enable --now paseo-rs-ci.timer
+    echo "bakery: paseo-rs-ci.timer installed with PATH $P" ;;
+  *) echo "unknown role $ROLE" >&2; exit 2 ;;
+esac

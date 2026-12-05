@@ -5,7 +5,7 @@ Description=Paseo RS build and deploy loop
 [Service]
 Type=oneshot
 Environment=RS_CI_REPO=%h/github/paseo
-Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# PATH comes from a drop-in written by scripts/ci/install.sh (the tools this host finds).
 Nice=10
 IOSchedulingClass=idle
 ExecStart=/bin/bash %h/.local/bin/rs-ci.sh bakery run
