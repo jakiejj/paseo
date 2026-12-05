@@ -1,5 +1,6 @@
 import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useWorkspaceFavoriteAction } from "@/rust-v2/favorite";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -12,6 +13,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Star,
   Tag,
 } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -63,6 +65,7 @@ const ThemedPencil = withUnistyles(Pencil);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
+const ThemedStar = withUnistyles(Star);
 const ThemedTag = withUnistyles(Tag);
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
@@ -74,6 +77,7 @@ const markAsUnreadLeadingIcon = <ThemedCircle size={14} uniProps={foregroundMute
 const selectLeadingIcon = <ThemedCheckSquare size={14} uniProps={foregroundMutedColorMapping} />;
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
+const favoriteLeadingIcon = <ThemedStar size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
 
 /** Pointer-only, so it is always the kebab's pointer size. */
@@ -187,6 +191,7 @@ function SidebarWorkspaceMenuItems({
   openInFileManagerPath,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
+  const favoriteAction = useWorkspaceFavoriteAction(serverId, workspaceId);
   const archiveTrailing = useMemo(
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
     [archiveShortcutKeys],
@@ -256,6 +261,18 @@ function SidebarWorkspaceMenuItems({
           onSelect={onTogglePin}
         >
           {isPinned ? t("sidebar.workspace.actions.unpin") : t("sidebar.workspace.actions.pin")}
+        </WorkspaceMenuItem>
+      ) : null}
+      {favoriteAction ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-favorite-${workspaceKey}`}
+          leading={favoriteLeadingIcon}
+          onSelect={favoriteAction.toggle}
+        >
+          {favoriteAction.isFavorite
+            ? t("rustV2.workspaceList.unfavorite")
+            : t("rustV2.workspaceList.favorite")}
         </WorkspaceMenuItem>
       ) : null}
       {serverId && workspaceId ? (

@@ -1,4 +1,5 @@
 import { SidebarViewPicker } from "@/plugins/sidebar-view";
+import { RecentWindowSection } from "@/screens/settings/sidebar/recent-window-section";
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -185,6 +186,7 @@ export function SidebarNavSection(): ReactElement {
   return (
     <>
       <SidebarViewPicker />
+      <RecentWindowSection />
       <SidebarItemsCard section="header" />
       <SidebarItemsCard section="footer" />
     </>

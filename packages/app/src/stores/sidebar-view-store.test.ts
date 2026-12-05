@@ -108,6 +108,8 @@ describe("sidebar view store", () => {
       hostFilters: ["host-a"],
       projectFilters: [],
       labelFilter: { labels: [] },
+      recentWindow: "24h",
+      expandedFoldProjectKeys: [],
     });
   });
 
@@ -124,6 +126,8 @@ describe("sidebar view store", () => {
       hostFilters: ["host-a", "host-b"],
       projectFilters: [],
       labelFilter: { labels: [] },
+      recentWindow: "24h",
+      expandedFoldProjectKeys: [],
     });
   });
 
@@ -236,6 +240,8 @@ describe("sidebar view store", () => {
       hostFilters: ["host-a"],
       projectFilters: ["project-a", "project-b"],
       labelFilter: { labels: [] },
+      recentWindow: "24h",
+      expandedFoldProjectKeys: [],
     });
   });
 

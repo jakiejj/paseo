@@ -135,6 +135,7 @@ export function toWorkspaceDescriptor(
     githubRuntime: null,
     project: workspacePlacement(workspace, project),
     autoArchiveOnMerge: workspace.auto_archive_on_merge ?? false,
+    favorite: workspace.favorite ?? false,
   };
 }
 

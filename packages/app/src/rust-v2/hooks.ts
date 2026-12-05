@@ -87,6 +87,16 @@ export function useRustAgentRecord(
   return agentId ? (agents?.get(agentId) ?? null) : null;
 }
 
+/** Stars or unstars a workspace on the daemon, so every device shows it in Favorites. */
+export function useSetFavorite(source: TopicSource | null, workspaceId: string) {
+  return useMutation({
+    mutationFn: (favorite: boolean) => {
+      if (!source) throw new Error("No Rust host source");
+      return callRust(source, "workspace.update", { id: workspaceId, favorite }, workspaceSchema);
+    },
+  });
+}
+
 /** The workspaces topic carries the new value back (workspace-feed.rust.ts). */
 export function useSetAutoArchiveOnMerge(source: TopicSource | null, workspaceId: string) {
   return useMutation({

@@ -71,6 +71,7 @@ import {
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+import { recentWindowMs as toRecentWindowMs } from "@/rust-v2/workspace-fold";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -102,8 +103,9 @@ import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import {
-  createWorkspaceVisibilityPolicy,
+  createRecentWorkspacePolicy,
   selectSidebarGroupVisibility,
+  type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
@@ -1579,6 +1581,7 @@ function WorkspaceRow({
 function ProjectBlock({
   project,
   workspaceEntriesByKey,
+  visibilityPolicy,
   collapsed,
   displayName,
   iconDataUri,
@@ -1607,6 +1610,8 @@ function ProjectBlock({
 }: {
   project: SidebarProjectEntry;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  /** The workspace fold for this list: which workspaces stay visible while the rest are folded. */
+  visibilityPolicy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
   collapsed: boolean;
   displayName: string;
   iconDataUri: string | null;
@@ -1634,10 +1639,6 @@ function ProjectBlock({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
-  const visibilityPolicy = useMemo(
-    () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
-    [workspaceEntriesByKey],
-  );
   const {
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
@@ -1848,6 +1849,9 @@ function ProjectBlock({
             <SidebarGroupToggleRow
               expanded={workspacesExpanded}
               onPress={handleToggleWorkspacesExpanded}
+              hiddenCount={
+                project.workspaces.length - visibleWorkspaces.length - (leadingWorkspace ? 1 : 0)
+              }
               testID={`sidebar-project-show-more-${project.viewKey}`}
             />
           ) : null}
@@ -1918,6 +1922,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
     previous.onToggleCollapsed === next.onToggleCollapsed &&
     previous.workspacesExpanded === next.workspacesExpanded &&
+    previous.visibilityPolicy === next.visibilityPolicy &&
     previous.onToggleWorkspacesExpanded === next.onToggleWorkspacesExpanded &&
     previous.onWorkspacePress === next.onWorkspacePress &&
     previous.parentGestureRef === next.parentGestureRef &&
@@ -2246,22 +2251,48 @@ function ProjectModeList({
   );
   const selectionEnabled = isWorkspaceRoute;
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const { pinnedChats, unpinnedProjects } = pinnedGroups;
+  const { pinnedChats, unpinnedProjects: projectsWithFavorites } = pinnedGroups;
+  const favoriteChats = useMemo(
+    () => [...workspaceEntriesByKey.values()].filter((entry) => entry.favorite),
+    [workspaceEntriesByKey],
+  );
+  // Favorites live in their own group above, so each project lists only its other workspaces.
+  const unpinnedProjects = useMemo(() => {
+    if (favoriteChats.length === 0) return projectsWithFavorites;
+    const favoriteKeys = new Set(favoriteChats.map((entry) => entry.workspaceKey));
+    return projectsWithFavorites.flatMap((project) => {
+      const workspaces = project.workspaces.filter((item) => !favoriteKeys.has(item.workspaceKey));
+      if (workspaces.length === project.workspaces.length) return [project];
+      return workspaces.length > 0 ? [{ ...project, workspaces }] : [];
+    });
+  }, [favoriteChats, projectsWithFavorites]);
+  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
+  const toggleFavoritesCollapsed = useCallback(
+    () => setFavoritesCollapsed((current) => !current),
+    [],
+  );
   const [pinnedChatsExpanded, setPinnedChatsExpanded] = useState(false);
   const togglePinnedChatsExpanded = useCallback(
     () => setPinnedChatsExpanded((current) => !current),
     [],
   );
-  const [expandedProjectKeys, setExpandedProjectKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const foldExpandedKeys = useSidebarViewStore((state) => state.expandedFoldProjectKeys);
+  const recentWindow = useSidebarViewStore((state) => state.recentWindow);
+  const toggleFoldProject = useSidebarViewStore((state) => state.toggleFoldProject);
+  const expandedProjectKeys = useMemo(() => new Set(foldExpandedKeys), [foldExpandedKeys]);
+  const toggleProjectWorkspacesExpanded = useCallback(
+    (projectViewKey: string) => toggleFoldProject(projectViewKey),
+    [toggleFoldProject],
   );
-  const toggleProjectWorkspacesExpanded = useCallback((projectViewKey: string) => {
-    setExpandedProjectKeys((current) => {
-      const next = new Set(current);
-      if (!next.delete(projectViewKey)) next.add(projectViewKey);
-      return next;
-    });
-  }, []);
+  const foldPolicy = useMemo(
+    () =>
+      createRecentWorkspacePolicy<SidebarWorkspacePlacement>(
+        workspaceEntriesByKey,
+        Date.now(),
+        toRecentWindowMs(recentWindow),
+      ),
+    [workspaceEntriesByKey, recentWindow],
+  );
   const {
     leadingItem: leadingPinnedChat,
     visibleItems: visiblePinnedChats,
@@ -2279,6 +2310,7 @@ function ProjectModeList({
     unpinnedProjects,
     collapsedProjectKeys,
     expandedProjectKeys,
+    foldPolicy,
     selectionEnabled,
     activeWorkspaceSelection,
     workspaceEntriesByKey,
@@ -2290,6 +2322,7 @@ function ProjectModeList({
     unpinnedProjects,
     collapsedProjectKeys,
     expandedProjectKeys,
+    foldPolicy,
     selectionEnabled,
     activeWorkspaceSelection,
     workspaceEntriesByKey,
@@ -2305,9 +2338,7 @@ function ProjectModeList({
           keys.push(item.workspaceKey);
         }
       }
-      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
-        current.workspaceEntriesByKey,
-      );
+      const policy = current.foldPolicy;
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       for (const project of current.unpinnedProjects) {
         if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
@@ -2481,6 +2512,7 @@ function ProjectModeList({
           showShortcutBadges={showShortcutBadges}
           shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
           onToggleCollapsed={onToggleProjectCollapsed}
+          visibilityPolicy={foldPolicy}
           workspacesExpanded={expandedProjectKeys.has(item.viewKey)}
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
@@ -2505,6 +2537,7 @@ function ProjectModeList({
     [
       collapsedProjectKeys,
       expandedProjectKeys,
+      foldPolicy,
       toggleProjectWorkspacesExpanded,
       activeWorkspaceSelection,
       handleWorktreeCreated,
@@ -2618,6 +2651,21 @@ function ProjectModeList({
 
   const content = (
     <>
+      {favoriteChats.length > 0 ? (
+        <View style={styles.pinnedSection} testID="sidebar-favorites-section">
+          <SidebarSectionHeader
+            title={t("rustV2.workspaceList.favorites")}
+            collapsed={favoritesCollapsed}
+            onToggle={toggleFavoritesCollapsed}
+            testID="sidebar-favorites-section-header"
+          />
+          {favoritesCollapsed ? null : (
+            <View style={styles.workspaceListContainer}>
+              {favoriteChats.map((workspace) => renderPinnedChatRow(workspace))}
+            </View>
+          )}
+        </View>
+      ) : null}
       {pinnedChats.length > 0 ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <SidebarSectionHeader

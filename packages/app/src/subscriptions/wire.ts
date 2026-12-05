@@ -88,6 +88,8 @@ export const wireWorkspace = parses<Workspace>()(
     created_at: z.number(),
     /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */
     auto_archive_on_merge: z.boolean().optional(),
+    /** Starred by the user (Favorites group); set with `workspace.update`. */
+    favorite: z.boolean().optional(),
   }),
 );
 export type WireWorkspace = z.infer<typeof wireWorkspace>;

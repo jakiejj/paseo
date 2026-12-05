@@ -26,7 +26,12 @@ export interface SidebarGroupVisibility<T> {
 
 export type SidebarGroupVisibilityPolicy<T> =
   | { kind: "pinned" }
-  | { kind: "workspaces"; getStatusBucket: (item: T) => SidebarStateBucket };
+  | { kind: "workspaces"; getStatusBucket: (item: T) => SidebarStateBucket }
+  /**
+   * Workspace fold: no count limit. Items `isActive` says are running, waiting on the user, or
+   * recently active stay visible; the rest fold behind one toggle.
+   */
+  | { kind: "recent"; isActive: (item: T) => boolean };
 
 // A placement can outrun its entry: a retained sidebar that is inactive (compact layout with the
 // sidebar closed) or still waiting for sessions keeps an empty entry map. A missing entry renders
@@ -37,6 +42,33 @@ export function createWorkspaceVisibilityPolicy<T extends { workspaceKey: string
   return {
     kind: "workspaces",
     getStatusBucket: (item) => entriesByKey.get(item.workspaceKey)?.statusBucket ?? "done",
+  };
+}
+
+/**
+ * The workspace fold: a workspace is active when it has a running agent or something waiting on
+ * the user (any non-done bucket), or when its status was entered within `recentWindowMs`. Null
+ * window means every workspace stays visible. Entry timestamps are the ones the sidebar already
+ * carries (`statusEnteredAt`).
+ */
+export function createRecentWorkspacePolicy<T extends { workspaceKey: string }>(
+  entriesByKey: ReadonlyMap<
+    string,
+    { statusBucket: SidebarStateBucket; statusEnteredAt: Date | null }
+  >,
+  now: number,
+  recentWindowMs: number | null,
+): SidebarGroupVisibilityPolicy<T> {
+  return {
+    kind: "recent",
+    isActive: (item) => {
+      const entry = entriesByKey.get(item.workspaceKey);
+      if (!entry) return false;
+      if (recentWindowMs === null || entry.statusBucket !== "done") return true;
+      return (
+        entry.statusEnteredAt !== null && now - entry.statusEnteredAt.getTime() <= recentWindowMs
+      );
+    },
   };
 }
 
@@ -62,7 +94,10 @@ export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
 
   items.forEach((item, index) => {
     const inBaseline =
-      index < limit || (policy.kind === "workspaces" && policy.getStatusBucket(item) !== "done");
+      policy.kind === "recent"
+        ? policy.isActive(item)
+        : index < limit ||
+          (policy.kind === "workspaces" && policy.getStatusBucket(item) !== "done");
     if (inBaseline) {
       baseline.push(item);
     } else if (leadingItem === null && isOpenWorkspace(item, selection)) {

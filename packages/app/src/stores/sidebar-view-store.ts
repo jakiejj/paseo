@@ -5,6 +5,7 @@ import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { DEFAULT_RECENT_WINDOW, type RecentWindow } from "@/rust-v2/workspace-fold";
 
 export type SidebarGroupMode = "project" | "status";
 
@@ -64,6 +65,12 @@ interface SidebarViewStoreState {
    */
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  /** How recent a workspace's activity must be to stay unfolded when idle. */
+  recentWindow: RecentWindow;
+  /** Projects whose folded idle workspaces are shown (`SidebarProjectEntry.viewKey`). */
+  expandedFoldProjectKeys: string[];
+  setRecentWindow: (window: RecentWindow) => void;
+  toggleFoldProject: (projectKey: string) => void;
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
@@ -87,6 +94,8 @@ interface SidebarViewPersistedState {
   hostFilters: string[];
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  recentWindow?: RecentWindow;
+  expandedFoldProjectKeys?: string[];
 }
 
 const PersistedSidebarGroupModeSchema = z.enum(["project", "status", "label"]);
@@ -102,6 +111,8 @@ const SidebarViewPersistedStateSchema = z.strictObject({
   projectFilters: z.array(z.string()).optional(),
   groupModeByServerId: z.record(z.string(), PersistedSidebarGroupModeSchema).optional(),
   labelFilter: SidebarLabelFilterSchema.optional(),
+  recentWindow: z.enum(["24h", "3d", "7d", "always"]).optional(),
+  expandedFoldProjectKeys: z.array(z.string()).optional(),
 });
 
 type SidebarViewStorageState = z.infer<typeof SidebarViewPersistedStateSchema>;
@@ -165,6 +176,8 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     labelFilter: state.labelFilter
       ? normalizeSidebarLabelFilter(state.labelFilter)
       : emptyLabelFilter(),
+    recentWindow: state.recentWindow ?? DEFAULT_RECENT_WINDOW,
+    expandedFoldProjectKeys: state.expandedFoldProjectKeys ?? [],
   };
 }
 
@@ -202,6 +215,13 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
+      recentWindow: DEFAULT_RECENT_WINDOW,
+      expandedFoldProjectKeys: [],
+      setRecentWindow: (recentWindow) => set({ recentWindow }),
+      toggleFoldProject: (projectKey) =>
+        set((state) => ({
+          expandedFoldProjectKeys: toggleFilterEntry(state.expandedFoldProjectKeys, projectKey),
+        })),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
@@ -261,6 +281,8 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         hostFilters: state.hostFilters,
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,
+        recentWindow: state.recentWindow,
+        expandedFoldProjectKeys: state.expandedFoldProjectKeys,
       }),
       migrate: migrateSidebarViewState,
     },

@@ -23,17 +23,21 @@ export function SidebarGroupToggleRow({
   expanded,
   onPress,
   indented = false,
+  hiddenCount,
   testID,
 }: {
+  /** The folded workspaces behind the toggle; when set, the collapsed label says how many. */
+  hiddenCount?: number;
   expanded: boolean;
   onPress: () => void;
   indented?: boolean;
   testID: string;
 }) {
   const { t } = useTranslation();
-  const label = t(
-    expanded ? "sidebar.workspace.actions.showLess" : "sidebar.workspace.actions.showMore",
-  );
+  let label: string;
+  if (expanded) label = t("sidebar.workspace.actions.showLess");
+  else if (hiddenCount) label = t("rustV2.workspaceList.showMore", { count: hiddenCount });
+  else label = t("sidebar.workspace.actions.showMore");
   const rowStyle = useCallback(
     ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,

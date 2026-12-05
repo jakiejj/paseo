@@ -262,6 +262,7 @@ export const workspaceSchema = parses<Workspace>()(
     branch: optionalString,
     archived: z.boolean(),
     auto_archive_on_merge: z.boolean().optional(),
+    favorite: z.boolean().optional(),
   }),
 );
 export type RustWorkspace = z.infer<typeof workspaceSchema>;
