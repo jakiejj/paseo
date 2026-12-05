@@ -20,7 +20,11 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
-import { splitSidebarSections, type SidebarSections } from "./sidebar-sections";
+import {
+  flattenSectionGroups,
+  splitSidebarSections,
+  type SidebarSections,
+} from "./sidebar-sections";
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -93,9 +97,9 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 
   // Shortcut order is the rendered order: Favorites, Pinned, Recent, then the groups.
   const shortcutSections: SidebarShortcutSection[] = [
-    { workspaces: sections.favorites, collapsed: input.favoritesCollapsed },
+    { workspaces: flattenSectionGroups(sections.favorites), collapsed: input.favoritesCollapsed },
     { workspaces: pinnedGroups.pinnedChats, collapsed: input.pinnedCollapsed },
-    { workspaces: sections.recent, collapsed: input.recentCollapsed },
+    { workspaces: flattenSectionGroups(sections.recent), collapsed: input.recentCollapsed },
   ];
   if (input.groupMode === "project") {
     shortcutSections.push(

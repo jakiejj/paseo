@@ -224,32 +224,89 @@ async fn fork_and_rewind_carry_the_transcript_up_to_a_rev() -> anyhow::Result<()
     let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
     assert!(!a_now.archived);
 
-    // Rewind the source to the first turn: archived, and a fork takes over.
-    let c = e
-        .agent("agent.rewind", json!({"id": a.id, "rev": r1}))
+    // Rewind the source to the first turn, in place: same agent, the second
+    // turn's rows leave the timeline, and the child it spawned leaves with them.
+    let child = e
+        .agent(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "child task",
+                   "parent": format!("{host}/{}", a.id)}),
+        )
         .await?;
-    assert_eq!(c.workspace_id, WS);
-    assert_eq!(c.title, a.title);
-    let a_now = e.agent("agent.get", json!({"id": a.id})).await?;
-    assert!(a_now.archived);
+    e.wait(&child.id).await?;
+    let before_ids: Vec<String> = e.items(&a.id).await?.into_iter().map(|i| i.id).collect();
+    let mut changes = e.ctx.changes.listen();
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(res["agent"]["id"], a.id.as_str(), "{res}");
+    assert_eq!(res["agent"]["archived"], false, "{res}");
+    assert_eq!(res["retired_agents"], json!([child.id]), "{res}");
+    assert!(
+        res["retired_items"].as_u64().unwrap_or_default() >= 2,
+        "{res}"
+    );
+    assert!(res.get("files_before_op").is_none(), "{res}");
+
     let a_items = e.items(&a.id).await?;
-    let last = a_items.last().map(|i| i.data.clone()).unwrap_or_default();
-    assert_eq!(last["rewound_to"], format!("{host}/{}", c.id));
-    let c_items = e.items(&c.id).await?;
-    assert_eq!(c_items.len(), 1);
-    assert_eq!(c_items[0].kind, TimelineKind::SeededFrom);
-    assert_eq!(c_items[0].data["rev"], r1);
-    // No prompt yet: the transcript waits for the first one.
-    e.prompt(&c.id, "after rewind").await?;
+    // Each retired row is announced on the agent's timeline topic, so subscribers drop it.
+    let mut removed = vec![];
+    while let Ok(c) = changes.try_recv() {
+        if c.topic == "agent.timeline" && c.key == a.id && c.delta["op"] == "remove" {
+            removed.push(c.delta["id"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    let kept_count = a_items.len() - 1;
+    assert_eq!(removed, before_ids[kept_count..], "retired rows announced");
+    let marker = a_items
+        .last()
+        .cloned()
+        .unwrap_or_else(|| panic!("{a_items:#?}"));
+    assert_eq!(marker.kind, TimelineKind::System);
+    assert_eq!(marker.data["rewind"]["to_rev"], r1);
+    // The rows left are a prefix of the ones before, and the marker is new.
+    let kept: Vec<String> = a_items[..a_items.len() - 1]
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(
+        kept[..],
+        before_ids[..kept.len()],
+        "{kept:?} vs {before_ids:?}"
+    );
+    assert!(!before_ids.contains(&marker.id), "{marker:?}");
+    assert!(
+        a_items
+            .iter()
+            .all(|i| !i.data.to_string().contains("second ask")),
+        "{a_items:#?}"
+    );
+    let child_now = e.agent("agent.get", json!({"id": child.id})).await?;
+    assert!(child_now.archived, "{child_now:?}");
+    let live = e.call("agent.list", json!({"archived": false})).await?;
+    assert!(
+        live.as_array()
+            .is_some_and(|l| l.iter().all(|x| x["id"] != child.id.as_str())),
+        "{live}"
+    );
+
+    // The next prompt starts a new session on the transcript that is left;
+    // the rewound text is the user's to send again.
+    e.prompt(&a.id, "after rewind").await?;
     let blocks = e.prompt_with("after rewind")?;
     assert_eq!(blocks[0]["type"], "resource");
     let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
-    assert!(transcript.contains("first ask"));
-    assert!(!transcript.contains("second ask"));
+    assert!(transcript.contains("first ask"), "{transcript}");
+    assert!(
+        transcript.contains("rewound to its timeline rev"),
+        "{transcript}"
+    );
+    assert!(!transcript.contains("second ask"), "{transcript}");
+    assert!(!transcript.contains("child task"), "{transcript}");
 
-    // A rev before every item is refused, and leaves no agent behind.
+    // A rev before every item is refused, and the agent stays as it was.
     let before = e.call("agent.list", json!({})).await?;
-    let r = e.call("agent.rewind", json!({"id": c.id, "rev": 0})).await;
+    let r = e.call("agent.rewind", json!({"id": a.id, "rev": 0})).await;
     assert_eq!(r.err().map(|e| e.code), Some("bad_request".into()));
     assert_eq!(e.call("agent.list", json!({})).await?, before);
     Ok(())
@@ -777,8 +834,8 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
     assert!(!e.agent("agent.get", json!({"id": a.id})).await?.archived);
     assert!(paseo_core::lock(&restores).is_empty());
 
-    let c = e
-        .agent(
+    let res = e
+        .call(
             "agent.rewind",
             json!({"id": a.id, "rev": r1, "files": true}),
         )
@@ -787,13 +844,14 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
         *paseo_core::lock(&restores),
         vec![json!({"workspace_id": WS, "op_id": "abc123"})]
     );
+    assert_eq!(res["agent"]["id"], a.id.as_str(), "{res}");
+    assert_eq!(res["files_before_op"], "def456", "{res}");
     let last = e
         .items(&a.id)
         .await?
         .last()
         .map(|i| i.data.clone())
         .unwrap_or_default();
-    assert_eq!(last["files_before_op"], "def456", "{last}");
-    assert_eq!(last["rewound_to"], format!("{}/{}", e.ctx.host_id, c.id));
+    assert_eq!(last["rewind"]["files_before_op"], "def456", "{last}");
     Ok(())
 }

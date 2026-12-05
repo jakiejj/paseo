@@ -543,6 +543,33 @@ pub async fn build_for_switch(
     agent_id: &str,
     from: &str,
 ) -> ApiResult<Option<SwitchSeed>> {
+    let from = from.to_string();
+    own_transcript(ctx, agent_id, move |rev| {
+        format!(
+            "# Transcript of this conversation\n\nThis conversation ran on another agent provider ({from}) until now, up to its timeline rev {rev}; you take it over from here. Continue the work from where it ends; the user's message follows.\n\n"
+        )
+    })
+    .await
+}
+
+/// The transcript a rewound agent's next session starts from: the rows that
+/// were left (retired rows are not read). `None` when none is left.
+pub async fn build_for_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<SwitchSeed>> {
+    own_transcript(ctx, agent_id, |rev| {
+        format!(
+            "# Transcript of this conversation\n\nThis conversation was rewound to its timeline rev {rev}: the messages after it are gone, and the provider session that held them with them. Continue from where it ends; the user's message follows.\n\n"
+        )
+    })
+    .await
+}
+
+/// The agent's active timeline with the agents it was seeded from, rendered
+/// under `intro(rev)`, the newest items verbatim within the size limit.
+async fn own_transcript(
+    ctx: &Ctx,
+    agent_id: &str,
+    intro: impl FnOnce(u64) -> String,
+) -> ApiResult<Option<SwitchSeed>> {
     let source = agent_ref(&ctx.host_id, agent_id);
     let max = max_chars(ctx);
     let (items, unread, rev) =
@@ -553,9 +580,7 @@ pub async fn build_for_switch(
         return Ok(None);
     }
     let older_items = fitted.older_items + unread;
-    let mut doc = format!(
-        "# Transcript of this conversation\n\nThis conversation ran on another agent provider ({from}) until now, up to its timeline rev {rev}; you take it over from here. Continue the work from where it ends; the user's message follows.\n\n"
-    );
+    let mut doc = intro(rev);
     if older_items > 0 {
         doc.push_str(&format!(
             "_{older_items} earlier timeline item(s) were left out to fit the size limit._\n\n"
@@ -712,12 +737,26 @@ struct HandoffParams {
 #[derive(Deserialize, JsonSchema)]
 struct RewindParams {
     id: String,
-    /// Last timeline rev the new agent keeps.
+    /// Last timeline rev the conversation keeps; the rows after it retire.
     rev: u64,
     /// Also restore the workspace's files to the agent's last turn checkpoint
     /// at or before `rev` (a workspace-scope `jj.op.restore`).
     #[serde(default)]
     files: bool,
+}
+
+/// `agent.rewind`'s result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RewindResult {
+    /// The same agent. Its provider session restarts on the transcript left.
+    pub agent: Agent,
+    /// Timeline rows that left the conversation.
+    pub retired_items: usize,
+    /// Child agents the retired rows spawned; they are archived.
+    pub retired_agents: Vec<String>,
+    /// With `files`: the restore's `before` operation. Restoring it undoes the restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_before_op: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -729,7 +768,7 @@ struct TurnCheckpoint {
 /// Restore `agent`'s workspace files to its last turn checkpoint at or before
 /// `rev`. Returns the restore's `before` operation id: restoring it undoes
 /// this.
-async fn restore_turn_files(ctx: &Ctx, agent: &Agent, rev: u64) -> ApiResult<String> {
+pub(crate) async fn restore_turn_files(ctx: &Ctx, agent: &Agent, rev: u64) -> ApiResult<String> {
     let found: TurnCheckpoint = ctx
         .call_internal(
             "jj.op.turn_checkpoint",
@@ -934,7 +973,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.rewind",
         MethodOpts::agent(
-            "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`",
+            "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`",
         )
         .mcp(),
         move |req, p: RewindParams| {
@@ -942,44 +981,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                let src = rt.agent();
-                if src.archived {
-                    return Err(ApiError::conflict("agent is archived"));
-                }
-                // Files first: a refused restore leaves the agent as it was.
-                let before = if p.files {
-                    Some(restore_turn_files(&req.ctx, &src, p.rev).await?)
-                } else {
-                    None
-                };
-                let new = create_from(
-                    &req.ctx,
-                    &req.caller,
-                    NewFrom {
-                        source: &src,
-                        host: None,
-                        workspace_id: src.workspace_id.clone(),
-                        provider: None,
-                        model: None,
-                        up_to_rev: Some(p.rev),
-                        mode: Some(SeedMode::Full),
-                        prompt: None,
-                        title: src.title.clone(),
-                    },
-                )
-                .await?;
-                let target = agent_ref(&req.ctx.host_id, &new.id);
-                let mut item = json!({"text": format!("Rewound to rev {} as agent {target}.", p.rev), "rewound_to": target});
-                if let Some(before) = before {
-                    item["text"] = json!(format!(
-                        "Rewound to rev {} as agent {target}, with the workspace files restored.",
-                        p.rev
-                    ));
-                    item["files_before_op"] = json!(before);
-                }
-                rt.append(TimelineKind::System, item).await;
-                a.archive(&rt).await?;
-                Ok(new)
+                a.rewind(&rt, p.rev, p.files).await
             }
         },
     );

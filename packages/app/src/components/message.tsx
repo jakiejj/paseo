@@ -4,6 +4,7 @@ import { MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import type { AttachmentMetadata } from "@/attachments/types";
+import type { ReplyReaction } from "@/types/stream";
 import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
@@ -17,6 +18,7 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { RustRewindButton } from "@/rust-v2/rewind-button";
 import { useReplyReactions } from "@/rust-v2/reaction-state";
 import { useAssistantSelectionMenu } from "@/assistant-selection-copy/actions";
+import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -843,18 +845,36 @@ interface AssistantMessageProps {
   phase: MarkdownPhase;
   /** The reply's timeline item id: selecting text in it can be answered with an emoji. */
   messageId?: string;
-  /** Emoji chips on the reply, one per distinct emoji. */
-  reactions?: readonly string[];
+  /** The reply's reactions: each a chip on the span it answers, or in the row under the reply. */
+  reactions?: readonly ReplyReaction[];
   agentId?: string;
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   container: {
+    // Anchored reactions are positioned against the reply; zIndex 0 keeps their highlights inside it.
+    position: "relative",
+    zIndex: 0,
     paddingVertical: theme.spacing[3],
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   containerCompactTop: {
     paddingTop: 0,
+  },
+  quoteHighlight: {
+    position: "absolute",
+    zIndex: -1,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+  },
+  anchoredChips: {
+    position: "absolute",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    // The chips sit over the reply's text, so they carry the page colour behind their border.
+    backgroundColor: theme.colors.surface0,
+    borderRadius: theme.borderRadius.full,
   },
   reactions: {
     flexDirection: "row",
@@ -1143,6 +1163,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
+  const containerRef = useRef<View>(null);
+  const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
     [message, phase, renderedMessage.capped],
@@ -1172,6 +1194,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   });
   return (
     <View
+      ref={containerRef}
       testID="assistant-message"
       dataSet={revealDataSet}
       style={assistantContainerStyle}
@@ -1186,7 +1209,38 @@ export const AssistantMessage = memo(function AssistantMessage({
         serverId={serverId}
         contextMenuItems={selectionMenu}
       />
-      {chips && chips.length > 0 ? <ReactionChips emojis={chips} /> : null}
+      {anchored.groups.map((group) => (
+        <React.Fragment key={group.key}>
+          {group.highlights.map((rect) => (
+            <View
+              key={`${rect.left}:${rect.top}`}
+              pointerEvents="none"
+              style={[
+                assistantMessageStylesheet.quoteHighlight,
+                {
+                  left: rect.left,
+                  top: rect.top,
+                  width: rect.width,
+                  height: rect.height,
+                },
+              ]}
+            />
+          ))}
+          <View
+            testID="assistant-reaction-anchor"
+            style={[assistantMessageStylesheet.anchoredChips, { left: group.left, top: group.top }]}
+          >
+            {group.emojis.map((emoji) => (
+              <View key={emoji} style={assistantMessageStylesheet.reactionChip}>
+                <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
+              </View>
+            ))}
+          </View>
+        </React.Fragment>
+      ))}
+      {anchored.unplaced.length > 0 ? (
+        <ReactionChips emojis={[...new Set(anchored.unplaced.map((r) => r.emoji))]} />
+      ) : null}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"

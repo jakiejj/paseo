@@ -1,28 +1,39 @@
 // The reaction chips this device added that the daemon has not sent back yet.
 
 import { useSyncExternalStore } from "react";
+import type { ReplyReaction } from "@/types/stream";
 
-const pending = new Map<string, readonly string[]>();
+const pending = new Map<string, readonly ReplyReaction[]>();
 const listeners = new Set<() => void>();
-const NONE: readonly string[] = [];
+const NONE: readonly ReplyReaction[] = [];
 
 function reactionKey(serverId: string, agentId: string, messageId: string): string {
   return `${serverId}\u0000${agentId}\u0000${messageId}`;
 }
 
-function publish(key: string, emojis: readonly string[]): void {
-  if (emojis.length === 0) pending.delete(key);
-  else pending.set(key, emojis);
+/** Two reactions are the same chip when they have the same emoji on the same span. */
+function sameReaction(a: ReplyReaction, b: ReplyReaction): boolean {
+  return (
+    a.emoji === b.emoji &&
+    a.anchor?.quote === b.anchor?.quote &&
+    (a.anchor?.occurrence ?? 0) === (b.anchor?.occurrence ?? 0) &&
+    Boolean(a.anchor) === Boolean(b.anchor)
+  );
+}
+
+function publish(key: string, reactions: readonly ReplyReaction[]): void {
+  if (reactions.length === 0) pending.delete(key);
+  else pending.set(key, reactions);
   for (const listener of listeners) listener();
 }
 
 /** The daemon's chips, then the ones this device added that the daemon has not sent back yet. */
 export function mergeReactions(
-  stored: readonly string[] | undefined,
-  optimistic: readonly string[],
-): readonly string[] | undefined {
+  stored: readonly ReplyReaction[] | undefined,
+  optimistic: readonly ReplyReaction[],
+): readonly ReplyReaction[] | undefined {
   const base = stored ?? NONE;
-  const extra = optimistic.filter((emoji) => !base.includes(emoji));
+  const extra = optimistic.filter((reaction) => !base.some((r) => sameReaction(r, reaction)));
   if (extra.length === 0) return stored;
   return [...base, ...extra];
 }
@@ -31,25 +42,25 @@ export function addPendingReaction(
   serverId: string,
   agentId: string,
   messageId: string,
-  emoji: string,
+  reaction: ReplyReaction,
 ): void {
   const key = reactionKey(serverId, agentId, messageId);
   const current = pending.get(key) ?? NONE;
-  if (!current.includes(emoji)) publish(key, [...current, emoji]);
+  if (!current.some((r) => sameReaction(r, reaction))) publish(key, [...current, reaction]);
 }
 
 export function dropPendingReaction(
   serverId: string,
   agentId: string,
   messageId: string,
-  emoji: string,
+  reaction: ReplyReaction,
 ): void {
   const key = reactionKey(serverId, agentId, messageId);
   const current = pending.get(key);
   if (current) {
     publish(
       key,
-      current.filter((e) => e !== emoji),
+      current.filter((r) => !sameReaction(r, reaction)),
     );
   }
 }
@@ -58,7 +69,7 @@ export function pendingReactions(
   serverId: string,
   agentId: string,
   messageId: string,
-): readonly string[] {
+): readonly ReplyReaction[] {
   return pending.get(reactionKey(serverId, agentId, messageId)) ?? NONE;
 }
 
@@ -76,8 +87,8 @@ export function useReplyReactions(
   serverId: string,
   agentId: string,
   messageId: string | undefined,
-  stored: readonly string[] | undefined,
-): readonly string[] | undefined {
+  stored: readonly ReplyReaction[] | undefined,
+): readonly ReplyReaction[] | undefined {
   const key = messageId ? reactionKey(serverId, agentId, messageId) : "";
   const optimistic = useSyncExternalStore(
     subscribe,

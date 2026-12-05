@@ -55,15 +55,19 @@ describe("timeline view model", () => {
     });
   });
 
-  it("carries the reply's reaction chips, one per distinct emoji", () => {
+  it("carries the reply's reactions in the order they came, with the span each one answers", () => {
     const [plain] = toStreamItems(item(1, "assistant_message", { text: "hello" }), "claude");
     const [reacted] = toStreamItems(
       item(1, "assistant_message", {
         text: "hello",
         reactions: [
           { emoji: "👍", by: "phone", at: 1 },
-          { emoji: "❓", by: "laptop", at: 2 },
-          { emoji: "👍", by: "laptop", at: 3 },
+          {
+            emoji: "❓",
+            by: "laptop",
+            at: 2,
+            anchor: { quote: "the cache", occurrence: 1 },
+          },
           { by: "x" },
         ],
       }),
@@ -71,7 +75,9 @@ describe("timeline view model", () => {
     );
 
     expect(plain).not.toHaveProperty("reactions");
-    expect(reacted).toMatchObject({ reactions: ["👍", "❓"] });
+    expect(reacted).toMatchObject({
+      reactions: [{ emoji: "👍" }, { emoji: "❓", anchor: { quote: "the cache", occurrence: 1 } }],
+    });
   });
 
   it("marks a steered user message", () => {

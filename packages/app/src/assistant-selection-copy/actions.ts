@@ -7,8 +7,11 @@ import { QUICK_EMOJIS } from "./quote";
 export interface AssistantSelectionActions {
   /** Append the selection to the composer as a quote. */
   onQuote?: (markdown: string) => void;
-  /** Reply to the message the selection is in with an emoji and the quoted text. */
-  onReact?: (messageId: string, emoji: string, markdown: string) => void;
+  /**
+   * Reply to the message the selection is in with an emoji and the quoted text. `occurrence` is
+   * which match of the quote the selection is, when the surface could tell.
+   */
+  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
 
 export const AssistantSelectionActionsContext = createContext<AssistantSelectionActions | null>(

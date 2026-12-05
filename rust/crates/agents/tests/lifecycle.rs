@@ -49,6 +49,7 @@ impl WorkspaceService for FakeWorkspaces {
             created_at: 0,
             auto_archive_on_merge: false,
             favorite: false,
+            last_opened_at: None,
         })
     }
     async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
@@ -1009,6 +1010,48 @@ async fn reactions_are_stored_on_the_reply_and_send_the_quote() -> anyhow::Resul
         )
         .await;
     assert_eq!(err.err().map(|e| e.code), Some("not_found".into()));
+    Ok(())
+}
+
+/// A reaction on a quoted span is a chip of its own: the same emoji on another
+/// span or occurrence adds one, the same emoji on the same span does not, and
+/// the anchor is stored with the chip.
+#[tokio::test]
+async fn anchored_reactions_keep_their_quote() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hello")).await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let reply = of_kind(&items, TimelineKind::AssistantMessage)[0]
+        .id
+        .clone();
+    let react = |emoji: &str, quote: &str, occurrence: u32| {
+        json!({
+            "id": a.id, "item": reply, "emoji": emoji, "text": format!("> {quote}\n\n{emoji}"),
+            "anchor": {"quote": quote, "occurrence": occurrence},
+        })
+    };
+    e.call("agent.reaction.add", react("👎", "part0", 0))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call("agent.reaction.add", react("👎", "part0", 1))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call("agent.reaction.add", react("👎", "part0", 0))
+        .await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let chips = of_kind(&items, TimelineKind::AssistantMessage)[0].data["reactions"].clone();
+    assert_eq!(
+        chips,
+        json!([
+            {"emoji": "👎", "by": "phone", "at": chips[0]["at"], "anchor": {"quote": "part0", "occurrence": 0}},
+            {"emoji": "👎", "by": "phone", "at": chips[1]["at"], "anchor": {"quote": "part0", "occurrence": 1}},
+        ])
+    );
+
+    let err = e.call("agent.reaction.add", react("👎", "   ", 0)).await;
+    assert_eq!(err.err().map(|e| e.code), Some("bad_request".into()));
     Ok(())
 }
 
@@ -5763,5 +5806,47 @@ async fn a_second_agent_in_the_working_copy_turns_on_shared_mode() -> anyhow::Re
     until("b left", || agents_file(&repo) == vec![a.id.clone()]).await?;
     let prompts = prompt_nth(&e, &a.id, "a4", 5).await?;
     assert_eq!(prompts[4], vec!["a4".to_string()]);
+    Ok(())
+}
+
+/// Record changes move `updated_at` but never `last_turn_at`; a prompt and its turn do.
+#[tokio::test]
+async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    assert_eq!(a.last_turn_at, None, "a new agent has run no turn");
+
+    e.call("agent.set_model", json!({"id": a.id, "model": "m2"}))
+        .await?;
+    e.call("agent.set_mode", json!({"id": a.id, "mode": "plan"}))
+        .await?;
+    e.call("agent.rename", json!({"id": a.id, "title": "renamed"}))
+        .await?;
+    e.call(
+        "agent.tab.set",
+        json!({"id": a.id, "client": "c1", "open": true}),
+    )
+    .await?;
+    let edited: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(edited.last_turn_at, None, "record edits are not turns");
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    let done = e.wait(&a.id).await?;
+    let turned = done.last_turn_at.expect("a turn sets last_turn_at");
+    let items = e.items(&a.id).await?;
+    let user = of_kind(&items, TimelineKind::UserMessage)[0].created_at;
+    let end = of_kind(&items, TimelineKind::TurnEnd)
+        .last()
+        .map(|i| i.created_at)
+        .expect("the turn ends");
+    assert!(turned >= user, "stamped no earlier than the prompt");
+    assert!(turned >= end, "the turn end stamps it too");
+
+    // A rename after the turn keeps the turn's stamp.
+    e.call("agent.rename", json!({"id": a.id, "title": "again"}))
+        .await?;
+    let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(after.last_turn_at, Some(turned));
     Ok(())
 }

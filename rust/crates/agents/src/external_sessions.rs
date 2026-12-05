@@ -691,6 +691,7 @@ mod tests {
                 created_at: 0,
                 auto_archive_on_merge: false,
                 favorite: false,
+                last_opened_at: None,
             })
         }
         async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
@@ -820,6 +821,7 @@ mod tests {
             archived: false,
             created_at: 0,
             updated_at: 0,
+            last_turn_at: None,
         };
         ctx.db.with(|c| store::save_agent(c, &agent, false))?;
 

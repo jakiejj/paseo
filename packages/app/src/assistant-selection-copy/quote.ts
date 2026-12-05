@@ -28,3 +28,60 @@ export function formatReactionReply(markdown: string, emoji: string): string {
   const quote = formatQuote(markdown);
   return quote ? `${quote}\n\n${emoji}` : emoji;
 }
+
+/** Markdown inline syntax a quote may carry, removed so the quote matches the rendered text. */
+export function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/`+/g, "")
+    .replace(/(^|[^\p{L}\p{N}])(\*{1,3}|_{1,3}|~~)(?=\S)/gu, "$1")
+    .replace(/(?<=\S)(\*{1,3}|_{1,3}|~~)(?![\p{L}\p{N}])/gu, "");
+}
+
+/** Collapses whitespace runs to one space and trims: the form quotes and rendered text compare in. */
+export function normalizeQuoteText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** A span of the raw text, `end` exclusive. */
+export interface QuoteSpan {
+  start: number;
+  end: number;
+}
+
+/**
+ * Every non-overlapping place `quote` occurs in `raw`, in reading order. Whitespace and Markdown
+ * syntax in the quote are ignored, so a quote taken from the source (`**bold**`) finds its rendered
+ * text (`bold`). Offsets index `raw`, not the normalized text.
+ */
+export function findQuoteSpans(raw: string, quote: string): QuoteSpan[] {
+  const key = normalizeQuoteText(stripInlineMarkdown(quote));
+  if (!key) return [];
+  const text: string[] = [];
+  const rawIndex: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const char = raw.charAt(i);
+    if (/\s/.test(char)) {
+      if (text.length === 0 || text[text.length - 1] === " ") continue;
+      text.push(" ");
+    } else {
+      text.push(char);
+    }
+    rawIndex.push(i);
+  }
+  if (text[text.length - 1] === " ") {
+    text.pop();
+    rawIndex.pop();
+  }
+  const flat = text.join("");
+  const spans: QuoteSpan[] = [];
+  for (let from = flat.indexOf(key); from >= 0; from = flat.indexOf(key, from + key.length)) {
+    spans.push({ start: rawIndex[from] ?? 0, end: (rawIndex[from + key.length - 1] ?? 0) + 1 });
+  }
+  return spans;
+}
+
+/** The span of the `occurrence`th (0-based) match of `quote` in `raw`, or null when there is none. */
+export function locateQuoteSpan(raw: string, quote: string, occurrence: number): QuoteSpan | null {
+  return findQuoteSpans(raw, quote)[occurrence] ?? null;
+}

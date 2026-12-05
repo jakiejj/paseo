@@ -44,13 +44,16 @@ tracing-subscriber.workspace = true
 # `debug dump` reads the database file read-only.
 rusqlite.workspace = true
 qrcode = { version = "0.14", default-features = false }
-# Global allocator: returns freed memory to the OS (glibc malloc keeps it in arenas).
-mimalloc = { version = "0.1", default-features = false }
 # Self-update (`daemon.update.*`): fetch the feed and binary, check sha256 and the ed25519 signature.
 reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
 ring.workspace = true
+
+# Global allocator: returns freed memory to the OS (glibc malloc keeps it in arenas). macOS uses
+# the system allocator; see main.rs.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers: raw mode and window size for `terminal attach`, SIGTERM for `daemon stop`.

@@ -92,6 +92,8 @@ export const wireWorkspace = parses<Workspace>()(
     auto_archive_on_merge: z.boolean().optional(),
     /** Starred by the user (Favorites group); set with `workspace.update`. */
     favorite: z.boolean().optional(),
+    /** When a client last opened it, on any device (`workspace.open`); unix ms. */
+    last_opened_at: z.number().optional(),
   }),
 );
 export type WireWorkspace = z.infer<typeof wireWorkspace>;
@@ -121,6 +123,8 @@ export const wireAgent = parses<Agent>()(
     archived: z.boolean(),
     created_at: z.number(),
     updated_at: z.number(),
+    // Set only when a turn starts or ends; `updated_at` moves on every record change.
+    last_turn_at: z.number().optional(),
   }),
 );
 export type WireAgent = z.infer<typeof wireAgent>;
@@ -272,9 +276,10 @@ export const wireTimelinePage: z.ZodType<WireTimelinePage> = z.object({
 /** An `agent.timeline` delta (the generated `TimelineDelta`, its upsert item as above). */
 export type WireTimelineDelta =
   | { op: "upsert"; item: WireTimelineItem }
-  | Extract<TimelineDelta, { op: "append" }>;
+  | Extract<TimelineDelta, { op: "append" | "remove" }>;
 export const wireTimelineDelta: z.ZodType<WireTimelineDelta> = z.discriminatedUnion("op", [
   z.object({ op: z.literal("upsert"), item: wireTimelineItem }),
+  z.object({ op: z.literal("remove"), id: z.string() }),
   z.object({
     op: z.literal("append"),
     id: z.string(),

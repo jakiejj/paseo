@@ -19,6 +19,8 @@ import {
   type AssistantMessageItem,
   type NotificationItem,
   type ProviderSwitchItem,
+  type ReactionAnchor,
+  type ReplyReaction,
   type SeededFrom,
   type StreamItem,
   type ThoughtItem,
@@ -42,16 +44,28 @@ function textOf(item: WireTimelineItem): string {
   return typeof item.data.text === "string" ? item.data.text : "";
 }
 
-/** The distinct emojis of the reply's `data.reactions`, in the order they came. */
-function reactionsOf(item: WireTimelineItem): { reactions?: string[] } {
+function anchorOf(raw: unknown): ReactionAnchor | undefined {
+  const anchor = (raw as { anchor?: unknown } | null)?.anchor as
+    | { quote?: unknown; occurrence?: unknown }
+    | null
+    | undefined;
+  if (typeof anchor?.quote !== "string" || !anchor.quote) return undefined;
+  const occurrence = typeof anchor.occurrence === "number" ? anchor.occurrence : 0;
+  return { quote: anchor.quote, occurrence };
+}
+
+/** The reply's `data.reactions`, in the order they came; a reaction without an emoji is dropped. */
+function reactionsOf(item: WireTimelineItem): { reactions?: ReplyReaction[] } {
   const raw = item.data.reactions;
   if (!Array.isArray(raw)) return {};
-  const emojis = new Set<string>();
+  const reactions: ReplyReaction[] = [];
   for (const reaction of raw) {
     const emoji = (reaction as { emoji?: unknown } | null)?.emoji;
-    if (typeof emoji === "string" && emoji) emojis.add(emoji);
+    if (typeof emoji !== "string" || !emoji) continue;
+    const anchor = anchorOf(reaction);
+    reactions.push(anchor ? { emoji, anchor } : { emoji });
   }
-  return emojis.size > 0 ? { reactions: [...emojis] } : {};
+  return reactions.length > 0 ? { reactions } : {};
 }
 
 function revOf(item: WireTimelineItem): { rev?: number } {

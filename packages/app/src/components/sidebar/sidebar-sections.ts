@@ -1,5 +1,6 @@
 // The project-mode sidebar on Rust builds: Favorites, then Recent, then everything else under its
-// project. Pure, so the list and the keyboard shortcuts read the same split.
+// project. Favorites and Recent are grouped by project, so a row there is found under its project
+// header. Pure, so the list and the keyboard shortcuts read the same split.
 
 import type {
   SidebarProjectEntry,
@@ -33,11 +34,19 @@ export interface SidebarSectionEntry {
   statusEnteredAt: Date | null;
 }
 
+/** One project's rows inside Favorites or Recent. Cross-host projects arrive as one group. */
+export interface SidebarSectionGroup {
+  projectViewKey: string;
+  projectName: string;
+  /** Most recent first; a busy workspace ranks above every idle one. */
+  workspaces: SidebarWorkspacePlacement[];
+}
+
 export interface SidebarSections {
-  /** Starred workspaces, in sidebar order. */
-  favorites: SidebarWorkspacePlacement[];
-  /** Workspaces that are busy or were active inside the window, most recent first. */
-  recent: SidebarWorkspacePlacement[];
+  /** Starred workspaces by project, projects sorted by name. */
+  favorites: SidebarSectionGroup[];
+  /** Busy and recently active workspaces by project, projects by their newest workspace. */
+  recent: SidebarSectionGroup[];
   /**
    * The projects with their remaining workspaces. A project whose workspaces all moved up keeps
    * its header, which carries the new-workspace action.
@@ -67,6 +76,13 @@ function activityAt(workspaceKey: string, input: SidebarSectionsInput): number {
   return Math.max(hostAt ?? Number.NEGATIVE_INFINITY, localAt ?? Number.NEGATIVE_INFINITY);
 }
 
+/** Busy workspaces rank above every idle one; idle ones by their latest activity. */
+function rank(workspace: SidebarWorkspacePlacement, input: SidebarSectionsInput): number {
+  const entry = input.entriesByKey.get(workspace.workspaceKey);
+  if (entry && entry.statusBucket !== "done") return Number.POSITIVE_INFINITY;
+  return activityAt(workspace.workspaceKey, input);
+}
+
 function isRecent(
   workspaceKey: string,
   entry: SidebarSectionEntry,
@@ -77,9 +93,44 @@ function isRecent(
   return input.now - activityAt(workspaceKey, input) <= input.recentWindowMs;
 }
 
+/**
+ * Groups by project in the order the projects came in, with each group's workspaces sorted by
+ * rank (stable, so ties keep sidebar order). The caller orders the groups.
+ */
+function groupByProject(
+  workspaces: readonly SidebarWorkspacePlacement[],
+  input: SidebarSectionsInput,
+  projectNames: ReadonlyMap<string, string>,
+): SidebarSectionGroup[] {
+  const groups = new Map<string, SidebarSectionGroup>();
+  for (const workspace of workspaces) {
+    const group = groups.get(workspace.projectViewKey) ?? {
+      projectViewKey: workspace.projectViewKey,
+      projectName: projectNames.get(workspace.projectViewKey) ?? workspace.projectName,
+      workspaces: [],
+    };
+    group.workspaces.push(workspace);
+    groups.set(workspace.projectViewKey, group);
+  }
+  for (const group of groups.values()) {
+    group.workspaces.sort((left, right) =>
+      compareDescending(rank(left, input), rank(right, input)),
+    );
+  }
+  return [...groups.values()];
+}
+
+function compareDescending(a: number, b: number): number {
+  if (a === b) return 0;
+  return b > a ? 1 : -1;
+}
+
 export function splitSidebarSections(input: SidebarSectionsInput): SidebarSections {
   const favorites: SidebarWorkspacePlacement[] = [];
   const recent: SidebarWorkspacePlacement[] = [];
+  const projectNames = new Map(
+    input.projects.map((project) => [project.viewKey, project.projectName]),
+  );
   let nextChangeAt: number | null = null;
   const projects = input.projects.map((project) => {
     const workspaces = project.workspaces.filter((workspace) => {
@@ -101,16 +152,25 @@ export function splitSidebarSections(input: SidebarSectionsInput): SidebarSectio
     });
     return workspaces.length === project.workspaces.length ? project : { ...project, workspaces };
   });
-  // Busy rows lead, then the most recent; sort is stable, so ties keep sidebar order.
-  const rank = (workspace: SidebarWorkspacePlacement) =>
-    input.entriesByKey.get(workspace.workspaceKey)?.statusBucket !== "done"
-      ? Number.POSITIVE_INFINITY
-      : activityAt(workspace.workspaceKey, input);
-  recent.sort((left, right) => {
-    const a = rank(left);
-    const b = rank(right);
-    if (a === b) return 0;
-    return b > a ? 1 : -1;
-  });
-  return { favorites, recent, projects, nextChangeAt };
+
+  const recentGroups = groupByProject(recent, input, projectNames);
+  // Projects by their most recent workspace, so the project with the newest activity leads.
+  recentGroups.sort((left, right) =>
+    compareDescending(topRank(left, input), topRank(right, input)),
+  );
+  const favoriteGroups = groupByProject(favorites, input, projectNames);
+  favoriteGroups.sort((left, right) => left.projectName.localeCompare(right.projectName));
+  return { favorites: favoriteGroups, recent: recentGroups, projects, nextChangeAt };
+}
+
+function topRank(group: SidebarSectionGroup, input: SidebarSectionsInput): number {
+  const first = group.workspaces[0];
+  return first ? rank(first, input) : Number.NEGATIVE_INFINITY;
+}
+
+/** The rows of a sectioned list, in the order they render. */
+export function flattenSectionGroups(
+  groups: readonly SidebarSectionGroup[],
+): SidebarWorkspacePlacement[] {
+  return groups.flatMap((group) => group.workspaces);
 }

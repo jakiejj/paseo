@@ -99,8 +99,18 @@ export interface WorkspaceViewContext {
   setup: WireSetupSummary | undefined;
 }
 
-function lastActivityAt(workspace: WireWorkspace, agents: readonly WireAgent[]): number {
-  return agents.reduce((latest, agent) => Math.max(latest, agent.updated_at), workspace.created_at);
+/**
+ * The newest turn one of the workspace's live agents ran: a prompt sent, or a turn started or
+ * ended. Null when none has, so renames, model and mode switches and favorites never make a
+ * workspace recent (`updated_at` moves on all of those).
+ */
+function lastTurnAt(agents: readonly WireAgent[]): number | null {
+  let latest: number | null = null;
+  for (const agent of agents) {
+    const at = agent.last_turn_at;
+    if (at != null && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
 }
 
 export function toWorkspaceDescriptor(
@@ -111,6 +121,10 @@ export function toWorkspaceDescriptor(
   const projectPath = project?.path ?? workspace.path;
   const isGit = isVcsWorkspace(workspace, project);
   const worktree = isAddedWorkspace(workspace);
+  // Recent counts a workspace's last open (any device) and its newest turn, whichever is later.
+  const turnAt = lastTurnAt(ctx.agents);
+  const openedAt = workspace.last_opened_at ?? null;
+  const activityAt = Math.max(turnAt ?? -Infinity, openedAt ?? -Infinity);
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -130,9 +144,9 @@ export function toWorkspaceDescriptor(
     pinnedAt: null,
     labels: [],
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
-    // The sidebar's Recent section reads this as the last activity: the newest agent update, or
-    // the workspace's creation when no agent has run since.
-    statusEnteredAt: new Date(lastActivityAt(workspace, ctx.agents)),
+    // The sidebar's Recent section reads this as the last activity: the later of the newest turn
+    // and the last open, or null when neither has happened.
+    statusEnteredAt: Number.isFinite(activityAt) ? new Date(activityAt) : null,
     archivingAt: null,
     diffStat: null,
     createdAt: new Date(workspace.created_at),

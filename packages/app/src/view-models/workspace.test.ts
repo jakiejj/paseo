@@ -129,19 +129,71 @@ describe("toWorkspaceDirectory", () => {
     });
   });
 
-  it("dates a workspace's activity by its newest live agent update, else its creation", () => {
-    const live = { ...agent("a1", "idle"), updated_at: 5_000 };
-    const archived = { ...agent("a2", "idle", true), updated_at: 9_000 };
+  it("dates a workspace's activity by its newest turn across live agents, else null", () => {
+    const live = { ...agent("a1", "idle"), last_turn_at: 5_000, updated_at: 5_000 };
+    const other = { ...agent("a3", "idle"), last_turn_at: 4_000 };
+    const archived = { ...agent("a2", "idle", true), last_turn_at: 9_000 };
     const directory = toWorkspaceDirectory({
       workspaces: [workspace("w1", { created_at: 1_000 }), workspace("w2", { created_at: 3_000 })],
       projects: [project],
-      agents: [live, archived],
+      agents: [live, other, archived],
       attention: [],
       terminals: [],
       setups: new Map(),
     });
     expect(directory.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(5_000);
-    expect(directory.workspaces.get("w2")?.statusEnteredAt?.getTime()).toBe(3_000);
+    // No turn yet: the workspace's creation does not count as activity.
+    expect(directory.workspaces.get("w2")?.statusEnteredAt).toBeNull();
+  });
+
+  it("counts an open on any device: a workspace another device opened is recent here", () => {
+    // Client B never saw client A's click: only the host's stored open reaches it.
+    const opened = { ...workspace("w1", { created_at: 1_000 }), last_opened_at: 7_000 };
+    const quiet = workspace("w2", { created_at: 1_000 });
+    const directory = toWorkspaceDirectory({
+      workspaces: [opened, quiet],
+      projects: [project],
+      agents: [{ ...agent("a1", "idle"), last_turn_at: 4_000 }],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(7_000);
+    expect(directory.workspaces.get("w2")?.statusEnteredAt).toBeNull();
+  });
+
+  it("takes the later of an open and a turn, and a turn does not undo an open", () => {
+    const later_turn = toWorkspaceDirectory({
+      workspaces: [{ ...workspace("w1"), last_opened_at: 2_000 }],
+      projects: [project],
+      agents: [{ ...agent("a1", "idle"), last_turn_at: 9_000 }],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(later_turn.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(9_000);
+    const later_open = toWorkspaceDirectory({
+      workspaces: [{ ...workspace("w1"), last_opened_at: 9_000 }],
+      projects: [project],
+      agents: [{ ...agent("a1", "idle"), last_turn_at: 2_000 }],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(later_open.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(9_000);
+  });
+
+  it("does not date a workspace by record changes that move updated_at but not a turn", () => {
+    const metadataOnly = { ...agent("a1", "idle"), updated_at: 8_000 };
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1", { created_at: 1_000 })],
+      projects: [project],
+      agents: [metadataOnly],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.statusEnteredAt).toBeNull();
   });
 });
 

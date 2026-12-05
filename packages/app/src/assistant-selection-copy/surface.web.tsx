@@ -14,6 +14,7 @@ import { TextQuote } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { createAssistantSelectionClipboardContent } from "./content.web";
+import { occurrenceOfSelection } from "./reaction-anchor.web";
 import { QUICK_EMOJIS } from "./quote";
 
 const barStyle = { flexDirection: "row", alignItems: "center", gap: 4 } as const;
@@ -33,13 +34,15 @@ interface AssistantSelectionCopySurfaceProps {
   /** Quote the selected reply text; given the selection's Markdown. Without it no Quote action shows. */
   onQuote?: (markdown: string) => void;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
-  onReact?: (messageId: string, emoji: string, markdown: string) => void;
+  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
 
 interface QuoteAnchor {
   markdown: string;
   /** The one reply the selection is inside, when it is; emoji replies need it. */
   messageId: string | null;
+  /** Which match of `markdown` in that reply the selection is; a reaction sits on it. */
+  occurrence: number | undefined;
   top: number;
   left: number;
 }
@@ -109,6 +112,7 @@ export function AssistantSelectionCopySurface({
       setAnchor({
         markdown: content.plainText,
         messageId: selectedMessageId(range),
+        occurrence: occurrenceOfSelection(range, content.plainText),
         top: above >= 0 ? above : rect.bottom - box.top + 4,
         left: Math.min(Math.max(center, halfWidth), Math.max(box.width - halfWidth, halfWidth)),
       });
@@ -162,7 +166,7 @@ export function AssistantSelectionCopySurface({
   const handleReact = useCallback(
     (emoji: string) => {
       if (!anchor?.messageId || !onReact) return;
-      onReact(anchor.messageId, emoji, anchor.markdown);
+      onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence);
       window.getSelection()?.removeAllRanges();
       setAnchor(null);
     },

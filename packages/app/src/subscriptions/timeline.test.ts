@@ -7,6 +7,7 @@ import {
   loadOlderTimelinePage,
   mergeTimelineItems,
   prependTimelinePage,
+  removeTimelineItem,
   type AgentTimeline,
 } from "./timeline";
 import type { WireTimelineItem } from "./wire";
@@ -122,6 +123,33 @@ interface OpenSub {
   options: TopicSubscribeOptions | undefined;
   closed: boolean;
 }
+
+describe("agent.timeline rewind removal", () => {
+  it("drops the retired rows, keeps the rest in order, and keeps the largest rev", () => {
+    let state = agentTimelineTopic.snapshot([item(0), item(1), item(2), item(3)]);
+    state = agentTimelineTopic.delta(state, { op: "remove", id: "it_2" });
+    state = agentTimelineTopic.delta(state, { op: "remove", id: "it_3" });
+
+    expect(ids(state)).toEqual(["it_0", "it_1"]);
+    expect(state.positions.get("it_1")).toBe(1);
+    expect(state.positions.has("it_3")).toBe(false);
+    expect(state.maxRev).toBe(4);
+  });
+
+  it("takes an item the timeline does not hold as a no-op", () => {
+    const state = agentTimelineTopic.snapshot([item(0)]);
+    expect(removeTimelineItem(state, "it_9")).toBe(state);
+  });
+
+  it("takes rows that arrive after the rewind as new items", () => {
+    let state = agentTimelineTopic.snapshot([item(0), item(1)]);
+    state = agentTimelineTopic.delta(state, { op: "remove", id: "it_1" });
+    state = agentTimelineTopic.delta(state, { op: "upsert", item: item(2, { rev: 7 }) });
+
+    expect(ids(state)).toEqual(["it_0", "it_2"]);
+    expect(state.maxRev).toBe(7);
+  });
+});
 
 describe("agent.timeline in the subscription store", () => {
   beforeEach(() => {

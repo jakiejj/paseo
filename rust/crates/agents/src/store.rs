@@ -20,6 +20,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         durable_prompt_queue,
         agent_instructions,
         agent_commands,
+        timeline_retirements,
+        agent_last_turn,
     ],
 };
 
@@ -89,6 +91,39 @@ fn agent_instructions(c: &Connection) -> anyhow::Result<()> {
 
 fn agent_commands(c: &Connection) -> anyhow::Result<()> {
     crate::commands::init_schema(c)
+}
+
+/// Rewind retirements: a row a rewind retired keeps its place and carries the
+/// retirement's id in `retired_by`; the conversation reads only active rows.
+fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE timeline_items ADD COLUMN retired_by INTEGER;
+         CREATE TABLE IF NOT EXISTS timeline_retirements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id TEXT NOT NULL,
+            -- Rows with a rev above this left the conversation.
+            after_rev INTEGER NOT NULL,
+            -- JSON array of the retired item ids, oldest first.
+            item_ids TEXT NOT NULL,
+            created_at INTEGER NOT NULL);",
+    )?;
+    Ok(())
+}
+
+/// Backfill `last_turn_at` from each agent's newest turn row that a rewind did not retire, so
+/// Recent has history to read before the agent runs another turn. Agents with none stay null.
+fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "UPDATE agents SET json = json_set(json, '$.last_turn_at', (
+            SELECT MAX(t.created_at) FROM timeline_items t
+            WHERE t.agent_id = agents.id AND t.kind IN ('user_message', 'turn_end')
+              AND t.retired_by IS NULL))
+         WHERE json_extract(json, '$.last_turn_at') IS NULL
+           AND EXISTS (SELECT 1 FROM timeline_items t
+                       WHERE t.agent_id = agents.id AND t.kind IN ('user_message', 'turn_end')
+                         AND t.retired_by IS NULL);",
+    )?;
+    Ok(())
 }
 
 pub async fn save_queue(
@@ -332,6 +367,7 @@ pub async fn recovery_candidates(ctx: &Ctx) -> ApiResult<Vec<(Agent, bool)>> {
 
 pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
     c.execute("DELETE FROM timeline_items WHERE agent_id=?1", [id])?;
+    c.execute("DELETE FROM timeline_retirements WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM prompt_ops WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM external_sessions WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM agent_seeds WHERE agent_id=?1", [id])?;
@@ -429,7 +465,7 @@ pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<Timel
                     let after = after.map_or(-1, sql_int);
                     let limit = limit.map_or(-1, sql_int);
                     let mut s = c.prepare(&format!(
-                        "{COLS} WHERE agent_id=?1 AND idx>?2 ORDER BY idx LIMIT ?3"
+                        "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND idx>?2 ORDER BY idx LIMIT ?3"
                     ))?;
                     let rows = s.query_map(params![agent_id, after, limit], row_item)?;
                     rows.collect::<Result<Vec<_>, _>>()?
@@ -437,7 +473,7 @@ pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<Timel
                 Page::Before(before, n) => {
                     let before = before.map_or(i64::MAX, sql_int);
                     let mut s = c.prepare(&format!(
-                        "{COLS} WHERE agent_id=?1 AND idx<?2 ORDER BY idx DESC LIMIT ?3"
+                        "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND idx<?2 ORDER BY idx DESC LIMIT ?3"
                     ))?;
                     let rows = s.query_map(params![agent_id, before, sql_int(n)], row_item)?;
                     let mut v = rows.collect::<Result<Vec<_>, _>>()?;
@@ -446,7 +482,7 @@ pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<Timel
                 }
                 Page::SinceRev(rev) => {
                     let mut s =
-                        c.prepare(&format!("{COLS} WHERE agent_id=?1 AND rev>?2 ORDER BY idx"))?;
+                        c.prepare(&format!("{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND rev>?2 ORDER BY idx"))?;
                     let rows = s.query_map(params![agent_id, sql_int(rev)], row_item)?;
                     rows.collect::<Result<Vec<_>, _>>()?
                 }
@@ -478,7 +514,9 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
     let row = ctx
         .db
         .call(move |c| {
-            let mut s = c.prepare(&format!("{COLS} WHERE agent_id=?1 AND id=?2"))?;
+            let mut s = c.prepare(&format!(
+                "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND id=?2"
+            ))?;
             let mut rows = s.query_map(params![agent_id, item_id], row_item)?;
             Ok(rows.next().transpose()?)
         })
@@ -497,6 +535,76 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
         })
     })
     .transpose()
+}
+
+/// What a rewind retired: the item ids that left the conversation, oldest first,
+/// and when the oldest was made.
+#[derive(Debug, Clone, Default)]
+pub struct Retired {
+    pub items: Vec<String>,
+    pub first_created_at: Option<i64>,
+}
+
+/// Whether an active row of `agent_id` sits at or before `rev`.
+pub async fn kept_at_or_before(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult<bool> {
+    let (id, rev) = (agent_id.to_string(), sql_int(rev));
+    ctx.db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM timeline_items WHERE retired_by IS NULL AND agent_id=?1 AND rev<=?2)",
+                params![id, rev],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .map_err(internal)
+}
+
+/// Retire the active rows of `agent_id` above `after_rev`. They leave the
+/// timeline and stay stored under a `timeline_retirements` row; each one is
+/// announced as a `remove` on `agent.timeline`. Refused (`bad_request`) when no
+/// active row sits at or before `after_rev`.
+pub async fn retire_after(ctx: &Ctx, agent_id: &str, after_rev: u64) -> ApiResult<Retired> {
+    let (id, after) = (agent_id.to_string(), sql_int(after_rev));
+    if !kept_at_or_before(ctx, agent_id, after_rev).await? {
+        return Err(paseo_core::ApiError::bad_request(format!(
+            "agent {agent_id} has no timeline items at or before rev {after_rev}"
+        )));
+    }
+    let now = paseo_core::ids::now_ms();
+    ctx.changes
+        .write(move |tx| {
+            let rows: Vec<(String, i64)> = {
+                let mut s = tx.prepare(
+                    "SELECT id, created_at FROM timeline_items WHERE retired_by IS NULL AND agent_id=?1 AND rev>?2 ORDER BY idx",
+                )?;
+                s.query_map(params![id, after], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?
+            };
+            let ids: Vec<String> = rows.iter().map(|(item, _)| item.clone()).collect();
+            tx.execute(
+                "INSERT INTO timeline_retirements (agent_id, after_rev, item_ids, created_at) VALUES (?1,?2,?3,?4)",
+                params![id, after, serde_json::to_string(&ids)?, now],
+            )?;
+            let retirement = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE timeline_items SET retired_by=?1 WHERE retired_by IS NULL AND agent_id=?2 AND rev>?3",
+                params![retirement, id, after],
+            )?;
+            for item in &ids {
+                tx.emit(
+                    crate::runtime::TIMELINE_TOPIC,
+                    &id,
+                    paseo_protocol::CollectionDelta::remove(item.as_str()),
+                )?;
+            }
+            Ok(Retired {
+                first_created_at: rows.first().map(|(_, at)| *at),
+                items: ids,
+            })
+        })
+        .await
+        .map_err(internal)
 }
 
 /// `(next index, last rev)` of an agent's timeline.
@@ -533,4 +641,39 @@ pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<Timel
             item
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_takes_the_newest_turn_row_and_leaves_turnless_agents_null() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE timeline_items (agent_id TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL, retired_by INTEGER);
+             INSERT INTO agents VALUES ('ran', '{\"id\":\"ran\",\"updated_at\":900}');
+             INSERT INTO agents VALUES ('idle', '{\"id\":\"idle\",\"updated_at\":900}');
+             INSERT INTO agents VALUES ('stamped', '{\"id\":\"stamped\",\"last_turn_at\":5}');
+             INSERT INTO timeline_items VALUES ('ran', 'user_message', 100, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'turn_end', 250, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'assistant_message', 400, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'turn_end', 700, 3);
+             INSERT INTO timeline_items VALUES ('stamped', 'turn_end', 999, NULL);",
+        )?;
+        agent_last_turn(&c)?;
+        let stamp = |id: &str| -> anyhow::Result<Option<i64>> {
+            let json: String =
+                c.query_row("SELECT json FROM agents WHERE id=?1", [id], |r| r.get(0))?;
+            let v: Value = serde_json::from_str(&json)?;
+            Ok(v.get("last_turn_at").and_then(Value::as_i64))
+        };
+        // Newest turn row, not the newest item: an assistant message after the turn is not a turn.
+        assert_eq!(stamp("ran")?, Some(250));
+        assert_eq!(stamp("idle")?, None);
+        // An existing stamp is kept.
+        assert_eq!(stamp("stamped")?, Some(5));
+        Ok(())
+    }
 }

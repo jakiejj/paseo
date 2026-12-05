@@ -123,6 +123,7 @@ pub async fn search(
                  JOIN timeline_items t ON t.rowid = timeline_fts.rowid
                  JOIN agents a ON a.id = t.agent_id
                  WHERE timeline_fts MATCH ?1
+                   AND t.retired_by IS NULL
                    AND (?2 IS NULL OR a.workspace_id = ?2)
                    AND (?3 IS NULL OR a.archived = ?3)
                  ORDER BY bm25(timeline_fts), t.created_at DESC
@@ -174,6 +175,7 @@ mod tests {
             archived: false,
             created_at: 0,
             updated_at: 0,
+            last_turn_at: None,
         }
     }
 

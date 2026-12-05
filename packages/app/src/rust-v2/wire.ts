@@ -217,6 +217,15 @@ export const agentSchema = parses<Agent>()(
 );
 export type RustAgent = z.infer<typeof agentSchema>;
 
+/** `agent.rewind`'s result: the same agent, and what left the conversation. */
+export const rewindResultSchema = z.object({
+  agent: agentSchema,
+  retired_items: z.number(),
+  retired_agents: z.array(z.string()),
+  files_before_op: optionalString,
+});
+export type RustRewindResult = z.infer<typeof rewindResultSchema>;
+
 export const workspaceSchema = parses<Workspace>()(
   z.object({
     id: z.string(),
@@ -226,6 +235,7 @@ export const workspaceSchema = parses<Workspace>()(
     archived: z.boolean(),
     auto_archive_on_merge: z.boolean().optional(),
     favorite: z.boolean().optional(),
+    last_opened_at: z.number().optional(),
   }),
 );
 export type RustWorkspace = z.infer<typeof workspaceSchema>;

@@ -114,6 +114,7 @@ async fn add_workspace(
         created_at: paseo_core::ids::now_ms(),
         auto_archive_on_merge: false,
         favorite: false,
+        last_opened_at: None,
     };
     store::insert_workspace(&e.ctx, &w, store::Insert::default()).await?;
     Ok(w.id)

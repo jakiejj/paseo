@@ -130,10 +130,10 @@ export interface Methods {
     params: T.AgentRenameParams;
     result: T.Agent;
   };
-  /** Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev` */
+  /** Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev` */
   "agent.rewind": {
     params: T.RewindParams;
-    result: T.Agent;
+    result: T.RewindResult;
   };
   /** Full-text search over this host's timelines (messages and tool titles), best first */
   "agent.search": {
@@ -860,6 +860,11 @@ export interface Methods {
     params: T.MoveParams;
     result: T.Moved;
   };
+  /** Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace. */
+  "workspace.open": {
+    params: T.IdParams;
+    result: T.Workspace;
+  };
   /** Set a workspace's title */
   "workspace.rename": {
     params: T.AgentRenameParams;
@@ -1053,7 +1058,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
   "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
-  "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
+  "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },
   "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
   "agent.set_mode": { perm: "client", mcp: false, doc: "Switch the agent's mode" },
@@ -1199,6 +1204,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
+  "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },

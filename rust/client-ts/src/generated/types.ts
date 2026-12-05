@@ -32,6 +32,12 @@ export interface Agent {
   capabilities: string[];
   created_at: number;
   id: string;
+  /**
+   * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
+   * turns set it, so clients can tell real activity from record changes (renames, model and
+   * mode switches, favorites). Null until the agent has run a turn.
+   */
+  last_turn_at?: number;
   mode?: string;
   model?: string;
   /**
@@ -1933,8 +1939,21 @@ export interface QueuedPrompt {
   text: string;
 }
 
+/**
+ * Where a reaction sits in its reply: the quoted text and which occurrence
+ * of it (0-based, in reading order) the reaction answers. Clients match the
+ * quote against the rendered reply; a quote that no longer occurs falls
+ * back to the reply's chip row.
+ */
+export interface ReactionAnchor {
+  occurrence?: number;
+  quote: string;
+}
+
 export interface ReactionParams {
-  /** One emoji; the reply keeps one chip per distinct emoji. */
+  /** The quoted span the emoji answers. Omitted for a reaction on the whole reply. */
+  anchor?: ReactionAnchor | null;
+  /** One emoji; the reply keeps one chip per distinct emoji and anchor. */
   emoji: string;
   id: string;
   /** The reply's timeline item id. */
@@ -2062,8 +2081,20 @@ export interface RewindParams {
    */
   files?: boolean;
   id: string;
-  /** Last timeline rev the new agent keeps. */
+  /** Last timeline rev the conversation keeps; the rows after it retire. */
   rev: number;
+}
+
+/** `agent.rewind`'s result. */
+export interface RewindResult {
+  /** The same agent. Its provider session restarts on the transcript left. */
+  agent: Agent;
+  /** With `files`: the restore's `before` operation. Restoring it undoes the restore. */
+  files_before_op?: string;
+  /** Child agents the retired rows spawned; they are archived. */
+  retired_agents: string[];
+  /** Timeline rows that left the conversation. */
+  retired_items: number;
 }
 
 export interface Run {
@@ -2621,6 +2652,11 @@ export type TimelineDelta =
     item: TimelineItem;
     op: "upsert";
   }
+  /** Drop the item with this `id`: a rewind retired it. */
+  | {
+    id: string;
+    op: "remove";
+  }
   /**
    * Set `item.data.text = item.data.text.slice(0, offset) + text`, and
    * take `rev` when present.
@@ -2965,6 +3001,11 @@ export interface Workspace {
   /** Absent for a plain directory and for git worktrees made before jj. */
   jj?: WorkspaceJjInfo;
   kind: WorkspaceKind;
+  /**
+   * When a client last opened the workspace, unix ms, on any device. Set by
+   * `workspace.open` (at most once a minute per workspace); omitted until the first open.
+   */
+  last_opened_at?: number;
   path: string;
   /** Set on workspaces `workspace.create` made. */
   populate?: Populate;

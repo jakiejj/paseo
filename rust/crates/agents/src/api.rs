@@ -14,7 +14,7 @@ use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
 use crate::runtime::{
     AGENTS_TOPIC, AgentRt, Agents, ConfigOption, Image, NewAgent, PendingPermission, Prompt,
-    Source, TIMELINE_TOPIC, merge_live,
+    ReactionAnchor, Source, TIMELINE_TOPIC, merge_live,
 };
 use crate::runtime::{
     BackgroundTask, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult, TASKS_TOPIC,
@@ -119,10 +119,13 @@ struct ReactionParams {
     id: String,
     /// The reply's timeline item id.
     item: String,
-    /// One emoji; the reply keeps one chip per distinct emoji.
+    /// One emoji; the reply keeps one chip per distinct emoji and anchor.
     emoji: String,
     /// The prompt that goes to the agent: the quote and the emoji.
     text: String,
+    /// The quoted span the emoji answers. Omitted for a reaction on the whole reply.
+    #[serde(default)]
+    anchor: Option<ReactionAnchor>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -636,6 +639,8 @@ async fn subagent_session(
 pub enum TimelineDelta {
     /// Insert or replace the item with this `id`.
     Upsert { item: TimelineItem },
+    /// Drop the item with this `id`: a rewind retired it.
+    Remove { id: String },
     /// Set `item.data.text = item.data.text.slice(0, offset) + text`, and
     /// take `rev` when present.
     Append {
@@ -946,10 +951,14 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.text.trim().is_empty() {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
+                if p.anchor.as_ref().is_some_and(|a| a.quote.trim().is_empty()) {
+                    return Err(ApiError::bad_request("empty anchor"));
+                }
                 let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 rt.react(
                     &p.item,
                     emoji,
+                    p.anchor,
                     req.caller.name(),
                     Prompt {
                         text: p.text,
