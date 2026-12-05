@@ -14,6 +14,10 @@ RS is a new project, so nothing here keeps compatibility with the TS daemon or w
 | 4   | Agents are told to use jj, and a `jj` and `git` shim on their `PATH` serialize jj per working copy and refuse mutating git.                        | jj snapshots on every command; two unserialized jj commands in one working copy diverge (measured below).                 |
 | 5   | The daemon drives the `jj` CLI with `json()` templates. It does not link `jj-lib`.                                                                 | See [CLI, not jj-lib](#cli-not-jj-lib).                                                                                   |
 | 6   | VCS does not go behind a `paseo-plugin` trait.                                                                                                     | jj is the only implementation. A trait with one impl is a seam nobody uses; the forge stays its own crate as it is today. |
+| 7   | The app asks once per project before colocating a plain git repo.                                                                                  | Colocation adds a `.jj` directory to the user's repo.                                                                     |
+| 8   | Hosts run git ≥ 2.42. Bakery runs a source build in `/usr/local` (Debian bookworm and its backports stop at 2.39).                                 | Colocated secondary workspaces need it; without it `rg`, `gh` and `git rev-parse` break inside them.                      |
+| 9   | Agents may share a working copy; the shims serialize jj and refuse commands that would sweep another agent's edits.                                | Forcing a workspace per agent costs a directory per agent for little gain once writes are serialized.                     |
+| 10  | Populate brings ignored files along, including `.env`.                                                                                             | A new workspace should run like a copy of the folder.                                                                     |
 
 Terms used below, and in the UI:
 
@@ -424,10 +428,6 @@ APFS `clonefile` on m2max has not been measured yet; chunk 2 measures it.
 
 ## Open questions
 
-1. **Colocation consent.** The design confirms once per project in the app before running `jj git init --colocate`. Do you want it silent instead?
-2. **git on bakery.** Colocated secondary workspaces need git ≥ 2.42; bakery has 2.39.5. Should we install a newer git there (bookworm-backports), or accept non-colocated workspaces on bakery, where `rg` ignores `.gitignore` and `gh`/`git rev-parse` don't work?
-3. **One agent per workspace.** Should the app force a new workspace for a second agent, or keep the shared mode with its shim refusals as designed?
-4. **Op log retention.** Keep every operation forever, or have the daemon run `jj op abandon` on unlabelled snapshot operations older than N days?
-5. **Whole-stack restore for one workspace.** It's out of v1. Is "restore files" plus repo-wide restore enough?
-6. **Ignored files in populate.** CoW clones bring ignored files along, including `.env` and other secrets. That matches how most people want worktrees to behave. Keep it as the default, or default to an exclude list?
-7. **Pre-jj checkpoints.** The design drops them on migration. Is that acceptable for the RS dogfood store?
+1. **Op log retention.** Keep every operation forever, or have the daemon run `jj op abandon` on unlabelled snapshot operations older than N days?
+2. **Whole-stack restore for one workspace.** It's out of v1. Is "restore files" plus repo-wide restore enough?
+3. **Pre-jj checkpoints.** The design drops them on migration. Is that acceptable for the RS dogfood store?
