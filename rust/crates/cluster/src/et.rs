@@ -339,15 +339,21 @@ fn check_token_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A remote command running `paseo <args>` over SSH. A login shell with
+/// `~/.local/bin` and `~/.cargo/bin` first, since a non-interactive SSH shell
+/// often lacks them. Prefers `paseo-rs`: hosts that keep the TypeScript
+/// `paseo` CLI install this one under that name. `args` must not contain `'`.
+fn remote_paseo(args: &str) -> String {
+    format!(
+        "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; exec \"$(command -v paseo-rs || echo paseo)\" {args}'"
+    )
+}
+
 /// The remote command that issues a client token (exactly what the app runs
-/// over its own SSH session). A login shell, so `paseo` is on `PATH`. Prefers
-/// `paseo-rs`: hosts that keep the TypeScript `paseo` CLI install this one
-/// under that name.
+/// over its own SSH session).
 pub fn token_issue_command(name: &str) -> anyhow::Result<String> {
     check_token_name(name)?;
-    Ok(format!(
-        "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; exec \"$(command -v paseo-rs || echo paseo)\" token issue --json --name {name}'"
-    ))
+    Ok(remote_paseo(&format!("token issue --json --name {name}")))
 }
 
 /// The first JSON value in `out`, skipping anything a login shell printed
@@ -374,11 +380,11 @@ fn parse_token_output(out: &str) -> anyhow::Result<String> {
         .context("paseo token issue printed no token")
 }
 
-/// Same PATH trick as [`token_issue_command`]: a non-interactive SSH shell
-/// often lacks `~/.local/bin`.
+/// The remote command that opens an ET session on the host.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
-const ET_SESSION_COMMAND: &str =
-    "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" exec paseo et session --json'";
+fn et_session_command() -> String {
+    remote_paseo("et session --json")
+}
 
 /// Parse `paseo et session --json`: id, key, port.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
@@ -593,7 +599,7 @@ mod transport {
     /// A port written in the address wins over the one the daemon listens
     /// on, for a host reached through a port mapping.
     fn et_register(sess: &ssh2::Session, et_port: u16) -> anyhow::Result<(String, [u8; 32], u16)> {
-        match run(sess, ET_SESSION_COMMAND, b"").and_then(|out| parse_et_session(&out)) {
+        match run(sess, &et_session_command(), b"").and_then(|out| parse_et_session(&out)) {
             Ok((id, key, listening)) => {
                 let port = if et_port == DEFAULT_ET_PORT {
                     listening
@@ -935,40 +941,46 @@ mod tests {
         Ok(())
     }
 
-    /// Run the token command in a shell whose HOME holds fake `paseo` CLIs.
-    fn run_token_command(bins: &[(&str, &str)]) -> anyhow::Result<String> {
+    /// Run a remote `command` in a shell whose HOME holds fake CLIs named
+    /// `bins`; each prints `{"token":"<its name>"}`. Returns the token printed.
+    fn run_with_fake_clis(command: &str, bins: &[&str]) -> anyhow::Result<String> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;
         let dir = home.path().join(".local/bin");
         std::fs::create_dir_all(&dir)?;
-        for (name, token) in bins {
+        for name in bins {
             let path = dir.join(name);
             std::fs::write(
                 &path,
-                format!("#!/bin/sh\necho '{{\"token\":\"{token}\"}}'\n"),
+                format!("#!/bin/sh\necho '{{\"token\":\"{name}\"}}'\n"),
             )?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         }
         let out = std::process::Command::new("sh")
             .arg("-c")
-            .arg(token_issue_command("phone-1")?)
+            .arg(command)
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
             .output()?;
         parse_token_output(&String::from_utf8(out.stdout)?)
     }
 
+    /// Hosts that keep the TypeScript `paseo` CLI install the Rust one as
+    /// `paseo-rs`, so every command run over SSH must prefer it.
     #[test]
-    fn token_command_prefers_paseo_rs() -> anyhow::Result<()> {
-        // Hosts that keep the TypeScript `paseo` CLI install the Rust one as `paseo-rs`.
-        assert_eq!(
-            run_token_command(&[("paseo-rs", "rs"), ("paseo", "ts")])?,
-            "rs"
-        );
-        assert_eq!(
-            run_token_command(&[("paseo", "rs-as-paseo")])?,
-            "rs-as-paseo"
-        );
+    fn remote_commands_prefer_paseo_rs() -> anyhow::Result<()> {
+        for command in [token_issue_command("phone-1")?, et_session_command()] {
+            assert_eq!(
+                run_with_fake_clis(&command, &["paseo-rs", "paseo"])?,
+                "paseo-rs",
+                "{command}"
+            );
+            assert_eq!(
+                run_with_fake_clis(&command, &["paseo"])?,
+                "paseo",
+                "{command}"
+            );
+        }
         Ok(())
     }
 
