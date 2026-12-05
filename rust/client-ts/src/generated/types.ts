@@ -34,6 +34,11 @@ export interface Agent {
   id: string;
   mode?: string;
   model?: string;
+  /**
+   * Clients that have this agent open in a tab (`agent.tab.set`). A child
+   * open in a tab is detached, not archived, with its parent.
+   */
+  open_tabs?: string[];
   /** Parent agent for child agents (may live on another host: `host/id`). */
   parent?: string;
   /** Provider id (`claude`, `codex`, or a configured ACP agent). */
@@ -2275,6 +2280,14 @@ export interface SwitchResult {
   prompt?: PromptResult;
 }
 
+/** `agent.tab.set` params. */
+export interface TabParams {
+  /** The client's own stable id. */
+  client: string;
+  id: string;
+  open: boolean;
+}
+
 export type Take = "ours" | "theirs";
 
 export type Target =
@@ -2649,6 +2662,8 @@ export interface UpdateParams {
    * request merges; `paseo-forge` watches it.
    */
   auto_archive_on_merge?: boolean | null;
+  /** Star or unstar the workspace (shared by every device). */
+  favorite?: boolean | null;
   id: string;
 }
 
@@ -2715,6 +2730,11 @@ export interface Workspace {
   created_at: number;
   /** True when the daemon created this worktree; archive deletes only those. */
   created_by_daemon: boolean;
+  /**
+   * Starred by a user; clients pin favorites above the project groups. Set with
+   * `workspace.update`. Shared by every device connected to this daemon.
+   */
+  favorite?: boolean;
   id: string;
   kind: WorkspaceKind;
   path: string;

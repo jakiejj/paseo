@@ -56,7 +56,9 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
             -- and autoname may replace it, once.
             title_auto INTEGER NOT NULL DEFAULT 0,
             -- 1: archive when its pull request merges (V7, paseo-forge).
-            auto_archive_on_merge INTEGER NOT NULL DEFAULT 0);
+            auto_archive_on_merge INTEGER NOT NULL DEFAULT 0,
+            -- 1: starred by a user; shown in the Favorites group on every device.
+            favorite INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project_id);
          -- File checkpoints (V3); each commit is kept alive by
          -- `refs/paseo/checkpoints/<workspace>/<id>`.
@@ -78,7 +80,7 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
 }
 
 const PROJECT_COLS: &str = "id, path, name, git, created_at, remote";
-const WS_COLS: &str = "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base, auto_archive_on_merge";
+const WS_COLS: &str = "id, project_id, kind, path, title, branch, archived, created_by_daemon, created_at, base, auto_archive_on_merge, favorite";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -111,6 +113,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         created_at: r.get(8)?,
         base: r.get(9)?,
         auto_archive_on_merge: r.get(10)?,
+        favorite: r.get(11)?,
     })
 }
 
@@ -222,6 +225,7 @@ pub async fn insert_project(
         base: None,
         created_at: now,
         auto_archive_on_merge: false,
+        favorite: false,
     };
     let (pp, ww) = (p.clone(), w.clone());
     ctx.changes
@@ -361,6 +365,8 @@ pub enum WsField {
     Base(String),
     /// Archive when the workspace's pull request merges (paseo-forge watches it).
     AutoArchiveOnMerge(bool),
+    /// Starred (Favorites group).
+    Favorite(bool),
 }
 
 /// Apply one field change; publishes the row when it changed. Returns the
@@ -391,6 +397,10 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                 WsField::AutoArchiveOnMerge(a) => tx.execute(
                     "UPDATE workspaces SET auto_archive_on_merge=?2 WHERE id=?1 AND auto_archive_on_merge<>?2",
                     params![id, a],
+                )?,
+                WsField::Favorite(f) => tx.execute(
+                    "UPDATE workspaces SET favorite=?2 WHERE id=?1 AND favorite<>?2",
+                    params![id, f],
                 )?,
                 WsField::Archived(a) => tx.execute(
                     "UPDATE workspaces SET archived=?2 WHERE id=?1 AND archived<>?2",

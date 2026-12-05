@@ -138,6 +138,9 @@ pub struct UpdateParams {
     /// request merges; `paseo-forge` watches it.
     #[serde(default)]
     pub auto_archive_on_merge: Option<bool>,
+    /// Star or unstar the workspace (shared by every device).
+    #[serde(default)]
+    pub favorite: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -330,6 +333,7 @@ async fn open_worktree(ctx: &Ctx, project: Project, path: &Path) -> ApiResult<Op
         base: None,
         created_at: now_ms(),
         auto_archive_on_merge: false,
+        favorite: false,
     };
     store::insert_workspace(ctx, &w, store::Insert::default()).await?;
     tracing::info!(project_id = %project.id, workspace_id = %w.id, path = %key, "worktree opened into its project");
@@ -565,6 +569,7 @@ async fn create_workspace(
         base,
         created_at: now_ms(),
         auto_archive_on_merge: false,
+        favorite: false,
     };
     let insert = store::Insert {
         created_by: caller.agent_ref(),
@@ -1145,7 +1150,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "workspace.update",
-        MethodOpts::agent("Change workspace settings (auto_archive_on_merge)").mcp(),
+        MethodOpts::agent("Change workspace settings (auto_archive_on_merge, favorite)").mcp(),
         |req, p: UpdateParams| async move {
             let mut w = ws_for(&req.ctx, &req.caller, &p.id).await?;
             if let Some(on) = p.auto_archive_on_merge {
@@ -1154,6 +1159,13 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 req.ctx.events.emit(
                     "workspace.updated",
                     json!({ "workspace_id": w.id, "auto_archive_on_merge": on }),
+                );
+            }
+            if let Some(on) = p.favorite {
+                w = store::set_field(&req.ctx, &p.id, store::WsField::Favorite(on)).await?;
+                req.ctx.events.emit(
+                    "workspace.updated",
+                    json!({ "workspace_id": w.id, "favorite": on }),
                 );
             }
             Ok(w)

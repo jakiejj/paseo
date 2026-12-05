@@ -61,6 +61,10 @@ pub struct Workspace {
     /// request merges (V7 change-request watch). Set with `workspace.update`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_archive_on_merge: bool,
+    /// Starred by a user; clients pin favorites above the project groups. Set with
+    /// `workspace.update`. Shared by every device connected to this daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

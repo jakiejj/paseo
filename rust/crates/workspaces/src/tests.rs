@@ -194,6 +194,7 @@ async fn worktree_create_and_archive() -> anyhow::Result<()> {
         base: None,
         created_at: 0,
         auto_archive_on_merge: false,
+        favorite: false,
     };
     store::insert_workspace(&e.ctx, &foreign, store::Insert::default()).await?;
     e.call("workspace.archive", json!({"id": "wks_foreign"}))
@@ -1570,5 +1571,33 @@ async fn a_linked_worktree_opens_as_a_workspace_of_its_repository() -> anyhow::R
         main["project"]["id"].as_str()
     );
     assert_eq!(moved.kind, WorkspaceKind::Worktree);
+    Ok(())
+}
+
+#[tokio::test]
+async fn favorite_is_stored_per_workspace_and_listed() -> anyhow::Result<()> {
+    let e = env().await?;
+    let opened = e.call("project.open", json!({"path": e.repo})).await?;
+    let id = opened["workspace"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("no workspace id"))?
+        .to_string();
+    let before = e.call("workspace.get", json!({"id": id})).await?;
+    assert!(
+        before.get("favorite").is_none(),
+        "unset favorite is omitted"
+    );
+
+    let starred = e
+        .call("workspace.update", json!({"id": id, "favorite": true}))
+        .await?;
+    assert_eq!(starred["favorite"], json!(true));
+    let listed = e.call("workspace.get", json!({"id": id})).await?;
+    assert_eq!(listed["favorite"], json!(true));
+
+    let unstarred = e
+        .call("workspace.update", json!({"id": id, "favorite": false}))
+        .await?;
+    assert!(unstarred.get("favorite").is_none());
     Ok(())
 }

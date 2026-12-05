@@ -140,7 +140,7 @@ export interface Methods {
     params: T.AgentSearchParams;
     result: T.SearchHit[];
   };
-  /** Recent Claude Code and Codex sessions in a directory that no agent here has adopted, newest first (for agent.import) */
+  /** Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import) */
   "agent.sessions.list": {
     params: T.SessionsParams;
     result: T.ProviderSession[];
@@ -174,6 +174,11 @@ export interface Methods {
   "agent.subagents": {
     params: T.SubagentListParams;
     result: T.SubagentList;
+  };
+  /** Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it */
+  "agent.tab.set": {
+    params: T.TabParams;
+    result: T.Agent;
   };
   /** Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability) */
   "agent.task.stop": {
@@ -865,7 +870,7 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
-  /** Change workspace settings (auto_archive_on_merge) */
+  /** Change workspace settings (auto_archive_on_merge, favorite) */
   "workspace.update": {
     params: T.UpdateParams;
     result: T.Workspace;
@@ -1034,13 +1039,14 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
   "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation: archive the agent and fork it at `rev` in the same workspace (files are left alone)" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },
-  "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent Claude Code and Codex sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
+  "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
   "agent.set_mode": { perm: "client", mcp: false, doc: "Switch the agent's mode" },
   "agent.set_model": { perm: "client", mcp: false, doc: "Switch the agent's model" },
   "agent.set_option": { perm: "client", mcp: false, doc: "Set a session config option such as the thinking level: `key` is its id or category" },
   "agent.steer": { perm: "agent", mcp: true, doc: "Send text into the running turn (agents with the `steer` capability); with no turn running it is sent as the next prompt" },
   "agent.subagent.timeline": { perm: "client", mcp: false, doc: "A page of one provider subagent's timeline, read from its transcript" },
   "agent.subagents": { perm: "client", mcp: false, doc: "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)" },
+  "agent.tab.set": { perm: "client", mcp: false, doc: "Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it" },
   "agent.task.stop": { perm: "client", mcp: false, doc: "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)" },
   "agent.tasks": { perm: "client", mcp: false, doc: "Background tasks the agent left running (agents with the `background_tasks` capability)" },
   "agent.timeline.get": { perm: "agent", mcp: true, doc: "Timeline items of an agent, oldest first: the latest `limit`, or those after `after`" },
@@ -1179,7 +1185,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },
   "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive while the workspace directory still exists; its agents stay archived" },
-  "workspace.update": { perm: "agent", mcp: true, doc: "Change workspace settings (auto_archive_on_merge)" },
+  "workspace.update": { perm: "agent", mcp: true, doc: "Change workspace settings (auto_archive_on_merge, favorite)" },
 };
 
 export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
