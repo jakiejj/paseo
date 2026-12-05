@@ -18,6 +18,9 @@ RS is a new project, so nothing here keeps compatibility with the TS daemon or w
 | 8   | Hosts run git ≥ 2.42. Bakery runs a source build in `/usr/local` (Debian bookworm and its backports stop at 2.39).                                 | Colocated secondary workspaces need it; without it `rg`, `gh` and `git rev-parse` break inside them.                      |
 | 9   | Agents may share a working copy; the shims serialize jj and refuse commands that would sweep another agent's edits.                                | Forcing a workspace per agent costs a directory per agent for little gain once writes are serialized.                     |
 | 10  | Populate brings ignored files along, including `.env`.                                                                                             | A new workspace should run like a copy of the folder.                                                                     |
+| 11  | The daemon abandons unlabelled snapshot operations older than 30 days (`jj op abandon`); labelled operations (checkpoints) stay forever.           | Snapshots pile up with every jj command; checkpoints are what people restore to.                                          |
+| 12  | v1 restore is per-file ("restore files") plus repo-wide operation restore. Whole-stack restore for one workspace waits.                            | Repo-wide restore already covers the rare whole-stack case; per-workspace stack restore needs its own conflict handling.  |
+| 13  | Migration drops pre-jj git checkpoints.                                                                                                            | They only exist in the RS dogfood store; converting them costs more than they are worth.                                  |
 
 Terms used below, and in the UI:
 
@@ -426,9 +429,3 @@ Bakery (Debian 12, ext4, `jj` 0.48.0 release binary, git 2.39.5). The repo was t
 | 2 × 15 concurrent `jj commit <path>`                           | unlocked: 24 divergent changes, 5 internal errors; locked: 0, 5.3 s |
 
 APFS `clonefile` on m2max has not been measured yet; chunk 2 measures it.
-
-## Open questions
-
-1. **Op log retention.** Keep every operation forever, or have the daemon run `jj op abandon` on unlabelled snapshot operations older than N days?
-2. **Whole-stack restore for one workspace.** It's out of v1. Is "restore files" plus repo-wide restore enough?
-3. **Pre-jj checkpoints.** The design drops them on migration. Is that acceptable for the RS dogfood store?
