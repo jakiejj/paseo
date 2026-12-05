@@ -256,7 +256,9 @@ struct Queued {
     created_at: i64,
     p: Prompt,
     /// A steer that could not go into the running turn. It stays ahead of
-    /// the ordinary queued prompts, in the order it was sent.
+    /// the ordinary queued prompts, in the order it was sent. Rows persisted
+    /// before this field existed read as `false`.
+    #[serde(default)]
     steer: bool,
 }
 
@@ -4948,5 +4950,34 @@ mod tests {
         assert_eq!(mcp_url("[::]:7767"), "http://[::1]:7767/mcp");
         assert_eq!(mcp_url("[fd00::1]:9"), "http://[fd00::1]:9/mcp");
         assert_eq!(mcp_url("myhost:7767"), "http://127.0.0.1:7767/mcp");
+    }
+}
+
+#[cfg(test)]
+mod queued_persistence_tests {
+    use super::*;
+
+    /// A queue row written before `steer` existed loads with `steer: false`
+    /// and keeps its prompt, so a daemon upgrade does not refuse the agent.
+    #[test]
+    fn queue_row_without_steer_loads_as_an_ordinary_prompt() {
+        let row = Queued {
+            id: "prm_old".into(),
+            created_at: 1,
+            p: Prompt {
+                text: "hello".into(),
+                images: vec![],
+                sender: "phone".into(),
+                source: None,
+                switch: None,
+            },
+            steer: true,
+        };
+        let mut old = serde_json::to_value(vec![row]).expect("serialize");
+        old[0].as_object_mut().expect("object").remove("steer");
+        let loaded: VecDeque<Queued> = serde_json::from_value(old).expect("old row loads");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "prm_old");
+        assert!(!loaded[0].steer);
     }
 }
