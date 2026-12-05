@@ -245,7 +245,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.log",
-        MethodOpts::agent("Changes in a revset, newest first; default the stack and its trunk").mcp(),
+        MethodOpts::agent("Changes in a revset, newest first; default the stack and its trunk")
+            .mcp(),
         move |req, p: LogParams| {
             let v = v.clone();
             async move {

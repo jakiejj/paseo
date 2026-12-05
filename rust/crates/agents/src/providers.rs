@@ -1,5 +1,5 @@
-//! Provider catalog: the built-in ACP adapters (Claude Code and Codex here,
-//! the rest from provider plugins) plus `[agents.providers.<id>]` from the
+//! Provider catalog: the provider plugins (the built-in ones from
+//! [`crate::builtin`], then the enabled plugins') plus `[agents.providers.<id>]` from the
 //! daemon config. Models and modes are whatever the adapter reported
 //! for its last session (or a probe, before any), cached in SQLite.
 
@@ -120,38 +120,22 @@ struct Provider {
     plugin: Option<Arc<dyn ProviderPlugin>>,
 }
 
-/// What claude-agent-acp reports, minus the account-dependent models. Its
-/// model ids are aliases, so this does not go stale with each release.
-fn claude_fallback() -> Catalog {
-    let c = |id: &str, name: &str, description: &str| Choice {
-        description: Some(description.into()),
-        ..Choice::new(id, name)
-    };
-    Catalog {
-        models: vec![
-            Choice {
-                is_default: true,
-                ..Choice::new("default", "Default (recommended)")
-            },
-            Choice::new("opus", "Opus"),
-            Choice::new("sonnet", "Sonnet"),
-            Choice::new("haiku", "Haiku"),
-        ],
-        modes: vec![
-            c("default", "Manual", "Always ask before making changes"),
-            c(
-                "acceptEdits",
-                "Accept edits",
-                "Automatically accept all file edits",
-            ),
-            c("plan", "Plan", "Create a plan before making changes"),
-            c("auto", "Auto", "Claude handles permission decisions"),
-            c(
-                "bypassPermissions",
-                "Bypass permissions",
-                "Accepts all permissions",
-            ),
-        ],
+impl From<paseo_plugin::ProviderChoice> for Choice {
+    fn from(c: paseo_plugin::ProviderChoice) -> Self {
+        Self {
+            description: c.description,
+            is_default: c.is_default,
+            ..Choice::new(&c.id, &c.name)
+        }
+    }
+}
+
+impl From<paseo_plugin::ProviderCatalog> for Catalog {
+    fn from(c: paseo_plugin::ProviderCatalog) -> Self {
+        Self {
+            models: c.models.into_iter().map(Into::into).collect(),
+            modes: c.modes.into_iter().map(Into::into).collect(),
+        }
     }
 }
 
@@ -225,49 +209,16 @@ pub struct Providers {
     bins: Arc<NpxBins>,
 }
 
-/// Pinned adapters, run through npx when not installed (npx only until
-/// [`NpxBins`] has found the installed bin). Verified against
-/// Claude Code 2.1.332 and Codex CLI 0.172.0 (the `@zed-industries/*`
-/// packages are deprecated and no longer see the current models).
-const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.113.0";
-const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.12.1";
-
-fn launch(command: &str, args: &[&str]) -> Launch {
-    Launch {
-        command: command.into(),
-        args: args.iter().map(|s| s.to_string()).collect(),
-        env: BTreeMap::new(),
-        adapter: Default::default(),
-    }
-}
-
 impl Providers {
     pub fn load(ctx: &Ctx) -> anyhow::Result<Self> {
         let cfg: AgentsConfig = ctx.config.section("agents")?;
         let mut list = BTreeMap::new();
-        list.insert(
-            "claude".to_string(),
-            Provider {
-                name: "Claude Code".into(),
-                candidates: vec![
-                    launch("claude-agent-acp", &[]),
-                    launch("npx", &["-y", CLAUDE_ACP]),
-                ],
-                fallback: claude_fallback(),
-                plugin: None,
-            },
-        );
-        list.insert(
-            "codex".to_string(),
-            Provider {
-                name: "Codex".into(),
-                candidates: vec![launch("codex-acp", &[]), launch("npx", &["-y", CODEX_ACP])],
-                fallback: Catalog::default(),
-                plugin: None,
-            },
-        );
         let plugins = ctx.services.get::<ProviderPlugins>();
-        for plugin in plugins.iter().flat_map(|p| p.0.iter()) {
+        let builtin = crate::builtin::providers();
+        for plugin in builtin
+            .iter()
+            .chain(plugins.iter().flat_map(|p| p.0.iter()))
+        {
             list.insert(
                 plugin.id().to_string(),
                 Provider {
@@ -282,7 +233,7 @@ impl Providers {
                             adapter: Adapter::Acp,
                         })
                         .collect(),
-                    fallback: Catalog::default(),
+                    fallback: plugin.fallback_catalog().into(),
                     plugin: Some(plugin.clone()),
                 },
             );
@@ -369,24 +320,14 @@ impl Providers {
         )))
     }
 
-    /// Side chats (`/btw`) on provider `id`'s sessions: Claude's and Codex's own, or its
-    /// plugin's.
+    /// Side chats (`/btw`) on provider `id`'s sessions, from its plugin.
     pub fn side(&self, id: &str) -> Option<Arc<dyn paseo_plugin::SideConversations>> {
-        match id {
-            "claude" => Some(Arc::new(crate::btw::claude::Claude)),
-            "codex" => Some(Arc::new(crate::btw::codex::Codex)),
-            _ => self.plugin(id)?.side_conversations(),
-        }
+        self.plugin(id)?.side_conversations()
     }
 
-    /// The background tasks of provider `id`'s sessions: Claude's and Codex's own, or its
-    /// plugin's.
+    /// The background tasks of provider `id`'s sessions, from its plugin.
     pub fn tasks(&self, id: &str) -> Option<Arc<dyn paseo_plugin::BackgroundTasks>> {
-        match id {
-            "claude" => Some(Arc::new(crate::background::claude::Claude)),
-            "codex" => Some(Arc::new(crate::background::codex::Codex)),
-            _ => self.plugin(id)?.background_tasks(),
-        }
+        self.plugin(id)?.background_tasks()
     }
 
     /// The plugin that contributed provider `id`.
@@ -616,7 +557,7 @@ mod tests {
             }
             (Ok(l), "npx") => {
                 assert_eq!(l.command, "npx");
-                assert_eq!(l.args, ["-y", CLAUDE_ACP]);
+                assert_eq!(l.args, ["-y", crate::builtin::CLAUDE_ACP]);
             }
             (Err(e), "unavailable") => {
                 assert_eq!(e.code, "unavailable");
@@ -625,6 +566,15 @@ mod tests {
             (got, _) => anyhow::bail!("expected {expect}, got {got:?}"),
         }
         Ok(())
+    }
+
+    fn launch(command: &str, args: &[&str]) -> Launch {
+        Launch {
+            command: command.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: BTreeMap::new(),
+            adapter: Default::default(),
+        }
     }
 
     fn provider(v: serde_json::Value) -> ProviderConfig {
@@ -637,7 +587,10 @@ mod tests {
         let builtin = || {
             Some(Provider {
                 name: "Codex".into(),
-                candidates: vec![launch("codex-acp", &[]), launch("npx", &["-y", CODEX_ACP])],
+                candidates: vec![
+                    launch("codex-acp", &[]),
+                    launch("npx", &["-y", crate::builtin::CODEX_ACP]),
+                ],
                 fallback: Catalog::default(),
                 plugin: None,
             })

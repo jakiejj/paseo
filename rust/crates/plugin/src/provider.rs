@@ -78,6 +78,35 @@ pub struct ToolCallPatch {
     pub detail: Option<Value>,
 }
 
+/// A model or mode listed before the adapter has reported its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What a new session starts with.
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+impl ProviderChoice {
+    pub fn new(id: &str, name: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// The models and modes [`ProviderPlugin::fallback_catalog`] lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCatalog {
+    pub models: Vec<ProviderChoice>,
+    pub modes: Vec<ProviderChoice>,
+}
+
 /// What a slash command the adapter advertises is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,6 +139,12 @@ pub trait ProviderPlugin: Send + Sync {
             available: launch.is_some(),
             diagnostic: None,
         }
+    }
+
+    /// Models and modes the provider list shows until the adapter reports its own (a probe
+    /// takes seconds); empty by default.
+    fn fallback_catalog(&self) -> ProviderCatalog {
+        ProviderCatalog::default()
     }
 
     /// The adapter lists thinking levels for the selected model only, not one list for the

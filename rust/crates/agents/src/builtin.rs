@@ -1,0 +1,111 @@
+//! The provider plugins compiled into this crate: Claude Code and Codex. They are registered
+//! here, in one place, and the daemon treats them like any plugin provider; everything that
+//! differs between them lives in their [`ProviderPlugin`] impls.
+
+use std::sync::Arc;
+
+use paseo_plugin::{
+    BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
+    SideConversations,
+};
+
+/// Pinned adapters, run through npx when not installed (npx only until
+/// [`crate::npx::NpxBins`] has found the installed bin). Verified against
+/// Claude Code 2.1.332 and Codex CLI 0.172.0 (the `@zed-industries/*`
+/// packages are deprecated and no longer see the current models).
+pub(crate) const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.113.0";
+pub(crate) const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.12.1";
+
+/// The built-in providers, before the plugins' and the config's.
+pub(crate) fn providers() -> Vec<Arc<dyn ProviderPlugin>> {
+    vec![Arc::new(Claude), Arc::new(Codex)]
+}
+
+pub(crate) struct Claude;
+
+impl ProviderPlugin for Claude {
+    fn id(&self) -> &str {
+        "claude"
+    }
+
+    fn name(&self) -> &str {
+        "Claude Code"
+    }
+
+    fn launches(&self) -> Vec<ProviderLaunch> {
+        vec![
+            ProviderLaunch::new("claude-agent-acp", &[]),
+            ProviderLaunch::new("npx", &["-y", CLAUDE_ACP]),
+        ]
+    }
+
+    /// What claude-agent-acp reports, minus the account-dependent models. Its
+    /// model ids are aliases, so this does not go stale with each release.
+    fn fallback_catalog(&self) -> ProviderCatalog {
+        let c = |id: &str, name: &str, description: &str| ProviderChoice {
+            description: Some(description.into()),
+            ..ProviderChoice::new(id, name)
+        };
+        ProviderCatalog {
+            models: vec![
+                ProviderChoice {
+                    is_default: true,
+                    ..ProviderChoice::new("default", "Default (recommended)")
+                },
+                ProviderChoice::new("opus", "Opus"),
+                ProviderChoice::new("sonnet", "Sonnet"),
+                ProviderChoice::new("haiku", "Haiku"),
+            ],
+            modes: vec![
+                c("default", "Manual", "Always ask before making changes"),
+                c(
+                    "acceptEdits",
+                    "Accept edits",
+                    "Automatically accept all file edits",
+                ),
+                c("plan", "Plan", "Create a plan before making changes"),
+                c("auto", "Auto", "Claude handles permission decisions"),
+                c(
+                    "bypassPermissions",
+                    "Bypass permissions",
+                    "Accepts all permissions",
+                ),
+            ],
+        }
+    }
+
+    fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
+        Some(Arc::new(crate::btw::claude::Claude))
+    }
+
+    fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
+        Some(Arc::new(crate::background::claude::Claude))
+    }
+}
+
+pub(crate) struct Codex;
+
+impl ProviderPlugin for Codex {
+    fn id(&self) -> &str {
+        "codex"
+    }
+
+    fn name(&self) -> &str {
+        "Codex"
+    }
+
+    fn launches(&self) -> Vec<ProviderLaunch> {
+        vec![
+            ProviderLaunch::new("codex-acp", &[]),
+            ProviderLaunch::new("npx", &["-y", CODEX_ACP]),
+        ]
+    }
+
+    fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
+        Some(Arc::new(crate::btw::codex::Codex))
+    }
+
+    fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
+        Some(Arc::new(crate::background::codex::Codex))
+    }
+}

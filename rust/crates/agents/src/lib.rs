@@ -8,6 +8,7 @@ mod acp;
 mod api;
 mod background;
 mod btw;
+mod builtin;
 mod codex;
 mod commands;
 mod elicitation;
