@@ -3,8 +3,8 @@
 //! [`paseo_plugin::SideConversations`] ([`claude`], [`codex`], or a plugin's); the agent lists
 //! the `btw` capability when its provider has one.
 //!
-//! A side chat stays open for follow-ups until it is closed (`agent.btw.close`) or idle for
-//! [`IDLE`]. It works while the agent's turn runs.
+//! A side chat stays open for follow-ups until it is closed (`agent.btw.close`), idle for
+//! [`IDLE`], or its agent is archived or deleted. It works while the agent's turn runs.
 
 pub mod claude;
 pub mod codex;
@@ -124,6 +124,9 @@ impl Btw {
     async fn open(self: &Arc<Self>, agent_id: &str, text: Option<String>) -> ApiResult<SideChat> {
         let rt = self.agents.get(agent_id).await?;
         let agent = rt.agent();
+        if agent.archived {
+            return Err(ApiError::conflict("the agent is archived"));
+        }
         let Some(side) = self.agents.providers.side(&agent.provider) else {
             return Err(ApiError::unsupported(format!(
                 "provider {} has no side chats",
@@ -139,6 +142,7 @@ impl Btw {
             push_question(&entry, t);
         }
         let snapshot = entry.tx.borrow().clone();
+        self.close_with_agent(&entry, &id, rt.subscribe());
         tokio::spawn(async move {
             let conv = match side.open(open).await {
                 Ok(c) => c,
@@ -166,6 +170,27 @@ impl Btw {
             }
         });
         Ok(snapshot)
+    }
+
+    /// Close the side chat `id` once its agent is archived, or deleted (its runtime gone), so
+    /// the fork stops then rather than after [`IDLE`].
+    fn close_with_agent(
+        self: &Arc<Self>,
+        entry: &Entry,
+        id: &str,
+        mut agent: watch::Receiver<paseo_protocol::types::Agent>,
+    ) {
+        let mut chat = entry.tx.subscribe();
+        let (weak, id) = (Arc::downgrade(self), id.to_string());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = agent.wait_for(|a| a.archived) => {}
+                _ = chat.wait_for(|c| c.closed) => return,
+            }
+            if let Some(btw) = weak.upgrade() {
+                btw.close(&id).await;
+            }
+        });
     }
 
     fn list(&self, agent_id: &str) -> Vec<SideChat> {

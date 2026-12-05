@@ -278,15 +278,27 @@ async fn boot_watching(
     Ctx,
     tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
 )> {
+    boot_with(home, db, vec![]).await
+}
+
+/// [`boot_watching`] with more provider plugins.
+async fn boot_with(
+    home: &Path,
+    db: Db,
+    plugins: Vec<Arc<dyn paseo_plugin::ProviderPlugin>>,
+) -> anyhow::Result<(
+    Ctx,
+    tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
+)> {
     let config = Config::load(home)?;
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
     // What `paseo_plugins::init` stores: the built-in Antigravity provider.
+    let mut all = vec![paseo_plugins::builtin::antigravity::provider()];
+    all.extend(plugins);
     ctx.services
-        .put(Arc::new(paseo_plugin::ProviderPlugins(vec![
-            paseo_plugins::builtin::antigravity::provider(),
-        ])));
+        .put(Arc::new(paseo_plugin::ProviderPlugins(all)));
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
@@ -5299,5 +5311,216 @@ async fn subagent_updates_stay_out_of_the_parent_timeline() -> anyhow::Result<()
         items[2].data["text"],
         "Started the explorer. Meanwhile I keep working."
     );
+    Ok(())
+}
+
+/// Side chats for the `fake` provider: each answers by echoing, and counts the forks it opened
+/// and closed.
+#[derive(Default)]
+struct FakeSides {
+    opened: std::sync::atomic::AtomicUsize,
+    closed: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct FakeSide {
+    closed: Arc<std::sync::atomic::AtomicUsize>,
+    done: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl paseo_plugin::SideConversations for FakeSides {
+    async fn open(
+        &self,
+        _open: paseo_plugin::SideOpen,
+    ) -> anyhow::Result<Arc<dyn paseo_plugin::SideConversation>> {
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Arc::new(FakeSide {
+            closed: self.closed.clone(),
+            done: Default::default(),
+        }))
+    }
+}
+
+#[async_trait]
+impl paseo_plugin::SideConversation for FakeSide {
+    async fn send(&self, text: &str, on_text: paseo_plugin::OnText) -> anyhow::Result<String> {
+        let answer = format!("side: {text}");
+        on_text(&answer);
+        Ok(answer)
+    }
+    async fn close(&self) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.closed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// A plugin for the configured `fake` provider that adds [`FakeSides`].
+struct SidePlugin(Arc<FakeSides>);
+
+#[async_trait]
+impl paseo_plugin::ProviderPlugin for SidePlugin {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    fn name(&self) -> &str {
+        "Fake"
+    }
+    fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+        vec![]
+    }
+    fn side_conversations(&self) -> Option<Arc<dyn paseo_plugin::SideConversations>> {
+        Some(self.0.clone())
+    }
+}
+
+#[tokio::test]
+async fn archiving_an_agent_closes_its_side_chats() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let sides = Arc::new(FakeSides::default());
+    let (ctx, _) = boot_with(
+        dir.path(),
+        Db::open_in_memory()?,
+        vec![Arc::new(SidePlugin(sides.clone()))],
+    )
+    .await?;
+    let e = Env { dir, ctx };
+    let a = e.create(Some("hello")).await?;
+    let done = e.wait(&a.id).await?;
+    assert!(done.capabilities.contains(&"btw".to_string()), "{done:?}");
+
+    for q in ["one", "two"] {
+        e.call("agent.btw.open", json!({"id": a.id, "text": q}))
+            .await?;
+    }
+    let ctx = e.ctx.clone();
+    let id = a.id.clone();
+    let answered = || {
+        let (ctx, id) = (ctx.clone(), id.clone());
+        async move {
+            let list = ctx
+                .call_local(phone(), "agent.btw.list", json!({"id": id}), None, None)
+                .await?;
+            anyhow::Ok(
+                list.as_array()
+                    .is_some_and(|l| l.len() == 2 && l.iter().all(|c| c["busy"] == false)),
+            )
+        }
+    };
+    for _ in 0..200 {
+        if answered().await? {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(answered().await?, "the side chats never answered");
+    assert_eq!(sides.opened.load(SeqCst), 2);
+    assert_eq!(sides.closed.load(SeqCst), 0);
+
+    // Archiving stops both forks at once, not after the idle timeout.
+    e.call("agent.archive", json!({"id": a.id})).await?;
+    let closed = sides.closed.clone();
+    until("side chats closed", || closed.load(SeqCst) == 2).await?;
+    let list = e.call("agent.btw.list", json!({"id": a.id})).await?;
+    assert_eq!(list, json!([]));
+    // An archived agent opens none.
+    let r = e
+        .call("agent.btw.open", json!({"id": a.id, "text": "three"}))
+        .await;
+    assert_eq!(r.err().map(|e| e.code), Some("conflict".into()));
+    assert_eq!(sides.opened.load(SeqCst), 2);
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn side_chat_capability_follows_the_provider_without_an_adapter_restart() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    // A daemon whose `fake` provider has no side chats starts the session.
+    let (ctx1, _) = boot_with(dir.path(), Db::open(&db_path)?, vec![]).await?;
+    let a: Agent = serde_json::from_value(
+        ctx1.call_local(
+            phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "hello"}),
+            None,
+            None,
+        )
+        .await?,
+    )?;
+    let done: Agent = serde_json::from_value(
+        ctx1.call_local(phone(), "agent.wait", json!({"id": a.id}), None, None)
+            .await?,
+    )?;
+    assert!(!done.capabilities.contains(&"btw".to_string()));
+    let caps = done.capabilities.clone();
+    ctx1.cancel.cancel();
+    paseo_agents::shutdown(&ctx1).await;
+    drop(ctx1);
+
+    let starts = |home: &Path| {
+        read_log(home)
+            .iter()
+            .filter(|m| m["method"] == "initialize")
+            .count()
+    };
+    let started = starts(dir.path());
+    let get = |ctx: &Ctx| {
+        let ctx = ctx.clone();
+        let id = a.id.clone();
+        async move {
+            let v = ctx
+                .call_local(phone(), "agent.get", json!({"id": id}), None, None)
+                .await?;
+            anyhow::Ok(serde_json::from_value::<Agent>(v)?)
+        }
+    };
+
+    // The next daemon's provider has them: the agent lists `btw` before its adapter starts,
+    // the rest of its capabilities unchanged.
+    let sides = Arc::new(FakeSides::default());
+    let (ctx2, _) = boot_with(
+        dir.path(),
+        Db::open(&db_path)?,
+        vec![Arc::new(SidePlugin(sides))],
+    )
+    .await?;
+    let mut agents_sub = ctx2
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?;
+    let listed = agents_sub
+        .snapshot
+        .take()
+        .and_then(|s| s.as_array().and_then(|l| l.first().cloned()))
+        .unwrap_or_default();
+    assert!(
+        listed["capabilities"]
+            .as_array()
+            .is_some_and(|c| c.contains(&json!("btw"))),
+        "{listed}"
+    );
+    let back = get(&ctx2).await?;
+    let mut want = caps.clone();
+    want.push("btw".into());
+    assert_eq!(back.capabilities, want);
+    assert_eq!(starts(dir.path()), started, "an adapter started");
+    ctx2.cancel.cancel();
+    paseo_agents::shutdown(&ctx2).await;
+    drop(ctx2);
+
+    // And without them again, it no longer lists `btw`.
+    let (ctx3, _) = boot_with(dir.path(), Db::open(&db_path)?, vec![]).await?;
+    assert_eq!(get(&ctx3).await?.capabilities, caps);
+    assert_eq!(starts(dir.path()), started, "an adapter started");
+    ctx3.cancel.cancel();
+    paseo_agents::shutdown(&ctx3).await;
     Ok(())
 }

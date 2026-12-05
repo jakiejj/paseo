@@ -293,6 +293,10 @@ impl SideConversation for Side {
             r = exchange(io, &self.next, req) => r?,
             _ = self.closed.cancelled() => bail!("side chat closed"),
         };
+        // The whole answer at once: the CLI streams nothing of a side question. Its only output
+        // before the `control_response` is `control_request_progress`, whose `status` is
+        // `started` or `api_retry` and carries no text (Claude Code 2.1.326–2.1.332), and
+        // `--include-partial-messages` adds no `stream_event`s for it.
         let answer = r["response"].as_str().unwrap_or_default().to_string();
         on_text(&answer);
         io.history

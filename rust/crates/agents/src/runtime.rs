@@ -535,6 +535,37 @@ impl AgentRt {
         self.watch.borrow().clone()
     }
 
+    /// The agent as it changes. The channel closes when the runtime goes away (deleted).
+    pub fn subscribe(&self) -> watch::Receiver<Agent> {
+        self.watch.subscribe()
+    }
+
+    /// Bring the capabilities that follow from the provider alone ([`provider_caps`]) up to
+    /// date, for a session started by a daemon that had other providers or features: they would
+    /// otherwise wait for the next adapter start. Connected clients get the agent update.
+    async fn sync_provider_caps(&self) {
+        let mut st = self.st.lock().await;
+        if st.agent.session_id.is_none() {
+            return; // set when the session starts
+        }
+        let want = provider_caps(&self.providers, &st.agent.provider);
+        let mut caps: Vec<String> = st
+            .agent
+            .capabilities
+            .iter()
+            .filter(|c| !PROVIDER_CAPS.contains(&c.as_str()) || want.contains(c))
+            .cloned()
+            .collect();
+        for c in want {
+            if !caps.contains(&c) {
+                caps.push(c);
+            }
+        }
+        if caps != st.agent.capabilities {
+            self.update(&mut st, |a| a.capabilities = caps).await;
+        }
+    }
+
     /// The session a side chat (`/btw`) forks, as the adapter runs it: a fork with other MCP
     /// servers or another model would miss the prompt cache. With no adapter running, the MCP
     /// servers carry the token the next start uses.
@@ -1879,9 +1910,7 @@ impl AgentRt {
         if tasks.is_some() {
             capabilities.push("background_tasks".to_string());
         }
-        if self.providers.side(&agent.provider).is_some() {
-            capabilities.push("btw".to_string());
-        }
+        capabilities.extend(provider_caps(&self.providers, &agent.provider));
         let mut st = self.st.lock().await;
         // Stored by option id from now on; the last applied of two keys for
         // one option is the one the session has.
@@ -3103,7 +3132,27 @@ impl Agents {
             rt.queue_tx.send_replace(queue_list(&st.queue));
         }
         paseo_core::lock(&self.map).insert(id.to_string(), rt.clone());
+        drop(_g);
+        rt.sync_provider_caps().await;
         Ok(rt)
+    }
+
+    /// Load every live agent whose stored capabilities miss or keep one that follows from its
+    /// provider, which brings them up to date ([`AgentRt::sync_provider_caps`]).
+    async fn sync_provider_caps(&self) -> ApiResult<()> {
+        for a in store::list_agents(&self.ctx, None, Some(false)).await? {
+            if a.session_id.is_none() || self.cached(&a.id).is_some() {
+                continue;
+            }
+            let want = provider_caps(&self.providers, &a.provider);
+            let stale = PROVIDER_CAPS
+                .iter()
+                .any(|c| a.capabilities.iter().any(|h| h == c) != want.iter().any(|w| w == c));
+            if stale {
+                self.get(&a.id).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn create(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
@@ -3232,6 +3281,7 @@ impl Agents {
     /// idle. Reopen only to run saved queued prompts or an enabled startup
     /// resume prompt. An agent with no pending work reopens on its next prompt.
     pub async fn recover(&self) -> ApiResult<usize> {
+        self.sync_provider_caps().await?;
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
         let candidates = store::recovery_candidates(&self.ctx).await?;
         let mut interrupted_count = 0;
@@ -3498,6 +3548,18 @@ impl Agents {
         }
         Ok(agent)
     }
+}
+
+/// Capabilities that follow from the agent's provider alone, not from what its session reported.
+const PROVIDER_CAPS: &[&str] = &["btw"];
+
+/// The [`PROVIDER_CAPS`] provider `provider` has: `btw` when it has side chats.
+fn provider_caps(providers: &Providers, provider: &str) -> Vec<String> {
+    let mut caps = vec![];
+    if providers.side(provider).is_some() {
+        caps.push("btw".to_string());
+    }
+    caps
 }
 
 /// Merge an `agent.timeline` subscription's logged deltas with the live-only
