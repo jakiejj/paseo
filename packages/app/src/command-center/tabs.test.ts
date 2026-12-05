@@ -6,8 +6,7 @@ import {
   type CommandCenterTab,
 } from "./tabs";
 
-const IN_WORKSPACE = availableCommandCenterTabs({ hasWorkspace: true });
-const NO_WORKSPACE = availableCommandCenterTabs({ hasWorkspace: false });
+const TABS = availableCommandCenterTabs({});
 
 function walk(available: readonly CommandCenterTab[], direction: "next" | "previous") {
   const walked: CommandCenterTab[] = ["all"];
@@ -18,45 +17,24 @@ function walk(available: readonly CommandCenterTab[], direction: "next" | "previ
 }
 
 describe("command center tabs", () => {
-  it("walks All, Workspaces, Files, Actions in a workspace and wraps", () => {
-    expect(walk(IN_WORKSPACE, "next")).toEqual(["all", "workspaces", "files", "actions", "all"]);
-    expect(walk(IN_WORKSPACE, "previous")).toEqual([
-      "all",
-      "actions",
-      "files",
-      "workspaces",
-      "all",
-    ]);
-  });
-
-  it("offers no Files tab outside a workspace, and Tab skips it", () => {
-    expect(NO_WORKSPACE).toEqual(["all", "workspaces", "actions"]);
-    expect(walk(NO_WORKSPACE, "next")).toEqual(["all", "workspaces", "actions", "all"]);
-    expect(walk(NO_WORKSPACE, "previous")).toEqual(["all", "actions", "workspaces", "all"]);
+  it("walks All, Workspaces, Actions and wraps in both directions", () => {
+    expect(TABS).toEqual(["all", "workspaces", "actions"]);
+    expect(walk(TABS, "next")).toEqual(["all", "workspaces", "actions", "all"]);
+    expect(walk(TABS, "previous")).toEqual(["all", "actions", "workspaces", "all"]);
   });
 
   it("opens a requested tab only when it is on offer", () => {
-    expect(resolveCommandCenterTab("files", IN_WORKSPACE)).toBe("files");
-    expect(resolveCommandCenterTab("files", NO_WORKSPACE)).toBe("all");
-    expect(resolveCommandCenterTab("actions", NO_WORKSPACE)).toBe("actions");
+    expect(resolveCommandCenterTab("workspaces", TABS)).toBe("workspaces");
+    expect(resolveCommandCenterTab("actions", TABS)).toBe("actions");
+    expect(resolveCommandCenterTab("all", ["workspaces"])).toBe("all");
   });
 });
 
 describe("command center tabs with timeline search", () => {
-  it("offers Messages after Workspaces when the hosts search timelines", () => {
-    expect(availableCommandCenterTabs({ hasWorkspace: true, hasTimelineSearch: true })).toEqual([
-      "all",
-      "workspaces",
-      "messages",
-      "files",
-      "actions",
-    ]);
-    expect(availableCommandCenterTabs({ hasWorkspace: false, hasTimelineSearch: true })).toEqual([
-      "all",
-      "workspaces",
-      "messages",
-      "actions",
-    ]);
-    expect(resolveCommandCenterTab("messages", IN_WORKSPACE)).toBe("all");
+  it("offers Messages after Workspaces only when the hosts search timelines", () => {
+    const withSearch = availableCommandCenterTabs({ hasTimelineSearch: true });
+    expect(withSearch).toEqual(["all", "workspaces", "messages", "actions"]);
+    expect(resolveCommandCenterTab("messages", withSearch)).toBe("messages");
+    expect(resolveCommandCenterTab("messages", TABS)).toBe("all");
   });
 });

@@ -39,7 +39,7 @@ const ThemedCopy = withUnistyles(Copy);
 
 export function LinkMenuSurface({ link }: { link: OpenedLink }): ReactElement {
   if (link.kind === "path") return <PathLinkMenu link={link} />;
-  if (link.kind === "web") return <WebLinkMenu link={link} />;
+  if (link.kind === "link") return <UrlLinkMenu link={link} />;
   return (
     <ContextMenuContent testID={TEST_ID}>
       <CopyLinkItem url={link.url} />
@@ -47,26 +47,44 @@ export function LinkMenuSurface({ link }: { link: OpenedLink }): ReactElement {
   );
 }
 
-function WebLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "web" }> }): ReactElement {
+function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }): ReactElement {
   const { t } = useTranslation();
-  const { url, workspace } = link;
-  const openInPaseo = useMemo(() => {
+  const toast = useToast();
+  const { linkKind, url, workspace } = link;
+  const openInWorkspaceBrowser = useMemo(() => {
     const workspaceId = workspace?.workspaceId;
-    if (!getIsElectron() || !workspace || !workspaceId) return null;
+    if (linkKind !== "web" || !getIsElectron() || !workspace || !workspaceId) return null;
     return () => openUrlInWorkspaceBrowser({ serverId: workspace.serverId, workspaceId, url });
-  }, [url, workspace]);
-  const openInBrowser = useCallback(() => void openExternalUrl(url), [url]);
+  }, [linkKind, url, workspace]);
+  const openLink = useCallback(() => {
+    void openExternalUrl(url).catch((error) => {
+      console.warn("[LinkMenu] Failed to open external URL", error);
+      toast.error(t("workspace.linkActions.openFailed"));
+    });
+  }, [t, toast, url]);
 
   return (
     <ContextMenuContent testID={TEST_ID} sheetTitle={url}>
-      {openInPaseo ? (
-        <LinkItem icon={ThemedGlobe} onSelect={openInPaseo} testID={`${TEST_ID}-open-in-paseo`}>
+      {openInWorkspaceBrowser ? (
+        <LinkItem
+          icon={ThemedGlobe}
+          onSelect={openInWorkspaceBrowser}
+          testID={`${TEST_ID}-open-in-paseo`}
+        >
           {t("workspace.linkActions.openInPaseo")}
         </LinkItem>
       ) : null}
-      <LinkItem icon={ThemedExternalLink} onSelect={openInBrowser} testID={`${TEST_ID}-open`}>
-        {t("workspace.linkActions.openInDefaultBrowser")}
-      </LinkItem>
+      {linkKind === "internal" ? (
+        <LinkItem icon={ThemedGlobe} onSelect={openLink} testID={`${TEST_ID}-open-in-paseo`}>
+          {t("workspace.linkActions.openInPaseo")}
+        </LinkItem>
+      ) : (
+        <LinkItem icon={ThemedExternalLink} onSelect={openLink} testID={`${TEST_ID}-open`}>
+          {linkKind === "external-protocol"
+            ? t("workspace.linkActions.openInExternalApp")
+            : t("workspace.linkActions.openInDefaultBrowser")}
+        </LinkItem>
+      )}
       <CopyLinkItem url={url} />
     </ContextMenuContent>
   );

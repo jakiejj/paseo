@@ -1,25 +1,20 @@
 /**
- * The command center's tabs, in the order Tab walks them. All shows every kind of result; each
- * other tab shows one kind. Messages searches agent timelines on every connected host (Rust
- * daemons only, rust/V2-SPEC.md V12).
+ * The command center's root tabs, in the order Tab walks them. All shows every kind of top-level
+ * result; Workspaces, Messages and Actions focus on one kind. Messages searches agent timelines on
+ * every connected host (Rust daemons only, rust/V2-SPEC.md V12). Scoped lists like Search files
+ * and Switch model open as sub-lists rather than tabs.
  */
-const COMMAND_CENTER_TABS = ["all", "workspaces", "messages", "files", "actions"] as const;
+const COMMAND_CENTER_TABS = ["all", "workspaces", "messages", "actions"] as const;
 
 export type CommandCenterTab = (typeof COMMAND_CENTER_TABS)[number];
 
-/**
- * The tabs on offer, in the order Tab walks them. Files searches the open workspace, so it is
- * offered only when a workspace is open; without one, All lists no files either.
- */
+/** The tabs on offer, in the order Tab walks them. */
 export function availableCommandCenterTabs(context: {
-  hasWorkspace: boolean;
   /** The hosts answer `agent.search`; without it there is no Messages tab. */
   hasTimelineSearch?: boolean;
 }): readonly CommandCenterTab[] {
   return COMMAND_CENTER_TABS.filter(
-    (tab) =>
-      (tab !== "files" || context.hasWorkspace) &&
-      (tab !== "messages" || context.hasTimelineSearch === true),
+    (tab) => tab !== "messages" || context.hasTimelineSearch === true,
   );
 }
 

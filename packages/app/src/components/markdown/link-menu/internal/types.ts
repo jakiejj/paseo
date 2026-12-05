@@ -22,10 +22,12 @@ export interface LinkMenuWorkspace {
 
 type PathInspection = Extract<AssistantFileLinkInspection, { kind: "path" }>;
 
+export type LinkMenuLinkKind = "web" | "external-protocol" | "internal";
+
 /** What a link in Markdown leads to. */
 export type LinkMenuSubject =
   | { kind: "copy"; url: string }
-  | { kind: "web"; url: string; workspace: LinkMenuWorkspace | null }
+  | { kind: "link"; linkKind: LinkMenuLinkKind; url: string; workspace: LinkMenuWorkspace | null }
   | {
       kind: "path";
       source: AssistantFileLinkSource;
@@ -34,7 +36,7 @@ export type LinkMenuSubject =
     };
 
 export type OpenedLink =
-  | Extract<LinkMenuSubject, { kind: "web" | "copy" }>
+  | Extract<LinkMenuSubject, { kind: "link" | "copy" }>
   | (Extract<LinkMenuSubject, { kind: "path" }> & {
       lookup: Promise<AssistantFileLinkPath | null>;
       /** Null while the host is being asked, and when nothing matches. */

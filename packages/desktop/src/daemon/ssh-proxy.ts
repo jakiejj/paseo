@@ -4,7 +4,7 @@ import {
   DEFAULT_SSH_DAEMON_PORT,
   type SshTransportTarget,
 } from "@getpaseo/protocol/ssh-transport";
-import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
+import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
 
 export { resolveSshFailureDetail } from "@getpaseo/client/node/lean";
 
@@ -37,7 +37,7 @@ export function buildSshSpawnEnv(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const env = { ...baseEnv };
-  stripAppImageRuntimeEnv(env, { platform });
+  stripLinuxDesktopRuntimeEnv(env, { platform });
   return env;
 }
 

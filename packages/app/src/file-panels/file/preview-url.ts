@@ -1,3 +1,4 @@
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import {
   persistAttachmentFromBytes,
   releaseAttachmentPreviewUrl,
@@ -23,10 +24,18 @@ export const createFilePreviewUrl: FileSession["createUrl"] = async ({
     mimeType,
     fileName: getFileNameFromPath(target.path),
   });
-  const url = await resolveAttachmentPreviewUrl(attachment);
+  const releaseRetention = retainAttachmentForGarbageCollection(attachment.id);
+  let url: string;
+  try {
+    url = await resolveAttachmentPreviewUrl(attachment);
+  } catch (error) {
+    releaseRetention();
+    throw error;
+  }
   return {
     url,
     release() {
+      releaseRetention();
       void releaseAttachmentPreviewUrl({ attachment, url });
     },
   };

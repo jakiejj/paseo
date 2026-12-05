@@ -1,4 +1,4 @@
-import type { CommandCenterContribution } from "./contributions";
+import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
 import {
   buildContributionSections,
   LEADING_SECTION_BAND,
@@ -26,6 +26,8 @@ export interface CommandCenterSectionTitles {
 
 export interface CommandCenterSectionsInput {
   tab: CommandCenterTab;
+  /** Active drill-down sub-list, or null when viewing the root tabs. */
+  sublist?: CommandCenterSublist | null;
   query: string;
   rankWorkspaces: WorkspaceRanker;
   workspaces: readonly CommandCenterWorkspaceResult[];
@@ -86,7 +88,10 @@ function workspacesSection(input: CommandCenterSectionsInput): CommandCenterResu
   };
 }
 
-function filesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+function filesSection(
+  input: CommandCenterSectionsInput,
+  options: { hideTitle?: boolean } = {},
+): CommandCenterResultSection {
   // File rows are matched by the daemon, so they carry no client-side score and cannot be
   // relevance-compared against the rows that do. Pinning them keeps the section comparator
   // total: band is decided before any score is read.
@@ -94,7 +99,7 @@ function filesSection(input: CommandCenterSectionsInput): CommandCenterResultSec
     id: "files",
     band: PINNED_SECTION_BAND,
     rank: 4,
-    title: input.titles.files,
+    title: options.hideTitle ? undefined : input.titles.files,
     results: input.files,
   };
 }
@@ -111,24 +116,32 @@ function messagesSection(input: CommandCenterSectionsInput): CommandCenterResult
 }
 
 /**
- * The sections a tab shows. All mixes every kind and leads with recent workspaces until
- * something is typed; every other tab lists everything of its one kind.
+ * The sections the current Command Center view shows. When a sub-list is active it owns the
+ * whole list; otherwise All mixes top-level results and leads with recent workspaces until
+ * something is typed, while Workspaces and Actions list their own kind.
  */
 export function buildCommandCenterSections(
   input: CommandCenterSectionsInput,
 ): CommandCenterResultSection[] {
+  if (input.sublist) {
+    if (input.sublist.kind === "workspace-files") {
+      return [filesSection(input, { hideTitle: true })];
+    }
+    return buildContributionSections(input.sublist.items, input.query, {
+      includeQueryOnly: true,
+      hideSectionTitle: true,
+    });
+  }
   switch (input.tab) {
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (!input.query.trim()) return [recentWorkspacesSection(input), ...actions];
-      return [...actions, workspacesSection(input), messagesSection(input), filesSection(input)];
+      return [...actions, workspacesSection(input), messagesSection(input)];
     }
     case "workspaces":
       return [workspacesSection(input)];
     case "messages":
       return [messagesSection(input)];
-    case "files":
-      return [filesSection(input)];
     case "actions":
       return buildContributionSections(input.contributions, input.query, {
         includeQueryOnly: true,

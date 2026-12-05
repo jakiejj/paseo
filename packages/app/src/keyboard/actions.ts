@@ -44,6 +44,7 @@ export type KeyboardActionId =
   | "workspace.navigate.relative"
   | "navigation.back"
   | "navigation.forward"
+  | "workspace.switcher.cycle"
   | "sidebar.toggle.left"
   | "sidebar.toggle.right"
   | "sidebar.toggle.both"

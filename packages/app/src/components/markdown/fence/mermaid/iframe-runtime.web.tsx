@@ -11,13 +11,6 @@ export interface MermaidRenderedMessage {
   width: number;
 }
 
-// The runtime document is 3.4 MB. It loads with the first diagram, not with the app.
-let runtimeHtml: Promise<string> | undefined;
-function loadRuntimeHtml(): Promise<string> {
-  runtimeHtml ??= import("./runtime/html.gen").then((module) => module.mermaidRuntimeHtml);
-  return runtimeHtml;
-}
-
 interface MermaidIframeRuntimeProps {
   request: MermaidRenderRequest | null;
   onRendered: (message: MermaidRenderedMessage) => void;
@@ -31,20 +24,9 @@ export function MermaidIframeRuntime({
   onRenderFailed,
 }: MermaidIframeRuntimeProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [runtimeHtml, setRuntimeHtml] = useState<string | null>();
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
-  const [html, setHtml] = useState<string | null>(null);
-
-  useEffect(() => {
-    let mounted = true;
-    void loadRuntimeHtml().then((loaded) => {
-      if (mounted) setHtml(loaded);
-      return undefined;
-    });
-    return () => {
-      mounted = false;
-    };
-  }, []);
 
   const sendRequest = useCallback((current: MermaidRenderRequest | null) => {
     const target = iframeRef.current?.contentWindow;
@@ -62,6 +44,26 @@ export function MermaidIframeRuntime({
   useEffect(() => {
     sendRequest(driverRef.current?.update(request) ?? null);
   }, [request, sendRequest]);
+
+  useEffect(() => {
+    let mounted = true;
+    async function loadRuntime() {
+      try {
+        const { mermaidRuntimeHtml } = await import("./runtime/html.gen");
+        if (mounted) setRuntimeHtml(mermaidRuntimeHtml);
+      } catch {
+        if (mounted) setRuntimeHtml(null);
+      }
+    }
+    void loadRuntime();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (runtimeHtml === null && request) onRenderFailed(request.revision);
+  }, [runtimeHtml, request, onRenderFailed]);
 
   useEffect(() => {
     function receiveMessage(event: MessageEvent): void {
@@ -84,8 +86,7 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
-  // The driver holds requests until the frame reports its bridge, so a late frame loses nothing.
-  if (html === null) return null;
+  if (!runtimeHtml) return null;
 
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
@@ -96,7 +97,7 @@ export function MermaidIframeRuntime({
       aria-hidden
       inert
       sandbox="allow-scripts"
-      srcDoc={html}
+      srcDoc={runtimeHtml}
       tabIndex={-1}
       style={iframeStyle}
     />

@@ -15,6 +15,7 @@ import {
   type ChordState,
   buildEffectiveBindings,
   getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherReleaseModifier,
 } from "@/keyboard/keyboard-shortcuts";
 import { shouldPublishBrowserShortcutPolicy } from "@/keyboard/internal/sources/electron-browser";
 import type { KeyboardShortcutPayload } from "@/keyboard/actions";
@@ -31,9 +32,16 @@ import { buildOpenProjectRoute } from "@/utils/host-routes";
 import { traverseNavigationHistoryNow } from "@/navigation/history/runtime";
 import {
   type ActiveWorkspaceSelection,
+  getLastWorkspaceSelection,
   navigateToLastWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import {
+  cancelWorkspaceSwitcherIfPending,
+  handleWorkspaceSwitcherBlur,
+  handleWorkspaceSwitcherKeyUp,
+  triggerWorkspaceSwitcherCycle,
+} from "@/workspace-switcher";
 
 export function useKeyboardShortcuts({
   enabled,
@@ -129,6 +137,22 @@ export function useKeyboardShortcuts({
         };
         navigateToWorkspace({ serverId: action.serverId, workspaceId: action.workspaceId });
         return true;
+      case "workspace-switcher-cycle": {
+        const currentWorkspace = activeWorkspaceSelection
+          ? (getLastWorkspaceSelection() ?? activeWorkspaceSelection)
+          : null;
+        const releaseModifier = getWorkspaceSwitcherReleaseModifier({
+          delta: action.delta,
+          isMac,
+          usesDesktopBindings,
+          bindings,
+        });
+        return triggerWorkspaceSwitcherCycle({
+          delta: action.delta,
+          releaseModifier,
+          currentWorkspace,
+        });
+      }
       case "navigate-last-workspace":
         if (navigateToLastWorkspace()) {
           return true;
@@ -154,7 +178,12 @@ export function useKeyboardShortcuts({
         if (action.nextOpen) {
           captureFocusRestore();
         }
-        useKeyboardShortcutsStore.getState().setCommandCenterOpen(action.nextOpen, action.tab);
+        useKeyboardShortcutsStore
+          .getState()
+          .setCommandCenterOpen(
+            action.nextOpen,
+            action.sublistId ? { sublistId: action.sublistId } : undefined,
+          );
         return true;
       }
       case "shortcuts-dialog-toggle":
@@ -257,11 +286,20 @@ export function useKeyboardShortcuts({
 
   const handleKeyDown = useStableEvent((input: KeyboardSourceInput) => {
     heldModifiers.handleKeyDown(input.event);
+    if (
+      (input.event.key === "Escape" || input.event.code === "Escape") &&
+      cancelWorkspaceSwitcherIfPending()
+    ) {
+      input.event.preventDefault();
+      input.event.stopPropagation();
+      return true;
+    }
     return pipeline.keyDown(input);
   });
 
   const handleKeyUp = useStableEvent((event: KeyboardInputEvent) => {
     heldModifiers.handleKeyUp(event);
+    handleWorkspaceSwitcherKeyUp(event);
     const key = event.key ?? "";
     if (key === badgeModifierKey) {
       setBadgeModifierDown(false);
@@ -270,6 +308,7 @@ export function useKeyboardShortcuts({
 
   const handleBlur = useStableEvent(() => {
     heldModifiers.reset();
+    handleWorkspaceSwitcherBlur();
     resetModifiers();
   });
 

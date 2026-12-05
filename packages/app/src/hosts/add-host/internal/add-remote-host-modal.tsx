@@ -1,15 +1,8 @@
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Text,
-  View,
-  type PressableStateCallbackType,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Eye, EyeOff, Terminal } from "lucide-react-native";
+import { Terminal } from "lucide-react-native";
 import { openRemoteHostForm, type RemoteHostMethod } from "./model";
 import { useStore } from "zustand";
 import {
@@ -21,11 +14,6 @@ import type { HostProfile } from "@/types/host-connection";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import {
-  CONTROL_HEIGHTS,
-  createControlGeometry,
-  resolveControlInteractionStyles,
-} from "@/components/ui/control-geometry";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
@@ -33,56 +21,18 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const ThemedTerminal = withUnistyles(Terminal);
-const ThemedEye = withUnistyles(Eye, (theme) => ({ color: theme.colors.foregroundMuted }));
-const ThemedEyeOff = withUnistyles(EyeOff, (theme) => ({ color: theme.colors.foregroundMuted }));
 
-const styles = StyleSheet.create((theme) => {
-  const geometry = createControlGeometry(theme);
-  return {
-    helper: {
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.sm,
-    },
-    passwordRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      alignSelf: "stretch",
-      width: "100%",
-      gap: theme.spacing[2],
-    },
-    passwordInputWrap: {
-      flex: 1,
-      minWidth: 0,
-    },
-    // Boxed adornment next to the field: same height and radius as the field
-    // chrome, and the shared interaction phases.
-    iconButton: {
-      minHeight: CONTROL_HEIGHTS.md,
-      width: CONTROL_HEIGHTS.md,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: theme.borderRadius.lg,
-      backgroundColor: theme.colors.surface2,
-    },
-    controlRest: {
-      ...geometry.controlRest,
-    },
-    controlHover: {
-      ...geometry.controlHover,
-    },
-    controlActive: {
-      ...geometry.controlActive,
-    },
-    controlDisabled: {
-      ...geometry.controlDisabled,
-    },
-    actions: {
-      flexDirection: "row",
-      gap: theme.spacing[3],
-      marginTop: theme.spacing[2],
-    },
-  };
-});
+const styles = StyleSheet.create((theme) => ({
+  helper: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  actions: {
+    flexDirection: "row",
+    gap: theme.spacing[3],
+    marginTop: theme.spacing[2],
+  },
+}));
 
 interface AddRemoteHostModalProps {
   method: RemoteHostMethod;
@@ -186,31 +136,6 @@ export function AddRemoteHostModal({
         : null,
     [t, targetError],
   );
-  const handleTogglePasswordVisibility = useCallback(() => {
-    setIsPasswordVisible((currentlyVisible) => !currentlyVisible);
-  }, []);
-  const iconButtonStyle = useCallback(
-    (
-      state: PressableStateCallbackType & { hovered?: boolean; focused?: boolean },
-    ): StyleProp<ViewStyle> => [
-      styles.iconButton,
-      resolveControlInteractionStyles(
-        {
-          controlRest: styles.controlRest,
-          controlHover: styles.controlHover,
-          controlActive: styles.controlActive,
-          controlDisabled: styles.controlDisabled,
-        },
-        {
-          hovered: state.hovered,
-          pressed: state.pressed,
-          focused: state.focused,
-          disabled: busy,
-        },
-      ),
-    ],
-    [busy],
-  );
   const handleSubmit = useCallback(() => void handleSave(), [handleSave]);
 
   return (
@@ -273,37 +198,25 @@ export function AddRemoteHostModal({
         </>
       ) : null}
       <Field label={t(`${translation}.fields.password`)} testID={`${testIdPrefix}-password`}>
-        <View style={styles.passwordRow}>
-          <View style={styles.passwordInputWrap}>
-            <FormTextInput
-              testID={`${testIdPrefix}-password-input`}
-              accessibilityLabel={t(`${translation}.fields.password`)}
-              initialValue=""
-              onChangeText={form.setPassword}
-              placeholder={t("pairing.remoteSsh.fields.optional")}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry={!isPasswordVisible}
-              editable={!busy}
-              returnKeyType="done"
-              onSubmitEditing={handleSubmit}
-            />
-          </View>
-          <PressHighlight
-            style={iconButtonStyle}
-            onPress={handleTogglePasswordVisibility}
-            disabled={busy}
-            accessibilityRole="button"
-            accessibilityLabel={
-              isPasswordVisible
-                ? t("pairing.remoteSsh.passwordVisibility.hide")
-                : t("pairing.remoteSsh.passwordVisibility.show")
-            }
-            testID={`${testIdPrefix}-password-visibility-toggle`}
-          >
-            {isPasswordVisible ? <ThemedEyeOff size={18} /> : <ThemedEye size={18} />}
-          </PressHighlight>
-        </View>
+        <FormTextInput
+          testID={`${testIdPrefix}-password-input`}
+          accessibilityLabel={t(`${translation}.fields.password`)}
+          initialValue=""
+          onChangeText={form.setPassword}
+          placeholder={t("pairing.remoteSsh.fields.optional")}
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+          revealable
+          revealed={isPasswordVisible}
+          onRevealedChange={setIsPasswordVisible}
+          revealAccessibilityLabel={t("pairing.remoteSsh.passwordVisibility.show")}
+          hideAccessibilityLabel={t("pairing.remoteSsh.passwordVisibility.hide")}
+          revealTestID={`${testIdPrefix}-password-visibility-toggle`}
+          editable={!busy}
+          returnKeyType="done"
+          onSubmitEditing={handleSubmit}
+        />
       </Field>
       {refusalPresentation ? (
         <HostRefusalInlineAlert
