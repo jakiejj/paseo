@@ -9,18 +9,19 @@
 //! refused, sends one prompt, keeps the assistant text, then stops the
 //! adapter and deletes the transcript the CLI wrote.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paseo_core::services::ProviderLlm;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx};
+use paseo_plugin::Transcripts;
 use serde_json::{Value, json};
 
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
+use crate::procs;
 use crate::providers::Providers;
-use crate::{procs, sessions};
 
 /// Whole call, adapter start included (an npx cold start is slow).
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -43,7 +44,8 @@ impl ProviderLlm for AgentProviderLlm {
         let provider = self.provider_of(agent).await?;
         let launch = self.providers.resolve_agent(&provider).await?;
         let prompt = prompt_text(instructions, input, &schema);
-        let text = run(&self.ctx, &provider, &launch, &prompt).await?;
+        let transcripts = self.providers.transcripts_in(&provider, &launch.env);
+        let text = run(&self.ctx, &provider, &launch, transcripts, &prompt).await?;
         parse_json(&text)
     }
 }
@@ -112,7 +114,13 @@ impl Handler for Collect {
     async fn closed(&self, _conn: &Arc<Conn>) {}
 }
 
-async fn run(ctx: &Ctx, provider: &str, launch: &Launch, prompt: &str) -> ApiResult<String> {
+async fn run(
+    ctx: &Ctx,
+    provider: &str,
+    launch: &Launch,
+    transcripts: Option<(Arc<dyn Transcripts>, PathBuf)>,
+    prompt: &str,
+) -> ApiResult<String> {
     let dir = tempfile::Builder::new()
         .prefix("paseo-llm-")
         .tempdir()
@@ -154,7 +162,11 @@ async fn run(ctx: &Ctx, provider: &str, launch: &Launch, prompt: &str) -> ApiRes
         Some(Ok(Err(e))) => return Err(err(e.to_string())),
         Some(Ok(Ok((sid, _)))) => sid,
     };
-    remove_transcript(provider, launch, dir.path(), &sid).await;
+    if let Some((transcripts, state)) = transcripts {
+        // The CLI's transcript would show up as an importable session.
+        let cwd = dir.path().to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || transcripts.discard(&state, &cwd, &sid)).await;
+    }
     let text = std::mem::take(&mut *paseo_core::lock(&handler.text));
     if text.trim().is_empty() {
         return Err(err("empty reply".into()));
@@ -172,28 +184,6 @@ fn initialize_params() -> Value {
         },
         "clientInfo": {"name": "paseo", "version": paseo_protocol::BUILD_VERSION},
     })
-}
-
-/// The CLI's transcript would show up as an importable session; delete it
-/// (and Claude Code's project folder for the temp dir).
-async fn remove_transcript(provider: &str, launch: &Launch, cwd: &Path, sid: &str) {
-    let env = launch.env.clone();
-    let lookup = move |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
-    let Some(state) = sessions::state_dir(provider, &lookup) else {
-        return;
-    };
-    let (provider, cwd, sid) = (provider.to_string(), cwd.to_path_buf(), sid.to_string());
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Some(p) = sessions::transcript_path(&provider, &state, &cwd, &sid) {
-            let _ = std::fs::remove_file(&p);
-            if provider == "claude"
-                && let Some(project) = p.parent()
-            {
-                let _ = std::fs::remove_dir_all(project);
-            }
-        }
-    })
-    .await;
 }
 
 /// The first JSON object in the reply: models add prose or a Markdown fence.

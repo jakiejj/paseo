@@ -10,7 +10,9 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use paseo_plugin::{BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch, async_trait};
+use paseo_plugin::{
+    BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch, Transcripts, async_trait,
+};
 use serde_json::Value;
 
 pub struct Claude;
@@ -33,9 +35,9 @@ impl BackgroundTasks for Claude {
                 .cloned()
                 .or_else(|| std::env::var(k).ok())
         };
-        let transcript = crate::sessions::state_dir("claude", &env).and_then(|dir| {
-            crate::sessions::transcript_path("claude", &dir, &session.cwd, &session.session_id)
-        });
+        let transcript = crate::sessions::Claude
+            .state_dir(&env)
+            .and_then(|dir| crate::sessions::Claude.path(&dir, &session.cwd, &session.session_id));
         let mut tail = transcript.map(Tail::at_end);
         let shared = Arc::new(Mutex::new(Shared {
             reducer: Reducer::default(),
@@ -741,13 +743,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("test fixture");
         let session = session(dir.path(), "SID");
         std::fs::create_dir_all(dir.path().join("work")).expect("test fixture");
-        let transcript = crate::sessions::transcript_path(
-            "claude",
+        let transcript = crate::sessions::claude_transcript(
             &dir.path().join("config"),
             &dir.path().join("work"),
             "SID",
-        )
-        .expect("test fixture");
+        );
         std::fs::create_dir_all(transcript.parent().expect("test fixture")).expect("test fixture");
         std::fs::write(&transcript, "").expect("test fixture");
         let out = dir.path().join("blo6v1773.output");

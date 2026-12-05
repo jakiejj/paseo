@@ -330,6 +330,28 @@ impl Providers {
         self.plugin(id)?.background_tasks()
     }
 
+    /// The transcripts of provider `id`'s CLI and where it keeps them, with
+    /// the provider's env over the daemon's.
+    pub fn transcripts(
+        &self,
+        id: &str,
+    ) -> Option<(Arc<dyn paseo_plugin::Transcripts>, std::path::PathBuf)> {
+        self.transcripts_in(id, &self.env(id))
+    }
+
+    /// [`Providers::transcripts`] for an adapter that runs with `env` on top
+    /// of the daemon's.
+    pub fn transcripts_in(
+        &self,
+        id: &str,
+        env: &BTreeMap<String, String>,
+    ) -> Option<(Arc<dyn paseo_plugin::Transcripts>, std::path::PathBuf)> {
+        let transcripts = self.plugin(id)?.transcripts()?;
+        let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
+        let dir = transcripts.state_dir(&lookup)?;
+        Some((transcripts, dir))
+    }
+
     /// The plugin that contributed provider `id`.
     pub fn plugin(&self, id: &str) -> Option<Arc<dyn ProviderPlugin>> {
         self.list.get(id).and_then(|p| p.plugin.clone())

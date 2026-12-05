@@ -180,6 +180,11 @@ pub trait ProviderPlugin: Send + Sync {
         None
     }
 
+    /// The transcripts this provider's CLI writes; none by default.
+    fn transcripts(&self) -> Option<Arc<dyn crate::Transcripts>> {
+        None
+    }
+
     /// The background tasks of this provider's sessions; none by default.
     fn background_tasks(&self) -> Option<Arc<dyn crate::BackgroundTasks>> {
         None

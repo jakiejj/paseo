@@ -29,6 +29,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use paseo_plugin::{TranscriptItem, Transcripts};
+
 use crate::runtime::{AGENTS_TOPIC, Agents};
 use crate::sessions;
 use crate::store;
@@ -178,18 +180,16 @@ impl State {
         {
             return;
         }
-        let env = self.agents.providers.env(&a.provider);
-        let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
-        let Some(state_dir) = sessions::state_dir(&a.provider, &lookup) else {
+        let Some((transcripts, state_dir)) = self.agents.providers.transcripts(&a.provider) else {
             return;
         };
         let Ok(ws) = self.ctx.workspace(&a.workspace_id).await else {
             self.missing.insert(a.id.clone(), Instant::now());
             return;
         };
-        let (provider, sid) = (a.provider.clone(), session_id.to_string());
+        let sid = session_id.to_string();
         let found = tokio::task::spawn_blocking(move || {
-            sessions::transcript_path(&provider, &state_dir, Path::new(&ws.path), &sid)
+            transcripts.path(&state_dir, Path::new(&ws.path), &sid)
         })
         .await
         .ok()
@@ -330,7 +330,14 @@ async fn sync(
     let (end, bytes) = tokio::task::spawn_blocking(move || read_new(&file, from)).await??;
     let mut added = 0;
     if stored.is_some() && !own && !bytes.is_empty() {
-        let mut items = parse(provider, &bytes);
+        let mut items = match agents
+            .providers
+            .plugin(provider)
+            .and_then(|p| p.transcripts())
+        {
+            Some(t) => parse(t.as_ref(), &bytes),
+            None => vec![],
+        };
         if !items.is_empty() {
             items.push((
                 TimelineKind::TurnEnd,
@@ -381,20 +388,36 @@ fn read_new(path: &Path, from: Option<u64>) -> std::io::Result<(u64, Vec<u8>)> {
     Ok((from + keep as u64, buf))
 }
 
-/// Timeline items for the transcript lines in `bytes`.
-pub fn parse(provider: &str, bytes: &[u8]) -> Vec<(TimelineKind, Value)> {
+/// The items `record` makes of each JSON line in `bytes`.
+pub(crate) fn items(
+    bytes: &[u8],
+    record: impl Fn(&Value, &mut Vec<(TimelineKind, Value)>),
+) -> Vec<TranscriptItem> {
     let mut out = vec![];
     for line in bytes.split(|&b| b == b'\n') {
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        match provider {
-            "claude" if v["isSidechain"] != true => claude_record(&v, &mut out),
-            "codex" => codex_record(&v, &mut out),
-            _ => {}
+        if let Ok(v) = serde_json::from_slice::<Value>(line) {
+            record(&v, &mut out);
         }
     }
-    out
+    out.into_iter()
+        .map(|(kind, data)| TranscriptItem {
+            kind: serde_json::to_value(kind)
+                .ok()
+                .and_then(|k| k.as_str().map(String::from))
+                .unwrap_or_default(),
+            data,
+        })
+        .collect()
+}
+
+/// Timeline items for the transcript lines in `bytes`, read by
+/// `transcripts`; items of a kind the timeline does not know are dropped.
+pub fn parse(transcripts: &dyn Transcripts, bytes: &[u8]) -> Vec<(TimelineKind, Value)> {
+    transcripts
+        .items(bytes)
+        .into_iter()
+        .filter_map(|i| Some((serde_json::from_value(Value::String(i.kind)).ok()?, i.data)))
+        .collect()
 }
 
 fn str_at<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -421,8 +444,7 @@ pub(crate) fn message(text: &str) -> Value {
     json!({"text": text, "external": true})
 }
 
-/// One Claude Code record's items. [`parse`] skips sidechain records (a
-/// subagent's); `crate::subagents` reads them from the subagent's own file.
+/// One Claude Code record's items.
 pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     let content = &v["message"]["content"];
     match v["type"].as_str() {
@@ -673,7 +695,7 @@ mod tests {
 
     #[test]
     fn parses_a_claude_turn() {
-        let items = parse("claude", APPENDED.as_bytes());
+        let items = parse(&sessions::Claude, APPENDED.as_bytes());
         let kinds: Vec<_> = items.iter().map(|(k, _)| *k).collect();
         assert_eq!(
             kinds,
@@ -705,7 +727,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let items = parse("claude", lines.as_bytes());
+        let items = parse(&sessions::Claude, lines.as_bytes());
         assert_eq!(items.len(), 2);
         let (kind, d) = &items[0];
         assert_eq!(*kind, TimelineKind::ToolCall);
@@ -738,7 +760,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"agent_message","message":"All green."}}"#,
         ]
         .join("\n");
-        let items = parse("codex", lines.as_bytes());
+        let items = parse(&sessions::Codex, lines.as_bytes());
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].1["text"], "run the tests");
         assert_eq!(items[1].1["title"], "bash -lc npm test");
@@ -770,8 +792,7 @@ mod tests {
         store::init_schema(&ctx)?;
 
         // The transcript as adopted: history already in the timeline.
-        let path = sessions::transcript_path("claude", &claude_dir, &repo, "sess-1")
-            .ok_or_else(|| anyhow::anyhow!("no path"))?;
+        let path = sessions::claude_transcript(&claude_dir, &repo, "sess-1");
         std::fs::create_dir_all(path.parent().unwrap_or(&repo))?;
         std::fs::write(
             &path,

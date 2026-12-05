@@ -3850,7 +3850,9 @@ async fn probe(
         procs::stop_group(pid, PROBE_GRACE).await;
         procs::forget(&ctx, pid).await;
     }
-    remove_unused_claude_project(&launch, dir.path());
+    if let Some((transcripts, state)) = providers.transcripts_in(&id, &launch.env) {
+        transcripts.discard_unused(&state, dir.path());
+    }
     let resp = match res {
         None => return,
         Some(Ok(Ok(v))) => v,
@@ -3880,28 +3882,6 @@ async fn probe(
     if let Err(e) = providers.remember(&ctx, &id, cat).await {
         tracing::warn!("probing provider {id}: {e}");
     }
-}
-
-/// Claude Code makes `<config>/projects/<cwd>/memory/` for every session,
-/// even one that never ran a turn (no transcript, so nothing to import).
-/// Remove the probe's when that empty directory is all there is.
-fn remove_unused_claude_project(launch: &Launch, cwd: &Path) {
-    let config = launch
-        .env
-        .get("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
-    let Some(config) = config else { return };
-    let slug: String = cwd
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let project = config.join("projects").join(slug);
-    // `remove_dir` leaves anything that is not empty.
-    let _ = std::fs::remove_dir(project.join("memory"));
-    let _ = std::fs::remove_dir(&project);
 }
 
 /// Write an agent row and its `agents` upsert in one transaction.

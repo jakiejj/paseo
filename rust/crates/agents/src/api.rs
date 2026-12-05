@@ -19,7 +19,7 @@ use crate::runtime::{
 use crate::runtime::{
     BackgroundTask, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult, TASKS_TOPIC,
 };
-use crate::sessions::{self, ProviderSession};
+use crate::sessions::ProviderSession;
 use crate::store::{self, Page};
 use crate::{profiles, search, subagents};
 
@@ -617,9 +617,7 @@ async fn subagent_session(
     let Some(session_id) = agent.session_id.clone() else {
         return Ok(None);
     };
-    let env = agents.providers.env(&agent.provider);
-    let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
-    let Some(state_dir) = sessions::state_dir(&agent.provider, &lookup) else {
+    let Some((_, state_dir)) = agents.providers.transcripts(&agent.provider) else {
         return Ok(None);
     };
     let cwd = ctx.workspace(&agent.workspace_id).await?.path;
@@ -1406,15 +1404,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ImportParams| {
             let a = a.clone();
             async move {
-                // Claude Code and Codex keep transcripts we can read: the
-                // session must have run in the workspace's directory.
-                let env = a.providers.env(&p.provider);
-                let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
-                if let Some(dir) = sessions::state_dir(&p.provider, &lookup) {
+                // A provider whose transcripts we can read: the session
+                // must have run in the workspace's directory.
+                if let Some((transcripts, dir)) = a.providers.transcripts(&p.provider) {
                     let cwd = req.ctx.workspace(&p.workspace_id).await?.path;
-                    let (provider, id) = (p.provider.clone(), p.session_id.clone());
+                    let id = p.session_id.clone();
                     let found = tokio::task::spawn_blocking(move || {
-                        sessions::ran_in(&provider, &dir, std::path::Path::new(&cwd), &id)
+                        transcripts.ran_in(&dir, std::path::Path::new(&cwd), &id)
                     })
                     .await
                     .map_err(internal)?;
@@ -1446,7 +1442,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.sessions.list",
         MethodOpts::client(
-            "Recent Claude Code and Codex sessions in a directory that no agent here has adopted, newest first (for agent.import)",
+            "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)",
         ),
         move |req, p: SessionsParams| {
             let a = a.clone();
@@ -1470,10 +1466,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     .into_iter()
                     .filter(|id| p.provider.as_ref().is_none_or(|p| p == id))
                     .filter_map(|id| {
-                        let env = a.providers.env(&id);
-                        let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
-                        let dir = sessions::state_dir(&id, &lookup)?;
-                        Some((id, dir))
+                        let (transcripts, dir) = a.providers.transcripts(&id)?;
+                        Some((id, transcripts, dir))
                     })
                     .collect();
                 // Hidden: sessions an agent here already resumes.
@@ -1485,10 +1479,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         .collect();
                 let mut found = tokio::task::spawn_blocking(move || {
                     let mut all = vec![];
-                    for (id, dir) in wanted {
+                    for (id, transcripts, dir) in wanted {
                         all.extend(
-                            sessions::list(&id, &dir, std::path::Path::new(&cwd), limit.saturating_add(adopted.len()))
+                            transcripts
+                                .list(&dir, std::path::Path::new(&cwd), limit.saturating_add(adopted.len()))
                                 .into_iter()
+                                .map(|s| ProviderSession::new(&id, s))
                                 .filter(|s| {
                                     !adopted.contains(&(s.provider.clone(), s.session_id.clone()))
                                 }),

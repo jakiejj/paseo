@@ -11,6 +11,7 @@ pub mod provider;
 mod serve;
 pub mod side;
 pub mod tasks;
+pub mod transcripts;
 pub mod usage;
 
 pub use async_trait::async_trait;
@@ -21,6 +22,7 @@ pub use provider::{
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};
 pub use tasks::{AdapterLink, BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch};
+pub use transcripts::{EnvLookup, TranscriptItem, TranscriptSession, Transcripts};
 pub use usage::UsageSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

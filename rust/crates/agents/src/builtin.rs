@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use paseo_plugin::{
     BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
-    SideConversations,
+    SideConversations, Transcripts,
 };
 
 /// Pinned adapters, run through npx when not installed (npx only until
@@ -78,6 +78,10 @@ impl ProviderPlugin for Claude {
         Some(Arc::new(crate::btw::claude::Claude))
     }
 
+    fn transcripts(&self) -> Option<Arc<dyn Transcripts>> {
+        Some(Arc::new(crate::sessions::Claude))
+    }
+
     fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
         Some(Arc::new(crate::background::claude::Claude))
     }
@@ -103,6 +107,10 @@ impl ProviderPlugin for Codex {
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
         Some(Arc::new(crate::btw::codex::Codex))
+    }
+
+    fn transcripts(&self) -> Option<Arc<dyn Transcripts>> {
+        Some(Arc::new(crate::sessions::Codex))
     }
 
     fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {

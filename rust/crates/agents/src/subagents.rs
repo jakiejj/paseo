@@ -348,7 +348,7 @@ impl ClaudeChild {
 
 /// The parent transcript and the subagent files beside it.
 fn claude_files(s: &Session) -> Option<(PathBuf, Vec<ClaudeChild>)> {
-    let parent = sessions::transcript_path("claude", &s.state_dir, &s.cwd, &s.session_id)?;
+    let parent = sessions::claude_transcript(&s.state_dir, &s.cwd, &s.session_id);
     let dir = parent.with_extension("").join("subagents");
     let mut children = vec![];
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -567,7 +567,7 @@ fn codex_index(state_dir: &Path) -> HashMap<String, PathBuf> {
 }
 
 fn codex_list(s: &Session) -> Vec<Subagent> {
-    let Some(root) = sessions::transcript_path("codex", &s.state_dir, &s.cwd, &s.session_id) else {
+    let Some(root) = sessions::codex_rollouts(&s.state_dir, &s.session_id).next() else {
         return vec![];
     };
     let root_summary = cached(&CODEX_CACHE, &root, codex_summary);
@@ -817,7 +817,7 @@ mod tests {
     fn lists_claude_subagents_with_nesting_and_status() {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
-        let parent = sessions::transcript_path("claude", &state, &cwd, "s1").expect("test fixture");
+        let parent = sessions::claude_transcript(&state, &cwd, "s1");
         write_jsonl(
             &parent,
             &[

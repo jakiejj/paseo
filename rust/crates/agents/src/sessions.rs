@@ -1,8 +1,6 @@
 //! Provider sessions started outside Paseo, for `agent.sessions.list` (the
-//! import sheet). Read straight from the transcripts the CLIs write:
-//! Claude Code under `$CLAUDE_CONFIG_DIR` (default `~/.claude`)
-//! `/projects/<encoded cwd>/<session id>.jsonl`, Codex under `$CODEX_HOME`
-//! (default `~/.codex`) `/sessions/YYYY/MM/DD/rollout-*.jsonl`.
+//! import sheet). Read straight from the transcripts the CLIs write: the
+//! [`Transcripts`] impls of the built-in providers, [`Claude`] and [`Codex`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
+use paseo_plugin::{EnvLookup, TranscriptItem, TranscriptSession, Transcripts};
 use paseo_protocol::types::Timestamp;
 use schemars::JsonSchema;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -46,18 +45,154 @@ pub struct ProviderSession {
     pub last_activity_at: Timestamp,
 }
 
-/// Where a provider's CLI keeps its state: `env` is the provider's own
-/// config env, which wins over the daemon's.
-pub fn state_dir(provider: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let (var, default) = match provider {
-        "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
-        "codex" => ("CODEX_HOME", ".codex"),
-        _ => return None,
-    };
+impl ProviderSession {
+    /// A session from provider `provider`'s transcripts.
+    pub fn new(provider: &str, s: TranscriptSession) -> Self {
+        Self {
+            provider: provider.into(),
+            session_id: s.session_id,
+            cwd: s.cwd,
+            title: s.title,
+            first_prompt: s.first_prompt,
+            last_prompt: s.last_prompt,
+            last_activity_at: s.last_activity_at,
+        }
+    }
+}
+
+impl From<ProviderSession> for TranscriptSession {
+    fn from(s: ProviderSession) -> Self {
+        Self {
+            session_id: s.session_id,
+            cwd: s.cwd,
+            title: s.title,
+            first_prompt: s.first_prompt,
+            last_prompt: s.last_prompt,
+            last_activity_at: s.last_activity_at,
+        }
+    }
+}
+
+/// Claude Code's transcripts, under `$CLAUDE_CONFIG_DIR` (default `~/.claude`)
+/// `/projects/<encoded cwd>/<session id>.jsonl`.
+pub(crate) struct Claude;
+
+impl Transcripts for Claude {
+    fn state_dir(&self, env: EnvLookup<'_>) -> Option<PathBuf> {
+        home_state(env, "CLAUDE_CONFIG_DIR", ".claude")
+    }
+
+    fn list(&self, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<TranscriptSession> {
+        let cwd = canonical(cwd);
+        let root = state_dir.join("projects").join(encode(&cwd));
+        list(root, 0, parse_claude, cwd, limit)
+    }
+
+    fn ran_in(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> bool {
+        let file = claude_transcript(state_dir, cwd, session_id);
+        ran_in(&[file], parse_claude, cwd, session_id)
+    }
+
+    /// Whether or not it exists yet.
+    fn path(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
+        Some(claude_transcript(state_dir, cwd, session_id))
+    }
+
+    /// Sidechain records (a subagent's) are skipped; `crate::subagents`
+    /// reads them from the subagent's own file.
+    fn items(&self, bytes: &[u8]) -> Vec<TranscriptItem> {
+        crate::external_sessions::items(bytes, |v, out| {
+            if v["isSidechain"] != true {
+                crate::external_sessions::claude_record(v, out);
+            }
+        })
+    }
+
+    /// The transcript and the project folder Claude Code made for `cwd`.
+    fn discard(&self, state_dir: &Path, cwd: &Path, session_id: &str) {
+        let path = claude_transcript(state_dir, cwd, session_id);
+        let _ = std::fs::remove_file(&path);
+        if let Some(project) = path.parent() {
+            let _ = std::fs::remove_dir_all(project);
+        }
+    }
+
+    /// Claude Code makes `<config>/projects/<cwd>/memory/` for every session,
+    /// even one that never ran a turn (no transcript, so nothing to import).
+    /// Removed when that empty directory is all there is.
+    fn discard_unused(&self, state_dir: &Path, cwd: &Path) {
+        let slug: String = cwd
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let project = state_dir.join("projects").join(slug);
+        // `remove_dir` leaves anything that is not empty.
+        let _ = std::fs::remove_dir(project.join("memory"));
+        let _ = std::fs::remove_dir(&project);
+    }
+}
+
+/// Codex's transcripts, under `$CODEX_HOME` (default `~/.codex`)
+/// `/sessions/YYYY/MM/DD/rollout-*-<session id>.jsonl`.
+pub(crate) struct Codex;
+
+impl Transcripts for Codex {
+    fn state_dir(&self, env: EnvLookup<'_>) -> Option<PathBuf> {
+        home_state(env, "CODEX_HOME", ".codex")
+    }
+
+    fn list(&self, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<TranscriptSession> {
+        list(
+            state_dir.join("sessions"),
+            3,
+            parse_codex,
+            canonical(cwd),
+            limit,
+        )
+    }
+
+    fn ran_in(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> bool {
+        let files: Vec<_> = codex_rollouts(state_dir, session_id).collect();
+        ran_in(&files, parse_codex, cwd, session_id)
+    }
+
+    /// Once it exists.
+    fn path(&self, state_dir: &Path, _cwd: &Path, session_id: &str) -> Option<PathBuf> {
+        codex_rollouts(state_dir, session_id).next()
+    }
+
+    fn items(&self, bytes: &[u8]) -> Vec<TranscriptItem> {
+        crate::external_sessions::items(bytes, crate::external_sessions::codex_record)
+    }
+}
+
+/// `$<var>` when set, else `~/<default>`: where a CLI keeps its state.
+fn home_state(env: EnvLookup<'_>, var: &str, default: &str) -> Option<PathBuf> {
     env(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env("HOME").map(|h| Path::new(&h).join(default)))
+}
+
+/// Claude Code's `<id>.jsonl` in the cwd's project folder.
+pub(crate) fn claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
+    state_dir
+        .join("projects")
+        .join(encode(&canonical(cwd)))
+        .join(format!("{session_id}.jsonl"))
+}
+
+/// Codex's `rollout-*-<id>.jsonl` files.
+pub(crate) fn codex_rollouts(state_dir: &Path, session_id: &str) -> impl Iterator<Item = PathBuf> {
+    let suffix = format!("-{session_id}.jsonl");
+    jsonl_files(&state_dir.join("sessions"), 3)
+        .into_iter()
+        .filter(move |p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix))
+        })
 }
 
 /// `(transcript, wanted cwd)`: a parser may stop early on another cwd.
@@ -81,19 +216,16 @@ const CACHE_DIRS: usize = 16;
 type Cache = Vec<((PathBuf, PathBuf), HashMap<PathBuf, Cached>)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
-/// Sessions of `provider` whose cwd is `cwd`, newest first. Transcripts
-/// unchanged since the last call are not parsed again.
-pub fn list(provider: &str, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<ProviderSession> {
-    let cwd = canonical(cwd);
-    let (root, depth, parse): (PathBuf, usize, Parser) = match provider {
-        "claude" => (
-            state_dir.join("projects").join(encode(&cwd)),
-            0,
-            parse_claude,
-        ),
-        "codex" => (state_dir.join("sessions"), 3, parse_codex),
-        _ => return vec![],
-    };
+/// Sessions in the transcripts under `root` (`depth` directory levels down)
+/// whose cwd is `cwd` (canonical), newest first. Transcripts unchanged since
+/// the last call are not parsed again.
+fn list(
+    root: PathBuf,
+    depth: usize,
+    parse: Parser,
+    cwd: PathBuf,
+    limit: usize,
+) -> Vec<TranscriptSession> {
     let mut files: Vec<(PathBuf, Timestamp, u64)> = jsonl_files(&root, depth)
         .into_iter()
         .filter_map(|p| {
@@ -129,7 +261,7 @@ pub fn list(provider: &str, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<P
             let mut s = found?;
             (canonical(Path::new(&s.cwd)) == cwd).then(|| {
                 s.last_activity_at = t;
-                s
+                s.into()
             })
         })
         .take(limit)
@@ -145,69 +277,14 @@ pub fn list(provider: &str, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<P
     out
 }
 
-/// Whether `provider`'s session `session_id` ran in `cwd` (the import's
-/// cwd check). Looks only at the transcript named after the session: Claude
-/// Code's `<id>.jsonl` in the cwd's project folder, Codex's `rollout-*-<id>.jsonl`.
-pub fn ran_in(provider: &str, state_dir: &Path, cwd: &Path, session_id: &str) -> bool {
+/// Whether session `session_id` ran in `cwd` (the import's cwd check),
+/// looking only at `files`, the transcripts named after the session.
+fn ran_in(files: &[PathBuf], parse: Parser, cwd: &Path, session_id: &str) -> bool {
     let cwd = canonical(cwd);
-    let (files, parse): (Vec<PathBuf>, Parser) = match provider {
-        "claude" => (
-            vec![
-                state_dir
-                    .join("projects")
-                    .join(encode(&cwd))
-                    .join(format!("{session_id}.jsonl")),
-            ],
-            parse_claude,
-        ),
-        "codex" => {
-            let suffix = format!("-{session_id}.jsonl");
-            let files = jsonl_files(&state_dir.join("sessions"), 3)
-                .into_iter()
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(&suffix))
-                })
-                .collect();
-            (files, parse_codex)
-        }
-        _ => return false,
-    };
     files.iter().filter(|p| p.is_file()).any(|p| {
         parse(p, &cwd)
             .is_some_and(|s| s.session_id == session_id && canonical(Path::new(&s.cwd)) == cwd)
     })
-}
-
-/// The transcript a session writes to (V12 external session watch): Claude
-/// Code's `<id>.jsonl` in the cwd's project folder (whether or not it exists
-/// yet), Codex's `rollout-*-<id>.jsonl` once it exists.
-pub fn transcript_path(
-    provider: &str,
-    state_dir: &Path,
-    cwd: &Path,
-    session_id: &str,
-) -> Option<PathBuf> {
-    match provider {
-        "claude" => Some(
-            state_dir
-                .join("projects")
-                .join(encode(&canonical(cwd)))
-                .join(format!("{session_id}.jsonl")),
-        ),
-        "codex" => {
-            let suffix = format!("-{session_id}.jsonl");
-            jsonl_files(&state_dir.join("sessions"), 3)
-                .into_iter()
-                .find(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(&suffix))
-                })
-        }
-        _ => None,
-    }
 }
 
 pub(crate) fn canonical(p: &Path) -> PathBuf {
@@ -1539,7 +1616,7 @@ mod tests {
             .map(|_| tempfile::tempdir())
             .collect::<std::io::Result<Vec<_>>>()?;
         for cwd in &cwds {
-            list("claude", state.path(), cwd.path(), 10);
+            Claude.list(state.path(), cwd.path(), 10);
         }
         let cache = paseo_core::lock(&CACHE);
         assert!(cache.len() <= CACHE_DIRS);
@@ -1576,7 +1653,8 @@ mod tests {
         };
         std::fs::write(&path, line("first") + "\n")?;
         let titles = || -> Vec<Option<String>> {
-            list("claude", state.path(), cwd.path(), 10)
+            Claude
+                .list(state.path(), cwd.path(), 10)
                 .into_iter()
                 .map(|s| s.title)
                 .collect()
@@ -1609,8 +1687,7 @@ mod tests {
             "CODEX_HOME" => Some("/c".to_string()),
             _ => None,
         };
-        assert_eq!(state_dir("claude", &env), Some(PathBuf::from("/h/.claude")));
-        assert_eq!(state_dir("codex", &env), Some(PathBuf::from("/c")));
-        assert_eq!(state_dir("fake", &env), None);
+        assert_eq!(Claude.state_dir(&env), Some(PathBuf::from("/h/.claude")));
+        assert_eq!(Codex.state_dir(&env), Some(PathBuf::from("/c")));
     }
 }
