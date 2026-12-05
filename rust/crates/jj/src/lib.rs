@@ -9,9 +9,12 @@
 //! - [`diff`]: `jj diff --git` through the streaming patch splitter.
 //! - [`workspace`]: one jj workspace's reads and snapshot.
 //! - [`doctor`]: the `jj.doctor` report.
+//! - [`agents`]: what the daemon and the agent shims share: env names,
+//!   the shim directory and `.jj/paseo-agents`.
 //!
 //! VCS only: nothing here knows about agents, providers or Paseo workspaces.
 
+pub mod agents;
 pub mod diff;
 pub mod doctor;
 pub mod lock;

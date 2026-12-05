@@ -492,19 +492,36 @@ enum ClusterCmd {
     Get,
 }
 
-#[tokio::main]
-async fn main() {
-    let code = match real_main().await {
+fn main() {
+    // Invoked as an agent's `jj` or `git` shim (docs/jj.md): no runtime, no CLI.
+    if let Some(code) = paseo_daemon::shim::dispatch() {
+        std::process::exit(code);
+    }
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    };
+    let code = rt.block_on(async_main());
+    // Exit here: `terminal attach` leaves a blocking stdin read the runtime
+    // would otherwise wait for.
+    std::process::exit(code);
+}
+
+async fn async_main() -> i32 {
+    match real_main().await {
         Ok(code) => code,
         Err(e) if is_broken_pipe(&e) => 0,
         Err(e) => {
             eprintln!("error: {e:#}");
             1
         }
-    };
-    // Exit here: `terminal attach` leaves a blocking stdin read the runtime
-    // would otherwise wait for.
-    std::process::exit(code);
+    }
 }
 
 fn is_broken_pipe(e: &anyhow::Error) -> bool {

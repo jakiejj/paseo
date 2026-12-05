@@ -18,6 +18,7 @@ pub mod pair;
 pub mod pidfile;
 pub mod render;
 pub mod service;
+pub mod shim;
 pub mod status;
 pub mod update;
 
@@ -136,6 +137,15 @@ pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
 /// [`pidfile::PidLock`] around this. Returns the binary to restart into when
 /// `daemon.update.apply` ended the run ([`update::restart_into`]).
 pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
+    // Agents in jj workspaces get these first on PATH (paseo-agents adds them).
+    match std::env::current_exe() {
+        Ok(exe) => {
+            if let Err(e) = shim::install(&config.home, &exe) {
+                tracing::warn!("installing the jj/git shims: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("installing the jj/git shims: {e}"),
+    }
     let ctx = build(config).await?;
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {

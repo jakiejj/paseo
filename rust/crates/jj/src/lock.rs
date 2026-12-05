@@ -87,6 +87,18 @@ impl WcLock {
         }
     }
 
+    /// Let a process this one `exec`s into keep holding the lock. The lock
+    /// belongs to the open file, so clearing close-on-exec hands it to the
+    /// new program, which holds it until it exits. The agent shim uses this
+    /// to become the real jj without a wrapper process.
+    #[cfg(unix)]
+    pub fn keep_across_exec(&self) -> std::io::Result<()> {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+        let flags = fcntl_getfd(&self._file)?;
+        fcntl_setfd(&self._file, flags - FdFlags::CLOEXEC)?;
+        Ok(())
+    }
+
     /// Take the lock only if it is free right now.
     pub fn try_acquire(root: &Path) -> ApiResult<Option<WcLock>> {
         let file = open(root)?;
