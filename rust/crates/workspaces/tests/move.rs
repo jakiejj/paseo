@@ -690,3 +690,147 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
     assert!(fake.handoffs.lock().map(|h| h.is_empty()).unwrap_or(false));
     Ok(())
 }
+
+/// A workspace on A's `pid` project with one commit on `bookmark`, pushed
+/// to A's remote so the bookmark tracks it. Returns (workspace id, path).
+async fn pushed_workspace(
+    a: &Host,
+    pid: &str,
+    bookmark: &str,
+) -> anyhow::Result<(String, PathBuf)> {
+    let w = a
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": bookmark, "title": bookmark}),
+        )
+        .await?;
+    let wdir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    write(&wdir.join(format!("{bookmark}.txt")), "work\n");
+    jj(&wdir, &["commit", "-m", bookmark]);
+    jj(&wdir, &["bookmark", "set", bookmark, "-r", "@-"]);
+    jj(
+        &wdir,
+        &["git", "push", "--remote", "origin", "--bookmark", bookmark],
+    );
+    Ok((w["id"].as_str().unwrap_or_default().to_string(), wdir))
+}
+
+#[tokio::test]
+async fn move_matches_the_checkout_by_remote_then_by_root() -> anyhow::Result<()> {
+    let (a, b) = pair().await?;
+    let (remote_s, opened) = project_on(&a).await?;
+    let pid = opened["project"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // B's checkout of a mirror: the same history under another remote, so
+    // the same root and no shared remote with A.
+    let mirror_s = b
+        .dir
+        .path()
+        .join("mirror.git")
+        .to_string_lossy()
+        .into_owned();
+    sh(
+        b.dir.path(),
+        &["clone", "-q", "--bare", &remote_s, &mirror_s],
+    );
+    let mirror = b
+        .call(
+            "project.clone",
+            json!({"url": mirror_s, "dir": b.dir.path().join("code/mirror").to_string_lossy()}),
+        )
+        .await?;
+    let mirror_pid = mirror["project"]["id"].clone();
+    let mirror_dir = PathBuf::from(mirror["project"]["path"].as_str().unwrap_or_default());
+
+    // Only the mirror has A's root: the move finds it, without cloning.
+    let (w1, _) = pushed_workspace(&a, &pid, "feat/one").await?;
+    let moved = a
+        .call(
+            "workspace.move",
+            json!({"workspace": w1, "to_host": b.id(), "clone_id": "mv-root"}),
+        )
+        .await?;
+    assert_eq!(moved["cloned"], json!(false), "{moved}");
+    assert_eq!(moved["project"]["id"], mirror_pid, "{moved}");
+
+    // Then a checkout with A's remote appears: it wins over the mirror, even
+    // though the mirror is the older one.
+    let same = b
+        .call(
+            "project.clone",
+            json!({"url": remote_s, "dir": b.dir.path().join("code/same").to_string_lossy()}),
+        )
+        .await?;
+    let same_pid = same["project"]["id"].clone();
+    let (w2, _) = pushed_workspace(&a, &pid, "feat/two").await?;
+    let moved2 = a
+        .call(
+            "workspace.move",
+            json!({"workspace": w2, "to_host": b.id(), "clone_id": "mv-remote"}),
+        )
+        .await?;
+    assert_eq!(moved2["cloned"], json!(false), "{moved2}");
+    assert_eq!(moved2["project"]["id"], same_pid, "{moved2}");
+    drop(mirror_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn move_adds_the_missing_remote_and_keeps_the_push_target() -> anyhow::Result<()> {
+    let (a, b) = pair().await?;
+    let (remote_s, opened) = project_on(&a).await?;
+    let pid = opened["project"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let mirror_s = b
+        .dir
+        .path()
+        .join("mirror.git")
+        .to_string_lossy()
+        .into_owned();
+    sh(
+        b.dir.path(),
+        &["clone", "-q", "--bare", &remote_s, &mirror_s],
+    );
+    let mirror = b
+        .call(
+            "project.clone",
+            json!({"url": mirror_s, "dir": b.dir.path().join("code/mirror").to_string_lossy()}),
+        )
+        .await?;
+    let mirror_dir = PathBuf::from(mirror["project"]["path"].as_str().unwrap_or_default());
+    // The mirror's own remote is named `origin` too, so A's remote gets a new name.
+    let (w1, _) = pushed_workspace(&a, &pid, "feat/push").await?;
+    let moved = a
+        .call(
+            "workspace.move",
+            json!({"workspace": w1, "to_host": b.id(), "clone_id": "mv-push"}),
+        )
+        .await?;
+    let remotes = jj(&mirror_dir, &["git", "remote", "list"]);
+    let added = remotes
+        .lines()
+        .find(|l| l.ends_with(&remote_s) && !l.starts_with("origin "))
+        .unwrap_or_default()
+        .to_string();
+    assert!(added.starts_with("origin-"), "{remotes}");
+    // The moved bookmark tracks the remote A pushed it to, not the mirror's origin.
+    let target = jj(
+        &mirror_dir,
+        &[
+            "bookmark",
+            "list",
+            "--tracked",
+            "-T",
+            r#"if(remote, remote ++ "\n", "")"#,
+            "exact:\"feat/push\"",
+        ],
+    );
+    let added_name = added.split_whitespace().next().unwrap_or_default();
+    assert_eq!(target.trim(), added_name, "{moved}");
+    Ok(())
+}

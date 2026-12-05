@@ -41,7 +41,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::clone::{self, Clones, RunGuard};
-use crate::{CloneParams, CreateParams, WorkspacesConfig, git, remote, store};
+use crate::{CloneParams, CreateParams, WorkspacesConfig, git, remote, root, store};
 
 const BUNDLE_TOPIC: &str = "workspace.move.bundle";
 const RECEIVE: &str = "workspace.move.receive";
@@ -115,6 +115,14 @@ pub struct Moved {
     pub agents: Vec<HandedOff>,
 }
 
+/// A remote the moved workspace pushes to: its name on the source and its URL.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PushRemote {
+    pub name: String,
+    /// Raw URL, as the source has it (may carry credentials).
+    pub url: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ReceiveParams {
     pub source_host: String,
@@ -123,6 +131,15 @@ pub struct ReceiveParams {
     pub remote_url: String,
     /// Normalized remote, for finding the project.
     pub remote: String,
+    /// The source project's `root_commit`, for finding the project when no
+    /// checkout has its remote (a fork, or a checkout under another remote).
+    #[serde(default)]
+    pub root_commit: Option<String>,
+    /// The remote the bookmark pushes to on the source. The moved workspace
+    /// pushes to the same remote here: the checkout's remote with that URL,
+    /// else one added under this name.
+    #[serde(default)]
+    pub push_remote: Option<PushRemote>,
     /// The source's `@` commit; the bundle's `refs/paseo/move/<move id>`.
     pub commit: String,
     /// The source workspace's bookmark name (`Workspace.bookmark`).
@@ -347,6 +364,7 @@ async fn move_workspace(
     })?;
     let remote_key = remote::normalize(&remote_url)
         .ok_or_else(|| ApiError::bad_request("the project's remote URL is empty"))?;
+    let push_remote = push_remote(&jj, &repo, w.bookmark.as_deref()).await;
     let handoff = p.agents.unwrap_or_default() == MoveAgents::Handoff;
     let agents = if handoff {
         agents_to_hand_off(ctx, caller, &id).await?
@@ -405,6 +423,8 @@ async fn move_workspace(
         move_id: move_id.clone(),
         remote_url,
         remote: remote_key,
+        root_commit: root::cached(&project.path),
+        push_remote,
         commit: at.commit_id.clone(),
         bookmark: w.bookmark.clone(),
         bookmark_commit,
@@ -775,6 +795,91 @@ fn check_commit(c: &str) -> ApiResult<()> {
     }
 }
 
+/// The remote a bookmark pushes to on the source: the remote it tracks there,
+/// else the one `remote_url` came from (`origin`, else the first).
+async fn push_remote(jj: &Jj, repo: &Path, bookmark: Option<&str>) -> Option<PushRemote> {
+    let remotes = crate::repo::remote_list(jj, repo).await;
+    let tracked = match bookmark {
+        Some(b) => jj
+            .read(repo)
+            .run(&[
+                "bookmark",
+                "list",
+                "--tracked",
+                "-T",
+                r#"if(remote, remote ++ "\n", "")"#,
+                &format!("exact:{b:?}"),
+            ])
+            .await
+            .ok()
+            .and_then(|o| {
+                o.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(str::to_string)
+            }),
+        None => None,
+    };
+    let name = tracked.or_else(|| {
+        remotes
+            .iter()
+            .find(|(n, _)| n == "origin")
+            .or_else(|| remotes.first())
+            .map(|(n, _)| n.clone())
+    })?;
+    let url = remotes.iter().find(|(n, _)| *n == name)?.1.clone();
+    Some(PushRemote { name, url })
+}
+
+/// Make the moved workspace's bookmark push to `push` on this checkout: use
+/// the remote with the same URL when there is one, else add `push.name`
+/// (suffixed on a clash), then track the bookmark on it. Best effort: a
+/// failure leaves the bookmark on jj's default remote, and the log says so.
+async fn attach_push_remote(jj: &Jj, repo: &Path, push: &PushRemote, bookmark: &str) {
+    let want = remote::normalize(&push.url);
+    let remotes = crate::repo::remote_list(jj, repo).await;
+    let name = match remotes
+        .iter()
+        .find(|(_, u)| want.is_some() && remote::normalize(u) == want)
+    {
+        Some((n, _)) => n.clone(),
+        None => {
+            let free = (1..)
+                .map(|i| {
+                    if i == 1 {
+                        push.name.clone()
+                    } else {
+                        format!("{}-{i}", push.name)
+                    }
+                })
+                .find(|n| !remotes.iter().any(|(r, _)| r == n))
+                .unwrap_or_else(|| push.name.clone());
+            if let Err(e) = jj
+                .write(repo)
+                .run(&["git", "remote", "add", &free, &push.url])
+                .await
+            {
+                tracing::warn!(bookmark = %bookmark, "move: remote not added: {}", e.message);
+                return;
+            }
+            // Tracking needs the remote's bookmarks, which only a fetch brings.
+            if let Err(e) = jj
+                .write(repo)
+                .network()
+                .run(&["git", "fetch", "--remote", &free])
+                .await
+            {
+                tracing::warn!(remote = %free, "move: remote not fetched: {}", e.message);
+            }
+            free
+        }
+    };
+    let track = format!("{bookmark}@{name}");
+    if let Err(e) = jj.write(repo).run(&["bookmark", "track", &track]).await {
+        tracing::warn!(bookmark = %bookmark, remote = %name, "move: bookmark not tracking its remote: {}", e.message);
+    }
+}
+
 async fn receive_inner(
     ctx: &Ctx,
     cfg: &WorkspacesConfig,
@@ -782,10 +887,21 @@ async fn receive_inner(
     run: Option<&RunGuard>,
 ) -> ApiResult<Received> {
     progress(run, "Finding project", None, None);
-    let found = store::projects_by_remote(ctx, &p.remote)
+    // The same remote first, then the same root commit (a fork, or a checkout
+    // whose remote changed); clone only when neither finds a checkout.
+    let usable = |pr: &Project| pr.jj.is_some() && Path::new(&pr.path).is_dir();
+    let by_remote = store::projects_by_remote(ctx, &p.remote)
         .await?
         .into_iter()
-        .find(|pr| pr.jj.is_some() && Path::new(&pr.path).is_dir());
+        .find(usable);
+    let found = match (by_remote, &p.root_commit) {
+        (Some(pr), _) => Some(pr),
+        (None, Some(root)) => store::projects(ctx)
+            .await?
+            .into_iter()
+            .find(|pr| usable(pr) && pr.root_commit.as_deref() == Some(root.as_str())),
+        (None, None) => None,
+    };
     let (project, cloned) = match found {
         Some(pr) => (pr, false),
         None => {
@@ -880,6 +996,9 @@ async fn receive_inner(
         .is_some();
     if !shared {
         crate::vcs::status::write(&ws, &["edit", p.commit.as_str()]).await?;
+    }
+    if let (Some(push), Some(name)) = (&p.push_remote, &bookmark) {
+        attach_push_remote(&jj, &repo, push, name).await;
     }
     if let (Some(at), Some(name)) = (&p.bookmark_commit, &bookmark)
         && p.bookmark.as_ref() == Some(name)
