@@ -1,0 +1,137 @@
+#!/bin/bash
+# Build the newest fork/main Paseo RS iOS app unsigned on the M1, publish it to bakery,
+# then ask the M2 to refresh provisioning as needed and install it on both phones.
+set -euo pipefail
+
+REPO=${1:?repository path required}
+STATE=${2:?CI state path required}
+BAKERY=${3:?bakery ssh target required}
+M2=${RS_CI_M2_HOST:-macusers-MacBook-Pro-2.local}
+SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
+SDK_SOURCE=${RS_CI_ET_SDK_SOURCE:-$HOME/github/et-tunnel-sdk}
+SDK_ROOT=${ET_TUNNEL_SDK:-$HOME/.cache/paseo-rs/et-sdk-$SDK_REVISION}
+XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
+[[ "$SDK_REVISION" =~ ^[A-Fa-f0-9]{7,40}$ ]] || { echo "invalid ET SDK revision" >&2; exit 2; }
+[[ "$BAKERY" =~ ^[A-Za-z0-9._@:-]+$ ]] || { echo "invalid bakery SSH target" >&2; exit 2; }
+[[ "$XFER_DIR" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "invalid transfer directory" >&2; exit 2; }
+
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/python@3.11/libexec/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
+
+log() { printf '%s [m1-ios] %s\n' "$(date '+%F %T')" "$*"; }
+
+jj -R "$REPO" git fetch --remote fork
+TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
+[[ "$TARGET" =~ ^[A-Fa-f0-9]{9}$ ]] || { log "jj returned an invalid fork/main revision"; exit 1; }
+log "target is $TARGET"
+
+remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+  "cat \$HOME/$XFER_DIR/PaseoRS.app.meta" 2>/dev/null || true)
+remote_revision=$(sed -n 's/^revision=//p' <<<"$remote_meta" | head -1)
+remote_sha=$(sed -n 's/^sha256=//p' <<<"$remote_meta" | head -1)
+archive_sha=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+  "sha256sum \$HOME/$XFER_DIR/PaseoRS.app.tgz 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)
+
+if [[ "$remote_revision" != "$TARGET" || ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
+  log "building unsigned PaseoRS.app for $TARGET"
+
+  # Build the fetched target in a disposable jj clone. The main checkout is shared by agents and
+  # may be on an older working-copy change; never move its @ just to build CI.
+  BUILD_REPO="$STATE/ios-build-$TARGET"
+  if [[ ! -d "$BUILD_REPO/.jj" ]]; then
+    jj git clone --remote fork --branch main https://github.com/jakiejj/paseo.git "$BUILD_REPO"
+  fi
+  jj -R "$BUILD_REPO" git fetch --remote fork
+  BUILD_REVISION=$(jj -R "$BUILD_REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
+  if [[ "$BUILD_REVISION" != "$TARGET" ]]; then
+    log "temporary build clone is at $BUILD_REVISION, expected $TARGET; recreating it"
+    rm -rf "$BUILD_REPO"
+    jj git clone --remote fork --branch main https://github.com/jakiejj/paseo.git "$BUILD_REPO"
+    BUILD_REVISION=$(jj -R "$BUILD_REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
+    [[ "$BUILD_REVISION" = "$TARGET" ]] || { log "fork/main moved during clone; retry next run"; exit 1; }
+  fi
+
+  lock_sha=$(shasum -a 256 "$BUILD_REPO/package-lock.json" | awk '{print $1}')
+  lock_state="$STATE/ios-npm-lock-sha256"
+  if [[ ! -x "$BUILD_REPO/node_modules/.bin/expo" || "$(cat "$lock_state" 2>/dev/null || true)" != "$lock_sha" ]]; then
+    (cd "$BUILD_REPO" && npm ci)
+    printf '%s\n' "$lock_sha" > "$lock_state.tmp"
+    mv "$lock_state.tmp" "$lock_state"
+  fi
+
+  if [[ ! -d "$SDK_ROOT/.git" ]]; then
+    [[ -d "$SDK_SOURCE/.git" ]] || { log "ET SDK source is missing: $SDK_SOURCE"; exit 1; }
+    mkdir -p "$(dirname "$SDK_ROOT")"
+    git -C "$SDK_SOURCE" cat-file -e "$SDK_REVISION^{commit}" 2>/dev/null || \
+      git -C "$SDK_SOURCE" fetch -q origin main
+    git clone -q "$SDK_SOURCE" "$SDK_ROOT"
+  fi
+  if [[ "$SDK_ROOT" = "$SDK_SOURCE" ]]; then
+    log "ET_TUNNEL_SDK must point to a clone, not the source checkout"
+    exit 1
+  fi
+  git -C "$SDK_ROOT" cat-file -e "$SDK_REVISION^{commit}" 2>/dev/null || \
+    git -C "$SDK_ROOT" fetch -q origin main
+  git -C "$SDK_ROOT" checkout -q --detach "$SDK_REVISION"
+
+  cargo_bin=$(rustup which cargo --toolchain 1.97.1 2>/dev/null || true)
+  [[ -n "$cargo_bin" ]] || rustup toolchain install 1.97.1 --profile minimal \
+    -t aarch64-apple-ios -t aarch64-apple-ios-sim
+  cargo_bin=$(rustup which cargo --toolchain 1.97.1)
+  export PATH="$(dirname "$cargo_bin"):$PATH"
+  python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+    log "ET SDK notices generation requires Python 3.11 or newer"; exit 1;
+  }
+  rustup target add --toolchain 1.97.1 aarch64-apple-ios aarch64-apple-ios-sim >/dev/null
+  device_lib="$SDK_ROOT/mobile/swift/Artifacts/CETTunnel.xcframework/ios-arm64/libet_tunnel.a"
+  sim_lib="$SDK_ROOT/mobile/swift/Artifacts/CETTunnel.xcframework/ios-arm64-simulator/libet_tunnel.a"
+  if [[ ! -s "$device_lib" || ! -s "$sim_lib" ]]; then
+    cargo fetch --locked --manifest-path "$SDK_ROOT/Cargo.toml"
+    sodium=$(find "$HOME/.cargo/registry/cache" -name libsodium-sys-0.2.7.crate -print -quit)
+    [[ -n "$sodium" ]] || { log "cargo fetch did not provide libsodium-sys-0.2.7.crate"; exit 1; }
+    (
+      cd "$SDK_ROOT"
+      ET_EMBEDDED_SSH=1 mobile/swift/scripts/build-xcframework.sh "$sodium"
+    )
+  fi
+  [[ -s "$device_lib" && -s "$sim_lib" ]] || {
+    log "ET SDK build did not produce the iOS device library"; exit 1;
+  }
+  [[ -f "$SDK_ROOT/mobile/swift/Sources/ETTunnel/SSHBootstrap.swift" ]] || {
+    log "ET SDK revision lacks SSHBootstrap.swift"; exit 1;
+  }
+
+  (
+    cd "$BUILD_REPO"
+    ET_TUNNEL_SDK="$SDK_ROOT" PASEO_BUILD_REVISION="$TARGET" \
+      IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
+  )
+
+  products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
+  [[ -d "$products/PaseoRS.app" ]] || { log "unsigned PaseoRS.app was not built"; exit 1; }
+  tmp=$(mktemp "${TMPDIR:-/tmp}/PaseoRS.app.XXXXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  (cd "$products" && tar czf "$tmp" PaseoRS.app)
+  local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
+
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
+  remote_part="$XFER_DIR/PaseoRS.app.tgz.part.$TARGET"
+  scp -q "$tmp" "$BAKERY:$remote_part"
+  ssh -o BatchMode=yes "$BAKERY" \
+    "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS.app.tgz"
+  meta="$tmp.meta"
+  printf 'revision=%s\nsha256=%s\n' "$TARGET" "$local_sha" > "$meta"
+  scp -q "$meta" "$BAKERY:$XFER_DIR/PaseoRS.app.meta.part.$TARGET"
+  ssh -o BatchMode=yes "$BAKERY" \
+    "mv \$HOME/$XFER_DIR/PaseoRS.app.meta.part.$TARGET \$HOME/$XFER_DIR/PaseoRS.app.meta"
+  rm -f "$tmp" "$meta"
+  trap - EXIT
+  log "published unsigned app $TARGET ($local_sha) to bakery"
+else
+  log "bakery already has the unsigned app for $TARGET"
+fi
+
+ssh -o BatchMode=yes -o ConnectTimeout=15 "$M2" \
+  "RS_CI_BAKERY=$BAKERY \$HOME/.local/bin/paseo-rs-ios-sign-m2 $TARGET" || {
+    log "M2 signing/install failed; will retry on the next CI run"; exit 1;
+  }
+log "M2 signed and installed $TARGET on both phones"

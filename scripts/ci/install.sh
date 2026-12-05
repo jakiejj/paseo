@@ -2,7 +2,8 @@
 # Install the RS CI timer on this host. The PATH each timer runs with is taken from the tools
 # this shell finds (npm, cargo, node) at install time, so no version is written by hand.
 #
-#   scripts/ci/install.sh m2      launchd agent sh.paseo.rs.ci-m2 (macOS)
+#   scripts/ci/install.sh m2      launchd agent and iOS signer (macOS)
+#   scripts/ci/install.sh m1      launchd agent sh.paseo.rs.ci-m1 (macOS)
 #   scripts/ci/install.sh bakery  systemd user timer paseo-rs-ci.timer (Linux)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -27,6 +28,10 @@ install -m 755 "$HERE/../rs-ci.sh" "$HOME/.local/bin/rs-ci.sh"
 P=$(tool_path)
 case $ROLE in
   m2)
+    mkdir -p "$HOME/.ios-xfer" "$HOME/.local/libexec/paseo-rs"
+    install -m 755 "$HERE/rs-ios-sign-m2.sh" "$HOME/.local/bin/paseo-rs-ios-sign-m2"
+    install -m 755 "$HERE/sign-install.sh" "$HOME/.ios-xfer/sign-install.sh"
+    install -m 644 "$HERE/find-ios-profile.py" "$HOME/.local/libexec/paseo-rs/find-ios-profile.py"
     PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m2.plist"
     sed -e "s#__HOME__#$HOME#g" -e "s#<key>PATH</key><string>[^<]*</string>#<key>PATH</key><string>$P</string>#" \
       "$HERE/sh.paseo.rs.ci-m2.plist" > "$PLIST"
@@ -36,16 +41,17 @@ case $ROLE in
     echo "m2: launchd sh.paseo.rs.ci-m2 installed with PATH $P" ;;
   m1)
     PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1.plist"
+    REPO=$(cd "$HERE/../.." && pwd)
     # The M1 role takes the M2's passed bundle from bakery; the template ships disabled.
-    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1.plist" "$PLIST" "$HOME" "$P" <<'PY'
+    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1.plist" "$PLIST" "$HOME" "$P" "$REPO" <<'PY'
 import plistlib, sys
-src, dst, home, path = sys.argv[1:]
+src, dst, home, path, repo = sys.argv[1:]
 d = plistlib.load(open(src, "rb"))
 d.pop("Disabled", None)
 d["RunAtLoad"] = True
 d["ProgramArguments"] = [a.replace("__HOME__", home) for a in d["ProgramArguments"]]
 d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__HOME__", home)
-d["EnvironmentVariables"] = {"HOME": home, "PATH": path}
+d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo}
 plistlib.dump(d, open(dst, "wb"))
 PY
     plutil -lint "$PLIST" >/dev/null

@@ -158,6 +158,14 @@ echo $$ > "$STATE/lock/pid"
 trap 'rm -rf "$STATE/lock"' EXIT
 if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); building only"; PAUSED=1; else PAUSED=0; fi
 if [ "$ROLE" = m1 ]; then
+  IOS_CI="$REPO/scripts/ci/rs-ios-m1.sh"
+  if [ -x "$IOS_CI" ]; then
+    "$IOS_CI" "$REPO" "$STATE" "$BAKERY" >>"$LOG" 2>&1 || \
+      log "iOS build/sign/install did not finish; the next M1 CI run will retry"
+  else
+    log "M1 iOS CI helper is missing: $IOS_CI"
+  fi
+
   out=$(pull_bundle); rc=$?
   if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
