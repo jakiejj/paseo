@@ -77,6 +77,38 @@ pull_bundle() {
   echo "$dir/x/Paseo RS.app"
 }
 
+# The upgrade id comes only from the deploy's marker line ("ATTEMPT <id> <label>"); any other
+# output is build noise and is never parsed. Prints the id, fails when there is no marker.
+marker_attempt() {
+  local id
+  id=$(grep '^ATTEMPT ' <<<"$1" | tail -1 | awk '{print $2}')
+  [[ "$id" =~ ^upg_[0-9a-f]+$ ]] || return 1
+  echo "$id"
+}
+
+# Waits for an attempt's final outcome by reading the local history (this host's file). Prints the
+# outcome, or "timeout" after RS_CI_WAIT_SECS (default 3h). Never waits on a guessed id.
+wait_attempt() {
+  local id=$1 limit=${RS_CI_WAIT_SECS:-10800} deadline out
+  deadline=$(( $(date +%s) + limit ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    out=$(python3 -I -c '
+import json, sys
+last = None
+for line in open(sys.argv[1]):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if r.get("attempt") == sys.argv[2]: last = r
+if last and last.get("outcome") in ("pass", "fail", "aborted", "preflight_failed"):
+    print(last["outcome"])
+' "$HOME/.paseo-rs/upgrade/history.jsonl" "$id" 2>/dev/null)
+    if [ -n "$out" ]; then echo "$out"; return 0; fi
+    sleep 15
+  done
+  echo timeout
+  return 1
+}
+
 ntfy() { # one message per verdict; the topic comes from the cluster record
   local topic=${RS_CI_NTFY:-}
   [ -n "$topic" ] || topic=$("$PASEO" cluster get 2>/dev/null | sed -n 's/.*"ntfy_topic": *"\([^"]*\)".*/\1/p' | head -1)
@@ -133,11 +165,9 @@ if [ "$ROLE" = m1 ]; then
   log "deploying bundle $c from bakery"
   # The bundle was built from $c, so its build revision is $c.
   export PASEO_BUILD_REVISION=$c
-  if OUT=$("$DEPLOY" "$out" 2>>"$LOG"); then
-    read -r ATT LABEL _ <<<"$OUT"
-    ATT=${ATT:-$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)}
+  if OUT=$("$DEPLOY" "$out" 2>>"$LOG") && ATT=$(marker_attempt "$OUT"); then
     date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
-    if "$PASEO" daemon upgrades --wait "$ATT" >>"$LOG" 2>&1; then
+    if [ "$(wait_attempt "$ATT")" = pass ]; then
       put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
     else
       record "$c" fail "$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)"; ntfy "M1 failed bundle $c"
@@ -171,6 +201,7 @@ fi
 
 log "building $TARGET"
 if ! OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); then
+  log "deploy wrapper failed; see $LOG"
   # The deploy wrapper builds, then starts the upgrade. A build failure ends here.
   ENDS=$(tail -40 "$LOG" | grep -iE "error|failed" | tail -3 | tr '\n' ' ' | cut -c1-300)
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
@@ -181,13 +212,11 @@ if ! OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); then
   exit 1
 fi
 
-read -r ATTEMPT LABEL _ <<<"$OUT"
-[ -n "$ATTEMPT" ] || ATTEMPT=$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)
-[ -n "$ATTEMPT" ] || { log "no attempt found after deploy"; exit 1; }
+ATTEMPT=$(marker_attempt "$OUT") || { log "no ATTEMPT line from the deploy; not waiting"; ntfy "no upgrade id from $ROLE deploy of $TARGET"; exit 1; }
 date +%s > "$STATE/last_deploy_at"
 record "$TARGET" trial "$ATTEMPT"
 
-if "$PASEO" daemon upgrades --wait "$ATTEMPT" >>"$LOG" 2>&1; then
+if [ "$(wait_attempt "$ATTEMPT")" = pass ]; then
   put fails 0
   record "$TARGET" pass "$ATTEMPT"
   ntfy "passed $TARGET on $ROLE ($ATTEMPT)"

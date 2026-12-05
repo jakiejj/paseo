@@ -38,6 +38,8 @@ if [ "${1:-}" = --follow ]; then
   rm -rf "$WEB"
   exit 0
 fi
+# Build output goes to the log. Stdout carries one marker line, which is what rs-ci reads.
+exec 3>&1 1>>"$LOG"
 
 git -C "$REPO" fetch -q fork
 C=$(git -C "$REPO" rev-parse --short=9 "${1:-fork/main}")
@@ -70,4 +72,4 @@ log "deploy $C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, 5 min 
 # The follower runs in its own unit: pass this shell's PATH (node, cargo) explicitly.
 systemd-run --user --collect --unit="paseo-rs-deploy-$C-$(date +%s)" --setenv=PATH="$PATH" \
   "$(readlink -f "$0")" --follow "$ATTEMPT" "$WEB" "$C" >/dev/null
-echo "$ATTEMPT $LABEL"
+echo "ATTEMPT $ATTEMPT $LABEL" >&3

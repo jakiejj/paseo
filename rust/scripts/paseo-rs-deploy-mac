@@ -44,6 +44,8 @@ if [ "${1:-}" = --follow ]; then
   rm -f "$CLI"
   exit 0
 fi
+# Build output goes to the log. Stdout carries one marker line, which is what rs-ci reads.
+exec 3>&1 1>>"$LOG"
 
 mkdir -p "$WORK"
 ARG=${1:-fork/main}
@@ -88,4 +90,4 @@ cp "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
 log "$C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
 # Detached from this shell's session, so an agent's adapter going away does not take it along.
 nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" --follow "$ATTEMPT" >/dev/null 2>>"$LOG" &
-echo "$ATTEMPT $LABEL"
+echo "ATTEMPT $ATTEMPT $LABEL" >&3
