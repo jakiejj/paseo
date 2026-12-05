@@ -271,14 +271,45 @@ impl Config {
 
     pub fn host_name(&self) -> String {
         self.host_name.clone().unwrap_or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .map(|s| s.trim().to_string())
-                .ok()
-                .filter(|s| !s.is_empty())
-                .or_else(|| std::env::var("HOSTNAME").ok())
-                .unwrap_or_else(|| "host".into())
+            machine_host_name(
+                std::fs::read_to_string("/etc/hostname").ok(),
+                std::env::var("HOSTNAME").ok(),
+                kernel_nodename(),
+            )
         })
     }
+}
+
+/// The machine's name when `host_name` is unset. The first non-empty source wins.
+/// macOS has no `/etc/hostname`, and a launchd job rarely has `HOSTNAME`, so the kernel's
+/// nodename is what names an M-series Mac. The literal `host` only remains when all three are
+/// empty. A joining host sends this name, and the creator stores it as the member name.
+fn machine_host_name(
+    etc_hostname: Option<String>,
+    env_hostname: Option<String>,
+    nodename: Option<String>,
+) -> String {
+    [etc_hostname, env_hostname, nodename]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| "host".into())
+}
+
+#[cfg(unix)]
+fn kernel_nodename() -> Option<String> {
+    Some(
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(not(unix))]
+fn kernel_nodename() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
 }
 
 #[cfg(test)]
@@ -289,6 +320,18 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("config.toml"), toml)?;
         Config::load(dir.path())
+    }
+
+    #[test]
+    fn machine_host_name_takes_the_first_non_empty_source() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(machine_host_name(s("box\n"), s("env"), s("node")), "box");
+        assert_eq!(machine_host_name(s("  "), s("env"), s("node")), "env");
+        assert_eq!(
+            machine_host_name(None, None, s("M1Pro.local")),
+            "M1Pro.local"
+        );
+        assert_eq!(machine_host_name(None, s(""), None), "host");
     }
 
     #[test]

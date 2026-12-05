@@ -30,7 +30,7 @@ flate2 = "1"
 http.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "system"] }
 
 # OS keychain for host secrets (secrets.rs). Without a platform feature keyring
 # falls back to an in-memory mock, so other targets leave it out entirely.

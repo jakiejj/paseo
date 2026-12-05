@@ -258,6 +258,29 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_joined_member_name_survives_a_restart() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("paseo.db");
+        {
+            let db = Db::open(&path)?;
+            let (log, _rx) = LwwLog::open(&db, "creator")?;
+            log.propose(ClusterCmd::AddMember {
+                host_id: "m1".into(),
+                name: "m1pro".into(),
+                address: None,
+            })
+            .await?;
+        }
+        let db = Db::open(&path)?;
+        let (log, _rx) = LwwLog::open(&db, "creator")?;
+        assert_eq!(
+            log.state().member("m1").map(|m| m.name),
+            Some("m1pro".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn propose_persists_and_floods() -> anyhow::Result<()> {
         let db = Db::open_in_memory()?;
         let (log, mut rx) = LwwLog::open(&db, "h1")?;
