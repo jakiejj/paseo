@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use paseo_core::Ctx;
+use paseo_core::{ApiError, ApiResult, Ctx};
 use paseo_jj::agents::{ENV_AGENT, ENV_GIT, ENV_JJ, SHIM_DIR, is_shared, write_agents};
 use paseo_protocol::types::Workspace;
 
@@ -68,7 +68,7 @@ pub fn shared(ws: &Workspace) -> bool {
 pub struct JjAgents {
     shims: PathBuf,
     /// The real jj and git, found on first use with the shims left out.
-    tools: tokio::sync::OnceCell<(Option<PathBuf>, Option<PathBuf>)>,
+    tools: tokio::sync::OnceCell<paseo_jj::Tools>,
     /// Live agents and the jj workspace each runs in.
     live: Mutex<HashMap<String, PathBuf>>,
 }
@@ -82,13 +82,35 @@ impl JjAgents {
         }
     }
 
-    async fn tools(&self) -> &(Option<PathBuf>, Option<PathBuf>) {
+    async fn tools(&self) -> &paseo_jj::Tools {
         self.tools
-            .get_or_init(|| async {
-                let t = paseo_jj::Tools::detect_from_env(Some(&self.shims)).await;
-                (t.jj.map(|f| f.path), t.git.map(|f| f.path))
-            })
+            .get_or_init(|| paseo_jj::Tools::detect_from_env(Some(&self.shims)))
             .await
+    }
+
+    /// The version-checked jj, for the daemon's own commands.
+    pub async fn jj(&self) -> ApiResult<paseo_jj::Jj> {
+        self.tools().await.jj()
+    }
+
+    /// Snapshot `ws` (under its working-copy lock) and return its `@`
+    /// commit: what a fork starts from, so it carries the source's work.
+    pub async fn fork_base(&self, ws: &Workspace) -> ApiResult<String> {
+        let path = Path::new(&ws.path);
+        if root(path).is_none() {
+            return Err(ApiError::failed_precondition(format!(
+                "{} is not a jj workspace; run `jj git init --colocate` in the project once",
+                ws.path
+            )));
+        }
+        let w = paseo_jj::Workspace::new(self.jj().await?, path, "");
+        w.snapshot().await?;
+        w.log("@", 1, false)
+            .await?
+            .into_iter()
+            .next()
+            .map(|c| c.commit_id)
+            .ok_or_else(|| ApiError::internal("jj log -r @ returned nothing"))
     }
 
     /// Point an adapter for `agent_id` in `ws_path` at the shims: their
@@ -98,14 +120,14 @@ impl JjAgents {
         if root(ws_path).is_none() {
             return;
         }
-        let (jj, git) = self.tools().await;
+        let tools = self.tools().await;
         let env = &mut launch.env;
         env.insert(ENV_AGENT.into(), agent_id.into());
-        if let Some(jj) = jj {
-            env.insert(ENV_JJ.into(), jj.to_string_lossy().into_owned());
+        if let Some(jj) = &tools.jj {
+            env.insert(ENV_JJ.into(), jj.path.to_string_lossy().into_owned());
         }
-        if let Some(git) = git {
-            env.insert(ENV_GIT.into(), git.to_string_lossy().into_owned());
+        if let Some(git) = &tools.git {
+            env.insert(ENV_GIT.into(), git.path.to_string_lossy().into_owned());
         }
         let shim = if cfg!(windows) { "jj.exe" } else { "jj" };
         if self.shims.join(shim).exists() {

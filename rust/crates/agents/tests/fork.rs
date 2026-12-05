@@ -612,3 +612,90 @@ async fn provider_switch_to_an_unknown_provider_is_refused() -> anyhow::Result<(
     assert!(switch_markers(&e.items(&a.id).await?).is_empty());
     Ok(())
 }
+
+/// docs/jj.md: `agent.fork {worktree: true}` snapshots the source workspace
+/// and creates the new one on its `@` commit, cloned from it, so the fork
+/// starts with the source's uncommitted work.
+#[tokio::test]
+async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let jj = |args: &[&str]| {
+        std::process::Command::new("jj")
+            .args(args)
+            .current_dir(&repo)
+            .env("JJ_CONFIG", home.join("jj.toml"))
+            .output()
+    };
+    let Ok(init) = jj(&["git", "init", "--colocate"]) else {
+        eprintln!("skipped: jj not installed");
+        return Ok(());
+    };
+    anyhow::ensure!(init.status.success());
+    std::fs::write(repo.join("wip.txt"), "half done\n")?;
+
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[agents]\nprobe = false\n\n[agents.providers.fake]\ncommand = {bin:?}\n"),
+    )?;
+    let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
+    let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(repo.clone()));
+    ctx.services.put(ws);
+    let mut reg = ctx.new_registry();
+    paseo_agents::init(&ctx, &mut reg).await?;
+    // Stands in for paseo-workspaces: records the params, answers the
+    // source workspace (the only one FakeWorkspaces knows).
+    let created = Arc::new(std::sync::Mutex::new(None::<Value>));
+    let seen = created.clone();
+    let ws_json = serde_json::to_value(ctx.workspace(WS).await?)?;
+    reg.method(
+        "workspace.create",
+        paseo_core::MethodOpts::agent("test stand-in"),
+        move |_req, p: Value| {
+            *seen.lock().expect("lock") = Some(p);
+            let ws = ws_json.clone();
+            async move { Ok(ws) }
+        },
+    );
+    ctx.install_registry(reg);
+    paseo_agents::start(&ctx).await?;
+    let e = Env {
+        dir: tempfile::tempdir()?,
+        ctx,
+    };
+    let src = e.create("hello").await?;
+    e.wait(&src.id).await?;
+    e.agent("agent.fork", json!({"id": src.id, "worktree": true}))
+        .await?;
+
+    let p = created
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("workspace.create called");
+    assert_eq!(p["from_workspace"], WS);
+    let on = p["on"].as_str().expect("on").to_string();
+    let at = jj(&[
+        "log",
+        "--no-graph",
+        "-r",
+        "@",
+        "--ignore-working-copy",
+        "-T",
+        "commit_id",
+    ])?;
+    assert_eq!(String::from_utf8_lossy(&at.stdout), on);
+    let file = jj(&[
+        "file",
+        "show",
+        "-r",
+        &on,
+        "wip.txt",
+        "--ignore-working-copy",
+    ])?;
+    assert_eq!(String::from_utf8_lossy(&file.stdout), "half done\n");
+    Ok(())
+}

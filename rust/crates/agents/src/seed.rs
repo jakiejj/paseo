@@ -671,7 +671,8 @@ struct ForkParams {
     /// Default the source's model (when the provider stays the same).
     #[serde(default)]
     model: Option<String>,
-    /// Start in a new worktree branched from the source workspace's HEAD.
+    /// Start in a new workspace on top of the source workspace's working
+    /// copy (`@`), with its files: the fork carries the source's work.
     #[serde(default)]
     worktree: Option<bool>,
     #[serde(default)]
@@ -773,27 +774,12 @@ async fn create_from(ctx: &Ctx, caller: &Caller, n: NewFrom<'_>) -> ApiResult<Ag
     serde_json::from_value(v).map_err(internal)
 }
 
-/// HEAD of a workspace's checkout.
-async fn head(path: &str) -> ApiResult<String> {
-    let out = tokio::process::Command::new("git")
-        .args(["-C", path, "rev-parse", "--verify", "HEAD"])
-        .output()
-        .await
-        .map_err(internal)?;
-    if !out.status.success() {
-        return Err(ApiError::bad_request(
-            "worktree: the source workspace is not a git checkout with commits",
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.fork",
         MethodOpts::agent(
-            "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new worktree",
+            "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy",
         )
         .mcp(),
         move |req, p: ForkParams| {
@@ -803,14 +789,27 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let src = rt.agent();
                 let workspace_id = if p.worktree.unwrap_or(false) {
                     let ws = req.ctx.workspace(&src.workspace_id).await?;
-                    let base = head(&ws.path).await?;
+                    let jj = req
+                        .ctx
+                        .services
+                        .get::<crate::jj::JjAgents>()
+                        .ok_or_else(|| ApiError::internal("paseo-agents: init was not called"))?;
+                    let base = jj.fork_base(&ws).await?;
+                    // `on` and `from_workspace` are docs/jj.md's
+                    // `workspace.create`; `base` serves it until chunk 3
+                    // replaces `base` with them.
                     let v = req
                         .ctx
                         .call(
                             &req.caller,
                             None,
                             "workspace.create",
-                            json!({"project_id": ws.project_id, "base": base}),
+                            json!({
+                                "project_id": ws.project_id,
+                                "on": base,
+                                "from_workspace": ws.id,
+                                "base": base,
+                            }),
                         )
                         .await?;
                     serde_json::from_value::<Workspace>(v).map_err(internal)?.id
