@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use crate::acp::NativeSpawn;
+
 use paseo_plugin::{
     BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
     SideConversations, Transcripts,
@@ -16,9 +18,38 @@ use paseo_plugin::{
 pub(crate) const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.113.0";
 pub(crate) const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.12.1";
 
+/// A built-in provider: its plugin, and the native adapter it may run with
+/// instead of ACP (`[agents.providers.<id>] adapter = "native"`).
+pub(crate) struct Builtin {
+    pub plugin: Arc<dyn ProviderPlugin>,
+    pub native: Option<Native>,
+}
+
+/// A native adapter, compiled in (a plugin cannot contribute one).
+#[derive(Debug, Clone)]
+pub(crate) struct Native {
+    pub spawn: NativeSpawn,
+    /// What it drives when the config names no command.
+    pub launch: ProviderLaunch,
+}
+
 /// The built-in providers, before the plugins' and the config's.
-pub(crate) fn providers() -> Vec<Arc<dyn ProviderPlugin>> {
-    vec![Arc::new(Claude), Arc::new(Codex)]
+pub(crate) fn providers() -> Vec<Builtin> {
+    vec![
+        Builtin {
+            plugin: Arc::new(Claude),
+            native: None,
+        },
+        Builtin {
+            plugin: Arc::new(Codex),
+            // `codex app-server`, driven by [`crate::codex`]; adds
+            // background-task listing and `agent.task.stop`.
+            native: Some(Native {
+                spawn: crate::codex::spawn,
+                launch: ProviderLaunch::new("codex", &["app-server"]),
+            }),
+        },
+    ]
 }
 
 pub(crate) struct Claude;

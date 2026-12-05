@@ -88,7 +88,7 @@ fn launch(l: &ProviderLaunch) -> Launch {
             vec!["app-server".into()]
         },
         env: l.env.clone(),
-        adapter: Adapter::Codex,
+        adapter: Adapter::Native(crate::codex::spawn),
     }
 }
 

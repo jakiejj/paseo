@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{Adapter, Launch, which};
+use crate::builtin::Native;
 use crate::npx::NpxBins;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -49,9 +50,9 @@ pub struct ProviderConfig {
     /// replaces the command; without it `env` and `name` apply on top.
     #[serde(default)]
     pub command: Option<String>,
-    /// `acp` (default) or, for `codex` only, `native`: drive `codex
-    /// app-server` directly (command default `codex`, args `app-server`),
-    /// which adds background-task listing and `agent.task.stop`.
+    /// `acp` (default) or, for a built-in provider that has one, `native`:
+    /// its native adapter (for `codex`, `codex app-server` driven directly,
+    /// which adds background-task listing and `agent.task.stop`).
     #[serde(default)]
     pub adapter: Option<String>,
     #[serde(default)]
@@ -118,6 +119,8 @@ struct Provider {
     /// The plugin that contributed it; kept when the config replaces the
     /// launch.
     plugin: Option<Arc<dyn ProviderPlugin>>,
+    /// A built-in provider's native adapter, for `adapter = "native"`.
+    native: Option<Native>,
 }
 
 impl From<paseo_plugin::ProviderChoice> for Choice {
@@ -142,47 +145,46 @@ impl From<paseo_plugin::ProviderCatalog> for Catalog {
 /// A provider from `[agents.providers.<id>]`, over the built-in one of
 /// that id if any.
 fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow::Result<Provider> {
-    let adapter = match p.adapter.as_deref() {
-        None | Some("acp") => Adapter::Acp,
-        Some("native") if id == "codex" => Adapter::Codex,
-        Some("native") => {
-            anyhow::bail!(
-                "[agents.providers.{id}] adapter = \"native\" is only available for codex"
+    let (name, fallback, candidates, plugin, native) = match builtin {
+        Some(b) => (b.name, b.fallback, b.candidates, b.plugin, b.native),
+        None => (id.to_string(), Catalog::default(), vec![], None, None),
+    };
+    let chosen = match p.adapter.as_deref() {
+        None | Some("acp") => None,
+        Some("native") => Some(native.clone().ok_or_else(|| {
+            anyhow::anyhow!(
+                "[agents.providers.{id}] adapter = \"native\": {id} has no native adapter"
             )
-        }
+        })?),
         Some(other) => {
             anyhow::bail!("[agents.providers.{id}] unknown adapter {other:?} (acp or native)")
         }
     };
-    let (name, fallback, candidates, plugin) = match builtin {
-        Some(b) => (b.name, b.fallback, b.candidates, b.plugin),
-        None => (id.to_string(), Catalog::default(), vec![], None),
-    };
-    let candidates = match (p.command, adapter) {
-        (Some(command), _) => vec![Launch {
+    let candidates = match (p.command, chosen) {
+        (Some(command), chosen) => vec![Launch {
             command,
             args: p.args,
             env: p.env,
-            adapter,
+            adapter: chosen.map_or(Adapter::Acp, |n| Adapter::Native(n.spawn)),
         }],
-        (None, Adapter::Codex) => vec![Launch {
-            command: "codex".into(),
+        (None, Some(n)) => vec![Launch {
+            command: n.launch.command,
             args: if p.args.is_empty() {
-                vec!["app-server".into()]
+                n.launch.args
             } else {
                 p.args
             },
             env: p.env,
-            adapter,
+            adapter: Adapter::Native(n.spawn),
         }],
-        (None, Adapter::Acp) if !candidates.is_empty() => candidates
+        (None, None) if !candidates.is_empty() => candidates
             .into_iter()
             .map(|mut l| {
                 l.env.extend(p.env.clone());
                 l
             })
             .collect(),
-        (None, Adapter::Acp) => {
+        (None, None) => {
             anyhow::bail!("[agents.providers.{id}] needs a command")
         }
     };
@@ -191,6 +193,7 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
         candidates,
         fallback,
         plugin,
+        native,
     })
 }
 
@@ -215,10 +218,13 @@ impl Providers {
         let mut list = BTreeMap::new();
         let plugins = ctx.services.get::<ProviderPlugins>();
         let builtin = crate::builtin::providers();
-        for plugin in builtin
-            .iter()
-            .chain(plugins.iter().flat_map(|p| p.0.iter()))
-        {
+        let all = builtin.into_iter().map(|b| (b.plugin, b.native)).chain(
+            plugins
+                .iter()
+                .flat_map(|p| p.0.iter())
+                .map(|p| (p.clone(), None)),
+        );
+        for (plugin, native) in all {
             list.insert(
                 plugin.id().to_string(),
                 Provider {
@@ -234,7 +240,8 @@ impl Providers {
                         })
                         .collect(),
                     fallback: plugin.fallback_catalog().into(),
-                    plugin: Some(plugin.clone()),
+                    plugin: Some(plugin),
+                    native,
                 },
             );
         }
@@ -615,6 +622,10 @@ mod tests {
                 ],
                 fallback: Catalog::default(),
                 plugin: None,
+                native: crate::builtin::providers()
+                    .into_iter()
+                    .find(|b| b.plugin.id() == "codex")
+                    .and_then(|b| b.native),
             })
         };
         // Native without a command runs `codex app-server`.
@@ -622,7 +633,7 @@ mod tests {
         assert_eq!(p.candidates.len(), 1);
         assert_eq!(p.candidates[0].command, "codex");
         assert_eq!(p.candidates[0].args, ["app-server"]);
-        assert_eq!(p.candidates[0].adapter, Adapter::Codex);
+        assert!(matches!(p.candidates[0].adapter, Adapter::Native(_)));
         assert_eq!(p.name, "Codex");
         // ACP stays the default and keeps the built-in launch.
         let p = configured("codex", provider(json!({"env": {"A": "1"}})), builtin())?;
@@ -639,8 +650,9 @@ mod tests {
             builtin(),
         )?;
         assert_eq!(p.candidates[0].command, "/opt/codex");
-        assert_eq!(p.candidates[0].adapter, Adapter::Codex);
-        // Only Codex has a native adapter; unknown values are errors.
+        assert!(matches!(p.candidates[0].adapter, Adapter::Native(_)));
+        // A provider without a native adapter cannot use one; unknown values
+        // are errors.
         assert!(configured("claude", provider(json!({"adapter": "native"})), None).is_err());
         assert!(configured("codex", provider(json!({"adapter": "grpc"})), builtin()).is_err());
         assert!(configured("mine", provider(json!({"name": "x"})), None).is_err());

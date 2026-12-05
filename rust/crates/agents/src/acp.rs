@@ -104,15 +104,29 @@ pub struct Launch {
     pub adapter: Adapter,
 }
 
+/// Starts a native adapter in-process: drives `launch` in `cwd` and returns
+/// the runtime's end of an ACP connection to it ([`Conn::in_process`]).
+pub type NativeSpawn = fn(&Launch, &Path, Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>>;
+
 /// The protocol a provider's command speaks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub enum Adapter {
     /// An ACP adapter on stdio.
     #[default]
     Acp,
-    /// `codex app-server`, driven by the native adapter in [`crate::codex`],
-    /// which presents it to the runtime as an ACP agent.
-    Codex,
+    /// The provider's own protocol, driven by a built-in native adapter that
+    /// presents it to the runtime as an ACP agent.
+    Native(NativeSpawn),
+}
+
+impl PartialEq for Adapter {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Acp, Self::Acp) => true,
+            (Self::Native(a), Self::Native(b)) => std::ptr::fn_addr_eq(*a, *b),
+            _ => false,
+        }
+    }
 }
 
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
@@ -172,7 +186,7 @@ impl Conn {
     ) -> anyhow::Result<Arc<Conn>> {
         match launch.adapter {
             Adapter::Acp => Self::spawn_process(launch, cwd, handler),
-            Adapter::Codex => crate::codex::spawn(launch, cwd, handler),
+            Adapter::Native(spawn) => spawn(launch, cwd, handler),
         }
     }
 
