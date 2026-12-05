@@ -326,11 +326,12 @@ struct ImportParams {
 
 /// The folder `agent.import` looks for the session in: `cwd` if given, which
 /// must be the workspace path or inside it, else the workspace path.
+/// Canonical, so it matches how the providers key their transcripts.
 fn import_cwd(workspace: &str, cwd: Option<&str>) -> Result<std::path::PathBuf, ApiError> {
-    let Some(cwd) = cwd else {
-        return Ok(std::path::PathBuf::from(workspace));
-    };
     let root = std::fs::canonicalize(workspace).map_err(internal)?;
+    let Some(cwd) = cwd else {
+        return Ok(root);
+    };
     let dir = std::fs::canonicalize(cwd)
         .map_err(|_| ApiError::bad_request(format!("cwd {cwd} does not exist")))?;
     if !dir.starts_with(&root) {
@@ -859,6 +860,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         mode,
                         parent,
                         session_id: None,
+                        cwd: None,
                         options: p.options,
                         system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
                         create_op: op.map(String::from),
@@ -1434,24 +1436,29 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ImportParams| {
             let a = a.clone();
             async move {
-                // A provider whose transcripts we can read: the session
-                // must have run in the workspace's directory, or in the
-                // `cwd` the caller names inside it.
+                // The session ran in the workspace's directory, or in the
+                // `cwd` the caller names inside it. The agent then runs in
+                // that folder, so the provider resumes the session there.
+                let root = req.ctx.workspace(&p.workspace_id).await?.path;
+                let cwd = import_cwd(&root, p.cwd.as_deref())?;
+                // A provider whose transcripts we can read: check the session ran there.
                 if let Some((transcripts, dir)) = a.providers.transcripts(&p.provider) {
-                    let root = req.ctx.workspace(&p.workspace_id).await?.path;
-                    let cwd = import_cwd(&root, p.cwd.as_deref())?;
-                    let id = p.session_id.clone();
+                    let (id, look) = (p.session_id.clone(), cwd.clone());
                     let found =
-                        tokio::task::spawn_blocking(move || transcripts.ran_in(&dir, &cwd, &id))
+                        tokio::task::spawn_blocking(move || transcripts.ran_in(&dir, &look, &id))
                             .await
                             .map_err(internal)?;
                     if !found {
                         return Err(ApiError::bad_request(format!(
-                            "no {} session {} in this workspace's directory",
-                            p.provider, p.session_id
+                            "no {} session {} in {}",
+                            p.provider,
+                            p.session_id,
+                            cwd.display()
                         )));
                     }
                 }
+                let root_dir = std::fs::canonicalize(&root).map_err(internal)?;
+                let subfolder = (cwd != root_dir).then(|| cwd.to_string_lossy().into_owned());
                 a.import(NewAgent {
                     workspace_id: p.workspace_id,
                     provider: p.provider,
@@ -1460,6 +1467,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     mode: None,
                     parent: None,
                     session_id: Some(p.session_id),
+                    cwd: subfolder,
                     options: Default::default(),
                     system_prompt: None,
                     create_op: None,

@@ -603,6 +603,15 @@ impl AgentRt {
         }
     }
 
+    /// The folder an agent's adapter and session run in: the folder it was imported from,
+    /// else the workspace path.
+    fn run_dir(agent: &Agent, workspace_path: &str) -> String {
+        agent
+            .cwd
+            .clone()
+            .unwrap_or_else(|| workspace_path.to_string())
+    }
+
     /// The session a side chat (`/btw`) forks, as the adapter runs it: a fork with other MCP
     /// servers or another model would miss the prompt cache. With no adapter running, the MCP
     /// servers carry the token the next start uses.
@@ -633,7 +642,7 @@ impl AgentRt {
         };
         Ok(paseo_plugin::SideOpen {
             session_id,
-            cwd: ws.path.into(),
+            cwd: Self::run_dir(&agent, &ws.path).into(),
             launch: crate::providers::plugin_launch(&launch),
             model: agent.model,
             mode: agent.mode,
@@ -1245,7 +1254,7 @@ impl AgentRt {
             .unwrap_or_default();
         let fork = paseo_plugin::RewindFork {
             session_id: session,
-            cwd: ws.path.into(),
+            cwd: Self::run_dir(agent, &ws.path).into(),
             state_dir,
             launch,
             ordinal,
@@ -1933,8 +1942,12 @@ impl AgentRt {
             ProjectConfig::default()
         });
         let handler: Arc<dyn Handler> = self.clone();
-        let conn = Conn::spawn(&launch, Path::new(&ws.path), handler)
-            .map_err(|e| ApiError::unavailable(e.to_string()))?;
+        let conn = Conn::spawn(
+            &launch,
+            Path::new(&Self::run_dir(&agent, &ws.path)),
+            handler,
+        )
+        .map_err(|e| ApiError::unavailable(e.to_string()))?;
         *self.proc_slot() = Some(conn.clone());
         // Shutdown may have emptied the slot just before this one was spawned.
         if self.ctx.cancel.is_cancelled() {
@@ -2005,16 +2018,17 @@ impl AgentRt {
             .iter()
             .filter_map(|s| s["name"].as_str().map(String::from))
             .collect();
+        let cwd = Self::run_dir(agent, &ws.path);
         {
             let mut st = self.st.lock().await;
             st.tl.set_mcp_servers(names);
-            st.session_cwd = Some(ws.path.clone());
+            st.session_cwd = Some(cwd.clone());
         }
-        let new_params = json!({"cwd": ws.path, "mcpServers": mcp});
+        let new_params = json!({"cwd": cwd, "mcpServers": mcp});
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
                 self.st.lock().await.drop_updates = start != SessionStart::Import;
-                let params = json!({"sessionId": sid, "cwd": ws.path, "mcpServers": mcp});
+                let params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
                 let r = conn.request("session/load", params).await;
                 self.st.lock().await.drop_updates = false;
                 match r {
@@ -3373,6 +3387,8 @@ pub struct NewAgent {
     pub mode: Option<String>,
     pub parent: Option<String>,
     pub session_id: Option<String>,
+    /// The folder to run in, inside the workspace. `None`: the workspace path.
+    pub cwd: Option<String>,
     /// Config options to apply at session start (see [`AgentRt::set_option`]).
     pub options: store::Options,
     /// `agent.create`'s idempotency key, stored with the new agent.
@@ -3550,6 +3566,7 @@ impl Agents {
             open_tabs: vec![],
             capabilities: vec!["rewind".into()],
             session_id: n.session_id,
+            cwd: n.cwd,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -4824,6 +4841,7 @@ mod tests {
             open_tabs: vec![],
             capabilities: vec![],
             session_id: None,
+            cwd: None,
             archived: false,
             created_at: 0,
             updated_at: 0,

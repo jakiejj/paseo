@@ -818,6 +818,7 @@ mod tests {
             open_tabs: vec![],
             capabilities: vec![],
             session_id: Some("sess-1".into()),
+            cwd: None,
             archived: false,
             created_at: 0,
             updated_at: 0,

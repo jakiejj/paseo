@@ -1896,6 +1896,17 @@ async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{provider} {id}: {}", e.code))?
             .ok_or_else(|| anyhow::anyhow!("{provider} {id}: no agent"))?;
         assert_eq!(a.session_id.as_deref(), Some(id));
+        // The agent keeps its folder, and the adapter resumes the session there.
+        assert_eq!(a.cwd.as_deref(), Some(sub_str.as_str()), "{provider}");
+        let load = e
+            .log()
+            .into_iter()
+            .find(|m| m["method"] == "session/load" && m["params"]["sessionId"] == id);
+        assert_eq!(
+            load.map(|m| m["params"]["cwd"].clone()),
+            Some(json!(sub_str)),
+            "{provider}"
+        );
         // Refused without the subfolder: the session ran outside the root.
         let err = import(provider, id, None).await.err();
         assert_eq!(
@@ -1926,6 +1937,8 @@ async fn import_replays_history() -> anyhow::Result<()> {
     )?;
     assert_eq!(a.status, AgentStatus::Idle);
     assert_eq!(a.session_id.as_deref(), Some("old-1"));
+    // Run from the workspace path: no folder is stored.
+    assert_eq!(a.cwd, None);
     assert_eq!(a.title, "earlier question");
     let items = e.items(&a.id).await?;
     let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();

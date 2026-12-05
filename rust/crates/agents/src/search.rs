@@ -172,6 +172,7 @@ mod tests {
             open_tabs: vec![],
             capabilities: vec![],
             session_id: None,
+            cwd: None,
             archived: false,
             created_at: 0,
             updated_at: 0,

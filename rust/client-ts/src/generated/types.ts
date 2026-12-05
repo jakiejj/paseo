@@ -31,6 +31,12 @@ export interface Agent {
    */
   capabilities: string[];
   created_at: number;
+  /**
+   * The folder the agent runs in, inside its workspace. Absent: the
+   * workspace path. Set on import from a subfolder, so the session
+   * resumes where it ran (Claude keys its transcripts by folder).
+   */
+  cwd?: string;
   id: string;
   /**
    * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
@@ -1075,6 +1081,11 @@ export interface Image {
 }
 
 export interface ImportParams {
+  /**
+   * The folder the session ran in: the workspace path or a folder inside
+   * it. Default: the workspace path.
+   */
+  cwd?: string | null;
   provider: string;
   session_id: string;
   workspace_id: string;
@@ -2889,9 +2900,9 @@ export type UpgradeOutcome =
 export interface UpgradeParams {
   /**
    * Path, on this host, of the new `paseo` binary, or of a macOS app
-   * bundle holding it.
+   * bundle holding it. Not needed with `rollback`.
    */
-  candidate: string;
+  candidate?: string | null;
   /** Try a candidate an earlier attempt failed. */
   force?: boolean;
   /**
@@ -2901,6 +2912,11 @@ export interface UpgradeParams {
   install?: string | null;
   /** A name for the candidate in the history, such as its commit. */
   label?: string | null;
+  /**
+   * Go back to the build the last pass replaced: the `.previous` copy of
+   * the install path, run through the same trial.
+   */
+  rollback?: boolean;
   /** Skip the sandbox preflight. */
   skip_preflight?: boolean;
   /** Override `[upgrade] trial_secs`. */

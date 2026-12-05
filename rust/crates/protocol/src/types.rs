@@ -163,6 +163,11 @@ pub struct Agent {
     /// Provider's own session id, used to resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The folder the agent runs in, inside its workspace. Absent: the
+    /// workspace path. Set on import from a subfolder, so the session
+    /// resumes where it ran (Claude keys its transcripts by folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub archived: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
