@@ -298,7 +298,11 @@ describe("command center tabs", () => {
   });
 
   it("Messages lists the hosts' timeline hits in their order, only for a query", () => {
-    expect(listed("messages", "found", { messages })).toEqual(["# Messages", "timeline:best", "timeline:next"]);
+    expect(listed("messages", "found", { messages })).toEqual([
+      "# Messages",
+      "timeline:best",
+      "timeline:next",
+    ]);
     expect(listed("messages", "", { messages })).toEqual([]);
   });
 
