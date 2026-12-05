@@ -18,8 +18,10 @@ import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { useToast } from "@/contexts/toast-context";
 import type { TopicSource } from "@/subscriptions/source";
 import { useRustRewind } from "./rewind";
+import { RewindUndoToast, useRewindUndo } from "./rewind-undo";
 import { toRustCallError, useRustSource } from "./source";
 
+const REWIND_UNDO_WINDOW_MS = 8000;
 const RewindIcon = withUnistyles(Undo2, mutedIconColorMapping);
 const MenuIcon = withUnistyles(Undo2, (theme) => ({ color: theme.colors.foreground }));
 const REWIND_MENU_ICON = <MenuIcon size={16} />;
@@ -37,17 +39,19 @@ export const RustRewindButton = memo(function RustRewindButton({
 }: RustRewindButtonProps) {
   const source = useRustSource(serverId);
   if (!source || !serverId || !agentId || !messageId) return null;
-  return <RewindMenu agentId={agentId} messageId={messageId} source={source} />;
+  return <RewindMenu serverId={serverId} agentId={agentId} messageId={messageId} source={source} />;
 });
 
 function RewindMenu({
+  serverId,
   agentId,
   messageId,
   source,
-}: Required<Omit<RustRewindButtonProps, "serverId">> & { source: TopicSource }) {
+}: Required<RustRewindButtonProps> & { source: TopicSource }) {
   const { t } = useTranslation();
   const toast = useToast();
   const [open, setOpen] = useState(false);
+  const undo = useRewindUndo(serverId, agentId);
   const rewind = useRustRewind({
     source,
     agentId,
@@ -64,13 +68,20 @@ function RewindMenu({
   const handleSelect = useCallback(
     () =>
       rewind.mutate(undefined, {
-        onSuccess: () => setOpen(false),
+        onSuccess: () => {
+          setOpen(false);
+          toast.show(<RewindUndoToast onUndo={undo} />, {
+            layout: "action",
+            durationMs: REWIND_UNDO_WINDOW_MS,
+            testID: "rust-rewind-toast",
+          });
+        },
         onError: (error) => {
           setOpen(false);
           toast.error(t("rustV2.agent.rewind.failed", { message: toRustCallError(error).message }));
         },
       }),
-    [rewind, t, toast],
+    [rewind, t, toast, undo],
   );
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>

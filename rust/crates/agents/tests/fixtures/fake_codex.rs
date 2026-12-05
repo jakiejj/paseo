@@ -299,6 +299,24 @@ impl Fake {
                     "reasoningEffort": "medium", "cwd": p["cwd"]}),
                 );
             }
+            // A rewind forks the thread (the original is left as it was), lists its turns,
+            // and reverts the fork before the rewound turn.
+            Some("thread/fork") => {
+                let fork = format!("{}-fork", p["threadId"].as_str().unwrap_or_default());
+                reply(
+                    &id,
+                    json!({"thread": {"id": fork, "turns": []}, "model": "gpt-fake",
+                    "reasoningEffort": "medium", "cwd": p["cwd"]}),
+                );
+            }
+            Some("thread/turns/list") => reply(
+                &id,
+                json!({"data": [{"id": "turn-a", "items": [], "status": "completed"},
+                    {"id": "turn-b", "items": [], "status": "completed"}]}),
+            ),
+            Some("thread/revert") => {
+                reply(&id, json!({"thread": {"id": p["threadId"], "turns": []}}))
+            }
             Some("thread/resume") => {
                 self.thread = p["threadId"].as_str().map(String::from);
                 reply(

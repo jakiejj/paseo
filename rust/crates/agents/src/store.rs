@@ -22,6 +22,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         agent_commands,
         timeline_retirements,
         agent_last_turn,
+        rewind_undo,
     ],
 };
 
@@ -91,6 +92,19 @@ fn agent_instructions(c: &Connection) -> anyhow::Result<()> {
 
 fn agent_commands(c: &Connection) -> anyhow::Result<()> {
     crate::commands::init_schema(c)
+}
+
+/// A rewind's record: what undo needs to put the conversation back.
+fn rewind_undo(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE timeline_retirements ADD COLUMN prior_session_id TEXT;
+         ALTER TABLE timeline_retirements ADD COLUMN native INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE timeline_retirements ADD COLUMN marker_id TEXT;
+         ALTER TABLE timeline_retirements ADD COLUMN marker_rev INTEGER;
+         ALTER TABLE timeline_retirements ADD COLUMN child_ids TEXT NOT NULL DEFAULT '[]';
+         ALTER TABLE timeline_retirements ADD COLUMN undone_at INTEGER;",
+    )?;
+    Ok(())
 }
 
 /// Rewind retirements: a row a rewind retired keeps its place and carries the
@@ -541,8 +555,147 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
 /// and when the oldest was made.
 #[derive(Debug, Clone, Default)]
 pub struct Retired {
+    /// The `timeline_retirements` row.
+    pub id: i64,
     pub items: Vec<String>,
     pub first_created_at: Option<i64>,
+}
+
+/// A rewind's record: what undo puts back.
+#[derive(Debug, Clone)]
+pub struct RewindRecord {
+    pub id: i64,
+    pub items: Vec<String>,
+    /// The provider session the rewind started from (still on disk, untouched).
+    pub prior_session: Option<String>,
+    pub marker_id: String,
+    pub marker_rev: u64,
+    pub children: Vec<String>,
+}
+
+/// Record the provider session a rewind started from, whether the provider forked natively,
+/// and the marker row the rewind left.
+pub async fn note_rewind(
+    ctx: &Ctx,
+    retirement: i64,
+    prior_session: Option<String>,
+    native: bool,
+    marker_id: &str,
+    marker_rev: u64,
+) -> ApiResult<()> {
+    let marker_id = marker_id.to_string();
+    ctx.db
+        .call(move |c| {
+            c.execute(
+                "UPDATE timeline_retirements SET prior_session_id=?2, native=?3, marker_id=?4, marker_rev=?5 WHERE id=?1",
+                params![retirement, prior_session, native, marker_id, sql_int(marker_rev)],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
+}
+
+pub async fn note_children(ctx: &Ctx, retirement: i64, children: &[String]) -> ApiResult<()> {
+    let json = serde_json::to_string(children).map_err(internal)?;
+    ctx.db
+        .call(move |c| {
+            c.execute(
+                "UPDATE timeline_retirements SET child_ids=?2 WHERE id=?1",
+                params![retirement, json],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
+}
+
+/// The agent's latest rewind, while it can still be undone (`None` once undone).
+pub async fn latest_rewind(ctx: &Ctx, agent_id: &str) -> ApiResult<Option<RewindRecord>> {
+    let agent_id = agent_id.to_string();
+    let row = ctx
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT id, item_ids, prior_session_id, marker_id, marker_rev, child_ids, undone_at
+                 FROM timeline_retirements WHERE agent_id=?1 AND marker_id IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                [agent_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional()?)
+        })
+        .await
+        .map_err(internal)?;
+    let Some((id, items, prior_session, marker_id, marker_rev, children, undone)) = row else {
+        return Ok(None);
+    };
+    if undone.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(RewindRecord {
+        id,
+        items: serde_json::from_str(&items).map_err(internal)?,
+        prior_session,
+        marker_id,
+        marker_rev: marker_rev as u64,
+        children: serde_json::from_str(&children).map_err(internal)?,
+    }))
+}
+
+/// Whether a row newer than `rev` is still in the conversation.
+pub async fn active_after(ctx: &Ctx, agent_id: &str, rev: u64) -> ApiResult<bool> {
+    let (id, rev) = (agent_id.to_string(), sql_int(rev));
+    ctx.db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM timeline_items WHERE retired_by IS NULL AND agent_id=?1 AND rev>?2)",
+                params![id, rev],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .map_err(internal)
+}
+
+/// Undo a rewind in the store: its retired rows are active again, its marker row is retired,
+/// and the retirements are announced (the rows' upserts follow from the runtime).
+pub async fn undo_retirement(ctx: &Ctx, agent_id: &str, rw: &RewindRecord) -> ApiResult<()> {
+    let (agent_id, rid, marker) = (agent_id.to_string(), rw.id, rw.marker_id.clone());
+    let now = paseo_core::ids::now_ms();
+    ctx.changes
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE timeline_items SET retired_by=NULL WHERE retired_by=?1 AND id<>?2",
+                params![rid, marker],
+            )?;
+            tx.execute(
+                "UPDATE timeline_items SET retired_by=?1 WHERE id=?2 AND retired_by IS NULL",
+                params![rid, marker],
+            )?;
+            tx.execute(
+                "UPDATE timeline_retirements SET undone_at=?2 WHERE id=?1",
+                params![rid, now],
+            )?;
+            tx.emit(
+                crate::runtime::TIMELINE_TOPIC,
+                &agent_id,
+                paseo_protocol::CollectionDelta::remove(marker.as_str()),
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
 }
 
 /// Whether an active row of `agent_id` sits at or before `rev`.
@@ -599,6 +752,7 @@ pub async fn retire_after(ctx: &Ctx, agent_id: &str, after_rev: u64) -> ApiResul
                 )?;
             }
             Ok(Retired {
+                id: retirement,
                 first_created_at: rows.first().map(|(_, at)| *at),
                 items: ids,
             })

@@ -7,7 +7,7 @@ import { useRewindComposerRestore } from "@/components/rewind/composer-restore";
 import type { TopicSource } from "@/subscriptions/source";
 import { rewindPoints } from "./model";
 import { callRust } from "./source";
-import { rewindResultSchema, timelinePageSchema } from "./wire";
+import { rewindResultSchema, rewindUndoneSchema, timelinePageSchema } from "./wire";
 
 export interface RustRewindTarget {
   source: TopicSource;
@@ -41,4 +41,9 @@ export function useRustRewind({
       composerRestore?.completeRewind(text);
     },
   });
+}
+
+/** Undo the agent's latest rewind: its rows come back and its session resumes. */
+export async function undoRustRewind(source: TopicSource, agentId: string): Promise<void> {
+  await callRust(source, "agent.rewind.undo", { id: agentId }, rewindUndoneSchema);
 }

@@ -96,6 +96,36 @@ export function mergeTimelineItems(
   incoming: readonly WireTimelineItem[],
   hasOlder = state.hasOlder,
 ): AgentTimeline {
+  const merged = mergeItems(state, incoming, hasOlder);
+  // Rewind markers name the rows they retired (and the marker an undo retired): a client that
+  // missed the live removals drops them when the marker reaches it.
+  const drops = rewindDrops(incoming);
+  return drops.size > 0 ? removeTimelineItems(merged, drops) : merged;
+}
+
+/** The ids a rewind marker retired, or an undo marker dropped: the rows the conversation lost. */
+function rewindDrops(items: readonly WireTimelineItem[]): Set<string> {
+  const drops = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "system") continue;
+    const rewind = item.data.rewind as { retired?: unknown } | undefined;
+    const undone = item.data.rewind_undone as { dropped?: unknown } | undefined;
+    for (const id of [...arrayOfStrings(rewind?.retired), ...arrayOfStrings(undone?.dropped)]) {
+      drops.add(id);
+    }
+  }
+  return drops;
+}
+
+function arrayOfStrings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+}
+
+function mergeItems(
+  state: AgentTimeline,
+  incoming: readonly WireTimelineItem[],
+  hasOlder: boolean,
+): AgentTimeline {
   let items: WireTimelineItem[] | null = null;
   let positions: Map<string, number> | null = null;
   let maxRev = state.maxRev;
@@ -129,9 +159,12 @@ export function prependTimelinePage(state: AgentTimeline, page: WireTimelinePage
 
 /** Drops the item `id` (a rewind retired it). The rows after it keep their order and positions. */
 export function removeTimelineItem(state: AgentTimeline, id: string): AgentTimeline {
-  const at = state.positions.get(id);
-  if (at === undefined) return state;
-  const items = state.items.filter((item) => item.id !== id);
+  return removeTimelineItems(state, new Set([id]));
+}
+
+function removeTimelineItems(state: AgentTimeline, ids: ReadonlySet<string>): AgentTimeline {
+  if (!state.items.some((item) => ids.has(item.id))) return state;
+  const items = state.items.filter((item) => !ids.has(item.id));
   return { ...state, items, positions: positionsOf(items) };
 }
 

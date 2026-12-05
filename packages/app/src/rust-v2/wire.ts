@@ -226,6 +226,12 @@ export const rewindResultSchema = z.object({
 });
 export type RustRewindResult = z.infer<typeof rewindResultSchema>;
 
+/** `agent.rewind.undo`'s result: the same agent, and the child agents the rewind had archived. */
+export const rewindUndoneSchema = z.object({
+  agent: agentSchema,
+  restored_agents: z.array(z.string()),
+});
+
 export const workspaceSchema = parses<Workspace>()(
   z.object({
     id: z.string(),

@@ -21,6 +21,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
+import { markUserWorkspaceSelection } from "./user-open";
 
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
@@ -72,6 +73,8 @@ export function getIsLastWorkspaceSelectionHydrated(): boolean {
 }
 
 export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
+  // The user picked this workspace (sidebar, shortcut, history, creation): it counts as an open.
+  markUserWorkspaceSelection(input.serverId, input.workspaceId);
   return navigateToWorkspacePure(input, navigateDeps());
 }
 

@@ -55,6 +55,16 @@ async fn env_reg(
     provider_env: &str,
     extra: impl FnOnce(&mut paseo_core::Registry),
 ) -> anyhow::Result<Env> {
+    env_plugins(agents_extra, provider_env, vec![], extra).await
+}
+
+/// [`env_reg`] with provider plugins (their hooks apply to the `fake` provider).
+async fn env_plugins(
+    agents_extra: &str,
+    provider_env: &str,
+    plugins: Vec<Arc<dyn paseo_plugin::ProviderPlugin>>,
+    extra: impl FnOnce(&mut paseo_core::Registry),
+) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
@@ -72,6 +82,8 @@ async fn env_reg(
     let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
+    ctx.services
+        .put(Arc::new(paseo_plugin::ProviderPlugins(plugins)));
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     extra(&mut reg);
@@ -853,5 +865,221 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
         .map(|i| i.data.clone())
         .unwrap_or_default();
     assert_eq!(last["rewind"]["files_before_op"], "def456", "{last}");
+    Ok(())
+}
+
+// ----------------------------------------------------------- native rewind
+
+/// Records the forks it is asked for; fails them while `fail` is set.
+#[derive(Default)]
+struct NativeDouble {
+    forks: std::sync::Mutex<Vec<paseo_plugin::RewindFork>>,
+    fail: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl paseo_plugin::SessionRewind for NativeDouble {
+    async fn fork_before_prompt(&self, fork: &paseo_plugin::RewindFork) -> anyhow::Result<String> {
+        paseo_core::lock(&self.forks).push(fork.clone());
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("the provider cannot fork this session");
+        }
+        Ok("forked-1".into())
+    }
+}
+
+/// A provider whose only hook is the native rewind; its id is the test config's `fake`.
+struct NativeProvider(Arc<NativeDouble>);
+
+impl paseo_plugin::ProviderPlugin for NativeProvider {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    fn name(&self) -> &str {
+        "Fake"
+    }
+    fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+        vec![]
+    }
+    fn session_rewind(&self) -> Option<Arc<dyn paseo_plugin::SessionRewind>> {
+        Some(self.0.clone())
+    }
+}
+
+/// The `session/load` ids the adapters received.
+fn loaded_sessions(e: &Env) -> Vec<String> {
+    read_log(e.dir.path())
+        .into_iter()
+        .filter(|m| m["method"] == "session/load")
+        .filter_map(|m| m["params"]["sessionId"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn native_rewind_forks_the_session_and_undo_resumes_the_original() -> anyhow::Result<()> {
+    let double = Arc::new(NativeDouble::default());
+    let e = env_plugins(
+        "",
+        "",
+        vec![Arc::new(NativeProvider(double.clone()))],
+        |_| {},
+    )
+    .await?;
+    let a = e.create("first ask").await?;
+    e.wait(&a.id).await?;
+    e.prompt(&a.id, "second ask").await?;
+    let r1 = rev_of_turn_end(&e.items(&a.id).await?, 0);
+    let original = e
+        .agent("agent.get", json!({"id": a.id}))
+        .await?
+        .session_id
+        .expect("the session the rewind starts from");
+
+    // Native: the provider forks before the second prompt; the agent moves to the fork.
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(res["agent"]["id"], a.id.as_str());
+    assert_eq!(res["agent"]["session_id"], "forked-1", "{res}");
+    let forks = paseo_core::lock(&double.forks).clone();
+    assert_eq!(forks.len(), 1, "{forks:?}");
+    assert_eq!(forks[0].session_id, original);
+    assert_eq!(forks[0].ordinal, 1);
+    assert_eq!(forks[0].prompt, "second ask");
+    let marker = e
+        .items(&a.id)
+        .await?
+        .last()
+        .cloned()
+        .unwrap_or_else(|| panic!());
+    assert_eq!(marker.data["rewind"]["native"], true);
+    assert_eq!(
+        marker.data["rewind"]["retired"].as_array().map(Vec::len),
+        Some(res["retired_items"].as_u64().unwrap_or_default() as usize)
+    );
+    // The next prompt resumes the fork, and carries no transcript.
+    e.prompt(&a.id, "after rewind").await?;
+    assert_eq!(
+        loaded_sessions(&e).last().map(String::as_str),
+        Some("forked-1")
+    );
+    assert_eq!(e.prompt_with("after rewind")?.len(), 1);
+
+    // A turn ran after the rewind: undo is refused.
+    let r = e.call("agent.rewind.undo", json!({"id": a.id})).await;
+    assert_eq!(r.err().map(|e| e.code), Some("conflict".into()));
+
+    // Undo right after a rewind: the rows come back and the original session resumes.
+    let r2 = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(r2["agent"]["session_id"], "forked-1");
+    // The second rewind started from the fork, so undo returns to the fork.
+    let undone = e.call("agent.rewind.undo", json!({"id": a.id})).await?;
+    assert_eq!(undone["agent"]["session_id"], "forked-1", "{undone}");
+    // The second rewind retired only the rows after the first one's point, so undoing it brings
+    // back the prompt that came after, and "second ask" stays retired by the first rewind.
+    let items = e.items(&a.id).await?;
+    assert!(
+        items
+            .iter()
+            .any(|i| i.data.to_string().contains("after rewind")),
+        "{items:#?}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.data.to_string().contains("second ask")),
+        "{items:#?}"
+    );
+    // The first rewind's marker stays; the second one's is gone.
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.data["rewind"]["to_rev"] == r1)
+            .count(),
+        1,
+        "{items:#?}"
+    );
+    assert!(
+        e.call("agent.rewind.undo", json!({"id": a.id}))
+            .await
+            .is_err(),
+        "only one undo"
+    );
+    e.prompt(&a.id, "back again").await?;
+    assert_eq!(
+        loaded_sessions(&e).last().map(String::as_str),
+        Some("forked-1")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_fork_rewinds_through_the_transcript_seed() -> anyhow::Result<()> {
+    let double = Arc::new(NativeDouble::default());
+    double.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let e = env_plugins(
+        "",
+        "",
+        vec![Arc::new(NativeProvider(double.clone()))],
+        |_| {},
+    )
+    .await?;
+    let a = e.create("first ask").await?;
+    e.wait(&a.id).await?;
+    e.prompt(&a.id, "second ask").await?;
+    let r1 = rev_of_turn_end(&e.items(&a.id).await?, 0);
+    let original = e.agent("agent.get", json!({"id": a.id})).await?.session_id;
+
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(
+        paseo_core::lock(&double.forks).len(),
+        1,
+        "the fork was tried"
+    );
+    assert!(res["agent"]["session_id"].is_null(), "{res}");
+    let marker = e
+        .items(&a.id)
+        .await?
+        .last()
+        .cloned()
+        .unwrap_or_else(|| panic!());
+    assert_eq!(marker.data["rewind"]["native"], false);
+    // The next session starts on the transcript that is left.
+    e.prompt(&a.id, "after rewind").await?;
+    let blocks = e.prompt_with("after rewind")?;
+    assert_eq!(blocks[0]["type"], "resource");
+    let transcript = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(
+        transcript.contains("first ask") && !transcript.contains("second ask"),
+        "{transcript}"
+    );
+
+    // Undo once the rewind is the newest thing: the rows come back, and the session the rewind
+    // started from (the seeded one, still on disk) is the agent's again.
+    let before_r2 = e.agent("agent.get", json!({"id": a.id})).await?.session_id;
+    let r2 = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert!(r2["agent"]["session_id"].is_null());
+    let undone = e.call("agent.rewind.undo", json!({"id": a.id})).await?;
+    assert_eq!(undone["agent"]["session_id"], json!(before_r2), "{undone}");
+    assert!(original.is_some());
+    let items = e.items(&a.id).await?;
+    assert!(
+        items
+            .iter()
+            .any(|i| i.data.to_string().contains("after rewind")),
+        "{items:#?}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.data.to_string().contains("second ask")),
+        "{items:#?}"
+    );
     Ok(())
 }

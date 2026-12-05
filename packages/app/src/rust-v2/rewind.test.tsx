@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RewindComposerRestoreProvider } from "@/components/rewind/composer-restore";
 import type { TopicSource } from "@/subscriptions/source";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useRustRewind } from "./rewind";
+import { undoRustRewind, useRustRewind } from "./rewind";
 
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   navigateToWorkspace: vi.fn(),
@@ -78,6 +78,7 @@ function harness(): Harness {
     call: vi.fn(async (method: string, params: unknown) => {
       calls.push([method, params]);
       if (method === "agent.timeline.page") return { has_more: false, items: TIMELINE };
+      if (method === "agent.rewind.undo") return { agent: AGENT_RECORD, restored_agents: [] };
       if (method === "agent.rewind") {
         return { agent: AGENT_RECORD, retired_items: 2, retired_agents: [] };
       }
@@ -162,5 +163,11 @@ describe("useRustRewind", () => {
     await expect(act(() => hook.result.current.mutateAsync())).rejects.toThrow("no point");
     expect(h.calls.map(([method]) => method)).toEqual(["agent.timeline.page"]);
     expect(setText).not.toHaveBeenCalled();
+  });
+
+  it("undoes the rewind through agent.rewind.undo, on the same agent", async () => {
+    const h = harness();
+    await undoRustRewind(h.source, AGENT);
+    expect(h.calls).toEqual([["agent.rewind.undo", { id: AGENT }]]);
   });
 });

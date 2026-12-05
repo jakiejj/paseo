@@ -36,7 +36,7 @@ use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::elicitation;
 use crate::procs;
 use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
-use crate::seed::RewindResult;
+use crate::seed::{RewindResult, RewindUndone};
 use crate::store::{self, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 
@@ -444,6 +444,8 @@ pub struct Rewound {
     /// When the oldest retired row was made.
     pub first_created_at: Option<i64>,
     pub files_before_op: Option<String>,
+    /// The `timeline_retirements` row the rewind wrote.
+    pub retirement: i64,
 }
 
 /// Wakes a turn waiting on background tools once the update is handled.
@@ -1145,8 +1147,14 @@ impl AgentRt {
             true => Some(crate::seed::restore_turn_files(&self.ctx, agent, rev).await?),
             false => None,
         };
+        // The provider forks before the rewound prompt when it can; otherwise the transcript
+        // that is left seeds the next session.
+        let native = self.native_fork(agent, rev).await?;
         let retired = store::retire_after(&self.ctx, &agent.id, rev).await?;
-        let seed = crate::seed::build_for_rewind(&self.ctx, &agent.id).await?;
+        let seed = match &native {
+            Some(_) => None,
+            None => crate::seed::build_for_rewind(&self.ctx, &agent.id).await?,
+        };
         let mut st = self.st.lock().await;
         if let Some(live) = st.live.take() {
             self.kill_conn(&live.conn).await;
@@ -1155,25 +1163,162 @@ impl AgentRt {
         st.mode_cfg = None;
         st.config_options = Value::Null;
         store::save_config_options(&self.ctx, &agent.id, &Value::Null).await?;
-        match &seed {
-            Some(s) => crate::seed::store_pending(&self.ctx, &agent.id, &s.seed).await?,
-            None => crate::seed::sent(&self.ctx, &agent.id).await,
+        match (&native, &seed) {
+            (Some(_), _) => crate::seed::sent(&self.ctx, &agent.id).await,
+            (None, Some(s)) => crate::seed::store_pending(&self.ctx, &agent.id, &s.seed).await?,
+            (None, None) => crate::seed::sent(&self.ctx, &agent.id).await,
         }
-        self.update(&mut st, |a| a.session_id = None).await;
+        self.update(&mut st, |a| a.session_id = native.clone())
+            .await;
         let mut marker = json!({
             "text": format!("Rewound to rev {rev}."),
-            "rewind": {"to_rev": rev, "retired_items": retired.items.len()},
+            "rewind": {
+                "to_rev": rev,
+                "retired_items": retired.items.len(),
+                "retired": retired.items,
+                "native": native.is_some(),
+            },
         });
         if let Some(before) = &files_before_op {
             marker["rewind"]["files_before_op"] = json!(before);
         }
-        self.push(&mut st, TimelineKind::System, marker).await;
-        tracing::info!(agent = %agent.id, rev, retired = retired.items.len(), "agent rewound");
+        let marker_item = self.push(&mut st, TimelineKind::System, marker).await;
+        // The marker is the newest row, so its rev is the runtime's latest.
+        let marker_rev = st.rev;
+        store::note_rewind(
+            &self.ctx,
+            retired.id,
+            agent.session_id.clone(),
+            native.is_some(),
+            &marker_item.id,
+            marker_rev,
+        )
+        .await?;
+        tracing::info!(agent = %agent.id, rev, retired = retired.items.len(), native = native.is_some(), "agent rewound");
         Ok(Rewound {
             retired: retired.items.len(),
             first_created_at: retired.first_created_at,
             files_before_op,
+            retirement: retired.id,
         })
+    }
+
+    /// The provider's session forked just before the prompt rewound to, when the provider
+    /// forks natively and the rewind can name that prompt. `None` otherwise (seed fallback).
+    async fn native_fork(&self, agent: &Agent, rev: u64) -> ApiResult<Option<String>> {
+        let Some(session) = agent.session_id.clone() else {
+            return Ok(None);
+        };
+        let Some(native) = self
+            .providers
+            .plugin(&agent.provider)
+            .and_then(|p| p.session_rewind())
+        else {
+            return Ok(None);
+        };
+        if crate::seed::pending(&self.ctx, &agent.id).await {
+            return Ok(None); // a transcript seeded this session; the provider does not have it
+        }
+        let items = store::items(&self.ctx, &agent.id, Page::After(None, None)).await?;
+        let ordinal = items
+            .iter()
+            .filter(|i| i.kind == TimelineKind::UserMessage && i.rev.unwrap_or_default() <= rev)
+            .count();
+        let Some(prompt) = items
+            .iter()
+            .find(|i| i.kind == TimelineKind::UserMessage && i.rev.unwrap_or_default() > rev)
+            .map(|i| i.data["text"].as_str().unwrap_or_default().to_string())
+        else {
+            return Ok(None);
+        };
+        let ws = self.ctx.workspace(&agent.workspace_id).await?;
+        let state_dir = self
+            .providers
+            .transcripts(&agent.provider)
+            .map(|(_, dir)| dir);
+        let launch = self
+            .providers
+            .resolve_agent(&agent.provider)
+            .await
+            .ok()
+            .map(|l| crate::providers::plugin_launch(&l))
+            .unwrap_or_default();
+        let fork = paseo_plugin::RewindFork {
+            session_id: session,
+            cwd: ws.path.into(),
+            state_dir,
+            launch,
+            ordinal,
+            prompt,
+        };
+        match native.fork_before_prompt(&fork).await {
+            Ok(id) => Ok(Some(id)),
+            Err(e) => {
+                tracing::warn!(agent = %agent.id, "native rewind failed, seeding the transcript instead: {e:#}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// `agent.rewind.undo`: the latest rewind's retired rows come back and its marker goes, and
+    /// the provider session the rewind started from resumes (it was never written). Refused
+    /// once a turn has run after the rewind. Returns the child agents the rewind archived.
+    pub async fn undo_rewind(self: &Arc<Self>) -> ApiResult<Vec<String>> {
+        let agent = {
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            if st.busy || self.draining() {
+                return Err(ApiError::conflict(
+                    "the agent is running: stop it before undoing the rewind",
+                ));
+            }
+            st.busy = true;
+            st.agent.clone()
+        };
+        let result = self.undo_idle(&agent).await;
+        let mut st = self.st.lock().await;
+        self.run_next_or_idle(&mut st).await;
+        result
+    }
+
+    async fn undo_idle(self: &Arc<Self>, agent: &Agent) -> ApiResult<Vec<String>> {
+        let rw = store::latest_rewind(&self.ctx, &agent.id)
+            .await?
+            .ok_or_else(|| ApiError::conflict("there is no rewind to undo"))?;
+        if store::active_after(&self.ctx, &agent.id, rw.marker_rev).await? {
+            return Err(ApiError::conflict(
+                "a turn has run after the rewind, so it can no longer be undone",
+            ));
+        }
+        store::undo_retirement(&self.ctx, &agent.id, &rw).await?;
+        let mut restored = vec![];
+        for id in &rw.items {
+            if let Some(item) = store::item(&self.ctx, &agent.id, id).await? {
+                restored.push(Effect::both(item));
+            }
+        }
+        let mut st = self.st.lock().await;
+        if let Some(live) = st.live.take() {
+            self.kill_conn(&live.conn).await;
+        }
+        // The rows come back with new revs, so a client that resumes past them still gets them.
+        self.apply(&mut st, restored).await;
+        crate::seed::sent(&self.ctx, &agent.id).await;
+        self.update(&mut st, |a| a.session_id = rw.prior_session.clone())
+            .await;
+        self.push(
+            &mut st,
+            TimelineKind::System,
+            json!({
+                "text": "Undid the rewind.",
+                "rewind_undone": {"dropped": [rw.marker_id], "restored_items": rw.items.len()},
+            }),
+        )
+        .await;
+        tracing::info!(agent = %agent.id, restored = rw.items.len(), "rewind undone");
+        Ok(rw.children)
     }
 
     /// Hand the current queue to `agent.queue` subscribers and `ctx.events`
@@ -3788,11 +3933,24 @@ impl Agents {
                 retired_agents.push(child.id);
             }
         }
+        store::note_children(&self.ctx, done.retirement, &retired_agents).await?;
         Ok(RewindResult {
             agent: rt.agent(),
             retired_items: done.retired,
             retired_agents,
             files_before_op: done.files_before_op,
+        })
+    }
+
+    /// `agent.rewind.undo` on `rt`: the children the rewind archived come back.
+    pub async fn undo_rewind(&self, rt: &Arc<AgentRt>) -> ApiResult<RewindUndone> {
+        let children = rt.undo_rewind().await?;
+        for id in &children {
+            self.get(id).await?.unarchive().await?;
+        }
+        Ok(RewindUndone {
+            agent: rt.agent(),
+            restored_agents: children,
         })
     }
 

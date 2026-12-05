@@ -118,6 +118,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { useRustAgentBranching } from "@/rust-v2/agent-branching";
+import { RewindMarkerNotice } from "@/rust-v2/rewind-undo";
 import { SeededFromNotice } from "@/rust-v2/seeded-from";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -1005,6 +1006,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   seededFrom={item.seededFrom}
                 />
               );
+            }
+            if (item.rewindMarker) {
+              return <RewindMarkerNotice serverId={resolvedServerId} agentId={agentId} />;
             }
             return <Notification level={item.level} message={item.message} />;
 

@@ -62,7 +62,7 @@ async fn env() -> anyhow::Result<Env> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[agents]\nprobe = false\n\n[agents.providers.codex]\nadapter = \"native\"\ncommand = {bin:?}\nenv = {{ FAKE_CODEX_LOG = {:?} }}\n",
+            "[agents]\nprobe = false\n\n[agents.providers.codex]\nadapter = \"native\"\ncommand = {bin:?}\nargs = [\"app-server\"]\nenv = {{ FAKE_CODEX_LOG = {:?} }}\n",
             home.join("codex.log").to_string_lossy()
         ),
     )?;
@@ -501,6 +501,47 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
             .last()
             .map(String::as_str),
         Some("echo: hi")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_rewind_forks_the_thread_and_reverts_it_before_the_rewound_turn()
+-> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("first").await?;
+    e.wait(&a.id).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "second"}))
+        .await?;
+    e.wait(&a.id).await?;
+    let r1 = of_kind(&e.items(&a.id).await?, TimelineKind::TurnEnd)
+        .first()
+        .and_then(|i| i.rev)
+        .unwrap_or_default();
+    assert!(r1 > 0);
+
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": r1}))
+        .await?;
+    assert_eq!(res["agent"]["session_id"], "thread-1-fork", "{res}");
+    let log = e.log();
+    let forks = sent(&log, "thread/fork");
+    assert_eq!(forks.len(), 1, "{log:#?}");
+    assert_eq!(
+        forks[0]["params"]["threadId"], "thread-1",
+        "the original thread is forked"
+    );
+    let reverts = sent(&log, "thread/revert");
+    assert_eq!(reverts.len(), 1, "{log:#?}");
+    assert_eq!(
+        reverts[0]["params"],
+        json!({"threadId": "thread-1-fork", "beforeTurnId": "turn-b"})
+    );
+    // The original thread is never reverted.
+    assert!(
+        reverts
+            .iter()
+            .all(|m| m["params"]["threadId"] != "thread-1")
     );
     Ok(())
 }
