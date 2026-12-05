@@ -20,11 +20,26 @@ pub static MIGRATIONS: Migrations = Migrations {
         baseline,
         // 2: checkpoints are labelled jj operations (docs/jj.md).
         crate::vcs::ops::migrate,
+        // 3: favorites.
+        add_favorite,
     ],
 };
 
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
     ctx.db.migrate(&[&MIGRATIONS])
+}
+
+/// `favorite` first shipped inside the baseline by mistake, so databases made
+/// by that build already have it, and bakery's was added by hand; skip it then.
+fn add_favorite(c: &Connection) -> anyhow::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'favorite'")?
+        .exists([])?;
+    if !has {
+        // 1: starred by a user; shown in the Favorites group on every device.
+        c.execute_batch("ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
 }
 
 fn baseline(c: &Connection) -> anyhow::Result<()> {
@@ -59,9 +74,7 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
             -- and autoname may replace it, once.
             title_auto INTEGER NOT NULL DEFAULT 0,
             -- 1: archive when its pull request merges (V7, paseo-forge).
-            auto_archive_on_merge INTEGER NOT NULL DEFAULT 0,
-            -- 1: starred by a user; shown in the Favorites group on every device.
-            favorite INTEGER NOT NULL DEFAULT 0);
+            auto_archive_on_merge INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project_id);
          -- File checkpoints (V3); each commit is kept alive by
          -- `refs/paseo/checkpoints/<workspace>/<id>`.
@@ -529,4 +542,38 @@ pub async fn main_workspace(ctx: &Ctx, project_id: &str) -> ApiResult<Workspace>
         .into_iter()
         .find(|w| w.kind == WorkspaceKind::Main)
         .ok_or_else(|| ApiError::not_found("project has no main workspace"))
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    fn columns(c: &Connection) -> anyhow::Result<Vec<String>> {
+        let mut stmt = c.prepare("SELECT name FROM pragma_table_info('workspaces')")?;
+        let names = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
+    }
+
+    #[test]
+    fn a_baseline_database_gains_favorite() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        baseline(&c)?;
+        assert!(!columns(&c)?.contains(&"favorite".to_string()));
+        add_favorite(&c)?;
+        assert!(columns(&c)?.contains(&"favorite".to_string()));
+        c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_that_already_has_favorite_is_left_alone() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        baseline(&c)?;
+        add_favorite(&c)?;
+        add_favorite(&c)?;
+        assert_eq!(columns(&c)?.iter().filter(|n| *n == "favorite").count(), 1);
+        Ok(())
+    }
 }
