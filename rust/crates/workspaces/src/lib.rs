@@ -7,6 +7,7 @@ mod entries;
 mod fileops;
 mod files;
 mod git;
+pub mod populate;
 mod remote;
 mod setup;
 mod slug;

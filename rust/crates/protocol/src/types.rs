@@ -67,6 +67,28 @@ pub struct Workspace {
     pub favorite: bool,
 }
 
+/// How a new workspace got its files (docs/jj.md, "Methods, best first").
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopulateMethod {
+    /// macOS APFS `clonefile(2)`: copy-on-write, ignored files included.
+    Clonefile,
+    /// Linux `FICLONE` per file (btrfs, XFS with reflink, bcachefs).
+    Ficlone,
+    /// Windows block cloning per file (ReFS, Dev Drive).
+    Refs,
+    /// No copy-on-write: jj wrote the tracked files from the store.
+    Checkout,
+}
+
+/// What populating a new workspace did: `ms` covers filling the directory
+/// (the clone, if any, plus jj adopting or writing the files).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct Populate {
+    pub method: PopulateMethod,
+    pub ms: u64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {

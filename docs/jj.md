@@ -100,25 +100,27 @@ So:
 4. **Clean.** `jj restore` (`@` is the new empty change, so this restores it to its parent). Files that differed because the source had uncommitted work go back to `<base>`, and untracked, non-ignored files the source had are removed. Ignored files stay. A fork or a move skips this step on purpose, because the carried work is the point.
 5. Run `worktree.setup` as today. It runs faster when the caches came along.
 
-The workspace records what happened: `Workspace.populate = {method, ms}`. `workspace.create` returns it, and the workspace info sheet shows it ("Cloned with APFS clonefile in 0.4 s").
+The steps live in `workspaces/src/populate.rs` (`populate::add_workspace`). The workspace records what happened: `Workspace.populate = {method, ms}` (`paseo_protocol::types::Populate`), where `ms` covers steps 2 and 3, the time to fill the directory. `workspace.create` returns it, and the workspace info sheet shows it ("Cloned with APFS clonefile in 0.4 s").
 
 ### Methods, best first
 
-| Method      | Platforms                                                                         | How                                                                                                                                                                   |
-| ----------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clonefile` | macOS, APFS                                                                       | `clonefile(2)` on the source directory into a staging dir on the same volume, then move the entries (minus `.jj`, `.git`) into `<dest>`. One call for the whole tree. |
-| `ficlone`   | Linux: btrfs, XFS with `reflink=1`, bcachefs, OpenZFS ≥ 2.2 with block cloning on | Walk the tree, `ioctl(FICLONE)` per file, recreate symlinks and modes. ZFS reaches block cloning through `copy_file_range`; use that when `FICLONE` is refused.       |
-| `refs`      | Windows: ReFS, Dev Drive                                                          | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` per file (what `CopyFile2` does on Dev Drive on Windows 11 24H2).                                                                   |
-| `checkout`  | everything else: ext4, NTFS, tmpfs, cross-device                                  | Skip step 2 and let step 3 write the tracked files from the store. Ignored caches are not copied; `worktree.setup` rebuilds them.                                     |
+| Method      | Platforms                                        | How                                                                                                                                                                |
+| ----------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clonefile` | macOS, APFS                                      | `clonefile(2)` on each top-level entry of the source (minus `.jj`, `.git`) into `<dest>`. A directory is one call for its whole subtree; no staging dir is needed. |
+| `ficlone`   | Linux: btrfs, XFS with `reflink=1`, bcachefs     | Walk the tree, `ioctl(FICLONE)` per file, recreate symlinks and modes. Not done yet: OpenZFS ≥ 2.2 reaches block cloning only through `copy_file_range`.           |
+| `refs`      | Windows: ReFS, Dev Drive                         | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` per file (what `CopyFile2` does on Dev Drive on Windows 11 24H2).                                                                |
+| `checkout`  | everything else: ext4, NTFS, tmpfs, cross-device | Skip step 2 and let step 3 write the tracked files from the store. Ignored caches are not copied; `worktree.setup` rebuilds them.                                  |
 
-Use the `reflink-copy` crate for `ficlone` and `refs`, and `libc::clonefile` for the directory clone on macOS.
+All three go through the `reflink-copy` crate, which never falls back to a byte copy. On macOS it calls `clonefile(2)`, which clones directories too. `[workspaces] populate_exclude` switches `clonefile` to the per-file walk, so excluded paths can be skipped.
 
 **Detection.** Pick the method per pair of (source filesystem, `worktree_root` filesystem):
 
 - Different devices (`st_dev`) mean `checkout`, because no CoW method crosses filesystems.
-- Otherwise probe once per device: make two files under `<worktree_root>/.paseo-probe/`, try the platform's clone call, then cache the result by device id for the daemon's lifetime.
+- Otherwise probe once per device: clone a scratch file in a `.paseo-probe-*` directory next to `<dest>` with the platform's call, then cache the result by device id for the daemon's lifetime.
 - Don't trust filesystem names. XFS without `reflink=1`, ZFS with block cloning off and btrfs all mount fine and fail only at the call.
-- A clone call that fails mid-populate (`EXDEV`, `EOPNOTSUPP`, `ENOSPC`) falls back to `checkout` for that workspace. `Workspace.populate` reports what actually ran.
+- A clone call that fails mid-populate (`EXDEV`, `EOPNOTSUPP`, `ENOSPC`, or any other error) falls back to `checkout` for that workspace: everything but `.jj` and `.git` is removed first. `Workspace.populate` reports what actually ran.
+- With `sparse` paths, only those paths are cloned.
+- Clean leaves one kind of file behind: an untracked, non-ignored file in the source over `snapshot.max-new-file-size` (1 MiB). jj refuses to track it, so `jj restore` doesn't remove it.
 
 **Rejected for filesystems without CoW:**
 
@@ -420,4 +422,15 @@ Bakery (Debian 12, ext4, `jj` 0.48.0 release binary, git 2.39.5). The repo was t
 | Copy into an empty workspace, then `jj sparse reset`           | 0.8 s + 0.9 s; inodes kept, no changes                              |
 | 2 × 15 concurrent `jj commit <path>`                           | unlocked: 24 divergent changes, 5 internal errors; locked: 0, 5.3 s |
 
-APFS `clonefile` on m2max has not been measured yet; chunk 2 measures it.
+m2max (macOS, APFS, `jj` 0.48.0, git 2.56), the same repo with its ignored caches: 9,117 tracked files, 229,541 entries outside `.git` and `.jj`, about 6.6 GB in the root `node_modules` and `packages/`. Measured with `populate::tests::bench` on an APFS clone of the checkout.
+
+| What                                                   | Time                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `clonefile` of the whole tree (step 2 alone)           | 11–12.8 s, about 50 µs per entry                                         |
+| Populate with `clonefile` (steps 2–3)                  | 11.0 s (12.0 s for all four); no changes left                            |
+| Same, `populate_exclude = ["node_modules/"]`           | 11.0 s: 100k entries left, but the per-file walk costs about 110 µs each |
+| Populate with `checkout` (step 3 writes tracked files) | 2.2 s (2.4 s for all four); no changes left, caches not copied           |
+| `clonefile` from 1 / 4 / 8 threads (second-level dirs) | 12.5 s / 10.0 s / 9.9 s: APFS barely parallelizes it                     |
+| `cp -c -R` of the same tree (one `clonefile` per file) | about 50 s                                                               |
+
+`clonefile` costs per inode, so it's slower than `checkout` here. It still wins when `worktree.setup` would otherwise rebuild `node_modules` (`npm ci`) and Rust caches.
