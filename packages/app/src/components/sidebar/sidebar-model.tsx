@@ -16,6 +16,7 @@ import {
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import { usePinnedSidebarKeys, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { foldedKeysFor } from "@/stores/sidebar-collapsed-sections-store/state";
 import {
   hasActiveSidebarLabelFilter,
   useSidebarViewStore,
@@ -80,20 +81,20 @@ export function SidebarModelProvider({
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
   const { hosts: labelHosts } = useWorkspaceLabelProjection();
-  const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
-    (state) => state.collapsedProjectKeys,
+  const expandedProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedProjectKeys,
+  );
+  const expandedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedFavoriteProjectKeys,
+  );
+  const expandedRecentProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedRecentProjectKeys,
   );
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
-  const foldedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
-    (state) => state.foldedFavoriteProjectKeys,
-  );
-  const foldedRecentProjectKeys = useSidebarCollapsedSectionsStore(
-    (state) => state.foldedRecentProjectKeys,
-  );
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
   const recentWindow = useSidebarViewStore((state) => state.recentWindow);
@@ -183,6 +184,23 @@ export function SidebarModelProvider({
     modelActive && isRustDaemonAdapterBuild,
   );
   const [now, setNow] = useState(Date.now);
+  // Folded is the default: these are the projects the user has not expanded, by section.
+  const allProjectKeys = useMemo(
+    () => list.projects.map((project) => project.viewKey),
+    [list.projects],
+  );
+  const collapsedProjectKeys = useMemo(
+    () => foldedKeysFor(expandedProjectKeys, allProjectKeys),
+    [allProjectKeys, expandedProjectKeys],
+  );
+  const foldedFavoriteProjectKeys = useMemo(
+    () => foldedKeysFor(expandedFavoriteProjectKeys, allProjectKeys),
+    [allProjectKeys, expandedFavoriteProjectKeys],
+  );
+  const foldedRecentProjectKeys = useMemo(
+    () => foldedKeysFor(expandedRecentProjectKeys, allProjectKeys),
+    [allProjectKeys, expandedRecentProjectKeys],
+  );
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,

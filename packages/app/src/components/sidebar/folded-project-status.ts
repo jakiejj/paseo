@@ -29,20 +29,19 @@ export function latestActiveWorkspace<T extends FoldableWorkspaceStatus>(
 }
 
 /**
- * What a folded header draws. `badge` is the row's own badge for an active bucket. `idle` is a
- * muted dot for a done workspace, which rows draw too: a folded header is never blank. `activityAt`
- * is the time for its label, null when the project has never had activity.
+ * What a project header draws. `badge` is the row's own badge for an active bucket. `idle` is a
+ * muted dot for a done workspace, which rows draw too. `activityAt` is the time for its label, null
+ * when the project has never had activity.
  */
 export type FoldedHeaderIndicator =
   | { kind: "badge"; bucket: Exclude<SidebarStateBucket, "done"> }
   | { kind: "idle"; activityAt: Date | null };
 
-/** Null while the project is expanded: the rows carry their own status then. */
-export function foldedHeaderIndicator(
-  folded: boolean,
-  latest: FoldableWorkspaceStatus | null,
-): FoldedHeaderIndicator | null {
-  if (!folded) return null;
+/**
+ * The header's indicator, shown whether the project is folded or expanded: the badge for an active
+ * latest workspace, otherwise the idle dot, so a header is never blank.
+ */
+export function headerIndicator(latest: FoldableWorkspaceStatus | null): FoldedHeaderIndicator {
   if (latest && latest.statusBucket !== "done") {
     return { kind: "badge", bucket: latest.statusBucket };
   }

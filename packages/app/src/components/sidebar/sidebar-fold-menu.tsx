@@ -15,12 +15,21 @@ import {
 import { densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import type { CollapsedProjectsState } from "@/stores/sidebar-collapsed-sections-store/state";
 import type { SidebarFoldSection } from "@/stores/sidebar-collapsed-sections-store/state";
 import {
   foldSidebarSectionProjects,
-  readSidebarFoldTargets,
+  hasExpandedSidebarProjects,
+  hasFoldedSidebarProjects,
   unfoldSidebarSectionProjects,
 } from "./sidebar-fold-all";
+
+function expandedSetOf(state: CollapsedProjectsState, section: SidebarFoldSection) {
+  if (section === "projects") return state.expandedProjectKeys;
+  return section === "favorites"
+    ? state.expandedFavoriteProjectKeys
+    : state.expandedRecentProjectKeys;
+}
 
 const ThemedChevronsDownUp = withUnistyles(ChevronsDownUp);
 const triggerIconProps = densityIconProps("sm", (theme: Theme) => ({
@@ -35,13 +44,10 @@ export function SidebarFoldMenu({
   testID: string;
 }) {
   const { t } = useTranslation();
-  const anyFolded = useSidebarCollapsedSectionsStore((state) => {
-    if (section === "projects") return state.collapsedProjectKeys.size > 0;
-    const folded =
-      section === "favorites" ? state.foldedFavoriteProjectKeys : state.foldedRecentProjectKeys;
-    return folded.size > 0;
-  });
-  const canFold = readSidebarFoldTargets()[section].length > 0;
+  // Re-read on every expansion change, so the items reflect the section as it is now.
+  useSidebarCollapsedSectionsStore((state) => expandedSetOf(state, section));
+  const anyFolded = hasFoldedSidebarProjects(section);
+  const canFold = hasExpandedSidebarProjects(section);
   const onFold = useCallback(() => foldSidebarSectionProjects(section), [section]);
   const onUnfold = useCallback(() => unfoldSidebarSectionProjects(section), [section]);
 

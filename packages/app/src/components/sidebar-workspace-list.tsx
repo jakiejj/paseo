@@ -50,6 +50,7 @@ import {
   type ToggleSidebarWorkspacePin,
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { foldedKeysFor } from "@/stores/sidebar-collapsed-sections-store/state";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -110,7 +111,7 @@ import {
   type SidebarFoldTargets,
 } from "@/components/sidebar/sidebar-fold-all";
 import {
-  foldedHeaderIndicator,
+  headerIndicator,
   latestActiveWorkspace,
   type FoldedHeaderIndicator,
 } from "@/components/sidebar/folded-project-status";
@@ -1622,6 +1623,7 @@ function WorkspaceRow({
 function ProjectBlock({
   project,
   workspaceEntriesByKey,
+  foldedIndicator,
   visibilityPolicy,
   collapsed,
   displayName,
@@ -1652,6 +1654,8 @@ function ProjectBlock({
   project: SidebarProjectEntry;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   /** Which workspaces show before the group's Show more: every one on Rust builds. */
+  /** The project's status indicator, from its latest workspace over all of them (`ProjectModeList`). */
+  foldedIndicator: FoldedHeaderIndicator;
   visibilityPolicy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
   collapsed: boolean;
   displayName: string;
@@ -1706,21 +1710,6 @@ function ProjectBlock({
 
   // Collapsed rows hide their workspace rows, so the project row carries the most urgent
   // status among them; expanded rows leave the signal to the child rows themselves.
-  // A folded project shows its most recently active workspace's indicator; expanded rows carry
-  // their own status.
-  const foldedIndicator = useMemo(
-    () =>
-      foldedHeaderIndicator(
-        collapsed,
-        latestActiveWorkspace(
-          project.workspaces.flatMap((workspace) => {
-            const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
-            return entry ? [entry] : [];
-          }),
-        ),
-      ),
-    [collapsed, project.workspaces, workspaceEntriesByKey],
-  );
 
   const active = isProjectSelectedByRoute({
     selection: activeWorkspaceSelection,
@@ -1906,6 +1895,7 @@ type ProjectBlockProps = Parameters<typeof ProjectBlock>[0];
 function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlockProps): boolean {
   return (
     previous.project === next.project &&
+    previous.foldedIndicator === next.foldedIndicator &&
     projectWorkspaceEntriesEqual(previous, next) &&
     previous.collapsed === next.collapsed &&
     previous.displayName === next.displayName &&
@@ -2073,6 +2063,9 @@ function SidebarSectionProjectHeader({
   );
 }
 
+// A project with no indicator yet (not in the list this render): an idle dot, never a blank header.
+const NO_PROJECT_INDICATOR: FoldedHeaderIndicator = { kind: "idle", activityAt: null };
+
 // Section headers are not dragged; ProjectHeaderRow still takes a drag callback.
 const NO_DRAG = () => {};
 
@@ -2099,9 +2092,9 @@ function SidebarSectionList({
   renderRow,
   foldedProjectKeys,
   onToggleProjectFold,
-  workspaceEntriesByKey,
   projectIconByProjectViewKey,
   projectByViewKey,
+  indicatorByViewKey,
   supportsMultiplicityByServerId,
   activeWorkspaceSelection,
   onWorkspacePress,
@@ -2116,8 +2109,8 @@ function SidebarSectionList({
   renderRow: (workspace: SidebarWorkspacePlacement) => ReactElement;
   foldedProjectKeys: ReadonlySet<string>;
   onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
+  indicatorByViewKey: ReadonlyMap<string, FoldedHeaderIndicator>;
   projectByViewKey: ReadonlyMap<string, SidebarProjectEntry>;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   activeWorkspaceSelection: ActiveWorkspaceSelection | null;
@@ -2139,10 +2132,6 @@ function SidebarSectionList({
         <View style={styles.workspaceListContainer}>
           {groups.map((group) => {
             const folded = foldedProjectKeys.has(group.projectViewKey);
-            const entries = group.workspaces.flatMap((workspace) => {
-              const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
-              return entry ? [entry] : [];
-            });
             return (
               <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
                 <SidebarSectionProjectHeader
@@ -2151,7 +2140,7 @@ function SidebarSectionList({
                   displayName={group.projectName}
                   iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
                   folded={folded}
-                  foldedIndicator={foldedHeaderIndicator(folded, latestActiveWorkspace(entries))}
+                  foldedIndicator={indicatorByViewKey.get(group.projectViewKey) ?? null}
                   onToggleProjectFold={onToggleProjectFold}
                   supportsMultiplicityByServerId={supportsMultiplicityByServerId}
                   activeWorkspaceSelection={activeWorkspaceSelection}
@@ -2417,11 +2406,28 @@ function ProjectModeList({
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
-  const foldedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
-    (state) => state.foldedFavoriteProjectKeys,
+  const expandedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedFavoriteProjectKeys,
   );
-  const foldedRecentProjectKeys = useSidebarCollapsedSectionsStore(
-    (state) => state.foldedRecentProjectKeys,
+  const expandedRecentProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedRecentProjectKeys,
+  );
+  // Folded is the default: a section folds every project the user has not expanded.
+  const foldedFavoriteProjectKeys = useMemo(
+    () =>
+      foldedKeysFor(
+        expandedFavoriteProjectKeys,
+        projects.map((project) => project.viewKey),
+      ),
+    [expandedFavoriteProjectKeys, projects],
+  );
+  const foldedRecentProjectKeys = useMemo(
+    () =>
+      foldedKeysFor(
+        expandedRecentProjectKeys,
+        projects.map((project) => project.viewKey),
+      ),
+    [expandedRecentProjectKeys, projects],
   );
   const toggleSectionProjectFold = useSidebarCollapsedSectionsStore(
     (state) => state.toggleSectionProjectFold,
@@ -2502,6 +2508,20 @@ function ProjectModeList({
   const projectByViewKey = useMemo(
     () => new Map(projects.map((project) => [project.viewKey, project])),
     [projects],
+  );
+  // Every project header's indicator: its latest workspace's, over all of the project's workspaces.
+  const indicatorByViewKey = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => {
+          const entries = project.workspaces.flatMap((workspace) => {
+            const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
+            return entry ? [entry] : [];
+          });
+          return [project.viewKey, headerIndicator(latestActiveWorkspace(entries))] as const;
+        }),
+      ),
+    [projects, workspaceEntriesByKey],
   );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
@@ -2726,6 +2746,7 @@ function ProjectModeList({
           key={item.viewKey}
           project={item}
           workspaceEntriesByKey={workspaceEntriesByKey}
+          foldedIndicator={indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR}
           collapsed={collapsedProjectKeys.has(item.viewKey)}
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}
@@ -2777,6 +2798,7 @@ function ProjectModeList({
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
       workspaceEntriesByKey,
+      indicatorByViewKey,
       creatingWorkspaceIds,
     ],
   );
@@ -2925,9 +2947,9 @@ function ProjectModeList({
         renderRow={renderSectionRow}
         foldedProjectKeys={foldedFavoriteProjectKeys}
         onToggleProjectFold={toggleSectionProjectFold}
-        workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         projectByViewKey={projectByViewKey}
+        indicatorByViewKey={indicatorByViewKey}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         activeWorkspaceSelection={activeWorkspaceSelection}
         onWorkspacePress={onWorkspacePress}
@@ -2979,9 +3001,9 @@ function ProjectModeList({
         renderRow={renderSectionRow}
         foldedProjectKeys={foldedRecentProjectKeys}
         onToggleProjectFold={toggleSectionProjectFold}
-        workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         projectByViewKey={projectByViewKey}
+        indicatorByViewKey={indicatorByViewKey}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         activeWorkspaceSelection={activeWorkspaceSelection}
         onWorkspacePress={onWorkspacePress}

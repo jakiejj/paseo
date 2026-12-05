@@ -12,7 +12,7 @@ import {
   type CollapsibleSidebarSection,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
-  setSectionProjectFolds,
+  setSectionProjectExpanded,
   toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
@@ -27,20 +27,23 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   toggleSectionCollapsed: (section: CollapsibleSidebarSection) => void;
   toggleShowAllProjects: () => void;
   toggleSectionProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
-  setSectionProjectFolds: (section: SidebarFoldSection, projectViewKeys: readonly string[]) => void;
+  setSectionProjectExpanded: (
+    section: SidebarFoldSection,
+    projectViewKeys: readonly string[],
+  ) => void;
 }
 
 export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsState>()(
   persist<SidebarCollapsedSectionsState, [], [], PersistedCollapsedProjects>(
     (set) => ({
-      collapsedProjectKeys: new Set(),
+      expandedProjectKeys: new Set(),
       collapsedWorkspaceGroupKeys: new Set(),
       collapsedPinned: false,
       collapsedFavorites: false,
       collapsedRecent: false,
       showAllProjects: false,
-      foldedFavoriteProjectKeys: new Set(),
-      foldedRecentProjectKeys: new Set(),
+      expandedFavoriteProjectKeys: new Set(),
+      expandedRecentProjectKeys: new Set(),
       toggleProjectCollapsed: (projectKey) =>
         set((state) => toggleProjectCollapsed(state, projectKey)),
       setProjectCollapsed: (projectKey, collapsed) =>
@@ -51,8 +54,8 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       toggleShowAllProjects: () => set((state) => toggleShowAllProjects(state)),
       toggleSectionProjectFold: (section, projectViewKey) =>
         set((state) => toggleSectionProjectFold(state, section, projectViewKey)),
-      setSectionProjectFolds: (section, projectViewKeys) =>
-        set((state) => setSectionProjectFolds(state, section, projectViewKeys)),
+      setSectionProjectExpanded: (section, projectViewKeys) =>
+        set((state) => setSectionProjectExpanded(state, section, projectViewKeys)),
     }),
     {
       name: "sidebar-collapsed-sections",

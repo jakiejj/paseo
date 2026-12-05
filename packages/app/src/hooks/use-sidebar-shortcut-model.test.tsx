@@ -68,7 +68,7 @@ describe("useSidebarShortcutModel", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     useSidebarCollapsedSectionsStore.setState({
-      collapsedProjectKeys: new Set(),
+      expandedProjectKeys: new Set(),
       collapsedWorkspaceGroupKeys: new Set(),
     });
   });
@@ -84,9 +84,9 @@ describe("useSidebarShortcutModel", () => {
     container = null;
   });
 
-  it("keeps a collapsed project collapsed when the project list temporarily omits it", async () => {
+  it("keeps an expanded project expanded when the project list temporarily omits it", async () => {
     useSidebarCollapsedSectionsStore.setState({
-      collapsedProjectKeys: new Set(["p1"]),
+      expandedProjectKeys: new Set(["p1"]),
     });
 
     await act(async () => {
@@ -99,6 +99,6 @@ describe("useSidebarShortcutModel", () => {
       root?.render(<Probe projectSet="both" />);
     });
 
-    expect(useSidebarCollapsedSectionsStore.getState().collapsedProjectKeys.has("p1")).toBe(true);
+    expect(useSidebarCollapsedSectionsStore.getState().expandedProjectKeys.has("p1")).toBe(true);
   });
 });

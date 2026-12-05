@@ -1,22 +1,26 @@
 import { z } from "zod";
 
 export interface CollapsedProjectsState {
-  collapsedProjectKeys: Set<string>;
+  /**
+   * Projects the user has expanded in Show more, by `projectViewKey`. A project not listed here is
+   * folded: folding is the default, so a project with no saved state starts folded in every section.
+   */
+  expandedProjectKeys: Set<string>;
   collapsedWorkspaceGroupKeys: Set<string>;
   collapsedPinned: boolean;
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
   /** Rust builds: the project groups below Recent are shown (Show more). Off by default. */
   showAllProjects: boolean;
-  /** Projects folded inside Favorites and inside Recent, by `projectViewKey`; per section. */
-  foldedFavoriteProjectKeys: Set<string>;
-  foldedRecentProjectKeys: Set<string>;
+  /** Projects expanded inside Favorites and inside Recent (same default as above), per section. */
+  expandedFavoriteProjectKeys: Set<string>;
+  expandedRecentProjectKeys: Set<string>;
 }
 
 /** The Rust sidebar sections whose project groups fold. */
 export type FoldableSidebarSection = "favorites" | "recent";
 
-/** Every section that folds projects: Favorites, Recent, and Show more (`collapsedProjectKeys`). */
+/** Every section that folds projects: Favorites, Recent, and Show more (`expandedProjectKeys`). */
 export type SidebarFoldSection = FoldableSidebarSection | "projects";
 
 /** The sidebar sections that collapse as a whole, each remembered as one flag. */
@@ -29,6 +33,10 @@ const SECTION_FLAG = {
 } as const satisfies Record<CollapsibleSidebarSection, keyof CollapsedProjectsState>;
 
 export interface PersistedCollapsedProjects {
+  expandedProjectKeys?: string[];
+  expandedFavoriteProjectKeys?: string[];
+  expandedRecentProjectKeys?: string[];
+  /** Before folding was the default: the folded projects. Read so old saves still parse; not used. */
   collapsedProjectKeys?: string[];
   collapsedWorkspaceGroupKeys?: string[];
   collapsedStatusGroupKeys?: string[];
@@ -42,6 +50,9 @@ export interface PersistedCollapsedProjects {
 
 export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProjects> =
   z.strictObject({
+    expandedProjectKeys: z.array(z.string()).optional(),
+    expandedFavoriteProjectKeys: z.array(z.string()).optional(),
+    expandedRecentProjectKeys: z.array(z.string()).optional(),
     collapsedProjectKeys: z.array(z.string()).optional(),
     collapsedWorkspaceGroupKeys: z.array(z.string()).optional(),
     // COMPAT(sidebarWorkspaceGroupCollapse): added in v0.4.0, remove after 2027-02-14.
@@ -62,49 +73,70 @@ export function toggleSectionCollapsed(
   return { ...state, [flag]: !state[flag] };
 }
 
-const FOLD_FIELD = {
-  favorites: "foldedFavoriteProjectKeys",
-  recent: "foldedRecentProjectKeys",
-} as const satisfies Record<FoldableSidebarSection, keyof CollapsedProjectsState>;
+const EXPANDED_FIELD = {
+  favorites: "expandedFavoriteProjectKeys",
+  recent: "expandedRecentProjectKeys",
+  projects: "expandedProjectKeys",
+} as const satisfies Record<SidebarFoldSection, keyof CollapsedProjectsState>;
 
+/**
+ * The folded projects among `projectViewKeys`: every one the user has not expanded. Screens derive
+ * their folded sets this way, so a project with no saved state is folded.
+ */
+export function foldedKeysFor(
+  expanded: ReadonlySet<string>,
+  projectViewKeys: readonly string[],
+): Set<string> {
+  return new Set(projectViewKeys.filter((key) => !expanded.has(key)));
+}
+
+/** Whether one section's project is folded: folded unless the user expanded it. */
+export function isSectionProjectFolded(
+  state: CollapsedProjectsState,
+  section: SidebarFoldSection,
+  projectViewKey: string,
+): boolean {
+  return !state[EXPANDED_FIELD[section]].has(projectViewKey);
+}
+
+/** Flip one section's project between folded and expanded. */
 export function toggleSectionProjectFold(
   state: CollapsedProjectsState,
   section: FoldableSidebarSection,
   projectViewKey: string,
 ): CollapsedProjectsState {
-  const field = FOLD_FIELD[section];
-  const next = new Set(state[field]);
-  if (next.has(projectViewKey)) next.delete(projectViewKey);
-  else next.add(projectViewKey);
-  return { ...state, [field]: next };
+  const expanded = state[EXPANDED_FIELD[section]];
+  const keys = expanded.has(projectViewKey)
+    ? [...expanded].filter((key) => key !== projectViewKey)
+    : [...expanded, projectViewKey];
+  return setSectionProjectExpanded(state, section, keys);
 }
 
-/** Replace one section's folded projects: every key folds, an empty list unfolds the section. */
-export function setSectionProjectFolds(
+/** Replace one section's expanded projects: every other project in it stays folded. */
+export function setSectionProjectExpanded(
   state: CollapsedProjectsState,
   section: SidebarFoldSection,
   projectViewKeys: readonly string[],
 ): CollapsedProjectsState {
-  const next = new Set(projectViewKeys);
-  if (section === "projects") return { ...state, collapsedProjectKeys: next };
-  return { ...state, [FOLD_FIELD[section]]: next };
+  return { ...state, [EXPANDED_FIELD[section]]: new Set(projectViewKeys) };
 }
 
 export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedProjectsState {
   return { ...state, showAllProjects: !state.showAllProjects };
 }
 
+/** Show more: flip a project between folded and expanded. */
 export function toggleProjectCollapsed(
   state: CollapsedProjectsState,
   projectKey: string,
 ): CollapsedProjectsState {
-  const next = new Set(state.collapsedProjectKeys);
+  const next = new Set(state.expandedProjectKeys);
   if (next.has(projectKey)) {
     next.delete(projectKey);
   } else {
     next.add(projectKey);
   }
-  return { ...state, collapsedProjectKeys: next };
+  return { ...state, expandedProjectKeys: next };
 }
 
 export function toggleWorkspaceGroupCollapsed(
@@ -125,34 +157,34 @@ export function setProjectCollapsed(
   projectKey: string,
   collapsed: boolean,
 ): CollapsedProjectsState {
-  const next = new Set(state.collapsedProjectKeys);
+  const next = new Set(state.expandedProjectKeys);
   if (collapsed) {
-    next.add(projectKey);
-  } else {
     next.delete(projectKey);
+  } else {
+    next.add(projectKey);
   }
-  return { ...state, collapsedProjectKeys: next };
+  return { ...state, expandedProjectKeys: next };
 }
 
 export function serializeCollapsedProjects(state: CollapsedProjectsState): {
-  collapsedProjectKeys: string[];
+  expandedProjectKeys: string[];
+  expandedFavoriteProjectKeys: string[];
+  expandedRecentProjectKeys: string[];
   collapsedWorkspaceGroupKeys: string[];
   collapsedPinned: boolean;
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
   showAllProjects: boolean;
-  foldedFavoriteProjectKeys: string[];
-  foldedRecentProjectKeys: string[];
 } {
   return {
-    collapsedProjectKeys: Array.from(state.collapsedProjectKeys),
+    expandedProjectKeys: Array.from(state.expandedProjectKeys),
+    expandedFavoriteProjectKeys: Array.from(state.expandedFavoriteProjectKeys),
+    expandedRecentProjectKeys: Array.from(state.expandedRecentProjectKeys),
     collapsedWorkspaceGroupKeys: Array.from(state.collapsedWorkspaceGroupKeys),
     collapsedPinned: state.collapsedPinned,
     collapsedFavorites: state.collapsedFavorites,
     collapsedRecent: state.collapsedRecent,
     showAllProjects: state.showAllProjects,
-    foldedFavoriteProjectKeys: Array.from(state.foldedFavoriteProjectKeys),
-    foldedRecentProjectKeys: Array.from(state.foldedRecentProjectKeys),
   };
 }
 
@@ -165,8 +197,16 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
     return current;
   }
   const persisted = result.data;
-  const restoredProjects = deserializeCollapsedKeys(
-    persisted.collapsedProjectKeys ?? Array.from(current.collapsedProjectKeys),
+  // Saves from before folding was the default carry folded lists, not expanded ones, so they are
+  // not read: every project starts folded once, and the user's expansions are kept from here on.
+  const restoredExpanded = deserializeCollapsedKeys(
+    persisted.expandedProjectKeys ?? Array.from(current.expandedProjectKeys),
+  );
+  const restoredExpandedFavorites = deserializeCollapsedKeys(
+    persisted.expandedFavoriteProjectKeys ?? Array.from(current.expandedFavoriteProjectKeys),
+  );
+  const restoredExpandedRecent = deserializeCollapsedKeys(
+    persisted.expandedRecentProjectKeys ?? Array.from(current.expandedRecentProjectKeys),
   );
   const restoredWorkspaceGroups = deserializeCollapsedKeys(
     persisted.collapsedWorkspaceGroupKeys ??
@@ -177,34 +217,28 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
   const restoredFavorites = persisted.collapsedFavorites ?? current.collapsedFavorites;
   const restoredRecent = persisted.collapsedRecent ?? current.collapsedRecent;
   const restoredShowAll = persisted.showAllProjects ?? current.showAllProjects;
-  const restoredFoldedFavorites = deserializeCollapsedKeys(
-    persisted.foldedFavoriteProjectKeys ?? Array.from(current.foldedFavoriteProjectKeys),
-  );
-  const restoredFoldedRecent = deserializeCollapsedKeys(
-    persisted.foldedRecentProjectKeys ?? Array.from(current.foldedRecentProjectKeys),
-  );
   if (
-    areSetsEqual(current.collapsedProjectKeys, restoredProjects) &&
+    areSetsEqual(current.expandedProjectKeys, restoredExpanded) &&
+    areSetsEqual(current.expandedFavoriteProjectKeys, restoredExpandedFavorites) &&
+    areSetsEqual(current.expandedRecentProjectKeys, restoredExpandedRecent) &&
     areSetsEqual(current.collapsedWorkspaceGroupKeys, restoredWorkspaceGroups) &&
     current.collapsedPinned === restoredPinned &&
     current.collapsedFavorites === restoredFavorites &&
     current.collapsedRecent === restoredRecent &&
-    current.showAllProjects === restoredShowAll &&
-    areSetsEqual(current.foldedFavoriteProjectKeys, restoredFoldedFavorites) &&
-    areSetsEqual(current.foldedRecentProjectKeys, restoredFoldedRecent)
+    current.showAllProjects === restoredShowAll
   ) {
     return current;
   }
   return {
     ...current,
-    collapsedProjectKeys: restoredProjects,
+    expandedProjectKeys: restoredExpanded,
+    expandedFavoriteProjectKeys: restoredExpandedFavorites,
+    expandedRecentProjectKeys: restoredExpandedRecent,
     collapsedWorkspaceGroupKeys: restoredWorkspaceGroups,
     collapsedPinned: restoredPinned,
     collapsedFavorites: restoredFavorites,
     collapsedRecent: restoredRecent,
     showAllProjects: restoredShowAll,
-    foldedFavoriteProjectKeys: restoredFoldedFavorites,
-    foldedRecentProjectKeys: restoredFoldedRecent,
   };
 }
 

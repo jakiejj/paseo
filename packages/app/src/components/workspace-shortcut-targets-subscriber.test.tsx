@@ -1,6 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
+import { createProjectViewKey } from "@/projects/workspace-structure";
 import React from "react";
 import { act } from "@testing-library/react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -83,8 +84,15 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
     useKeyboardShortcutsStore.setState({
       sidebarShortcutWorkspaceTargets: [],
     });
+    // Projects default to folded; these fixtures expand both, so their rows are in the shortcut order.
     useSidebarCollapsedSectionsStore.setState({
-      collapsedProjectKeys: new Set(),
+      // A project's view key is its equivalence key when it has one, else its placement key.
+      expandedProjectKeys: new Set(
+        ["project-1", "project-2"].flatMap((projectId) => [
+          projectId,
+          createProjectViewKey({ kind: "placement", serverId: "srv", projectId }),
+        ]),
+      ),
     });
     useSidebarOrderStore.setState({
       projectOrder: [],

@@ -179,6 +179,12 @@ describe("sidebar sections", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
     workspaces.clear();
+    // Projects default to folded: expand them so the layout under test is the one the fixture describes.
+    useCollapsedStore.setState({
+      expandedProjectKeys: new Set(["alpha", "beta"]),
+      expandedFavoriteProjectKeys: new Set(["alpha"]),
+      expandedRecentProjectKeys: new Set(["alpha", "beta"]),
+    });
     act(() => {
       setHosts([makeHost()]);
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
@@ -330,23 +336,25 @@ describe("sidebar sections", () => {
     expect(starToggles.workspaceIds).toEqual(["busy"]);
   });
 
-  it("a folded project shows its latest workspace's idle dot, labelled with the time", async () => {
+  it("every project header shows its latest workspace's indicator, folded or expanded", async () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-project-"]',
     );
     expect(groups.length).toBeGreaterThan(0);
     const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
     const dotSelector = `[data-testid="sidebar-project-idle-${viewKey}"]`;
+    // Folded by default: the header still carries the indicator.
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectFolds("favorites", [viewKey]);
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
     });
     await vi.waitFor(() => expect(document.querySelector(dotSelector)).not.toBeNull());
-    // The favorite was active three hours ago: the label carries that time.
-    expect(document.querySelector(dotSelector)?.getAttribute("aria-label")).toMatch(/3/);
+    // The project's latest workspace is "touched", two hours ago: the label carries that time.
+    expect(document.querySelector(dotSelector)?.getAttribute("aria-label")).toMatch(/2h/);
+    // Expanded: the header keeps its indicator too.
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectFolds("favorites", []);
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
     });
-    await vi.waitFor(() => expect(document.querySelector(dotSelector)).toBeNull());
+    await vi.waitFor(() => expect(document.querySelector(dotSelector)).not.toBeNull());
   });
 
   it("every section header carries the kebab, as Show more's headers do", () => {
