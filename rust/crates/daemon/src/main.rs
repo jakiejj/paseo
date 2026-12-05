@@ -13,6 +13,14 @@ use serde_json::{Value, json};
 
 /// glibc malloc keeps freed memory in per-thread arenas, so RSS stays at its
 /// peak; mimalloc returns it to the OS.
+///
+/// Not on macOS. There mimalloc is the one that keeps it: an agent streaming a
+/// long message reallocates its text on one tokio worker and frees it on
+/// another, and after `paseo-bench agent-stream` the daemon's physical
+/// footprint was 105 MB with mimalloc and 33 MB with the system allocator
+/// (idle 27 and 21 MB, `fanout` 79 and 46 MB; only `throughput`, 60 MB of
+/// terminal output, was lower with mimalloc, 53 against 82 MB).
+#[cfg(not(target_os = "macos"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
