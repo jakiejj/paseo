@@ -57,6 +57,22 @@ RUN set -eux; \
       tini; \
     rm -rf /var/lib/apt/lists/*
 
+# Agents use jj in jj repos (docs/jj.md). Pinned release binary, checked.
+ARG TARGETARCH
+RUN set -eux; \
+    version=0.48.0; \
+    case "${TARGETARCH}" in \
+      amd64) arch=x86_64; sha=8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e ;; \
+      arm64) arch=aarch64; sha=70e76772b37f5ef6bab8f896958b9bff9c9ace880b7219f7ca22a31887603dd9 ;; \
+      *) echo "no jj build for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    archive="jj-v${version}-${arch}-unknown-linux-musl.tar.gz"; \
+    curl -fsSL -o "/tmp/${archive}" "https://github.com/jj-vcs/jj/releases/download/v${version}/${archive}"; \
+    echo "${sha}  /tmp/${archive}" | sha256sum -c -; \
+    tar -xzf "/tmp/${archive}" -C /usr/local/bin ./jj; \
+    rm "/tmp/${archive}"; \
+    jj --version
+
 COPY --from=source-pack /tmp/paseo-packs /tmp/paseo-packs
 RUN set -eux; \
 	npm install -g /tmp/paseo-packs/*.tgz; \

@@ -15,6 +15,7 @@ The official image:
 - listens on `0.0.0.0:6767` inside the container
 - enables the bundled daemon web UI with `PASEO_WEB_UI_ENABLED=true`
 - stores daemon state and agent credentials under `/home/paseo`
+- ships `git` and a pinned [jj](jj.md) release (0.48.0) for agents working in jj repos
 - leaves agent CLIs out of the base image
 
 Open the container's HTTP origin, for example `http://localhost:6767`, to load
