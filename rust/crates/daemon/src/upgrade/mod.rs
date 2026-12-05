@@ -445,8 +445,13 @@ pub fn status(
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UpgradeParams {
     /// Path, on this host, of the new `paseo` binary, or of a macOS app
-    /// bundle holding it.
-    pub candidate: String,
+    /// bundle holding it. Not needed with `rollback`.
+    #[serde(default)]
+    pub candidate: Option<String>,
+    /// Go back to the build the last pass replaced: the `.previous` copy of
+    /// the install path, run through the same trial.
+    #[serde(default)]
+    pub rollback: bool,
     /// The stable path to replace on a pass. Default: this daemon's binary,
     /// or for a bundle the bundle holding it.
     #[serde(default)]
@@ -472,7 +477,7 @@ pub struct UpgradeStarted {
 }
 
 fn install_for(p: &UpgradeParams, process: &Process) -> ApiResult<Install> {
-    let candidate = PathBuf::from(&p.candidate);
+    let candidate = PathBuf::from(p.candidate.as_deref().unwrap_or_default());
     let meta = std::fs::metadata(&candidate)
         .map_err(|e| ApiError::not_found(format!("{}: {e}", candidate.display())))?;
     let own = process.exe();
@@ -509,15 +514,36 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 }
 
 fn candidate_path(p: &UpgradeParams) -> PathBuf {
-    let c = PathBuf::from(&p.candidate);
+    let c = PathBuf::from(p.candidate.as_deref().unwrap_or_default());
     if c.is_dir() { c.join(BUNDLE_BIN) } else { c }
 }
 
-async fn start(ctx: &Ctx, up: &Arc<Upgrader>, p: UpgradeParams) -> ApiResult<UpgradeStarted> {
+async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult<UpgradeStarted> {
     if cfg!(not(unix)) {
         return Err(ApiError::unavailable("upgrades need a Unix host"));
     }
-    if !Path::new(&p.candidate).is_absolute() {
+    if p.rollback {
+        // The previous build of the install path (default: this daemon's
+        // binary, or the bundle holding it).
+        let dest = match &p.install {
+            Some(d) => PathBuf::from(d),
+            None => bundle_of(&up.process.exe()).unwrap_or_else(|| up.process.exe()),
+        };
+        let previous = sibling(&dest, ".previous");
+        if !previous.exists() {
+            return Err(ApiError::not_found(format!(
+                "no previous build at {} to roll back to",
+                previous.display()
+            )));
+        }
+        p.candidate = Some(previous.display().to_string());
+        p.install = Some(dest.display().to_string());
+        p.force = true;
+    }
+    let Some(candidate) = p.candidate.clone() else {
+        return Err(ApiError::bad_request("give a candidate, or rollback"));
+    };
+    if !Path::new(&candidate).is_absolute() {
         return Err(ApiError::bad_request("candidate must be an absolute path"));
     }
     if up.process.sandbox {

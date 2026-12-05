@@ -390,6 +390,22 @@ async fn passes() -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
+    // `--rollback`: the build the pass replaced comes back through its own trial.
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({ "rollback": true, "install": h.bin, "skip_preflight": true }),
+            None,
+        )
+        .await?;
+    let back = r["attempt"].as_str().context("attempt")?.to_string();
+    let rec = h.outcome(&back, Duration::from_secs(120)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
+        bail!("rollback did not pass: {rec:?}");
+    }
+    if paseo_daemon::upgrade::sha256_file(&h.bin)? != original {
+        bail!("rollback did not restore the replaced binary");
+    }
     c.shutdown().await;
     h.stop().await
 }

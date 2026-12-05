@@ -253,8 +253,13 @@ enum DaemonCmd {
     /// (default 5 minutes) keep it, or go back to the old one. Agents keep
     /// working either way. See `last_upgrade` in `daemon status`.
     Upgrade {
-        /// The new `paseo` binary, or a macOS app bundle holding it.
-        candidate: PathBuf,
+        /// The new `paseo` binary, or a macOS app bundle holding it. Not
+        /// needed with `--rollback`.
+        candidate: Option<PathBuf>,
+        /// Go back to the build the last pass replaced: its `.previous` copy
+        /// (`<install>.previous`), run through the same trial.
+        #[arg(long, conflicts_with = "candidate")]
+        rollback: bool,
         /// The stable path to replace on a pass (default: the running
         /// daemon's binary, or the bundle holding it).
         #[arg(long)]
@@ -1031,6 +1036,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             cmd:
                 DaemonCmd::Upgrade {
                     candidate,
+                    rollback,
                     install,
                     label,
                     trial_secs,
@@ -1042,11 +1048,15 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             let abs = |p: &PathBuf| -> anyhow::Result<String> {
                 Ok(std::path::absolute(p)?.display().to_string())
             };
+            if candidate.is_none() && !rollback {
+                anyhow::bail!("give a candidate, or --rollback");
+            }
             let r = api
                 .call(
                     "daemon.upgrade.start",
                     json!({
-                        "candidate": abs(&candidate)?,
+                        "candidate": candidate.as_ref().map(abs).transpose()?,
+                        "rollback": rollback,
                         "install": install.as_ref().map(abs).transpose()?,
                         "label": label,
                         "trial_secs": trial_secs,
