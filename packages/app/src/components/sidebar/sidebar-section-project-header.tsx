@@ -10,6 +10,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { density } from "@/styles/density";
+import { foldedHeaderIndicator } from "@/components/sidebar/folded-project-status";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { FoldableSidebarSection } from "@/stores/sidebar-collapsed-sections-store/state";
@@ -39,6 +40,7 @@ export function SidebarSectionProjectHeader({
     [onToggleProjectFold, section, projectViewKey],
   );
   const accessibilityState = useMemo(() => ({ expanded: !folded }), [folded]);
+  const indicator = foldedHeaderIndicator(folded, statusBucket);
   return (
     <PressHighlight
       onPress={onToggle}
@@ -52,7 +54,7 @@ export function SidebarSectionProjectHeader({
         <ProjectLeadingVisual
           displayName={displayName}
           iconDataUri={iconDataUri}
-          statusBucket={folded ? statusBucket : null}
+          statusBucket={indicator === "badge" ? statusBucket : null}
           projectViewKey={projectViewKey}
           backdrop={getSidebarRowBackdrop({
             isDragging: false,
@@ -67,6 +69,11 @@ export function SidebarSectionProjectHeader({
       <Text style={styles.title} numberOfLines={1}>
         {displayName}
       </Text>
+      {indicator === "idle" ? (
+        <View style={styles.idleSlot} testID={`sidebar-section-project-idle-${projectViewKey}`}>
+          <View style={styles.idleDot} />
+        </View>
+      ) : null}
     </PressHighlight>
   );
 }
@@ -83,6 +90,22 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   leading: {
     flexShrink: 0,
+  },
+  idleSlot: {
+    width: 18,
+    height: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  // The row's idle dot (`workspace-status-indicator-done`): muted, so it holds the slot without
+  // reporting activity.
+  idleDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.colors.foregroundMuted,
+    opacity: 0.5,
   },
   title: {
     flex: 1,

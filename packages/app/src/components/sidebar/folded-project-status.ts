@@ -29,3 +29,16 @@ export function foldedProjectStatus(
   }
   return best?.statusBucket ?? "done";
 }
+
+/**
+ * What a section header shows for its project. Expanded headers show nothing: the rows carry the
+ * status. A folded header shows the badge for an active bucket, and the same muted idle dot a row
+ * shows when the project's status is done, so a folded project never looks empty.
+ */
+export function foldedHeaderIndicator(
+  folded: boolean,
+  statusBucket: SidebarStateBucket,
+): "badge" | "idle" | null {
+  if (!folded) return null;
+  return statusBucket === "done" ? "idle" : "badge";
+}
