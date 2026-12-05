@@ -5,6 +5,11 @@
 //!
 //! The choice is made once at start: a keychain that fails later is an error,
 //! not a silent switch to SQLite, so a value never splits across the two.
+//! The probe reads a key that does not exist, so it never meets an access
+//! prompt; the first read of a real item can (macOS asks again when the
+//! binary's signature changed, and the read times out while nobody clicks).
+//! A reader at start must not fail the daemon on that: `paseo_extras`'s Groq
+//! key starts without the value and retries until the keychain answers.
 //! With the keychain in use, a value still in the `kv` table from before moves
 //! to the keychain on its first read.
 

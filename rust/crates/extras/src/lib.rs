@@ -1,6 +1,5 @@
 //! Dictation (Groq), structured generation, the Groq key and ntfy notifications (spec 7.1, 2.17, 5.5). Method names: API.md.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use paseo_core::{Ctx, Registry};
@@ -29,7 +28,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     // With `base_url` the LLM has its own key; the Groq key serves dictation only.
     let groq_llm_key = llm_cfg.base_url.is_none().then(|| llm_cfg.key()).flatten();
     let secrets = paseo_core::secrets::for_ctx(ctx).await?;
-    let keys = Arc::new(keys::GroqKeys::load(secrets, dictation_cfg.key(), groq_llm_key).await?);
+    let keys = keys::GroqKeys::load(secrets, dictation_cfg.key(), groq_llm_key).await;
     keys::register(reg, keys.clone());
     dictation::register(ctx, reg, http.clone(), dictation_cfg, keys.clone())?;
     llm::register(ctx, reg, http.clone(), llm_cfg, keys)?;
