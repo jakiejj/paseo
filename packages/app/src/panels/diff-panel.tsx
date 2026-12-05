@@ -14,6 +14,7 @@ import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
+import { changesTreePanelOverride } from "@/panels/diff-panel-tree";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor, type PanelPresentation } from "@/panels/panel-registry";
 import { commitDiffTabLabel } from "@/panels/tab-labels";
@@ -244,7 +245,7 @@ export const workingDiffPanelRegistration = definePanel("working_diff", {
 });
 
 export const changesTreePanelRegistration = definePanel("changes_tree", {
-  component: ChangesPanel,
+  component: changesTreePanelOverride ?? ChangesPanel,
   presentation: changesTreePresentation,
 });
 

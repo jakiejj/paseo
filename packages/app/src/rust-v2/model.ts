@@ -431,6 +431,36 @@ export function conflictedChangeCount(status: WorkspaceJj): number {
   return new Set(status.conflicts.map((conflict) => conflict.change_id)).size;
 }
 
+/** The oldest conflicted change of the stack, which the conflicts alert's Show scrolls to. */
+export function firstConflictedChangeId(status: WorkspaceJj): string | null {
+  const changes = [status.working_copy, ...status.stack];
+  return changes.findLast((change) => change.conflict)?.change_id ?? null;
+}
+
+/**
+ * `@` resolves its parent's conflict: it sits on a conflicted change, has no conflict itself and
+ * holds edits. Squashing it into the parent records the resolution there ("Squash resolution").
+ */
+export function canSquashResolution(status: WorkspaceJj): boolean {
+  const workingCopy = status.working_copy;
+  const parent = status.stack[0];
+  if (!parent || workingCopy.conflict || workingCopy.empty) return false;
+  return parent.conflict && workingCopy.parents.includes(parent.change_id);
+}
+
+/** Other workspaces whose working copy this change is (the row names them). */
+export function otherWorkingCopies(
+  change: Pick<Change, "working_copies">,
+  workspaceId: string,
+): string[] {
+  return change.working_copies.filter((id) => id !== workspaceId);
+}
+
+/** The top change `jj.git.push` would publish: the newest non-empty one of `@` and the stack. */
+export function hasPushableWork(status: WorkspaceJj): boolean {
+  return workingCopyHoldsWork(status.working_copy) || status.stack.some((change) => !change.empty);
+}
+
 // ---------------------------------------------------------------- archive warning
 
 /**

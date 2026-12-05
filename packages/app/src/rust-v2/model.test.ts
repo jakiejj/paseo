@@ -9,7 +9,11 @@ import {
   changeSubject,
   cloneFraction,
   checkpointAuthor,
+  canSquashResolution,
   conflictedChangeCount,
+  firstConflictedChangeId,
+  hasPushableWork,
+  otherWorkingCopies,
   groupOperations,
   isBehindTrunk,
   operationActor,
@@ -416,6 +420,45 @@ describe("changes", () => {
     ];
     expect(conflictedChangeCount(jjStatus({ conflicts }))).toBe(2);
     expect(conflictedChangeCount(jjStatus())).toBe(0);
+  });
+
+  it("finds the oldest conflicted change for the alert's Show", () => {
+    const stack = [change("u", { conflict: true }), change("r", { conflict: true }), change("q")];
+    expect(firstConflictedChangeId(jjStatus({ stack }))).toBe("r");
+    expect(firstConflictedChangeId(jjStatus())).toBeNull();
+    const conflictedCopy = change("o", { conflict: true });
+    expect(firstConflictedChangeId(jjStatus({ working_copy: conflictedCopy }))).toBe("o");
+  });
+
+  it("offers to squash a resolution only when @ fixes its conflicted parent", () => {
+    const parent = change("u", { conflict: true });
+    const resolving = change("o", { parents: ["u"], empty: false });
+    expect(canSquashResolution(jjStatus({ stack: [parent], working_copy: resolving }))).toBe(true);
+    // Nothing edited yet.
+    const idle = change("o", { parents: ["u"], empty: true });
+    expect(canSquashResolution(jjStatus({ stack: [parent], working_copy: idle }))).toBe(false);
+    // Still conflicted.
+    const stillConflicted = change("o", { parents: ["u"], conflict: true });
+    expect(canSquashResolution(jjStatus({ stack: [parent], working_copy: stillConflicted }))).toBe(
+      false,
+    );
+    // The parent has no conflict.
+    const clean = change("u");
+    expect(canSquashResolution(jjStatus({ stack: [clean], working_copy: resolving }))).toBe(false);
+  });
+
+  it("names the other workspaces whose working copy a change is", () => {
+    expect(otherWorkingCopies({ working_copies: ["wsp_main", "wsp_alpha"] }, "wsp_main")).toEqual([
+      "wsp_alpha",
+    ]);
+    expect(otherWorkingCopies({ working_copies: ["wsp_main"] }, "wsp_main")).toEqual([]);
+  });
+
+  it("has something to push once any change holds work", () => {
+    const idle = change("o", { empty: true });
+    expect(hasPushableWork(jjStatus({ working_copy: idle }))).toBe(false);
+    expect(hasPushableWork(jjStatus({ working_copy: idle, stack: [change("u")] }))).toBe(true);
+    expect(hasPushableWork(jjStatus({ working_copy: change("o") }))).toBe(true);
   });
 });
 

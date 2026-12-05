@@ -1,3 +1,5 @@
+import { rustV2Jj, type RustV2JjResources } from "./rust-v2-jj";
+
 /** Rust daemon v2 surfaces: fork and handoff, checkpoints, threads, the queue, pull requests, moves. */
 const en = {
   workspaceList: {
@@ -2019,15 +2021,15 @@ const ar: RustV2Resources = {
 
 export const rustV2: Record<
   "en" | "ar" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN",
-  RustV2Resources
+  RustV2Resources & { jj: RustV2JjResources }
 > = {
-  en,
-  ar,
-  es,
-  fr,
-  ja,
-  ko,
-  "pt-BR": ptBR,
-  ru,
-  "zh-CN": zhCN,
+  en: { ...en, jj: rustV2Jj.en },
+  ar: { ...ar, jj: rustV2Jj.ar },
+  es: { ...es, jj: rustV2Jj.es },
+  fr: { ...fr, jj: rustV2Jj.fr },
+  ja: { ...ja, jj: rustV2Jj.ja },
+  ko: { ...ko, jj: rustV2Jj.ko },
+  "pt-BR": { ...ptBR, jj: rustV2Jj["pt-BR"] },
+  ru: { ...ru, jj: rustV2Jj.ru },
+  "zh-CN": { ...zhCN, jj: rustV2Jj["zh-CN"] },
 };
