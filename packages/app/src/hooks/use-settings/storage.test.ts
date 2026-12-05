@@ -8,6 +8,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_CODE_FONT_SIZE,
   DEFAULT_CONTENT_FONT_SIZE,
+  DEFAULT_REACTION_CHIP_OPACITY,
   DEFAULT_UI_BASE_FONT_SIZE,
   defaultUiBaseFontSize,
   defaultContentFontSize,
@@ -466,6 +467,38 @@ describe("loadAppSettingsFromStorage", () => {
     const result = await loadAppSettingsFromStorage(deps);
 
     expect(result.workspaceTitleSource).toBe("title");
+  });
+
+  it("defaults reaction chip opacity to 0.6", async () => {
+    const deps = makeDeps({ storage: createInMemoryKeyValueStorage({}) });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(DEFAULT_REACTION_CHIP_OPACITY).toBe(0.6);
+    expect(DEFAULT_CLIENT_SETTINGS.reactionChipOpacity).toBe(0.6);
+    expect(result.reactionChipOpacity).toBe(0.6);
+  });
+
+  it("clamps reaction chip opacity to 0–1 without flooring it", async () => {
+    const cases: Array<[unknown, number]> = [
+      [0.25, 0.25],
+      [1.5, 1],
+      [-0.2, 0],
+      ["0.4", 0.4],
+      ["nope", 0.6],
+      [null, 0.6],
+    ];
+    for (const [stored, expected] of cases) {
+      const deps = makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [APP_SETTINGS_KEY]: JSON.stringify({ reactionChipOpacity: stored }),
+        }),
+      });
+
+      const result = await loadAppSettingsFromStorage(deps);
+
+      expect(result.reactionChipOpacity, `stored ${JSON.stringify(stored)}`).toBe(expected);
+    }
   });
 
   it("normalizes terminal scrollback lines from storage", async () => {

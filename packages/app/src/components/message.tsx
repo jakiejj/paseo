@@ -31,6 +31,8 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useSettings } from "@/hooks/use-settings";
+import { hexColorWithAlpha } from "@/utils/color";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
@@ -867,15 +869,16 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.sm,
   },
-  anchoredChips: {
+  // The chips sit over the reply's text, so they carry the page colour behind their border.
+  // Only the background takes the alpha: the emoji and border stay opaque.
+  anchoredChips: (backgroundOpacity: number) => ({
     position: "absolute",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    // The chips sit over the reply's text, so they carry the page colour behind their border.
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: hexColorWithAlpha(theme.colors.surface0, backgroundOpacity),
     borderRadius: theme.borderRadius.full,
-  },
+  }),
   reactions: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1165,6 +1168,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
   const containerRef = useRef<View>(null);
   const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
+  const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
     [message, phase, renderedMessage.capped],
@@ -1228,7 +1232,10 @@ export const AssistantMessage = memo(function AssistantMessage({
           ))}
           <View
             testID="assistant-reaction-anchor"
-            style={[assistantMessageStylesheet.anchoredChips, { left: group.left, top: group.top }]}
+            style={[
+              assistantMessageStylesheet.anchoredChips(reactionChipOpacity),
+              { left: group.left, top: group.top },
+            ]}
           >
             {group.emojis.map((emoji) => (
               <View key={emoji} style={assistantMessageStylesheet.reactionChip}>

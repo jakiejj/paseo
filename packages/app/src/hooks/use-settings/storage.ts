@@ -64,6 +64,9 @@ export const DEFAULT_THEME_PREFERENCE = "auto" satisfies ThemePreference;
 export const DEFAULT_TERMINAL_SCROLLBACK_LINES = 10_000;
 export const MIN_TERMINAL_SCROLLBACK_LINES = 0;
 export const MAX_TERMINAL_SCROLLBACK_LINES = 1_000_000;
+// Opacity of the background behind floating reaction chips over a quoted span. Set without UI:
+// edit `reactionChipOpacity` in the stored app settings (the `APP_SETTINGS_KEY` entry).
+export const DEFAULT_REACTION_CHIP_OPACITY = 0.6;
 export function defaultUiBaseFontSize(native: boolean): number {
   return resolvePresentationCapabilities({ isNative: native, isWeb: !native })
     .initialUiBaseFontSize;
@@ -99,6 +102,8 @@ export interface AppSettings {
   sendBehavior: SendBehavior;
   serviceUrlBehavior: ServiceUrlBehavior;
   terminalScrollbackLines: number;
+  /** 0–1. Background alpha of anchored reaction chips; set without UI in stored app settings. */
+  reactionChipOpacity: number;
   uiFontFamily: string; // "" = platform default UI stack
   monoFontFamily: string; // "" = platform default mono stack
   uiBaseFontSize: number; // clamped px, platform default 14 or 15
@@ -163,6 +168,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   sendBehavior: "steer",
   serviceUrlBehavior: "ask",
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
+  reactionChipOpacity: DEFAULT_REACTION_CHIP_OPACITY,
   uiFontFamily: "",
   monoFontFamily: "",
   uiBaseFontSize: DEFAULT_UI_BASE_FONT_SIZE,
@@ -199,6 +205,18 @@ function clampedNumber(min: number, max: number) {
   return z
     .unknown()
     .transform((value) => parseClampedFontSize(value, { min, max }))
+    .pipe(z.number());
+}
+
+/** Clamps to 0–1 without flooring, unlike clampedNumber, which is for whole pixel and line counts. */
+function clampedUnitInterval() {
+  return z
+    .unknown()
+    .transform((value) => {
+      const numeric = typeof value === "string" && value.trim() ? Number(value) : value;
+      if (typeof numeric !== "number" || !Number.isFinite(numeric)) return null;
+      return Math.min(1, Math.max(0, numeric));
+    })
     .pipe(z.number());
 }
 
@@ -248,6 +266,7 @@ const StoredAppSettingsSchema = z
       MIN_TERMINAL_SCROLLBACK_LINES,
       MAX_TERMINAL_SCROLLBACK_LINES,
     ).catch(DEFAULT_TERMINAL_SCROLLBACK_LINES),
+    reactionChipOpacity: clampedUnitInterval().catch(DEFAULT_REACTION_CHIP_OPACITY),
     uiFontFamily: sanitizedFontFamily().catch(""),
     monoFontFamily: sanitizedFontFamily().catch(""),
     uiBaseFontSize: clampedNumber(MIN_UI_BASE_FONT_SIZE, MAX_UI_BASE_FONT_SIZE)
