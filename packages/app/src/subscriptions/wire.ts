@@ -62,6 +62,8 @@ export const wireProject = parses<Project>()(
     remote: z.string().optional(),
     /** Cross-host identity: the same key on two hosts is the same repository. */
     key: z.string().optional(),
+    /** The repository's first commit: shared by clones and forks with different remotes. */
+    root_commit: z.string().optional(),
   }),
 );
 export type WireProject = z.infer<typeof wireProject>;

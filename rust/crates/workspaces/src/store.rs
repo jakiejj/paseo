@@ -127,9 +127,11 @@ const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, cr
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
+    let path: String = r.get(1)?;
     Ok(Project {
         id: r.get(0)?,
-        path: r.get(1)?,
+        root_commit: crate::root::cached(&path),
+        path,
         name: r.get(2)?,
         jj: r
             .get::<_, Option<bool>>(3)?
@@ -216,12 +218,14 @@ pub async fn projects_by_remote(ctx: &Ctx, remote: &str) -> ApiResult<Vec<Projec
 }
 
 /// Record what a reopen found: whether the project is a jj repo now, and its
-/// normalized remote. Publishes the row when it changed.
+/// normalized remote. Publishes the row when it changed, or when
+/// `republish` (a derived field such as `root_commit` changed).
 pub async fn refresh_project(
     ctx: &Ctx,
     id: &str,
     jj: Option<ProjectJj>,
     remote: Option<String>,
+    republish: bool,
 ) -> ApiResult<Project> {
     let id = id.to_string();
     let colocated = jj.map(|j| j.colocated);
@@ -234,7 +238,7 @@ pub async fn refresh_project(
             )?;
             let q = format!("SELECT {PROJECT_COLS} FROM projects WHERE id=?1");
             let p = tx.query_row(&q, [&id], project_row).optional()?;
-            if let (Some(p), true) = (&p, n > 0) {
+            if let (Some(p), true) = (&p, n > 0 || republish) {
                 tx.upsert(PROJECTS, p)?;
             }
             Ok(p)
@@ -276,6 +280,7 @@ pub async fn insert_project(
         created_at: now,
         key: remote.as_deref().and_then(crate::remote::project_key),
         remote,
+        root_commit: crate::root::cached(path),
     };
     let w = Workspace {
         id: new_id("wks"),

@@ -421,6 +421,85 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn forks_share_a_root_commit_across_remotes() -> anyhow::Result<()> {
+    let e = env().await?;
+    sh(
+        &e.repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/upstream/repo",
+        ],
+    );
+    let first = sh(&e.repo, &["rev-list", "--max-parents=0", "HEAD"]);
+    let first = first.trim();
+    // A later commit and a merged-in unrelated history leave the root alone.
+    write(&e.repo.join("b.txt"), "two\n");
+    jj(&e.repo, &["commit", "-m", "two"]);
+    let two = jj(
+        &e.repo,
+        &["log", "--no-graph", "-r", "@-", "-T", "change_id"],
+    );
+    jj(&e.repo, &["new", "root()", "-m", "other"]);
+    write(&e.repo.join("c.txt"), "other\n");
+    let other = jj(
+        &e.repo,
+        &["log", "--no-graph", "-r", "@", "-T", "change_id"],
+    );
+    jj(&e.repo, &["new", two.trim(), other.trim(), "-m", "merge"]);
+    let opened = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(opened["project"]["root_commit"], json!(first));
+
+    // A clone whose origin is a fork: another key, the same root.
+    let parent = e.repo.parent().expect("repo has a parent");
+    jj(
+        parent,
+        &[
+            "git",
+            "clone",
+            "--colocate",
+            &e.repo.to_string_lossy(),
+            "fork",
+        ],
+    );
+    let fork = parent.join("fork");
+    jj(
+        &fork,
+        &[
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:someone/repo.git",
+        ],
+    );
+    let forked = e.call("project.open", json!({"path": fork})).await?;
+    assert_eq!(
+        forked["project"]["key"],
+        json!("remote:github.com/someone/repo")
+    );
+    assert_eq!(
+        opened["project"]["key"],
+        json!("remote:github.com/upstream/repo")
+    );
+    assert_eq!(forked["project"]["root_commit"], json!(first));
+    let listed = e.call("project.list", json!({})).await?;
+    let roots: Vec<&Value> = listed
+        .as_array()
+        .map(|ps| ps.iter().map(|p| &p["root_commit"]).collect())
+        .unwrap_or_default();
+    assert_eq!(roots, [&json!(first), &json!(first)], "{listed}");
+
+    // A plain directory has none.
+    let dir = parent.join("plain");
+    std::fs::create_dir(&dir)?;
+    let plain = e.call("project.open", json!({"path": dir})).await?;
+    assert_eq!(plain["project"].get("root_commit"), None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn projects_are_found_by_remote() -> anyhow::Result<()> {
     let e = env().await?;
     sh(

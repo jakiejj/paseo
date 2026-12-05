@@ -32,6 +32,13 @@ pub struct Project {
     /// names a different repository on every host. Derived from `remote`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Cross-fork identity: the commit id of the repository's first commit
+    /// (the root of `@`'s first-parent history). Clones and forks share it
+    /// when their remotes differ, so clients group projects across hosts by
+    /// it first, then by `key`. Absent for a plain directory, a repo without
+    /// commits, or until the daemon has read it after a start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

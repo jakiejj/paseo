@@ -182,4 +182,59 @@ describe("cross-host project grouping", () => {
     // Projects without a cross-host key stay apart per host, even with the same name.
     expect(grouped.filter((p) => p.projectName === "notes")).toHaveLength(2);
   });
+
+  it("groups an upstream clone and a fork by their shared root commit", () => {
+    const bakery = directoryFor([
+      {
+        ...project,
+        id: "p-bakery",
+        path: "/home/me/paseo",
+        remote: "github.com/getpaseo/paseo",
+        key: "remote:github.com/getpaseo/paseo",
+        root_commit: "abc123",
+      },
+    ]);
+    const m2max = directoryFor([
+      {
+        ...project,
+        id: "p-m2max",
+        path: "/Users/me/paseo",
+        remote: "github.com/jakiejj/paseo",
+        key: "remote:github.com/jakiejj/paseo",
+        root_commit: "abc123",
+      },
+      // Another repository on the same remote host stays its own group.
+      {
+        ...project,
+        id: "p-other",
+        path: "/Users/me/other",
+        key: "remote:github.com/jakiejj/other",
+        root_commit: "def456",
+      },
+    ]);
+    const grouped = buildWorkspaceStructureProjects({
+      sessions: [
+        {
+          serverId: "bakery",
+          projects: bakery.projects.values(),
+          workspaces: bakery.workspaces.values(),
+        },
+        {
+          serverId: "m2max",
+          projects: m2max.projects.values(),
+          workspaces: m2max.workspaces.values(),
+        },
+      ],
+    });
+    expect(grouped).toHaveLength(2);
+    const paseo = grouped.find((p) => p.projectKey === "root:abc123");
+    expect(paseo?.hosts.map((h) => [h.serverId, h.projectId])).toEqual([
+      ["bakery", "p-bakery"],
+      ["m2max", "p-m2max"],
+    ]);
+    expect(paseo?.workspaceKeys.slice().sort()).toEqual([
+      "bakery:p-bakery-main",
+      "m2max:p-m2max-main",
+    ]);
+  });
 });

@@ -6,6 +6,7 @@ import { getTopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import { cloneTopic } from "@/subscriptions/topics";
 import type { WireCloneProgress, WireProject } from "@/subscriptions/wire";
+import { projectGroupKey } from "@/view-models/workspace";
 import { isVcsProject } from "@/view-models/workspace-vcs";
 import type { CloneProjectInput, CloneProjectResult } from "./clone-project";
 
@@ -87,7 +88,7 @@ export async function cloneProject(input: CloneProjectInput): Promise<CloneProje
     return {
       project: {
         projectId: project.id,
-        projectKey: project.key ?? project.id,
+        projectKey: projectGroupKey(project),
         projectDisplayName: project.name || repoName(project.path),
         projectRootPath: project.path,
         projectKind: isVcsProject(project) ? "git" : "directory",

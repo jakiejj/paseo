@@ -68,13 +68,20 @@ function workspaceKind(worktree: boolean, isGit: boolean): WorkspaceDescriptor["
 }
 
 /**
- * A project row. `projectKey` groups one repository's projects across hosts in the sidebar: the
- * daemon's cross-host `key` (set for a network remote), else the host-local project id.
+ * Groups one repository's projects across hosts in the sidebar: its root commit, which clones and
+ * forks share even when their remotes differ, else the daemon's remote-derived `key`, else the
+ * host-local project id (no grouping). Hosts that predate `root_commit` group by `key` only.
  */
+export function projectGroupKey(project: WireProject): string {
+  if (project.root_commit) return `root:${project.root_commit}`;
+  return project.key ?? project.id;
+}
+
+/** A project row; `projectKey` is its {@link projectGroupKey}. */
 export function toProjectDescriptor(project: WireProject): ProjectDescriptor {
   return {
     projectId: project.id,
-    projectKey: project.key ?? project.id,
+    projectKey: projectGroupKey(project),
     projectDisplayName: project.name || baseName(project.path),
     projectCustomName: null,
     projectRootPath: project.path,
