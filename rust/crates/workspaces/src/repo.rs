@@ -117,18 +117,24 @@ pub(crate) async fn workspace_at(jj: &Jj, root: &Path) -> ApiResult<WorkspaceJjI
 /// The remote a project is keyed by: `origin`, else the first remote. Raw
 /// URL (may carry credentials: never store or log it unredacted).
 pub(crate) async fn remote_url(jj: &Jj, root: &Path) -> Option<String> {
-    let out = jj.read(root).run(&["git", "remote", "list"]).await.ok()?;
-    let remotes: Vec<(&str, &str)> = out
-        .lines()
-        .filter_map(|l| l.trim().split_once(' '))
-        .map(|(n, u)| (n, u.trim()))
-        .filter(|(_, u)| !u.is_empty())
-        .collect();
+    let remotes = remote_list(jj, root).await;
     remotes
         .iter()
-        .find(|(n, _)| *n == "origin")
+        .find(|(n, _)| n == "origin")
         .or_else(|| remotes.first())
-        .map(|(_, u)| u.to_string())
+        .map(|(_, u)| u.clone())
+}
+
+/// Every `(name, url)` of `jj git remote list`, in jj's order.
+pub(crate) async fn remote_list(jj: &Jj, root: &Path) -> Vec<(String, String)> {
+    let Ok(out) = jj.read(root).run(&["git", "remote", "list"]).await else {
+        return vec![];
+    };
+    out.lines()
+        .filter_map(|l| l.trim().split_once(' '))
+        .map(|(n, u)| (n.to_string(), u.trim().to_string()))
+        .filter(|(_, u)| !u.is_empty())
+        .collect()
 }
 
 /// Record the files in `root` into its `@`, then make jj forget the

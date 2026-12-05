@@ -131,6 +131,20 @@ pub async fn url(jj: &Jj, repo: &Path) -> Option<String> {
     crate::repo::remote_url(jj, repo).await
 }
 
+/// Every remote's `key`, sorted and deduplicated: `Project.remotes`. Remotes
+/// with no key (local paths, `file://`) are left out.
+pub async fn keys(jj: &Jj, repo: &Path) -> Vec<String> {
+    let mut keys: Vec<String> = crate::repo::remote_list(jj, repo)
+        .await
+        .iter()
+        .filter_map(|(_, url)| normalize(url))
+        .filter_map(|n| project_key(&n))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
 /// [`url`], normalized.
 pub async fn normalized(jj: &Jj, repo: &Path) -> Option<String> {
     normalize(&url(jj, repo).await?)

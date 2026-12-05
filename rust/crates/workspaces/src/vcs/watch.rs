@@ -268,6 +268,9 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
         if files && let Err(e) = snapshot(&ws).await {
             tracing::debug!("jj snapshot {workspace_id}: {}", e.message);
         }
+        if ops {
+            refresh_identity(&ctx, &workspace_id).await;
+        }
         refresh(&ctx, &workspace_id, &ws, &mut last).await;
         next_allowed = tokio::time::Instant::now() + gap_after(started.elapsed());
     }
@@ -298,6 +301,34 @@ fn settle_deadline(
 /// Minimum time between the end of one pass and the start of the next.
 fn gap_after(took: Duration) -> Duration {
     (took * SLOW_FACTOR).min(MAX_GAP)
+}
+
+/// An operation can change the project's remotes, its shallowness (a
+/// `jj git fetch` after `git fetch --unshallow`) and so its root. Re-read
+/// them and publish the project when one of them changed.
+async fn refresh_identity(ctx: &Ctx, workspace_id: &str) {
+    let Ok(w) = crate::store::workspace(ctx, workspace_id).await else {
+        return;
+    };
+    let Ok(p) = crate::store::project(ctx, &w.project_id).await else {
+        return;
+    };
+    if p.jj.is_none() {
+        return;
+    }
+    let Ok(jj) = crate::vcs::host_jj().await else {
+        return;
+    };
+    let root = std::path::Path::new(&p.path);
+    let changed = crate::root::record(&jj, &p.path, root).await;
+    let learned = crate::root::learn(&jj, &p.path).await;
+    if !(changed || learned) {
+        return;
+    }
+    let remote = crate::remote::normalized(&jj, root).await;
+    if let Err(e) = crate::store::refresh_project(ctx, &p.id, p.jj, remote, true).await {
+        tracing::debug!("jj identity {workspace_id}: {}", e.message);
+    }
 }
 
 /// Read the status and publish it when it differs from `last`. A stale

@@ -26,19 +26,32 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
     /// Cross-host identity: the same key on two hosts means the same
-    /// repository, so clients group them as one project. `remote:<remote>`
-    /// (path lowercased on GitHub, which ignores its case) when `remote` is a
-    /// network remote; absent with no remote or a local-path remote, which
-    /// names a different repository on every host. Derived from `remote`.
+    /// repository. `remote:<remote>` (path lowercased on GitHub, which ignores
+    /// its case) when `remote` is a network remote; absent with no remote or
+    /// a local-path remote, which names a different repository on every host.
+    /// Derived from `remote`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Every remote of the repository, as `key` values (`remote:<host>/<path>`),
+    /// sorted and deduplicated. Remotes with no key (local paths, `file://`)
+    /// are left out. Clients join checkouts that share a remote when no root
+    /// commit links them. Empty from a daemon that predates it, or with no
+    /// network remote; clients then use `key` alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<String>,
     /// Cross-fork identity: the commit id of the repository's first commit
-    /// (the root of `@`'s first-parent history). Clones and forks share it
-    /// when their remotes differ, so clients group projects across hosts by
-    /// it first, then by `key`. Absent for a plain directory, a repo without
-    /// commits, or until the daemon has read it after a start.
+    /// (the root of `trunk()`'s first-parent history, else `@`'s). Clones and
+    /// forks share it when their remotes differ. Clients group by it before
+    /// any remote. Absent for a plain directory, a repo without commits, a
+    /// shallow clone (its history is not complete, so its root is not the
+    /// repository's), or until the daemon has read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_commit: Option<String>,
+    /// The repository is a shallow clone: its history is cut at a boundary,
+    /// so `root_commit` is absent. `git fetch --unshallow` in the checkout
+    /// completes it; the daemon then learns the root on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

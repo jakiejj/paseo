@@ -298,14 +298,16 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
 /// project.
 async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
     let key = canon.to_string_lossy().into_owned();
-    let (main_jj, remote, root_learned) = if is_jj {
+    let (main_jj, remote, republish) = if is_jj {
         let jj = vcs::host_jj().await?;
         let main_jj = repo::workspace_at(&jj, canon).await?;
-        let root_learned = root::learn(&jj, &key).await;
+        // Identity before the root: a shallow clone learns no root.
+        let changed = root::record(&jj, &key, canon).await;
+        let learned = root::learn(&jj, &key).await;
         (
             Some(main_jj),
             remote::normalized(&jj, canon).await,
-            root_learned,
+            changed || learned,
         )
     } else {
         (None, None, false)
@@ -313,7 +315,7 @@ async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
     if let Some(project) = store::project_by_path(ctx, &key).await? {
         // It may have been converted to jj, or its remote changed, since the
         // first open.
-        let project = refresh(ctx, &project, main_jj, remote, root_learned).await?;
+        let project = refresh(ctx, &project, main_jj, remote, republish).await?;
         let main = store::main_workspace(ctx, &project.id).await?;
         let workspace = store::set_field(ctx, &main.id, store::WsField::Archived(false)).await?;
         tracing::info!(project_id = %project.id, path = %key, "project reopened");
@@ -331,12 +333,12 @@ async fn refresh(
     project: &Project,
     main_jj: Option<WorkspaceJjInfo>,
     remote: Option<String>,
-    root_learned: bool,
+    republish: bool,
 ) -> ApiResult<Project> {
     let jj = main_jj.as_ref().map(|j| paseo_protocol::types::ProjectJj {
         colocated: j.colocated,
     });
-    let project = store::refresh_project(ctx, &project.id, jj, remote, root_learned).await?;
+    let project = store::refresh_project(ctx, &project.id, jj, remote, republish).await?;
     let main = store::main_workspace(ctx, &project.id).await?;
     store::set_field(ctx, &main.id, store::WsField::Jj(main_jj)).await?;
     Ok(project)
@@ -400,14 +402,15 @@ async fn refresh_projects(ctx: &Ctx) -> ApiResult<()> {
             }
             _ => None,
         };
-        let (remote, root_learned) = match &main_jj {
-            Some(_) => (
-                remote::normalized(&jj, root).await,
-                root::learn(&jj, &p.path).await,
-            ),
+        let (remote, republish) = match &main_jj {
+            Some(_) => {
+                let changed = root::record(&jj, &p.path, root).await;
+                let learned = root::learn(&jj, &p.path).await;
+                (remote::normalized(&jj, root).await, changed || learned)
+            }
             None => (p.remote.clone(), false),
         };
-        refresh(ctx, &p, main_jj, remote, root_learned).await?;
+        refresh(ctx, &p, main_jj, remote, republish).await?;
     }
     Ok(())
 }

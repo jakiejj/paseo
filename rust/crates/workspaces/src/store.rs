@@ -143,6 +143,8 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
         id: r.get(0)?,
         root_commit: crate::root::cached(&path),
+        remotes: crate::root::remotes(&path),
+        shallow: crate::root::shallow(&path),
         path,
         name: r.get(2)?,
         jj: r
@@ -294,6 +296,8 @@ pub async fn insert_project(
         key: remote.as_deref().and_then(crate::remote::project_key),
         remote,
         root_commit: crate::root::cached(path),
+        remotes: crate::root::remotes(path),
+        shallow: crate::root::shallow(path),
     };
     let w = Workspace {
         id: new_id("wks"),

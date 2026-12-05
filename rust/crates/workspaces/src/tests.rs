@@ -1628,3 +1628,81 @@ async fn open_is_recorded_once_a_minute_and_published_to_every_subscriber() -> a
     assert!(later["last_opened_at"].as_i64().unwrap() > stamp - 120_000);
     Ok(())
 }
+
+/// A shallow clone of `e.repo` (its history cut to one commit) with `url` as
+/// origin, opened as a jj repo. Returns its path.
+fn shallow_clone(e: &Env, name: &str, url: &str) -> std::path::PathBuf {
+    let parent = e.repo.parent().expect("repo has a parent");
+    // Push the two-commit history, so a depth-1 clone is really shallow.
+    jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    sh(
+        &e.repo,
+        &[
+            "push",
+            "-q",
+            "-f",
+            &parent.join("origin.git").to_string_lossy(),
+            "main",
+        ],
+    );
+    // The bare origin holds `main`, the same trunk the full repo sees.
+    let src = format!("file://{}", parent.join("origin.git").to_string_lossy());
+    sh(
+        parent,
+        &[
+            "clone", "-q", "--depth", "1", "--branch", "main", &src, name,
+        ],
+    );
+    let dir = parent.join(name);
+    sh(&dir, &["remote", "set-url", "origin", url]);
+    jj(&dir, &["git", "init", "--git-repo", "."]);
+    dir
+}
+
+#[tokio::test]
+async fn a_shallow_clone_omits_the_root_and_sets_shallow() -> anyhow::Result<()> {
+    let e = env().await?;
+    write(&e.repo.join("b.txt"), "two\n");
+    jj(&e.repo, &["commit", "-m", "two"]);
+    let dir = shallow_clone(&e, "shallow", "https://github.com/owner/repo");
+    let opened = e.call("project.open", json!({"path": dir})).await?;
+    assert_eq!(opened["project"]["shallow"], json!(true), "{opened}");
+    assert_eq!(opened["project"].get("root_commit"), None, "{opened}");
+    assert_eq!(
+        opened["project"]["remotes"],
+        json!(["remote:github.com/owner/repo"]),
+        "{opened}"
+    );
+    // A full clone reports neither a shallow flag nor a missing root.
+    let full = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(full["project"].get("shallow"), None, "{full}");
+    assert!(full["project"]["root_commit"].is_string(), "{full}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renamed_remote_keeps_the_root() -> anyhow::Result<()> {
+    let e = env().await?;
+    sh(
+        &e.repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo",
+        ],
+    );
+    let first = sh(&e.repo, &["rev-list", "--max-parents=0", "HEAD"]);
+    let first = first.trim().to_string();
+    let before = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(before["project"]["root_commit"], json!(first));
+    sh(&e.repo, &["remote", "rename", "origin", "upstream"]);
+    let after = e.call("project.open", json!({"path": e.repo})).await?;
+    assert_eq!(after["project"]["root_commit"], json!(first), "{after}");
+    assert_eq!(
+        after["project"]["remotes"],
+        json!(["remote:github.com/owner/repo"]),
+        "{after}"
+    );
+    Ok(())
+}
