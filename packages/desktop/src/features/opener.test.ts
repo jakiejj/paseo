@@ -241,3 +241,42 @@ describe("desktop unified opener", () => {
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("desktop opener with real host ids", () => {
+  it("routes Mac-app agent links on local and cluster hosts to the sender window", async () => {
+    const openedInternal: PaseoInternalLinkTarget[] = [];
+    const openedExternal: string[] = [];
+    const { policy } = await createTempPolicy();
+    const opener = createExternalUrlOpener({
+      openExternal: async (url) => {
+        openedExternal.push(url);
+      },
+      openInternal: async (target) => {
+        openedInternal.push(target);
+      },
+      policy,
+      trustedOrigin: "paseo://app",
+    });
+    const links = [
+      "paseo://h/hst_c68851c209d1acc6/agent/agt_020b52c13e495fec",
+      "paseo://h/hst_bc9dd388b16f9594/agent/agt_d1001716905511b2",
+    ];
+    for (const link of links) {
+      const event = { preventDefault: vi.fn() };
+      opener.handleWillNavigate(event, link, () => undefined);
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+      expect(opener.handleWindowOpen(windowOpenDetails(link), () => undefined)).toEqual({
+        action: "deny",
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(openedExternal).toEqual([]);
+    expect(openedInternal).toEqual([
+      // Each link is handled by will-navigate, then window-open, in order.
+      { kind: "agent", serverId: "hst_c68851c209d1acc6", agentId: "agt_020b52c13e495fec" },
+      { kind: "agent", serverId: "hst_c68851c209d1acc6", agentId: "agt_020b52c13e495fec" },
+      { kind: "agent", serverId: "hst_bc9dd388b16f9594", agentId: "agt_d1001716905511b2" },
+      { kind: "agent", serverId: "hst_bc9dd388b16f9594", agentId: "agt_d1001716905511b2" },
+    ]);
+  });
+});
