@@ -1,0 +1,821 @@
+//! Claude Code's background tasks.
+//!
+//! The session transcript (`<state dir>/projects/<cwd>/<session>.jsonl`) is the source of
+//! truth: a background Bash call and a Monitor start leave a tool result naming the task, and
+//! a `<task-notification>` or a TaskStop result ends it. The watch tails the file and folds
+//! those rows into the live set. Stopping a task signals the process group that holds its
+//! output file open.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use paseo_plugin::{BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch, async_trait};
+use serde_json::Value;
+
+pub struct Claude;
+
+/// Tool calls remembered for matching their results; the oldest are dropped beyond this.
+const MAX_CALLS: usize = 500;
+
+#[async_trait]
+impl BackgroundTasks for Claude {
+    async fn watch(
+        &self,
+        session: TaskSession,
+        sink: TaskSink,
+    ) -> anyhow::Result<Option<Box<dyn TaskWatch>>> {
+        let env = |k: &str| {
+            session
+                .launch
+                .env
+                .get(k)
+                .cloned()
+                .or_else(|| std::env::var(k).ok())
+        };
+        let transcript = crate::sessions::state_dir("claude", &env).and_then(|dir| {
+            crate::sessions::transcript_path("claude", &dir, &session.cwd, &session.session_id)
+        });
+        let mut tail = transcript.map(Tail::at_end);
+        let shared = Arc::new(Mutex::new(Shared {
+            reducer: Reducer::default(),
+            sink: sink.clone(),
+        }));
+        sink(Vec::new());
+        let poll_shared = shared.clone();
+        let poll = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                let rows = tail.as_mut().map(Tail::read_new).unwrap_or_default();
+                let (changed, snapshot, sink) = {
+                    let mut st = poll_shared.lock().expect("background tasks state");
+                    let mut changed = false;
+                    for row in &rows {
+                        changed |= st.reducer.apply(row);
+                    }
+                    changed |= st.reducer.drop_missing_outputs();
+                    let snapshot = st.reducer.tasks.clone();
+                    (changed, snapshot, st.sink.clone())
+                };
+                if changed {
+                    sink(snapshot);
+                }
+            }
+        });
+        Ok(Some(Box::new(ClaudeWatch {
+            session,
+            shared,
+            poll,
+        })))
+    }
+}
+
+/// The `tool_use` a result answers.
+#[derive(Debug, Clone, Default)]
+struct Call {
+    name: String,
+    command: Option<String>,
+    description: Option<String>,
+}
+
+/// Folds transcript rows into the live task set.
+#[derive(Debug, Default)]
+pub(crate) struct Reducer {
+    calls: HashMap<String, Call>,
+    order: VecDeque<String>,
+    tasks: Vec<Task>,
+}
+
+impl Reducer {
+    /// Applies one transcript row. `true` when the task set changed.
+    pub(crate) fn apply(&mut self, row: &Value) -> bool {
+        match row["type"].as_str() {
+            Some("assistant") => {
+                self.remember_calls(row);
+                false
+            }
+            Some("user") => self.user_row(row),
+            Some("queue-operation") if row["operation"] == "enqueue" => {
+                self.notification(row["content"].as_str().unwrap_or_default())
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops tasks whose known output file is gone; `true` when any was dropped.
+    pub(crate) fn drop_missing_outputs(&mut self) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|t| {
+            t.output_path
+                .as_deref()
+                .is_none_or(|p| Path::new(p).exists())
+        });
+        self.tasks.len() != before
+    }
+
+    fn remember_calls(&mut self, row: &Value) {
+        for block in row["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_use" {
+                continue;
+            }
+            let Some(id) = block["id"].as_str() else {
+                continue;
+            };
+            let call = Call {
+                name: block["name"].as_str().unwrap_or_default().to_string(),
+                command: block["input"]["command"].as_str().map(str::to_string),
+                description: block["input"]["description"].as_str().map(str::to_string),
+            };
+            if self.calls.insert(id.to_string(), call).is_none() {
+                self.order.push_back(id.to_string());
+            }
+            while self.order.len() > MAX_CALLS {
+                if let Some(old) = self.order.pop_front() {
+                    self.calls.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn user_row(&mut self, row: &Value) -> bool {
+        let mut changed = false;
+        let content = &row["message"]["content"];
+        if let Some(text) = content.as_str() {
+            changed |= self.notification(text);
+        }
+        for block in content.as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_result") => {
+                    changed |= self.tool_result(row, block);
+                }
+                Some("text") => {
+                    changed |= self.notification(block["text"].as_str().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+        let result = &row["toolUseResult"];
+        if let Some(id) = result["task_id"]
+            .as_str()
+            .or_else(|| result["shell_id"].as_str())
+        {
+            changed |= self.remove(id);
+        }
+        changed
+    }
+
+    /// A tool result that starts a task: a background Bash call or a started Monitor.
+    fn tool_result(&mut self, row: &Value, block: &Value) -> bool {
+        let Some(call_id) = block["tool_use_id"].as_str() else {
+            return false;
+        };
+        let Some(call) = self.calls.get(call_id).cloned() else {
+            return false;
+        };
+        let text = result_text(&block["content"]);
+        if let Some(id) = row["toolUseResult"]["backgroundTaskId"].as_str() {
+            if self.tasks.iter().any(|t| t.id == id) {
+                return false;
+            }
+            self.tasks.push(Task {
+                id: id.to_string(),
+                kind: "shell".into(),
+                description: call.description,
+                command: call.command,
+                cwd: None,
+                pid: None,
+                started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
+                output_path: output_path(&text),
+            });
+            return true;
+        }
+        if call.name == "Monitor" {
+            let Some(rest) = text.strip_prefix("Monitor started (task ") else {
+                return false;
+            };
+            let id: String = rest
+                .chars()
+                .take_while(|c| !matches!(c, ',' | ' ' | ')'))
+                .collect();
+            if id.is_empty() || self.tasks.iter().any(|t| t.id == id) {
+                return false;
+            }
+            self.tasks.push(Task {
+                id,
+                kind: "monitor".into(),
+                description: call.description,
+                command: call.command,
+                cwd: None,
+                pid: None,
+                started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
+                output_path: None,
+            });
+            return true;
+        }
+        false
+    }
+
+    /// A `<task-notification>` ends the task it names.
+    fn notification(&mut self, text: &str) -> bool {
+        if !text.contains("<task-notification>") {
+            return false;
+        }
+        let Some(id) = crate::sessions::tag_body(text, "task-id") else {
+            return false;
+        };
+        self.remove(id.trim())
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|t| t.id != id);
+        self.tasks.len() != before
+    }
+}
+
+/// The text of a tool result: a string, or the text blocks of an array.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The output file named in a background start: `... Output is being written to: <path>.output. ...`.
+fn output_path(text: &str) -> Option<String> {
+    const MARK: &str = "Output is being written to: ";
+    let rest = &text[text.find(MARK)? + MARK.len()..];
+    let end = rest.find(".output")? + ".output".len();
+    Some(rest[..end].trim().to_string())
+}
+
+/// Reads a transcript as it grows: complete lines only.
+#[derive(Debug)]
+pub(crate) struct Tail {
+    path: PathBuf,
+    offset: u64,
+    partial: Vec<u8>,
+}
+
+impl Tail {
+    /// Tails `path` from its current end (0 when it does not exist yet).
+    pub(crate) fn at_end(path: PathBuf) -> Self {
+        let offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self {
+            path,
+            offset,
+            partial: Vec::new(),
+        }
+    }
+
+    /// The rows appended since the last call.
+    fn read_new(&mut self) -> Vec<Value> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            return Vec::new();
+        };
+        if meta.len() < self.offset {
+            self.offset = meta.len();
+            self.partial.clear();
+        }
+        if meta.len() == self.offset {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&self.path).and_then(|mut f| {
+            f.seek(SeekFrom::Start(self.offset))?;
+            f.take(meta.len() - self.offset).read_to_end(&mut bytes)
+        });
+        match read {
+            Ok(n) => {
+                self.offset += n as u64;
+                self.feed(&bytes)
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Feeds bytes read from the file; returns the rows completed by them.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
+        self.partial.extend_from_slice(bytes);
+        let Some(last) = self.partial.iter().rposition(|b| *b == b'\n') else {
+            return Vec::new();
+        };
+        let rest = self.partial.split_off(last + 1);
+        let complete = std::mem::replace(&mut self.partial, rest);
+        complete
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .collect()
+    }
+}
+
+/// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z` to ms since the epoch.
+pub(crate) fn parse_utc_ms(s: &str) -> Option<i64> {
+    let (date, time) = s.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    if d.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let mut t = hms.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, mi, sec) = (t.next()??, t.next()??, t.next()??);
+    if t.next().is_some() {
+        return None;
+    }
+    let frac: String = frac.chars().take(3).collect();
+    let ms = format!("{frac:0<3}").parse::<i64>().ok()?;
+    // Days since the epoch (Howard Hinnant's civil-calendar algorithm).
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + h * 3600 + mi * 60 + sec) * 1000 + ms)
+}
+
+/// State shared by the poll task and [`ClaudeWatch::stop`].
+struct Shared {
+    reducer: Reducer,
+    sink: TaskSink,
+}
+
+/// One session's watch: the poll task is aborted when this is dropped.
+pub(crate) struct ClaudeWatch {
+    session: TaskSession,
+    shared: Arc<Mutex<Shared>>,
+    poll: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ClaudeWatch {
+    fn drop(&mut self) {
+        self.poll.abort();
+    }
+}
+
+#[async_trait]
+impl TaskWatch for ClaudeWatch {
+    async fn stop(&self, id: &str) -> anyhow::Result<bool> {
+        let (task, others, sink) = {
+            let st = self.shared.lock().expect("background tasks state");
+            let Some(task) = st.reducer.tasks.iter().find(|t| t.id == id).cloned() else {
+                return Ok(false);
+            };
+            let others: Vec<String> = st
+                .reducer
+                .tasks
+                .iter()
+                .filter_map(|t| t.output_path.clone())
+                .collect();
+            (task, others, st.sink.clone())
+        };
+        let path = task
+            .output_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| fallback_output(&self.session, id, &others));
+        tokio::task::spawn_blocking(move || signal_holders(&path))
+            .await
+            .map_err(|e| anyhow::anyhow!("stop task {id}: {e}"))?;
+        let snapshot = {
+            let mut st = self.shared.lock().expect("background tasks state");
+            st.reducer.remove(id);
+            st.reducer.tasks.clone()
+        };
+        sink(snapshot);
+        Ok(true)
+    }
+}
+
+/// Where a task's output file is when the transcript did not say: next to another task's
+/// output, else in Claude Code's per-session tasks directory.
+fn fallback_output(session: &TaskSession, id: &str, others: &[String]) -> PathBuf {
+    if let Some(dir) = others.iter().find_map(|p| Path::new(p).parent()) {
+        return dir.join(format!("{id}.output"));
+    }
+    let env = |k: &str| {
+        session
+            .launch
+            .env
+            .get(k)
+            .cloned()
+            .or_else(|| std::env::var(k).ok())
+    };
+    let tmp = env("CLAUDE_CODE_TMPDIR").unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(tmp)
+        .join(format!("claude-{}", current_uid()))
+        .join(crate::sessions::encode(&crate::sessions::canonical(
+            &session.cwd,
+        )))
+        .join(&session.session_id)
+        .join("tasks")
+        .join(format!("{id}.output"))
+}
+
+fn current_uid() -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Uid:"))
+                .and_then(|u| u.split_whitespace().next().map(str::to_string))
+        })
+        .or_else(|| {
+            let out = std::process::Command::new("id").arg("-u").output().ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+        .unwrap_or_else(|| "0".into())
+}
+
+/// Sends SIGTERM to each process group holding `path` open, except the daemon's own group.
+fn signal_holders(path: &Path) {
+    let path = crate::sessions::canonical(path);
+    let own = pgid_of(std::process::id());
+    let groups: std::collections::BTreeSet<u32> = holders(&path)
+        .into_iter()
+        .filter_map(pgid_of)
+        .filter(|g| *g > 1 && Some(*g) != own)
+        .collect();
+    for g in groups {
+        crate::procs::signal_group(g, "TERM");
+    }
+}
+
+/// Pids with `path` open.
+#[cfg(target_os = "linux")]
+fn holders(path: &Path) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return pids;
+    };
+    for entry in procs.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        if fds
+            .flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|p| p == path))
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// Pids with `path` open.
+#[cfg(not(target_os = "linux"))]
+fn holders(path: &Path) -> Vec<u32> {
+    std::process::Command::new("lsof")
+        .arg("-t")
+        .arg(path)
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The process group of `pid`.
+#[cfg(target_os = "linux")]
+fn pgid_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the parenthesised command name: state, ppid, pgrp.
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// The process group of `pid`.
+#[cfg(not(target_os = "linux"))]
+fn pgid_of(pid: u32) -> Option<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+    use tokio::sync::broadcast;
+
+    fn bash_call(id: &str, command: &str, description: &str) -> Value {
+        json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": id, "name": "Bash",
+            "input": {"command": command, "description": description, "run_in_background": true}
+        }]}})
+    }
+
+    fn bash_start(call: &str, task: &str, output: &str) -> Value {
+        json!({"type": "user", "timestamp": "2026-12-04T16:08:01.123Z",
+            "toolUseResult": {"stdout": "", "backgroundTaskId": task},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": call,
+                "content": format!("Command running in background with ID: {task}. Output is being written to: {output}. You will be notified when it completes.")}]}})
+    }
+
+    fn notification(task: &str) -> String {
+        format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"
+        )
+    }
+
+    fn enqueue(task: &str) -> Value {
+        json!({"type": "queue-operation", "operation": "enqueue", "content": notification(task)})
+    }
+
+    fn output_path(task: &str) -> String {
+        format!("/tmp/claude-1004/-home-x/SID/tasks/{task}.output")
+    }
+
+    #[test]
+    fn background_bash_start_is_a_shell_task() {
+        let mut r = Reducer::default();
+        assert!(!r.apply(&bash_call("toolu_1", "sleep 300", "Wait")));
+        assert!(r.apply(&bash_start(
+            "toolu_1",
+            "blo6v1773",
+            &output_path("blo6v1773")
+        )));
+        let t = &r.tasks[0];
+        assert_eq!(t.id, "blo6v1773");
+        assert_eq!(t.kind, "shell");
+        assert_eq!(t.command.as_deref(), Some("sleep 300"));
+        assert_eq!(t.description.as_deref(), Some("Wait"));
+        assert_eq!(
+            t.started_at,
+            Some(parse_utc_ms("2026-12-04T16:08:01.123Z").expect("test fixture"))
+        );
+        assert_eq!(
+            t.output_path.as_deref(),
+            Some(output_path("blo6v1773").as_str())
+        );
+    }
+
+    #[test]
+    fn monitor_start_is_a_monitor_task() {
+        let mut r = Reducer::default();
+        let call = json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "toolu_m", "name": "Monitor",
+            "input": {"command": "tail -f log", "description": "Watch log"}}]}});
+        r.apply(&call);
+        let result = json!({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "toolu_m",
+            "content": "Monitor started (task b8p823j8y, expires in 15m). Events will arrive."}]}});
+        assert!(r.apply(&result));
+        let t = &r.tasks[0];
+        assert_eq!(t.id, "b8p823j8y");
+        assert_eq!(t.kind, "monitor");
+        assert_eq!(t.command.as_deref(), Some("tail -f log"));
+        assert_eq!(t.description.as_deref(), Some("Watch log"));
+        assert_eq!(t.output_path, None);
+    }
+
+    #[test]
+    fn queue_notification_ends_the_task() {
+        let mut r = Reducer::default();
+        r.apply(&bash_call("toolu_1", "sleep 1", "d"));
+        r.apply(&bash_start(
+            "toolu_1",
+            "blo6v1773",
+            &output_path("blo6v1773"),
+        ));
+        assert!(r.apply(&enqueue("blo6v1773")));
+        assert!(r.tasks.is_empty());
+    }
+
+    #[test]
+    fn user_task_notification_string_ends_the_task() {
+        let mut r = Reducer::default();
+        r.apply(&bash_call("toolu_1", "sleep 1", "d"));
+        r.apply(&bash_start(
+            "toolu_1",
+            "blo6v1773",
+            &output_path("blo6v1773"),
+        ));
+        let row = json!({"type": "user", "origin": {"kind": "task-notification"},
+            "message": {"content": notification("blo6v1773")}});
+        assert!(r.apply(&row));
+        assert!(r.tasks.is_empty());
+    }
+
+    #[test]
+    fn task_stop_result_ends_the_task_and_kill_shell_too() {
+        let mut r = Reducer::default();
+        r.apply(&bash_call("toolu_1", "sleep 1", "d"));
+        r.apply(&bash_start(
+            "toolu_1",
+            "blo6v1773",
+            &output_path("blo6v1773"),
+        ));
+        r.apply(&bash_call("toolu_2", "sleep 2", "e"));
+        r.apply(&bash_start("toolu_2", "bxyz1234", &output_path("bxyz1234")));
+        let stop = json!({"type": "user", "toolUseResult": {
+            "message": "Successfully stopped task: blo6v1773 (sleep 1)",
+            "task_id": "blo6v1773", "task_type": "local_bash"}, "message": {"content": []}});
+        assert!(r.apply(&stop));
+        assert_eq!(r.tasks.len(), 1);
+        let kill = json!({"type": "user", "toolUseResult": {"shell_id": "bxyz1234"},
+            "message": {"content": []}});
+        assert!(r.apply(&kill));
+        assert!(r.tasks.is_empty());
+    }
+
+    #[test]
+    fn notification_for_an_unknown_id_is_ignored() {
+        let mut r = Reducer::default();
+        r.apply(&bash_call("toolu_1", "sleep 1", "d"));
+        r.apply(&bash_start(
+            "toolu_1",
+            "blo6v1773",
+            &output_path("blo6v1773"),
+        ));
+        assert!(!r.apply(&enqueue("a7subagent")));
+        assert_eq!(r.tasks.len(), 1);
+    }
+
+    #[test]
+    fn foreground_bash_without_background_id_is_not_a_task() {
+        let mut r = Reducer::default();
+        r.apply(&bash_call("toolu_1", "ls", "list"));
+        let row = json!({"type": "user", "toolUseResult": {"stdout": "a\nb", "stderr": ""},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                "content": "a\nb"}]}});
+        assert!(!r.apply(&row));
+        assert!(r.tasks.is_empty());
+    }
+
+    #[test]
+    fn remembered_calls_are_bounded() {
+        let mut r = Reducer::default();
+        for i in 0..(MAX_CALLS + 10) {
+            r.apply(&bash_call(&format!("toolu_{i}"), "true", "d"));
+        }
+        assert!(r.calls.len() <= MAX_CALLS);
+        assert!(!r.calls.contains_key("toolu_0"));
+        assert!(r.calls.contains_key(&format!("toolu_{}", MAX_CALLS + 9)));
+    }
+
+    #[test]
+    fn tail_holds_a_partial_line_until_its_newline_arrives() {
+        let mut t = Tail::at_end(PathBuf::from("/nonexistent/transcript.jsonl"));
+        assert!(t.feed(b"{\"a\":1}\n{\"b\"").len() == 1);
+        let rows = t.feed(b":2}\n\n");
+        assert_eq!(rows, vec![json!({"b": 2})]);
+    }
+
+    #[test]
+    fn tail_skips_bad_lines() {
+        let mut t = Tail::at_end(PathBuf::from("/nonexistent/transcript.jsonl"));
+        let rows = t.feed(b"not json\n{\"ok\":true}\n");
+        assert_eq!(rows, vec![json!({"ok": true})]);
+    }
+
+    #[test]
+    fn parses_utc_timestamps() {
+        assert_eq!(parse_utc_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_utc_ms("1970-01-01T00:00:01.5Z"), Some(1500));
+        assert_eq!(
+            parse_utc_ms("2026-12-04T16:08:01.123Z"),
+            Some(1_796_400_481_123)
+        );
+        assert_eq!(parse_utc_ms("2026-12-04 16:08:01"), None);
+    }
+
+    fn session(dir: &Path, session_id: &str) -> TaskSession {
+        struct NoAdapter(broadcast::Sender<(String, Value)>);
+        #[async_trait]
+        impl paseo_plugin::AdapterLink for NoAdapter {
+            async fn request(&self, _m: &str, _p: Value) -> anyhow::Result<Value> {
+                anyhow::bail!("no adapter in this test")
+            }
+            fn notifications(&self) -> broadcast::Receiver<(String, Value)> {
+                self.0.subscribe()
+            }
+        }
+        let mut launch = paseo_plugin::ProviderLaunch::new("claude", &[]);
+        launch.env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            dir.join("config").display().to_string(),
+        );
+        TaskSession {
+            session_id: session_id.into(),
+            cwd: dir.join("work"),
+            launch,
+            init: Value::Null,
+            adapter: Arc::new(NoAdapter(broadcast::channel(1).0)),
+        }
+    }
+
+    async fn wait_for(f: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("condition not reached in 5s");
+    }
+
+    #[tokio::test]
+    async fn watch_follows_the_transcript_live() {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let session = session(dir.path(), "SID");
+        std::fs::create_dir_all(dir.path().join("work")).expect("test fixture");
+        let transcript = crate::sessions::transcript_path(
+            "claude",
+            &dir.path().join("config"),
+            &dir.path().join("work"),
+            "SID",
+        )
+        .expect("test fixture");
+        std::fs::create_dir_all(transcript.parent().expect("test fixture")).expect("test fixture");
+        std::fs::write(&transcript, "").expect("test fixture");
+        let out = dir.path().join("blo6v1773.output");
+        std::fs::write(&out, "").expect("test fixture");
+
+        let seen: Arc<StdMutex<Vec<Vec<Task>>>> = Arc::default();
+        let sink_seen = seen.clone();
+        let sink: TaskSink =
+            Arc::new(move |tasks| sink_seen.lock().expect("test fixture").push(tasks));
+        let watch = Claude
+            .watch(session, sink)
+            .await
+            .expect("test fixture")
+            .expect("a watch");
+        let last_len = || seen.lock().expect("test fixture").last().map(Vec::len);
+        wait_for(|| last_len() == Some(0)).await;
+
+        let start = bash_call("toolu_1", "sleep 300", "Wait");
+        let start_result = bash_start("toolu_1", "blo6v1773", &out.display().to_string());
+        let mut text = format!("{start}\n{start_result}\n");
+        std::fs::write(&transcript, &text).expect("test fixture");
+        wait_for(|| last_len() == Some(1)).await;
+
+        text.push_str(&format!("{}\n", enqueue("blo6v1773")));
+        std::fs::write(&transcript, &text).expect("test fixture");
+        wait_for(|| last_len() == Some(0)).await;
+        drop(watch);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stop_signals_the_group_holding_the_output_file() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().expect("test fixture");
+        let out = dir.path().join("bsleep1.output");
+        let file = std::fs::File::create(&out).expect("test fixture");
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(std::process::Stdio::from(file))
+            .process_group(0)
+            .spawn()
+            .expect("test fixture");
+
+        let mut reducer = Reducer::default();
+        reducer.apply(&bash_call("toolu_1", "sleep 30", "Wait"));
+        reducer.apply(&bash_start(
+            "toolu_1",
+            "bsleep1",
+            &out.display().to_string(),
+        ));
+        let watch = ClaudeWatch {
+            session: session(dir.path(), "SID"),
+            shared: Arc::new(Mutex::new(Shared {
+                reducer,
+                sink: Arc::new(|_| {}),
+            })),
+            poll: tokio::spawn(async {}),
+        };
+
+        assert!(!watch.stop("nope").await.expect("test fixture"));
+        assert!(watch.stop("bsleep1").await.expect("test fixture"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().expect("test fixture").is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "sleep still running");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}

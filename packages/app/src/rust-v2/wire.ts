@@ -4,6 +4,7 @@
 
 import type {
   Agent,
+  BackgroundTask as GeneratedBackgroundTask,
   Bookmark as GeneratedBookmark,
   Change as GeneratedChange,
   Check,
@@ -447,3 +448,21 @@ export const jjDoctorSchema = parses<GeneratedJjDoctor>()(
   }),
 );
 export type JjDoctor = z.infer<typeof jjDoctorSchema>;
+
+export const backgroundTaskSchema = parses<GeneratedBackgroundTask>()(
+  z.object({
+    id: z.string(),
+    /** Open string: `shell`, `monitor` or `other` today; the view treats unknown kinds as other. */
+    kind: z.string(),
+    description: optionalString,
+    command: optionalString,
+    cwd: optionalString,
+    pid: z.number().optional(),
+    started_at: z.number(),
+    output_path: optionalString,
+  }),
+);
+export type BackgroundTask = z.infer<typeof backgroundTaskSchema>;
+export const backgroundTasksSchema = z.object({ tasks: z.array(backgroundTaskSchema) });
+/** The `{ok}` result of a call that changes state and reports nothing else. */
+export const okResultSchema = z.object({ ok: z.boolean() });

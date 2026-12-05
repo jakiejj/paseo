@@ -6,6 +6,7 @@
 
 mod acp;
 mod api;
+mod background;
 mod btw;
 mod codex;
 mod commands;

@@ -200,12 +200,24 @@ export type AuthorKind = "user" | "agent" | "system";
 export interface BackgroundTask {
   command?: string;
   cwd?: string;
-  /** The task id `agent.task.stop` takes (Codex: the terminal's process id). */
+  /** What the agent said the task is for. */
+  description?: string;
+  /** The task id `agent.task.stop` takes. */
   id: string;
-  /** `shell` for a background terminal. */
+  /**
+   * `shell` (a command), `monitor` (a command whose output events reach the agent), or
+   * `other`.
+   */
   kind: string;
+  /** A file the task's output goes to, when it has one. */
+  output_path?: string;
   /** The OS process id, when the provider reports it. */
   pid?: number;
+  /**
+   * When the task started, ms since the epoch (when the daemon first saw it, if the provider
+   * does not say).
+   */
+  started_at: number;
 }
 
 /** `agent.tasks`'s result. */

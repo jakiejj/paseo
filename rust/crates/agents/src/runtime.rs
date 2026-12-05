@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,11 +42,13 @@ use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 mod steer;
 mod tasks;
 pub use steer::SteerResult;
+pub use tasks::BackgroundTask;
 
 pub const AGENTS_TOPIC: &str = "agents";
 pub const TIMELINE_TOPIC: &str = "agent.timeline";
 /// An agent's prompt queue: snapshot then the full queue on every change.
 pub const QUEUE_TOPIC: &str = "agent.queue";
+pub const TASKS_TOPIC: &str = "agent.tasks";
 /// Live adapters idle this long are stopped (`agents.idle_stop_secs`); the
 /// next prompt resumes them with `session/load`.
 const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
@@ -304,6 +306,8 @@ struct Live {
     instructions_sent: Arc<AtomicBool>,
     /// The `mcpServers` the session runs with, for a side chat's fork (`/btw`).
     mcp: Vec<Value>,
+    /// Follows the session's background tasks; dropping it clears them.
+    tasks: Option<Arc<tasks::TaskGuard>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -378,6 +382,12 @@ pub struct AgentRt {
     watch: watch::Sender<Agent>,
     /// The prompt queue as `agent.queue` lists it; the `agent.queue` topic watches it.
     queue_tx: watch::Sender<Vec<QueuedPrompt>>,
+    /// The background tasks as `agent.tasks` lists them; empty without a live watch.
+    tasks_tx: watch::Sender<Vec<BackgroundTask>>,
+    /// Bumped by each task watch started; see `TaskGuard`.
+    tasks_generation: Arc<AtomicU64>,
+    /// The adapter's extension notifications (`_`-prefixed methods), for the task watch.
+    adapter_notes: broadcast::Sender<(String, Value)>,
     /// Waiting permission requests: where the answer goes, and the token the
     /// agent cancels when it withdraws the request.
     perms: Mutex<HashMap<String, (oneshot::Sender<Value>, CancellationToken)>>,
@@ -450,6 +460,9 @@ impl AgentRt {
             me: me.clone(),
             watch: watch::Sender::new(agent.clone()),
             queue_tx: watch::Sender::new(vec![]),
+            tasks_tx: watch::Sender::new(vec![]),
+            tasks_generation: Arc::new(AtomicU64::new(0)),
+            adapter_notes: broadcast::channel(64).0,
             st: tokio::sync::Mutex::new(State {
                 agent,
                 system_prompt: None,
@@ -1813,7 +1826,8 @@ impl AgentRt {
         if crate::acp::steering_supported(&init) {
             capabilities.push("steer".to_string());
         }
-        if crate::acp::tasks_supported(&init) {
+        let tasks = self.start_tasks(conn, &session_id, agent, ws, &init).await;
+        if tasks.is_some() {
             capabilities.push("background_tasks".to_string());
         }
         if self.providers.side(&agent.provider).is_some() {
@@ -1853,6 +1867,7 @@ impl AgentRt {
             embedded,
             instructions_sent: Arc::new(AtomicBool::new(false)),
             mcp,
+            tasks,
         })
     }
 
@@ -2807,6 +2822,10 @@ fn unreachable_item(agent_id: &str) -> TimelineItem {
 #[async_trait]
 impl Handler for AgentRt {
     async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
+        if method.starts_with('_') {
+            let _ = self.adapter_notes.send((method.to_string(), params));
+            return;
+        }
         if method != "session/update" {
             return;
         }

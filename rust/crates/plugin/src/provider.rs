@@ -144,6 +144,11 @@ pub trait ProviderPlugin: Send + Sync {
     fn side_conversations(&self) -> Option<Arc<dyn crate::SideConversations>> {
         None
     }
+
+    /// The background tasks of this provider's sessions; none by default.
+    fn background_tasks(&self) -> Option<Arc<dyn crate::BackgroundTasks>> {
+        None
+    }
 }
 
 impl std::fmt::Debug for dyn ProviderPlugin {

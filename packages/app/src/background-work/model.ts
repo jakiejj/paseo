@@ -17,6 +17,8 @@ interface BackgroundWorkState {
   stops?: Record<string, { status: "pending" | "error"; item: AgentBackgroundWorkItem }>;
 }
 
+export type BackgroundWorkModel = ReturnType<typeof createBackgroundWorkModel>;
+
 export function createBackgroundWorkModel(port: Port) {
   let state: BackgroundWorkState = { status: "loading", items: null };
   let sequence = 0;

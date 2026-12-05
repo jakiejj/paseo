@@ -7,6 +7,7 @@ import { LiveElapsed } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import type { PaseoAgentBackgroundWorkItem } from "@getpaseo/client";
 import { createHostBackgroundWorkModel } from "./host";
+import type { BackgroundWorkModel } from "./model";
 import { backgroundWorkText } from "./presentation";
 export { createHostBackgroundWorkModel } from "./host";
 
@@ -19,7 +20,7 @@ export function BackgroundWorkTrack({
   model,
   count,
 }: {
-  model: ReturnType<typeof createHostBackgroundWorkModel>;
+  model: BackgroundWorkModel;
   count: number;
 }) {
   const { t } = useTranslation();
@@ -89,7 +90,7 @@ function BackgroundWorkRow({
   stopStatus,
 }: {
   item: PaseoAgentBackgroundWorkItem;
-  model: ReturnType<typeof createHostBackgroundWorkModel>;
+  model: BackgroundWorkModel;
   live: boolean;
   ready: boolean;
   stopStatus?: "pending" | "error";

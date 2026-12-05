@@ -1,15 +1,18 @@
 // Topic definitions for the v2 surfaces, held in the generic subscription store.
 
+import { z } from "zod";
 import { collectionTopic } from "@/subscriptions/collection";
 import type { TopicDefinition } from "@/subscriptions/store";
 import { valueTopic } from "@/subscriptions/value";
 import {
+  backgroundTaskSchema,
   forgeStatusSchema,
   operationSchema,
   postSchema,
   queueSchema,
   sideChatSchema,
   threadSchema,
+  type BackgroundTask,
   type ForgeStatus,
   type QueuedPrompt,
   type SideChat,
@@ -21,6 +24,11 @@ import {
 export const agentQueueTopic: TopicDefinition<QueuedPrompt[]> = valueTopic(
   "agent.queue",
   queueSchema,
+);
+/** `agent.tasks {id}`: the agent's background tasks, whole on every change. */
+export const agentTasksTopic: TopicDefinition<BackgroundTask[]> = valueTopic(
+  "agent.tasks",
+  z.array(backgroundTaskSchema),
 );
 /** `agent.btw {side_id}`: a side chat, whole on every change. */
 export const agentBtwTopic: TopicDefinition<SideChat> = valueTopic("agent.btw", sideChatSchema);

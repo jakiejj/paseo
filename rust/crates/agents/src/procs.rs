@@ -225,7 +225,7 @@ pub async fn stop_group(pgid: u32, grace: Duration) {
 }
 
 #[cfg(unix)]
-fn signal_group(pgid: u32, sig: &str) -> bool {
+pub(crate) fn signal_group(pgid: u32, sig: &str) -> bool {
     if pgid <= 1 {
         return false;
     }
@@ -238,7 +238,7 @@ fn signal_group(pgid: u32, sig: &str) -> bool {
 }
 
 #[cfg(not(unix))]
-fn signal_group(_pgid: u32, _sig: &str) -> bool {
+pub(crate) fn signal_group(_pgid: u32, _sig: &str) -> bool {
     false
 }
 

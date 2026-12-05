@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::services::WorkspaceService;
@@ -371,11 +372,43 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("run it in the background").await?;
     e.wait(&a.id).await?;
+    let mut sub = e
+        .ctx
+        .subscribe_local(
+            Caller::Client {
+                name: "phone".into(),
+            },
+            "agent.tasks",
+            json!({"id": a.id}),
+            None,
+        )
+        .await?;
+    // The adapter lists the task after the turn ends: wait for the topic to deliver it.
+    let mut current = sub.snapshot.clone().unwrap_or(json!([]));
+    while current.as_array().is_some_and(|a| a.is_empty()) {
+        current = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = sub.events.next().await {
+                if let paseo_core::SubEvent::Delta { delta, .. } = ev {
+                    return Some(delta);
+                }
+            }
+            None
+        })
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("subscription ended"))?;
+    }
     let tasks = e.call("agent.tasks", json!({"id": a.id})).await?;
+    let listed = tasks["tasks"].as_array().cloned().unwrap_or_default();
+    assert_eq!(listed.len(), 1, "{tasks}");
+    assert!(
+        listed[0]["started_at"].as_i64().is_some_and(|t| t > 0),
+        "{tasks}"
+    );
     assert_eq!(
-        tasks,
+        json!({"tasks": [strip_started(&listed[0])]}),
         json!({"tasks": [{"id": "bg1", "kind": "shell", "command": "sleep 100", "cwd": "/tmp", "pid": 4242}]})
     );
+    assert_eq!(current, json!([listed[0].clone()]));
     let missing = e
         .call("agent.task.stop", json!({"id": a.id, "task_id": "nope"}))
         .await;
@@ -386,6 +419,19 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     assert_eq!(r, json!({"ok": true}));
     let tasks = e.call("agent.tasks", json!({"id": a.id})).await?;
     assert_eq!(tasks, json!({"tasks": []}));
+    // The topic delivers the emptied list.
+    let delta = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = sub.events.next().await {
+            if let paseo_core::SubEvent::Delta { delta, .. } = ev
+                && delta == json!([])
+            {
+                return Some(delta);
+            }
+        }
+        None
+    })
+    .await?;
+    assert_eq!(delta, Some(json!([])));
     let log = e.log();
     let term = sent(&log, "thread/backgroundTerminals/terminate");
     assert_eq!(
@@ -395,6 +441,15 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     // Stopping all with none left is fine.
     e.call("agent.task.stop", json!({"id": a.id})).await?;
     Ok(())
+}
+
+/// A listed task without its daemon-stamped `started_at`.
+fn strip_started(task: &Value) -> Value {
+    let mut t = task.clone();
+    if let Some(o) = t.as_object_mut() {
+        o.remove("started_at");
+    }
+    t
 }
 
 #[tokio::test]

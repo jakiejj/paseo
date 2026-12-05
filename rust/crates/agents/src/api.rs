@@ -16,7 +16,9 @@ use crate::runtime::{
     AGENTS_TOPIC, AgentRt, Agents, ConfigOption, Image, NewAgent, PendingPermission, Prompt,
     Source, TIMELINE_TOPIC, merge_live,
 };
-use crate::runtime::{ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult};
+use crate::runtime::{
+    BackgroundTask, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult, TASKS_TOPIC,
+};
 use crate::sessions::{self, ProviderSession};
 use crate::store::{self, Page};
 use crate::{profiles, search, subagents};
@@ -1478,9 +1480,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
 
-    // ACP adapters stop background tasks (`_session/async_task/stop`) only
-    // for task ids they publish to JetBrains AIR clients, so only agents on
-    // the native Codex adapter have `background_tasks`; see rust/API.md.
     let a = agents.clone();
     reg.method(
         "agent.task.stop",
@@ -1605,6 +1604,39 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
     reg.topic_events::<Vec<QueuedPrompt>, Vec<QueuedPrompt>>(QUEUE_TOPIC);
+
+    let a = agents.clone();
+    reg.topic::<IdParams, _, _>(
+        TASKS_TOPIC,
+        MethodOpts::client(
+            "An agent's background tasks: snapshot = `agent.tasks`, delta = the full new list",
+        ),
+        move |req| {
+            let a = a.clone();
+            async move {
+                let p: IdParams = serde_json::from_value(req.params)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let mut rx = rt.tasks_watch();
+                let snapshot = serde_json::to_value(&*rx.borrow_and_update()).map_err(internal)?;
+                let events = futures::stream::unfold((rx, 0u64), |(mut rx, seq)| async move {
+                    rx.changed().await.ok()?;
+                    let delta = serde_json::to_value(&*rx.borrow_and_update()).ok()?;
+                    let seq = seq + 1;
+                    Some((paseo_core::SubEvent::Delta { seq, delta }, (rx, seq)))
+                })
+                .boxed();
+                Ok(paseo_core::Subscription {
+                    snapshot: Some(snapshot),
+                    seq: 0,
+                    binary: false,
+                    watch: None,
+                    events,
+                })
+            }
+        },
+    );
+    reg.topic_events::<Vec<BackgroundTask>, Vec<BackgroundTask>>(TASKS_TOPIC);
 
     let a = agents;
     reg.topic::<TimelineSubParams, _, _>(

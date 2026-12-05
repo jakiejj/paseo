@@ -27,6 +27,8 @@ pub struct RpcError {
     pub data: Option<Value>,
 }
 
+impl std::error::Error for RpcError {}
+
 impl std::fmt::Display for RpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} ({})", self.message, self.code)?;
@@ -601,16 +603,13 @@ pub fn steer_outcome(result: &Value) -> Result<SteerOutcome, RpcError> {
 /// clients). `{sessionId}` → `{tasks: [{id, kind, command?, cwd?, pid?}]}`:
 /// what the session left running outside its current turn.
 pub const TASKS_METHOD: &str = "_paseo/tasks";
+/// Adapter → runtime notification `{sessionId}`: the session's background tasks may have
+/// changed; list them again.
+pub const TASKS_CHANGED_METHOD: &str = "_paseo/tasks/changed";
 /// `{sessionId, taskId}` → `{}`; error `-32002` when no such task runs.
 pub const TASK_STOP_METHOD: &str = "_paseo/task/stop";
 /// The error code of [`TASK_STOP_METHOD`] for an unknown task.
 pub const TASK_NOT_FOUND: i64 = -32002;
-
-/// Whether an `initialize` result advertises [`TASKS_METHOD`] and
-/// [`TASK_STOP_METHOD`] (`_meta.paseo.backgroundTasks`).
-pub fn tasks_supported(init: &Value) -> bool {
-    init["_meta"]["paseo"]["backgroundTasks"].as_bool() == Some(true)
-}
 
 /// Find a command on PATH (or check an explicit path).
 pub fn which(cmd: &str) -> Option<std::path::PathBuf> {

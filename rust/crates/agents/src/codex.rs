@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 
 use crate::acp::{
     Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD, TASK_NOT_FOUND,
-    TASK_STOP_METHOD, TASKS_METHOD,
+    TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
 
 /// How often a running command's output is re-sent, at most.
@@ -576,6 +576,7 @@ impl Handler for AppSide {
         {
             return;
         }
+        let may_change_tasks = may_change_tasks(method, &params);
         match method {
             "turn/started" => {
                 if let Some(id) = params["turn"]["id"].as_str() {
@@ -601,6 +602,10 @@ impl Handler for AppSide {
             "item/started" => i.item(&params["item"], true).await,
             "item/completed" => i.item(&params["item"], false).await,
             _ => {}
+        }
+        // After the match, so the foreground sets it updated are what a re-list sees.
+        if may_change_tasks {
+            i.tasks_changed().await;
         }
     }
 
@@ -695,7 +700,26 @@ impl Handler for AppSide {
     }
 }
 
+/// Whether an app-server notification may have changed the background-terminal set: a command
+/// started or ended (a foreground one that outlives its turn becomes a task), or a turn ended.
+fn may_change_tasks(method: &str, params: &Value) -> bool {
+    match method {
+        "item/started" | "item/completed" => params["item"]["type"] == "commandExecution",
+        "turn/completed" => true,
+        _ => false,
+    }
+}
+
 impl Inner {
+    /// Tell the runtime its session's background tasks may have changed.
+    async fn tasks_changed(&self) {
+        let Some(acp) = self.acp.get() else { return };
+        let sid = self.st().thread.clone().unwrap_or_default();
+        let _ = acp
+            .notify(TASKS_CHANGED_METHOD, json!({"sessionId": sid}))
+            .await;
+    }
+
     async fn delta(&self, params: &Value, kind: &str) {
         let Some(text) = params["delta"].as_str().filter(|t| !t.is_empty()) else {
             return;
@@ -777,5 +801,31 @@ impl Inner {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_change_tasks;
+    use serde_json::json;
+
+    #[test]
+    fn command_starts_and_ends_and_turn_ends_may_change_tasks() {
+        let cmd = json!({"item": {"type": "commandExecution", "id": "c1"}});
+        assert!(may_change_tasks("item/started", &cmd));
+        assert!(may_change_tasks("item/completed", &cmd));
+        assert!(may_change_tasks("turn/completed", &json!({"turn": {}})));
+    }
+
+    #[test]
+    fn other_items_and_deltas_do_not_change_tasks() {
+        let msg = json!({"item": {"type": "agentMessage", "id": "m1"}});
+        assert!(!may_change_tasks("item/started", &msg));
+        assert!(!may_change_tasks("item/completed", &msg));
+        assert!(!may_change_tasks(
+            "item/commandExecution/outputDelta",
+            &json!({})
+        ));
+        assert!(!may_change_tasks("turn/started", &json!({})));
     }
 }

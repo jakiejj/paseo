@@ -871,6 +871,12 @@ export interface Topics {
     snapshot: T.QueuedPrompt[];
     delta: T.QueuedPrompt[];
   };
+  /** An agent's background tasks: snapshot = `agent.tasks`, delta = the full new list */
+  "agent.tasks": {
+    params: T.IdParams;
+    snapshot: T.BackgroundTask[];
+    delta: T.BackgroundTask[];
+  };
   /** An agent's timeline: snapshot then item upserts; watches the agent. With `since_rev`, the snapshot has only newer items */
   "agent.timeline": {
     params: T.TimelineSubParams;
@@ -1161,6 +1167,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
 export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "agent.btw": { perm: "client", mcp: false, doc: "A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed" },
   "agent.queue": { perm: "client", mcp: false, doc: "An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue" },
+  "agent.tasks": { perm: "client", mcp: false, doc: "An agent's background tasks: snapshot = `agent.tasks`, delta = the full new list" },
   "agent.timeline": { perm: "client", mcp: false, doc: "An agent's timeline: snapshot then item upserts; watches the agent. With `since_rev`, the snapshot has only newer items" },
   "agents": { perm: "client", mcp: false, doc: "Agents: snapshot then upsert deltas" },
   "attention": { perm: "client", mcp: false, doc: "Attention items: snapshot then upsert/remove deltas" },

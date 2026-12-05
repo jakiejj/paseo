@@ -1,3 +1,4 @@
+import { RustDaemonBackgroundTasksTrack } from "@/rust-v2/background-tasks-track";
 import { RustDaemonQueueTrack } from "@/rust-v2/queue-track";
 import { RustDaemonSideChat, useRustSideChat } from "@/rust-v2/side-chat";
 import {
@@ -2823,6 +2824,9 @@ function ComposerContentImpl({
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
             {isFullscreen ? null : <RustDaemonQueueTrack serverId={serverId} agentId={agentId} />}
+            {isFullscreen ? null : (
+              <RustDaemonBackgroundTasksTrack serverId={serverId} agentId={agentId} />
+            )}
             {isFullscreen ? null : <RustDaemonSideChat serverId={serverId} agentId={agentId} />}
             {!isFullscreen && sendErrorNode}
 

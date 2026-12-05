@@ -379,6 +379,16 @@ impl Providers {
         }
     }
 
+    /// The background tasks of provider `id`'s sessions: Claude's and Codex's own, or its
+    /// plugin's.
+    pub fn tasks(&self, id: &str) -> Option<Arc<dyn paseo_plugin::BackgroundTasks>> {
+        match id {
+            "claude" => Some(Arc::new(crate::background::claude::Claude)),
+            "codex" => Some(Arc::new(crate::background::codex::Codex)),
+            _ => self.plugin(id)?.background_tasks(),
+        }
+    }
+
     /// The plugin that contributed provider `id`.
     pub fn plugin(&self, id: &str) -> Option<Arc<dyn ProviderPlugin>> {
         self.list.get(id).and_then(|p| p.plugin.clone())
