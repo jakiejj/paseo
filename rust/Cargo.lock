@@ -2008,6 +2008,7 @@ dependencies = [
  "futures",
  "notify",
  "paseo-core",
+ "paseo-jj",
  "paseo-plugin",
  "paseo-plugins",
  "paseo-protocol",

@@ -543,11 +543,14 @@ impl Fake {
                 }
                 "session/prompt" => {
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
+                    // Instruction blocks are the daemon's text, not the
+                    // test's: their words must not trigger the cues above.
                     let text: String = p["prompt"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(|b| b["text"].as_str())
+                        .filter(|t| !t.contains("kind=\"agent-instructions\""))
                         .collect();
                     let reason = self.prompt(&sid, &text);
                     if reason == "cancelled" && text.contains("fail-on-cancel") {
@@ -654,7 +657,12 @@ pub fn main() {
         .map(|(k, _)| k)
         .filter(|k| k.starts_with("PASEO"))
         .collect();
-    log(&json!({"method": "_env", "params": {"paseo": paseo}}));
+    // The jj shim env (docs/jj.md) with values, for the jj tests.
+    let jj: serde_json::Map<String, Value> = std::env::vars()
+        .filter(|(k, _)| k.starts_with("PASEO_JJ") || k.starts_with("PASEO_GIT") || k == "PATH")
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
+    log(&json!({"method": "_env", "params": {"paseo": paseo, "jj": jj}}));
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {

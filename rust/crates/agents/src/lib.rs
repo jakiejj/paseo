@@ -13,6 +13,7 @@ mod codex;
 mod commands;
 mod elicitation;
 mod external_sessions;
+mod jj;
 mod lineage;
 mod npx;
 mod procs;
@@ -44,6 +45,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     store::init_schema(ctx)?;
     let agents = Arc::new(Agents::new(ctx.clone(), providers::Providers::load(ctx)?));
     ctx.services.put(agents.clone());
+    ctx.services.put(Arc::new(jj::JjAgents::new(ctx)));
     let provider_llm: Arc<dyn paseo_core::services::ProviderLlm> =
         Arc::new(provider_llm::AgentProviderLlm {
             ctx: ctx.clone(),

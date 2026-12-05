@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 paseo-core.workspace = true
+# Agents in jj workspaces: shim env, .jj/paseo-agents (src/jj.rs).
+paseo-jj.workspace = true
 paseo-protocol.workspace = true
 paseo-plugin.workspace = true
 anyhow.workspace = true

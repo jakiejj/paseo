@@ -151,6 +151,14 @@ impl Prompt {
     }
 }
 
+/// A `<paseo-system kind="agent-instructions">` prompt block.
+fn instructions_block(text: &str) -> Value {
+    json!({
+        "type": "text",
+        "text": format!("<paseo-system version=\"1\" kind=\"agent-instructions\">\n{}\n</paseo-system>", escape_xml(text))
+    })
+}
+
 fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -312,6 +320,9 @@ struct Live {
     /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
     instructions_sent: Arc<AtomicBool>,
+    /// The shared-working-copy addendum went out on this connection and
+    /// the working copy is still shared (docs/jj.md, "Shared working copies").
+    shared_sent: Arc<AtomicBool>,
     /// The `mcpServers` the session runs with, for a side chat's fork (`/btw`).
     mcp: Vec<Value>,
     /// Follows the session's background tasks; dropping it clears them.
@@ -509,6 +520,10 @@ impl AgentRt {
             proc: Mutex::new(None),
             wake: tokio::sync::Notify::new(),
         })
+    }
+
+    fn jj(&self) -> Option<Arc<crate::jj::JjAgents>> {
+        self.ctx.services.get::<crate::jj::JjAgents>()
     }
 
     fn proc_slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<Conn>>> {
@@ -1465,17 +1480,28 @@ impl AgentRt {
         }
         let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
         // ACP has no portable system-role message. Send the profile context
-        // on the first prompt of this adapter connection.
+        // and, in a jj workspace, the jj instructions on the first prompt of
+        // this adapter connection; the shared-working-copy addendum on the
+        // first prompt while another agent shares it.
+        let ws = self.ctx.workspace(&self.agent().workspace_id).await.ok();
         let instructions = if live.instructions_sent.load(Ordering::Relaxed) {
             None
         } else {
-            self.st.lock().await.system_prompt.clone()
+            let profile = self.st.lock().await.system_prompt.clone();
+            let jj = ws.as_ref().and_then(crate::jj::instructions);
+            let parts: Vec<String> = profile.into_iter().chain(jj).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
         };
+        let shared = ws.as_ref().is_some_and(crate::jj::shared);
+        if !shared {
+            live.shared_sent.store(false, Ordering::Relaxed);
+        }
+        let addendum = shared && !live.shared_sent.load(Ordering::Relaxed);
+        if addendum {
+            blocks.insert(0, instructions_block(crate::jj::SHARED_ADDENDUM));
+        }
         if let Some(instructions) = &instructions {
-            blocks.insert(0, json!({
-                "type": "text",
-                "text": format!("<paseo-system version=\"1\" kind=\"agent-instructions\">\n{}\n</paseo-system>", escape_xml(instructions))
-            }));
+            blocks.insert(0, instructions_block(instructions));
         }
         // A seeded agent's transcript goes ahead of its first prompt (seed.rs).
         let seed_of = self.agent().id;
@@ -1526,6 +1552,9 @@ impl AgentRt {
             .map_err(internal)?;
         if instructions.is_some() {
             live.instructions_sent.store(true, Ordering::Relaxed);
+        }
+        if addendum {
+            live.shared_sent.store(true, Ordering::Relaxed);
         }
         drop(gate);
         if seeded {
@@ -1607,10 +1636,14 @@ impl AgentRt {
             (st.agent.clone(), st.epoch)
         };
         let ws = self.ctx.workspace(&agent.workspace_id).await?;
-        let launch = tokio::select! {
+        let mut launch = tokio::select! {
             launch = self.providers.resolve_agent(&agent.provider) => launch?,
             _ = self.ctx.cancel.cancelled() => return Err(ApiError::unavailable("daemon is shutting down")),
         };
+        if let Some(jj) = self.jj() {
+            jj.launch_env(Path::new(&ws.path), &agent.id, &mut launch)
+                .await;
+        }
         let token = {
             let mut st = self.st.lock().await;
             if st.epoch != epoch || st.agent.archived {
@@ -1659,6 +1692,9 @@ impl AgentRt {
                 st.live = Some(live.clone());
                 st.token = Some(token);
                 drop(st);
+                if let Some(jj) = self.jj() {
+                    jj.enter(Path::new(&ws.path), &agent.id);
+                }
                 if let Some(pid) = conn.pid() {
                     procs::refresh(&self.ctx, pid).await;
                 }
@@ -1944,6 +1980,7 @@ impl AgentRt {
             images,
             embedded,
             instructions_sent: Arc::new(AtomicBool::new(false)),
+            shared_sent: Arc::new(AtomicBool::new(false)),
             mcp,
             tasks,
         })
@@ -3010,10 +3047,21 @@ impl Handler for AgentRt {
             procs::forget(&self.ctx, pid).await;
         }
         if self.ctx.cancel.is_cancelled() {
+            if let Some(jj) = self.jj() {
+                jj.leave(&self.agent().id);
+            }
             return;
         }
         let mut st = self.st.lock().await;
-        if st.live.as_ref().is_some_and(|l| Arc::ptr_eq(&l.conn, conn)) {
+        let ours = st.live.as_ref().map(|l| Arc::ptr_eq(&l.conn, conn));
+        // Idle stop and archive clear `live` before the process ends; only a
+        // newer connection keeps the agent in the working copy.
+        if ours != Some(false)
+            && let Some(jj) = self.jj()
+        {
+            jj.leave(&st.agent.id);
+        }
+        if ours == Some(true) {
             st.live = None;
             self.cancel_permissions(&mut st, "cancelled", None).await;
         }
