@@ -97,6 +97,19 @@ Two more reasons the stylesheet route does not work here:
 - Unistyles owns style conversion on web, so React Native Web's `animationKeyframes` is ignored.
 - React Native Web's `StyleSheet.create` validation deletes `animationName` in development.
 
+Do not put a `mask-image` on a layer that moves, or on an ancestor of one. The shimmer's band was
+one masked window sliding across the label, and the mask cost the GPU process as much again as
+everything else on screen, whatever the masked layer's size: on a running tool call the app used
+17.2% of a core with the mask and 10.9% without, and the GPU process held 20 MB less. The band is
+now three windows of different widths and opacities stacked on one another
+(`BAND_WINDOWS` in `label-shimmer/index.web.tsx`). Clipping and opacity do not have that cost.
+
+Do not hide an element that has a running loop, and cancel a loop before its element is removed.
+A loop on an element with `display: none`, or on one no longer in the document, cannot run on the
+compositor: the main thread recalculates style on every frame of the display, 120 times a second,
+for as long as the loop lives. `useIndicatorLoop` cancels on unmount, and a held indicator has no
+loop.
+
 Indicators that must move together use `phase: "shared"`, which starts the loop at the step
 grid's origin instead of at mount. Every ring and every loader is then at the same point of its
 cycle wherever and whenever it mounted. `phase: "own"` starts the loop at the beginning of the
