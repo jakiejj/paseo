@@ -11,7 +11,9 @@ ROLE=${1:?m2 | bakery}
 tool_path() {
   local d out=""
   for t in npm node cargo git; do
-    d=$(dirname "$(command -v "$t")" 2>/dev/null) || continue
+    d=$(command -v "$t" 2>/dev/null) || continue
+    # Only absolute paths: a bare name (a builtin) would put the current directory on PATH.
+    case "$d" in /*) d=$(dirname "$d") ;; *) continue ;; esac
     case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
   done
   echo "$out:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
