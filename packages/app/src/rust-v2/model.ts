@@ -371,24 +371,6 @@ export function isOwnPost(
   return callerName === null || post.author_name === callerName;
 }
 
-export type CheckpointAuthor =
-  | { kind: "you" }
-  | { kind: "agent"; ref: AgentRef }
-  | { kind: "name"; name: string };
-
-/**
- * Who saved a checkpoint: `created_by` is the agent's `<host>/<agent id>`, or the client's token
- * name, which is you when it is this client's.
- */
-export function checkpointAuthor(createdBy: string, callerName: string | null): CheckpointAuthor {
-  if (createdBy === "user" || (callerName !== null && createdBy === callerName)) {
-    return { kind: "you" };
-  }
-  const ref = parseAgentRef(createdBy);
-  if (ref.host && ref.id.startsWith("agt_")) return { kind: "agent", ref };
-  return { kind: "name", name: createdBy };
-}
-
 // ---------------------------------------------------------------- jj changes
 
 /** How much of a change id jj prints (`jj log` shows `change_id.shortest(8)`). */

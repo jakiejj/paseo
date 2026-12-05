@@ -2,7 +2,7 @@
 // schemas in ./wire; live state comes from the subscription store. Repoint these at the generated
 // client once the app depends on it.
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { z } from "zod";
 import { useFetchQuery } from "@/data/query";
@@ -27,9 +27,6 @@ import {
   bookmarksSchema,
   changeSchema,
   changesSchema,
-  checkpointSchema,
-  checkpointsSchema,
-  diffResultSchema,
   forgeStatusSchema,
   hostInfoSchema,
   jjCommittedSchema,
@@ -44,11 +41,9 @@ import {
   operationsSchema,
   prCreatedSchema,
   providersSchema,
-  restoredSchema,
   timelinePageSchema,
   workspaceSchema,
   workspacesSchema,
-  type Checkpoint,
   type Operation,
 } from "./wire";
 
@@ -109,88 +104,6 @@ export function useSetAutoArchiveOnMerge(source: TopicSource | null, workspaceId
         workspaceSchema,
       );
     },
-  });
-}
-
-// ---------------------------------------------------------------- checkpoints
-
-function checkpointsKey(serverId: string, workspaceId: string) {
-  return ["rust-v2-checkpoints", serverId, workspaceId] as const;
-}
-
-export function useCheckpoints(serverId: string, source: TopicSource | null, workspaceId: string) {
-  return useFetchQuery({
-    queryKey: checkpointsKey(serverId, workspaceId),
-    queryFn: () => {
-      if (!source) throw new Error("No Rust host source");
-      return callRust(
-        source,
-        "workspace.checkpoints",
-        { workspace: workspaceId },
-        checkpointsSchema,
-      );
-    },
-    enabled: Boolean(source && workspaceId),
-    dataShape: "list",
-    staleTimeMs: 5_000,
-  });
-}
-
-export function useCheckpointActions(
-  serverId: string,
-  source: TopicSource | null,
-  workspaceId: string,
-) {
-  const queryClient = useQueryClient();
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: checkpointsKey(serverId, workspaceId) });
-  const create = useMutation({
-    mutationFn: (label: string) => {
-      if (!source) throw new Error("No Rust host source");
-      const params = label.trim()
-        ? { workspace: workspaceId, label: label.trim() }
-        : { workspace: workspaceId };
-      return callRust(source, "workspace.checkpoint", params, checkpointSchema);
-    },
-    onSettled: refresh,
-  });
-  const remove = useMutation({
-    mutationFn: (checkpoint: Checkpoint) => {
-      if (!source) throw new Error("No Rust host source");
-      return callRust(source, "workspace.checkpoint.delete", { id: checkpoint.id }, okSchema);
-    },
-    onSettled: refresh,
-  });
-  const restore = useMutation({
-    mutationFn: (checkpoint: Checkpoint) => {
-      if (!source) throw new Error("No Rust host source");
-      return callRust(source, "workspace.restore", { id: checkpoint.id }, restoredSchema);
-    },
-    onSettled: refresh,
-  });
-  return { create, remove, restore };
-}
-
-export function useCheckpointDiff(
-  serverId: string,
-  source: TopicSource | null,
-  workspaceId: string,
-  checkpointId: string | null,
-) {
-  return useFetchQuery({
-    queryKey: ["rust-v2-checkpoint-diff", serverId, workspaceId, checkpointId],
-    queryFn: () => {
-      if (!source || !checkpointId) throw new Error("No Rust host source");
-      return callRust(
-        source,
-        "git.diff",
-        { workspace_id: workspaceId, from_checkpoint: checkpointId },
-        diffResultSchema,
-      );
-    },
-    enabled: Boolean(source && checkpointId),
-    dataShape: "value",
-    staleTimeMs: 5_000,
   });
 }
 

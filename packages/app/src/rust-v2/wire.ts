@@ -8,7 +8,6 @@ import type {
   Bookmark as GeneratedBookmark,
   Change as GeneratedChange,
   Check,
-  Checkpoint as GeneratedCheckpoint,
   Created,
   ForgeStatus as GeneratedForgeStatus,
   HostInfoResult,
@@ -35,7 +34,6 @@ import type {
   QueuedPrompt as GeneratedQueuedPrompt,
   SideChat as GeneratedSideChat,
   SideMessage as GeneratedSideMessage,
-  Restored,
   SteerResult,
   Thread as GeneratedThread,
   TimelineItem as GeneratedTimelineItem,
@@ -161,38 +159,6 @@ export type ForgeStatus = z.infer<typeof forgeStatusSchema>;
 export const prCreatedSchema = parses<Created>()(
   z.object({ url: z.string(), number: z.number().optional() }),
 );
-
-export const checkpointSchema = z.object({
-  id: z.string(),
-  workspace: z.string(),
-  label: optionalString,
-  commit: z.string(),
-  created_by: z.string(),
-  created_at: z.number(),
-}) satisfies z.ZodType<GeneratedCheckpoint>;
-export type Checkpoint = z.infer<typeof checkpointSchema>;
-export const checkpointsSchema = z.array(checkpointSchema);
-export const restoredSchema = z.object({
-  restored: checkpointSchema,
-  before: checkpointSchema,
-}) satisfies z.ZodType<Restored>;
-/** The `conflict` data of `workspace.restore`: the agents running a turn in the workspace. */
-export const restoreConflictSchema = z.object({ agents: z.array(z.string()) });
-
-// The daemon no longer serves `git.diff`; the checkpoints sheet's diff moves to `jj.diff {from: "op:<id>"}`
-// with checkpoints as operations (docs/jj.md, chunk 5). Until then its calls fail as unknown methods.
-export const diffFileSchema = z.object({
-  path: z.string(),
-  old_path: optionalString,
-  status: z.string(),
-  binary: z.boolean(),
-  additions: z.number(),
-  deletions: z.number(),
-  patch: z.string(),
-  truncated: z.boolean().optional(),
-});
-export type DiffFile = z.infer<typeof diffFileSchema>;
-export const diffResultSchema = z.object({ files: z.array(diffFileSchema) });
 
 export const timelineItemSchema = parses<GeneratedTimelineItem>()(
   z.object({

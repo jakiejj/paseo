@@ -1,4 +1,4 @@
-// The Rust daemon's workspace actions in the workspace header menu: Checkpoints, Pull request
+// The Rust daemon's workspace actions in the workspace header menu: History, Pull request
 // (host capability `github`), Threads (with an unread dot for `thread_post` attention) and Move to
 // host (when the cluster has another host). Each opens a sheet that the menu's owner renders.
 
@@ -8,22 +8,22 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import type { Theme } from "@/styles/theme";
-import { CheckpointsSheet } from "./checkpoints-sheet";
 import { useClusterHosts, useRustHostCapabilities, useThreads } from "./hooks";
+import { HistorySheet } from "./jj/history-sheet";
 import { threadsForWorkspace } from "./model";
 import { MoveWorkspaceSheet } from "./move-workspace-sheet";
 import { PullRequestSheet } from "./pull-request-sheet";
 import { useRustSource } from "./source";
 import { localThreadId, ThreadsSheet, useUnreadThreads } from "./threads-sheet";
 
-type RustWorkspaceSheet = "checkpoints" | "pr" | "threads" | "move";
+type RustWorkspaceSheet = "history" | "pr" | "threads" | "move";
 
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedHistory = withUnistyles(History);
 const ThemedPullRequest = withUnistyles(GitPullRequest);
 const ThemedThreads = withUnistyles(MessagesSquare);
 const ThemedMove = withUnistyles(ArrowRightLeft);
-const CHECKPOINTS_ICON = <ThemedHistory size={16} uniProps={mutedColor} />;
+const HISTORY_ICON = <ThemedHistory size={16} uniProps={mutedColor} />;
 const PR_ICON = <ThemedPullRequest size={16} uniProps={mutedColor} />;
 const THREADS_ICON = <ThemedThreads size={16} uniProps={mutedColor} />;
 const MOVE_ICON = <ThemedMove size={16} uniProps={mutedColor} />;
@@ -50,7 +50,7 @@ export function useRustWorkspaceMenu(
   const unread = useUnreadThreads(host, source, enabled);
   const [open, setOpen] = useState<RustWorkspaceSheet | null>(null);
   const close = useCallback(() => setOpen(null), []);
-  const openCheckpoints = useCallback(() => setOpen("checkpoints"), []);
+  const openHistory = useCallback(() => setOpen("history"), []);
   const openPullRequest = useCallback(() => setOpen("pr"), []);
   const openThreads = useCallback(() => setOpen("threads"), []);
   const openMove = useCallback(() => setOpen("move"), []);
@@ -69,11 +69,11 @@ export function useRustWorkspaceMenu(
   const rows = (
     <>
       <DropdownMenuItem
-        testID="workspace-header-rust-checkpoints"
-        leading={CHECKPOINTS_ICON}
-        onSelect={openCheckpoints}
+        testID="workspace-header-rust-history"
+        leading={HISTORY_ICON}
+        onSelect={openHistory}
       >
-        {t("rustV2.checkpoints.menu")}
+        {t("rustV2.jj.history.menu")}
       </DropdownMenuItem>
       {capabilities.github ? (
         <DropdownMenuItem
@@ -107,7 +107,7 @@ export function useRustWorkspaceMenu(
 
   const sheetProps = { serverId: host, workspaceId: workspace, source, onClose: close };
   let sheet: ReactNode = null;
-  if (open === "checkpoints") sheet = <CheckpointsSheet {...sheetProps} />;
+  if (open === "history") sheet = <HistorySheet {...sheetProps} />;
   if (open === "pr") sheet = <PullRequestSheet {...sheetProps} />;
   if (open === "threads") sheet = <ThreadsSheet {...sheetProps} />;
   if (open === "move") sheet = <MoveWorkspaceSheet {...sheetProps} />;

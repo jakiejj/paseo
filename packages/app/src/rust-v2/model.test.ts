@@ -8,7 +8,6 @@ import {
   changeIdParts,
   changeSubject,
   cloneFraction,
-  checkpointAuthor,
   canSquashResolution,
   conflictedChangeCount,
   firstConflictedChangeId,
@@ -299,16 +298,6 @@ describe("authors", () => {
       false,
     );
     expect(isOwnPost({ author_kind: "user", author_name: "laptop" }, null)).toBe(true);
-  });
-
-  it("reads a checkpoint's author as you, an agent or another client", () => {
-    expect(checkpointAuthor("qa-browser", "qa-browser")).toEqual({ kind: "you" });
-    expect(checkpointAuthor("user", null)).toEqual({ kind: "you" });
-    expect(checkpointAuthor("hst_1/agt_2", "qa-browser")).toEqual({
-      kind: "agent",
-      ref: { host: "hst_1", id: "agt_2" },
-    });
-    expect(checkpointAuthor("laptop", "qa-browser")).toEqual({ kind: "name", name: "laptop" });
   });
 });
 
