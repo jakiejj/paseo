@@ -39,6 +39,43 @@ pub struct TranscriptItem {
     pub data: Value,
 }
 
+/// Where a subagent's run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    Running,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+/// A subagent a provider session launched, read from the transcripts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptSubagent {
+    /// Claude: the launching tool call's id. Codex: the child thread id.
+    pub id: String,
+    /// The subagent that launched this one, when it is nested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_subagent_id: Option<String>,
+    /// Claude: the subagent type. Codex: the agent path's last segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Claude: the task description. Codex sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub status: SubagentStatus,
+    /// The parent's tool call that launched it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// `title · model · effort · tokens`, the parts the transcript has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Ms since the epoch.
+    pub created_at: i64,
+    /// Ms since the epoch.
+    pub updated_at: i64,
+}
+
 /// Reads the transcripts of a provider's sessions. Every method but [`Transcripts::state_dir`]
 /// gets the directory it returned. They read files, so the daemon calls them off its async
 /// threads.
@@ -71,5 +108,24 @@ pub trait Transcripts: Send + Sync {
     /// ran there (the daemon's catalog probe). Nothing by default.
     fn discard_unused(&self, state_dir: &Path, cwd: &Path) {
         let _ = (state_dir, cwd);
+    }
+
+    /// Subagents session `session_id` launched, oldest first; none by default.
+    fn subagents(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Vec<TranscriptSubagent> {
+        let _ = (state_dir, cwd, session_id);
+        Vec::new()
+    }
+
+    /// Subagent `id`'s timeline items with their times (ms since the epoch), `None` when the
+    /// session has no such subagent.
+    fn subagent_items(
+        &self,
+        state_dir: &Path,
+        cwd: &Path,
+        session_id: &str,
+        id: &str,
+    ) -> Option<Vec<(TranscriptItem, i64)>> {
+        let _ = (state_dir, cwd, session_id, id);
+        None
     }
 }

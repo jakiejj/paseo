@@ -400,14 +400,19 @@ pub(crate) fn items(
         }
     }
     out.into_iter()
-        .map(|(kind, data)| TranscriptItem {
-            kind: serde_json::to_value(kind)
-                .ok()
-                .and_then(|k| k.as_str().map(String::from))
-                .unwrap_or_default(),
-            data,
-        })
+        .map(|(kind, data)| transcript_item(kind, data))
         .collect()
+}
+
+/// A timeline item as a transcript reads it: its kind as the snake_case name.
+pub(crate) fn transcript_item(kind: TimelineKind, data: Value) -> TranscriptItem {
+    TranscriptItem {
+        kind: serde_json::to_value(kind)
+            .ok()
+            .and_then(|k| k.as_str().map(String::from))
+            .unwrap_or_default(),
+        data,
+    }
 }
 
 /// Timeline items for the transcript lines in `bytes`, read by

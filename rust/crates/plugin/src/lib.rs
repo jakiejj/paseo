@@ -22,7 +22,9 @@ pub use provider::{
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};
 pub use tasks::{AdapterLink, BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch};
-pub use transcripts::{EnvLookup, TranscriptItem, TranscriptSession, Transcripts};
+pub use transcripts::{
+    EnvLookup, SubagentStatus, TranscriptItem, TranscriptSession, TranscriptSubagent, Transcripts,
+};
 pub use usage::UsageSource;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

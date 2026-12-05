@@ -13,12 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
+use paseo_plugin::{
+    SubagentStatus as TranscriptStatus, TranscriptItem, TranscriptSubagent, Transcripts,
+};
 use paseo_protocol::types::{TimelineItem, TimelineKind, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::external_sessions::{claude_record, codex_record, message};
+use crate::external_sessions::{claude_record, codex_record, message, transcript_item};
 use crate::sessions;
 
 /// Items an `agent.subagent.timeline` page holds without `limit`.
@@ -93,33 +96,72 @@ pub struct Page {
 
 /// The provider session a lookup reads.
 pub struct Session {
-    pub provider: String,
+    pub transcripts: Arc<dyn Transcripts>,
     pub state_dir: PathBuf,
     pub cwd: PathBuf,
     pub session_id: String,
 }
 
+impl From<TranscriptStatus> for SubagentStatus {
+    fn from(s: TranscriptStatus) -> Self {
+        match s {
+            TranscriptStatus::Running => Self::Running,
+            TranscriptStatus::Completed => Self::Completed,
+            TranscriptStatus::Failed => Self::Failed,
+            TranscriptStatus::Canceled => Self::Canceled,
+        }
+    }
+}
+
+impl From<TranscriptSubagent> for Subagent {
+    fn from(s: TranscriptSubagent) -> Self {
+        Self {
+            id: s.id,
+            parent_subagent_id: s.parent_subagent_id,
+            title: s.title,
+            description: s.description,
+            status: s.status.into(),
+            tool_call_id: s.tool_call_id,
+            subtitle: s.subtitle,
+            created_at: s.created_at,
+            updated_at: s.updated_at,
+        }
+    }
+}
+
 /// The session's subagents, oldest first.
 pub fn list(s: &Session) -> Vec<Subagent> {
-    match s.provider.as_str() {
-        "claude" => claude_list(s),
-        "codex" => codex_list(s),
-        _ => vec![],
-    }
+    s.transcripts
+        .subagents(&s.state_dir, &s.cwd, &s.session_id)
+        .into_iter()
+        .map(Subagent::from)
+        .collect()
 }
 
 /// A page of subagent `id`'s timeline, `None` when the session has no such
 /// subagent.
 pub fn timeline(s: &Session, agent_id: &str, id: &str, page: Page) -> Option<SubagentTimeline> {
-    let items = match s.provider.as_str() {
-        "claude" => claude_items(s, id)?,
-        "codex" => codex_items(s, id)?,
-        _ => return None,
-    };
+    let items = s
+        .transcripts
+        .subagent_items(&s.state_dir, &s.cwd, &s.session_id, id)?
+        .into_iter()
+        .filter_map(|(item, at)| {
+            let kind: TimelineKind = serde_json::from_value(Value::String(item.kind)).ok()?;
+            Some((kind, item.data, at))
+        })
+        .collect();
     Some(paginate(items, agent_id, id, page))
 }
 
 type Items = Vec<(TimelineKind, Value, Timestamp)>;
+
+/// Plugin timeline items: each kind as its snake_case name.
+fn transcript_items(items: Items) -> Vec<(TranscriptItem, Timestamp)> {
+    items
+        .into_iter()
+        .map(|(kind, data, at)| (transcript_item(kind, data), at))
+        .collect()
+}
 
 fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimeline {
     let n = items.len();
@@ -250,7 +292,7 @@ struct ClaudeSummary {
     model: Option<String>,
     tokens: Option<u64>,
     /// How the last turn ended, while nothing came after.
-    terminal: Option<SubagentStatus>,
+    terminal: Option<TranscriptStatus>,
 }
 
 static CLAUDE_CACHE: LazyLock<SummaryCache<ClaudeSummary>> = LazyLock::new(Mutex::default);
@@ -303,7 +345,7 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
                     }
                 }
                 s.terminal =
-                    (msg["stop_reason"] == "end_turn").then_some(SubagentStatus::Completed);
+                    (msg["stop_reason"] == "end_turn").then_some(TranscriptStatus::Completed);
             }
             Some("user") => {
                 let content = &msg["content"];
@@ -326,7 +368,7 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
                 s.terminal = texts
                     .iter()
                     .any(|t| t.starts_with("[Request interrupted by user"))
-                    .then_some(SubagentStatus::Canceled);
+                    .then_some(TranscriptStatus::Canceled);
             }
             _ => {}
         }
@@ -347,8 +389,12 @@ impl ClaudeChild {
 }
 
 /// The parent transcript and the subagent files beside it.
-fn claude_files(s: &Session) -> Option<(PathBuf, Vec<ClaudeChild>)> {
-    let parent = sessions::claude_transcript(&s.state_dir, &s.cwd, &s.session_id);
+fn claude_files(
+    state_dir: &Path,
+    cwd: &Path,
+    session_id: &str,
+) -> Option<(PathBuf, Vec<ClaudeChild>)> {
+    let parent = sessions::claude_transcript(state_dir, cwd, session_id);
     let dir = parent.with_extension("").join("subagents");
     let mut children = vec![];
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -374,8 +420,12 @@ fn claude_files(s: &Session) -> Option<(PathBuf, Vec<ClaudeChild>)> {
     Some((parent, children))
 }
 
-fn claude_list(s: &Session) -> Vec<Subagent> {
-    let Some((parent, children)) = claude_files(s) else {
+pub(crate) fn claude_list(
+    state_dir: &Path,
+    cwd: &Path,
+    session_id: &str,
+) -> Vec<TranscriptSubagent> {
+    let Some((parent, children)) = claude_files(state_dir, cwd, session_id) else {
         return vec![];
     };
     let parent_summary = cached(&CLAUDE_CACHE, &parent, claude_summary);
@@ -390,17 +440,17 @@ fn claude_list(s: &Session) -> Vec<Subagent> {
                 .or_insert((d, by, sum.results.get(&d.id).copied()));
         }
     }
-    let mut out: Vec<Subagent> = children
+    let mut out: Vec<TranscriptSubagent> = children
         .iter()
         .filter_map(|c| {
             let id = c.tool_use_id()?;
             let &(decl, by, result) = declared.get(id)?;
             let sum = &c.summary;
             let status = match result {
-                Some(true) => SubagentStatus::Failed,
-                Some(false) if !decl.background => SubagentStatus::Completed,
-                _ if c.meta["finished"] == true => SubagentStatus::Completed,
-                _ => sum.terminal.unwrap_or(SubagentStatus::Running),
+                Some(true) => TranscriptStatus::Failed,
+                Some(false) if !decl.background => TranscriptStatus::Completed,
+                _ if c.meta["finished"] == true => TranscriptStatus::Completed,
+                _ => sum.terminal.unwrap_or(TranscriptStatus::Running),
             };
             let title = decl
                 .title
@@ -411,7 +461,7 @@ fn claude_list(s: &Session) -> Vec<Subagent> {
             let tokens = sum.tokens.filter(|t| *t > 0).map(tokens_label);
             let detail = model.is_some() || effort.is_some() || tokens.is_some();
             let created_at = sum.first.or(decl.at).unwrap_or(0);
-            Some(Subagent {
+            Some(TranscriptSubagent {
                 id: id.to_string(),
                 parent_subagent_id: by.map(str::to_string),
                 description: decl
@@ -433,14 +483,25 @@ fn claude_list(s: &Session) -> Vec<Subagent> {
     out
 }
 
-fn claude_items(s: &Session, id: &str) -> Option<Items> {
+pub(crate) fn claude_items(
+    state_dir: &Path,
+    cwd: &Path,
+    session_id: &str,
+    id: &str,
+) -> Option<Vec<(TranscriptItem, Timestamp)>> {
     // Only a listed (declared) subagent; the summaries are cached.
-    if !claude_list(s).iter().any(|x| x.id == id) {
+    if !claude_list(state_dir, cwd, session_id)
+        .iter()
+        .any(|x| x.id == id)
+    {
         return None;
     }
-    let (_, children) = claude_files(s)?;
+    let (_, children) = claude_files(state_dir, cwd, session_id)?;
     let child = children.iter().find(|c| c.tool_use_id() == Some(id))?;
-    Some(stamped(sessions::records(&child.path), claude_record))
+    Some(transcript_items(stamped(
+        sessions::records(&child.path),
+        claude_record,
+    )))
 }
 
 // ---- Codex -----------------------------------------------------------------
@@ -465,7 +526,7 @@ struct CodexSummary {
     start: usize,
     /// Child threads in first-mention order, from the own history.
     activities: Vec<Activity>,
-    status: Option<SubagentStatus>,
+    status: Option<TranscriptStatus>,
     first: Option<Timestamp>,
     last: Option<Timestamp>,
 }
@@ -517,9 +578,9 @@ fn codex_summary(path: &Path) -> CodexSummary {
             continue;
         }
         match p["type"].as_str() {
-            Some("task_started") => s.status = Some(SubagentStatus::Running),
-            Some("task_complete") => s.status = Some(SubagentStatus::Completed),
-            Some("turn_aborted") => s.status = Some(SubagentStatus::Canceled),
+            Some("task_started") => s.status = Some(TranscriptStatus::Running),
+            Some("task_complete") => s.status = Some(TranscriptStatus::Completed),
+            Some("turn_aborted") => s.status = Some(TranscriptStatus::Canceled),
             Some("item_completed") if p["item"]["type"] == "SubAgentActivity" => {
                 let item = &p["item"];
                 let Some(thread) = non_empty(&item["agent_thread_id"]) else {
@@ -566,19 +627,23 @@ fn codex_index(state_dir: &Path) -> HashMap<String, PathBuf> {
         .collect()
 }
 
-fn codex_list(s: &Session) -> Vec<Subagent> {
-    let Some(root) = sessions::codex_rollouts(&s.state_dir, &s.session_id).next() else {
+pub(crate) fn codex_list(
+    state_dir: &Path,
+    _cwd: &Path,
+    session_id: &str,
+) -> Vec<TranscriptSubagent> {
+    let Some(root) = sessions::codex_rollouts(state_dir, session_id).next() else {
         return vec![];
     };
     let root_summary = cached(&CODEX_CACHE, &root, codex_summary);
     if root_summary.activities.is_empty() {
         return vec![];
     }
-    let index = codex_index(&s.state_dir);
+    let index = codex_index(state_dir);
     let mut out = vec![];
-    let mut seen = HashSet::from([s.session_id.clone()]);
+    let mut seen = HashSet::from([session_id.to_string()]);
     codex_children(
-        &s.session_id,
+        session_id,
         &root_summary,
         None,
         0,
@@ -597,7 +662,7 @@ fn codex_children(
     depth: usize,
     index: &HashMap<String, PathBuf>,
     seen: &mut HashSet<String>,
-    out: &mut Vec<Subagent>,
+    out: &mut Vec<TranscriptSubagent>,
 ) {
     for a in &summary.activities {
         let Some(path) = index.get(&a.thread) else {
@@ -610,9 +675,9 @@ fn codex_children(
             continue;
         }
         let status = child.status.unwrap_or(match a.kind.as_str() {
-            "completed" => SubagentStatus::Completed,
-            "interrupted" => SubagentStatus::Canceled,
-            _ => SubagentStatus::Running,
+            "completed" => TranscriptStatus::Completed,
+            "interrupted" => TranscriptStatus::Canceled,
+            _ => TranscriptStatus::Running,
         });
         let agent_path = a
             .path
@@ -625,7 +690,7 @@ fn codex_children(
             .map(str::to_string);
         let nickname = non_empty(&child.meta["agent_nickname"]);
         let created_at = a.first.or(child.first).unwrap_or(0);
-        out.push(Subagent {
+        out.push(TranscriptSubagent {
             id: a.thread.clone(),
             parent_subagent_id: parent_subagent_id.map(str::to_string),
             title,
@@ -655,14 +720,18 @@ fn codex_children(
 }
 
 /// The rollout of thread `id` when it descends from the session's thread.
-fn codex_descendant(s: &Session, id: &str) -> Option<(PathBuf, Arc<CodexSummary>)> {
-    let index = codex_index(&s.state_dir);
+fn codex_descendant(
+    state_dir: &Path,
+    session_id: &str,
+    id: &str,
+) -> Option<(PathBuf, Arc<CodexSummary>)> {
+    let index = codex_index(state_dir);
     let path = index.get(id)?.clone();
     let summary = cached(&CODEX_CACHE, &path, codex_summary);
     let mut up = codex_parent_thread(&summary.meta).map(str::to_string);
     for _ in 0..MAX_CODEX_DEPTH {
         let parent = up?;
-        if parent == s.session_id {
+        if parent == session_id {
             return Some((path, summary));
         }
         let p = index.get(&parent)?;
@@ -671,8 +740,13 @@ fn codex_descendant(s: &Session, id: &str) -> Option<(PathBuf, Arc<CodexSummary>
     None
 }
 
-fn codex_items(s: &Session, id: &str) -> Option<Items> {
-    let (path, summary) = codex_descendant(s, id)?;
+pub(crate) fn codex_items(
+    state_dir: &Path,
+    _cwd: &Path,
+    session_id: &str,
+    id: &str,
+) -> Option<Vec<(TranscriptItem, Timestamp)>> {
+    let (path, summary) = codex_descendant(state_dir, session_id, id)?;
     // Codex 0.172 logs messages as `item_completed` items; older rollouts
     // (and the parent's) as `agent_message`/`agent_reasoning` events, which
     // `codex_record` reads. Items read here are dropped when both exist.
@@ -712,14 +786,14 @@ fn codex_items(s: &Session, id: &str) -> Option<Items> {
         .filter(|(i, _)| !newer.contains(i))
         .map(|(_, (k, _, _))| *k)
         .collect();
-    Some(
+    Some(transcript_items(
         items
             .into_iter()
             .enumerate()
             .filter(|(i, (k, _, _))| !(newer.contains(i) && older.contains(k)))
             .map(|(_, item)| item)
             .collect(),
-    )
+    ))
 }
 
 // ---- time ------------------------------------------------------------------
@@ -859,7 +933,7 @@ mod tests {
         child("a4", "zz", &[], json!({}));
 
         let s = Session {
-            provider: "claude".into(),
+            transcripts: Arc::new(crate::sessions::Claude),
             state_dir: state.clone(),
             cwd: cwd.clone(),
             session_id: "s1".into(),
@@ -986,7 +1060,7 @@ mod tests {
         );
         let cwd = dir.path().to_path_buf();
         let s = Session {
-            provider: "codex".into(),
+            transcripts: Arc::new(crate::sessions::Codex),
             state_dir: state.clone(),
             cwd: cwd.clone(),
             session_id: root.into(),

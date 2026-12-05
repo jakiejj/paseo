@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
-use paseo_plugin::{EnvLookup, TranscriptItem, TranscriptSession, Transcripts};
+use paseo_plugin::{EnvLookup, TranscriptItem, TranscriptSession, TranscriptSubagent, Transcripts};
 use paseo_protocol::types::Timestamp;
 use schemars::JsonSchema;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -108,6 +108,20 @@ impl Transcripts for Claude {
         })
     }
 
+    fn subagents(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Vec<TranscriptSubagent> {
+        crate::subagents::claude_list(state_dir, cwd, session_id)
+    }
+
+    fn subagent_items(
+        &self,
+        state_dir: &Path,
+        cwd: &Path,
+        session_id: &str,
+        id: &str,
+    ) -> Option<Vec<(TranscriptItem, i64)>> {
+        crate::subagents::claude_items(state_dir, cwd, session_id, id)
+    }
+
     /// The transcript and the project folder Claude Code made for `cwd`.
     fn discard(&self, state_dir: &Path, cwd: &Path, session_id: &str) {
         let path = claude_transcript(state_dir, cwd, session_id);
@@ -164,6 +178,20 @@ impl Transcripts for Codex {
 
     fn items(&self, bytes: &[u8]) -> Vec<TranscriptItem> {
         crate::external_sessions::items(bytes, crate::external_sessions::codex_record)
+    }
+
+    fn subagents(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Vec<TranscriptSubagent> {
+        crate::subagents::codex_list(state_dir, cwd, session_id)
+    }
+
+    fn subagent_items(
+        &self,
+        state_dir: &Path,
+        cwd: &Path,
+        session_id: &str,
+        id: &str,
+    ) -> Option<Vec<(TranscriptItem, i64)>> {
+        crate::subagents::codex_items(state_dir, cwd, session_id, id)
     }
 }
 

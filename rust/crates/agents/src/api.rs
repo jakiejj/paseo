@@ -617,12 +617,12 @@ async fn subagent_session(
     let Some(session_id) = agent.session_id.clone() else {
         return Ok(None);
     };
-    let Some((_, state_dir)) = agents.providers.transcripts(&agent.provider) else {
+    let Some((transcripts, state_dir)) = agents.providers.transcripts(&agent.provider) else {
         return Ok(None);
     };
     let cwd = ctx.workspace(&agent.workspace_id).await?.path;
     Ok(Some(subagents::Session {
-        provider: agent.provider.clone(),
+        transcripts,
         state_dir,
         cwd: cwd.into(),
         session_id,
