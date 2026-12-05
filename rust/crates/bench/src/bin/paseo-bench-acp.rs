@@ -2,7 +2,7 @@
 //! streams `<chunks>` `agent_message_chunk`s of `<bytes>` bytes at `<per_sec>`
 //! chunks per second; with `tool_every`, a completed tool call is interleaved
 //! every that many chunks (each closes the open text item, like a real agent
-//! alternating text and tools). Anything else answers "ok". Cancel stops a stream.
+//! alternating text and tools). A prompt without `stream` answers "ok". Cancel stops a stream.
 
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,16 +128,19 @@ fn main() {
             "session/prompt" => {
                 cancelled.store(false, Ordering::SeqCst);
                 let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
-                let text: String = p["prompt"]
+                let text = p["prompt"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|b| b["text"].as_str())
-                    .collect();
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let words: Vec<&str> = text.split_whitespace().collect();
-                let reason = match words.first() {
-                    Some(&"stream") => stream(&out, &sid, &words[1..], &cancelled),
-                    _ => {
+                // The daemon puts its own instructions before the user's text, so the command
+                // is the last `stream` in the prompt, not its first word.
+                let reason = match words.iter().rposition(|w| *w == "stream") {
+                    Some(at) => stream(&out, &sid, &words[at + 1..], &cancelled),
+                    None => {
                         update(
                             &out,
                             &sid,

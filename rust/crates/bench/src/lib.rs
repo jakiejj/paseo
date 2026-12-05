@@ -61,6 +61,14 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn jj(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let out = Command::new("jj").args(args).current_dir(dir).output()?;
+    if !out.status.success() {
+        bail!("jj {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(())
+}
+
 fn free_port() -> anyhow::Result<u16> {
     let l = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(l.local_addr()?.port())
@@ -93,6 +101,13 @@ impl Daemon {
         std::fs::write(repo.join("README.md"), "bench\n")?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-qm", "init"])?;
+        // The daemon opens a git repository only once jj is colocated in it.
+        jj(&repo, &["git", "init", "--colocate"])?;
+        jj(&repo, &["config", "set", "--repo", "user.name", "bench"])?;
+        jj(
+            &repo,
+            &["config", "set", "--repo", "user.email", "bench@example.com"],
+        )?;
 
         // No daemon yet, so this writes the token to the database directly.
         let out = Command::new(&o.paseo)
@@ -218,6 +233,10 @@ impl ProcSample {
             at: Some(Instant::now()),
             ..Default::default()
         };
+        if !Path::new("/proc/self/stat").exists() {
+            s.read_ps(pid);
+            return s;
+        }
         if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             && let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r)
         {
@@ -245,6 +264,32 @@ impl ProcSample {
             }
         }
         s
+    }
+
+    /// Without `/proc` (macOS): CPU time and RSS from `ps`, threads from `ps -M`.
+    fn read_ps(&mut self, pid: u32) {
+        let ps = |args: &[&str]| {
+            Command::new("ps")
+                .args(args)
+                .arg(pid.to_string())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        };
+        let out = ps(&["-o", "rss=,time=", "-p"]);
+        let mut fields = out.split_whitespace();
+        self.rss_kb = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        self.hwm_kb = self.rss_kb;
+        // `[[hours:]minutes:]seconds.hundredths`
+        let seconds = fields
+            .next()
+            .unwrap_or("0")
+            .split(':')
+            .fold(0.0, |total, part| {
+                total * 60.0 + part.parse::<f64>().unwrap_or(0.0)
+            });
+        self.cpu_ticks = (seconds * clk_tck() as f64).round() as u64;
+        self.threads = ps(&["-M", "-p"]).lines().count().saturating_sub(1) as u64;
     }
 
     /// CPU use between two samples, in percent of one core.
