@@ -58,7 +58,7 @@ else
   [ -d "$SRC" ] || git -C "$REPO" worktree add -q --detach "$SRC" "$C"
   git -C "$SRC" checkout -q --detach "$C"
   log "building $C in $SRC"
-  (cd "$SRC" && unset CARGO_TARGET_DIR && npm ci --no-audit --no-fund \
+  (cd "$SRC" && unset CARGO_TARGET_DIR && npm ci --no-audit --no-fund && npm run build:app-deps:clean \
     && PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir) >>"$LOG" 2>&1
   BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
   STAGE="$WORK/stage-$C/Paseo RS.app"

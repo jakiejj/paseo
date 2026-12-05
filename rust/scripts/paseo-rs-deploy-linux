@@ -47,7 +47,7 @@ git checkout -q --detach "$C"
 export PATH=$HOME/.cargo/bin:$PATH
 (cd rust && CARGO_TARGET_DIR=$TARGET nice cargo build --profile deploy -j2 -p paseo-daemon)
 npm ci --no-audit --no-fund
-npm run build:app-deps
+npm run build:app-deps:clean
 WEB=$H/upgrade/web-$C
 rm -rf "$WEB"
 (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
