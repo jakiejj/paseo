@@ -53,3 +53,43 @@ it("measures dock allocation independently of the workspace owner", async () => 
     host.remove();
   }
 });
+
+it("mounts a dock when it is first shown and keeps it mounted after it is hidden", async () => {
+  const host = document.createElement("div");
+  host.style.width = "900px";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+
+  function render(isOpen: boolean) {
+    return act(async () => {
+      root.render(
+        <MobilePanelsProvider>
+          <View style={WORKSPACE_STYLE}>
+            <View role="main" style={FILL} />
+            <ExplorerFrame
+              presentation="dock"
+              isWorkspaceActive
+              isOpen={isOpen}
+              persistenceKey="workspace"
+            >
+              <View role="complementary" style={FILL} />
+            </ExplorerFrame>
+          </View>
+        </MobilePanelsProvider>,
+      );
+    });
+  }
+
+  try {
+    await render(false);
+    expect(host.querySelector('[role="complementary"]')).toBeNull();
+    await render(true);
+    const dock = host.querySelector('[role="complementary"]');
+    expect(dock).not.toBeNull();
+    await render(false);
+    expect(host.querySelector('[role="complementary"]')).toBe(dock);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

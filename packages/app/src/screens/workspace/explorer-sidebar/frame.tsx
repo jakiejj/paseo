@@ -30,6 +30,12 @@ function ExplorerFrameBase({
   const settledOpen = useIsMobilePanelActive("file-explorer");
   const active = isWorkspaceActive && (overlay ? settledOpen : isOpen);
   const resizeEnabled = isWorkspaceActive && !overlay && isOpen;
+  // A dock that has never been shown mounts nothing. Hidden, its panels still rendered in full: a
+  // Changes list of 100 files was 2,700 DOM nodes under display:none in every workspace screen.
+  // Once shown the dock stays mounted, so hiding and showing it again keeps its state. The overlay
+  // slides in, so its content has to exist before the slide starts.
+  const [mounted, setMounted] = useState(overlay || active);
+  if (!mounted && (overlay || active)) setMounted(true);
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
   const storedWidth = useWorkspaceLayoutStore(
     (state) => state.explorerSidebarWidthByWorkspace[persistenceKey],
@@ -59,7 +65,7 @@ function ExplorerFrameBase({
         >
           <View style={styles.content}>
             {resizeEnabled ? geometry.resizeHandle : null}
-            {children}
+            {mounted ? children : null}
           </View>
         </MobilePanelOverlay>
       </FileExplorerCloseGestureContext>

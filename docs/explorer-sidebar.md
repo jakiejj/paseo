@@ -78,7 +78,11 @@ the sheet's tab into a pane, and edits the autosave has not started writing are 
 
 `packages/app/src/workspace-tabs/explorer-sidebar.ts` owns show, hide, toggle, and view selection.
 One Explorer host stays beside the center column across compact overlays and docks. Keep its
-providers and gesture roots at the same React position when width or appearance changes. The
+providers and gesture roots at the same React position when width or appearance changes. A dock
+that has never been shown mounts no panels: hidden, they still rendered in full, and a Changes list
+of 100 files was 2,700 DOM nodes in every mounted workspace screen. Once shown, the dock stays
+mounted while hidden, so it keeps its state. The overlay always mounts its panels, because they must
+exist before it slides in. The
 workspace route preserves panel ancestry during appearance updates. Appearance-dependent leaves
 subscribe to theme changes; the file editor reconfigures its existing editor theme compartment.
 Ordinary leaf routes retain the stack appearance policy.
