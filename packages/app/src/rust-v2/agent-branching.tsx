@@ -1,6 +1,6 @@
 // Fork and hand off on the Rust daemon (`agent.fork` / `agent.handoff`): the existing fork menus
 // open this sheet instead of the TypeScript daemon's fork-context flow, so you choose the seed
-// mode, the provider, a worktree and, for a handoff, the host.
+// mode, the provider, a new workspace and, for a handoff, the host.
 
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
@@ -263,8 +263,8 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
         />
         {isFork ? (
           <SettingsSwitch
-            label={t("rustV2.agent.fork.worktreeLabel")}
-            hint={t("rustV2.agent.fork.worktreeHint")}
+            label={t("rustV2.jj.fork.newWorkspaceLabel")}
+            hint={t("rustV2.jj.fork.newWorkspaceHint")}
             value={worktree}
             onValueChange={setWorktree}
             testID="rust-agent-branch-worktree"

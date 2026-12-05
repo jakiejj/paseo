@@ -13,6 +13,7 @@ import {
   firstConflictedChangeId,
   hasPushableWork,
   otherWorkingCopies,
+  primaryWorkspaceAction,
   groupOperations,
   isBehindTrunk,
   operationActor,
@@ -441,6 +442,25 @@ describe("changes", () => {
       "wsp_alpha",
     ]);
     expect(otherWorkingCopies({ working_copies: ["wsp_main"] }, "wsp_main")).toEqual([]);
+  });
+
+  it("leads the header with Commit, then Rebase, then Push", () => {
+    const file = { path: "a.txt", status: "modified", conflict: false };
+    const idle = change("o", { empty: true, parents: [trunk.change_id] });
+    const behind = change("o", { empty: true, parents: ["old-trunk"] });
+    expect(primaryWorkspaceAction(jjStatus({ files: [file] }))).toBe("commit");
+    expect(primaryWorkspaceAction(jjStatus({ working_copy: behind }))).toBe("rebase");
+    expect(primaryWorkspaceAction(jjStatus({ working_copy: idle, stack: [] }))).toBe("commit");
+    const stacked = [change("u", { parents: [trunk.change_id] })];
+    expect(
+      primaryWorkspaceAction(
+        jjStatus({ working_copy: { ...idle, parents: ["u"] }, stack: stacked }),
+      ),
+    ).toBe("push");
+    // Changed files win over a moved trunk.
+    expect(primaryWorkspaceAction(jjStatus({ files: [file], working_copy: behind }))).toBe(
+      "commit",
+    );
   });
 
   it("has something to push once any change holds work", () => {

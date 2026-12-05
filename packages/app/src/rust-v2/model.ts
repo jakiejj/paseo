@@ -438,6 +438,16 @@ export function otherWorkingCopies(
   return change.working_copies.filter((id) => id !== workspaceId);
 }
 
+/**
+ * The workspace header's primary jj action: Commit while files changed, else Rebase when trunk
+ * moved, else Push when there is work to publish; Commit (disabled) when there's nothing to do.
+ */
+export function primaryWorkspaceAction(status: WorkspaceJj): "commit" | "rebase" | "push" {
+  if (status.files.length > 0) return "commit";
+  if (isBehindTrunk(status)) return "rebase";
+  return hasPushableWork(status) ? "push" : "commit";
+}
+
 /** The top change `jj.git.push` would publish: the newest non-empty one of `@` and the stack. */
 export function hasPushableWork(status: WorkspaceJj): boolean {
   return workingCopyHoldsWork(status.working_copy) || status.stack.some((change) => !change.empty);

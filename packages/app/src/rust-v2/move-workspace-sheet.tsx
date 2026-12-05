@@ -49,7 +49,6 @@ export function MoveWorkspaceSheet({
   const toast = useToast();
   const hosts = useClusterHosts(serverId, true);
   const [target, setTarget] = useState<string | null>(null);
-  const [carry, setCarry] = useState(true);
   const [archiveSource, setArchiveSource] = useState(false);
   const [handOffAgents, setHandOffAgents] = useState(false);
   const [cloneId, setCloneId] = useState<string | null>(null);
@@ -95,7 +94,9 @@ export function MoveWorkspaceSheet({
         {
           workspace: workspaceId,
           to_host: toHost,
-          carry_uncommitted: carry,
+          // jj carries everything in `@` by itself; the git-era daemon still needs asking.
+          // COMPAT(jj-move): added 2026-12-04, remove once docs/jj.md chunk 8 lands.
+          carry_uncommitted: true,
           archive_source: archiveSource,
           clone_id: id,
           ...(handOffAgents ? { agents: "handoff" } : {}),
@@ -158,7 +159,7 @@ export function MoveWorkspaceSheet({
       footer={footer}
     >
       <View style={styles.body}>
-        <Text style={styles.description}>{t("rustV2.move.description")}</Text>
+        <Text style={styles.description}>{t("rustV2.jj.move.description")}</Text>
         {noHosts ? (
           <Text style={styles.meta}>{t("rustV2.move.noHosts")}</Text>
         ) : (
@@ -175,14 +176,6 @@ export function MoveWorkspaceSheet({
             testID="rust-move-workspace-host"
           />
         )}
-        <SettingsSwitch
-          label={t("rustV2.move.carryLabel")}
-          hint={t("rustV2.move.carryHint")}
-          value={carry}
-          onValueChange={setCarry}
-          disabled={move.isPending}
-          testID="rust-move-workspace-carry"
-        />
         <SettingsSwitch
           label={t("rustV2.move.archiveLabel")}
           hint={t("rustV2.move.archiveHint")}

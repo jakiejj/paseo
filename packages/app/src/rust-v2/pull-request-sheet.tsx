@@ -17,7 +17,12 @@ import { useToast } from "@/contexts/toast-context";
 import type { TopicSource } from "@/subscriptions/source";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import { useForgeActions, useForgeStatus, useSetAutoArchiveOnMerge } from "./hooks";
+import {
+  useForgeActions,
+  useForgeStatus,
+  useJjGitActions,
+  useSetAutoArchiveOnMerge,
+} from "./hooks";
 import { canMergePullRequest, pullRequestBadge } from "./model";
 import { toRustCallError } from "./source";
 import { topicValue } from "./use-topic";
@@ -57,7 +62,7 @@ export function PullRequestSheet({
   if (status?.pr) {
     content = <PullRequestStatus source={source} workspaceId={workspaceId} pr={status.pr} />;
   } else if (status && !status.branch) {
-    content = <Text style={styles.meta}>{t("rustV2.pr.noBranch")}</Text>;
+    content = <NotPushed source={source} workspaceId={workspaceId} />;
   } else if (status) {
     content = <CreatePullRequest source={source} workspaceId={workspaceId} />;
   } else if (statusError) {
@@ -159,6 +164,37 @@ function PullRequestStatus({
           </Button>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** The workspace has no bookmark yet: push names one, and the pull request can follow. */
+function NotPushed({ source, workspaceId }: { source: TopicSource; workspaceId: string }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const { push } = useJjGitActions(source, workspaceId);
+  const handlePush = useCallback(() => {
+    push.mutate(
+      {},
+      {
+        onSuccess: (pushed) =>
+          toast.show(t("rustV2.jj.actions.pushed", { bookmark: pushed.bookmark })),
+        onError: (error) =>
+          toast.error(t("rustV2.jj.panel.failed", { message: toRustCallError(error).message })),
+      },
+    );
+  }, [push, t, toast]);
+  return (
+    <View style={styles.body}>
+      <Text style={styles.meta}>{t("rustV2.jj.pr.notPushed")}</Text>
+      <Button
+        onPress={handlePush}
+        loading={push.isPending}
+        disabled={push.isPending}
+        testID="rust-pr-push"
+      >
+        {push.isPending ? t("rustV2.jj.pr.pushing") : t("rustV2.jj.pr.push")}
+      </Button>
     </View>
   );
 }

@@ -176,6 +176,14 @@ const en = {
     push: "Push",
     pushing: "Pushing...",
   },
+  fork: {
+    newWorkspaceLabel: "New workspace",
+    newWorkspaceHint: "Run the fork in a new workspace that starts from this one's working copy",
+  },
+  move: {
+    description:
+      "Send this workspace's changes to another host as a new workspace. Agents stay on this host",
+  },
 };
 
 export type RustV2JjResources = typeof en;
@@ -355,6 +363,14 @@ const ar: RustV2JjResources = {
     notPushed: "غير مدفوع",
     push: "Push",
     pushing: "جارٍ Push...",
+  },
+  fork: {
+    newWorkspaceLabel: "مساحة عمل جديدة",
+    newWorkspaceHint: "شغّل الفرع في مساحة عمل جديدة تبدأ من نسخة العمل الحالية",
+  },
+  move: {
+    description:
+      "أرسل تغييرات مساحة العمل هذه إلى مضيف آخر كمساحة عمل جديدة. تبقى الوكلاء على هذا المضيف",
   },
 };
 
@@ -537,6 +553,15 @@ const es: RustV2JjResources = {
     push: "Push",
     pushing: "Enviando...",
   },
+  fork: {
+    newWorkspaceLabel: "Nuevo espacio de trabajo",
+    newWorkspaceHint:
+      "Ejecuta el fork en un espacio de trabajo nuevo que parte de la copia de trabajo de este",
+  },
+  move: {
+    description:
+      "Envía los cambios de este espacio de trabajo a otro anfitrión como espacio de trabajo nuevo. Los agentes se quedan en este anfitrión",
+  },
 };
 
 const fr: RustV2JjResources = {
@@ -718,6 +743,15 @@ const fr: RustV2JjResources = {
     push: "Push",
     pushing: "Envoi...",
   },
+  fork: {
+    newWorkspaceLabel: "Nouvel espace de travail",
+    newWorkspaceHint:
+      "Lance le fork dans un nouvel espace de travail qui part de la copie de travail de celui-ci",
+  },
+  move: {
+    description:
+      "Envoie les modifications de cet espace de travail vers un autre hôte, sous forme de nouvel espace de travail. Les agents restent sur cet hôte",
+  },
 };
 
 const ja: RustV2JjResources = {
@@ -898,6 +932,15 @@ const ja: RustV2JjResources = {
     push: "Push",
     pushing: "Push 中...",
   },
+  fork: {
+    newWorkspaceLabel: "新しいワークスペース",
+    newWorkspaceHint:
+      "このワークスペースのワーキングコピーから始まる新しいワークスペースでフォークを実行します",
+  },
+  move: {
+    description:
+      "このワークスペースの変更を、新しいワークスペースとして別のホストに送信します。エージェントはこのホストに残ります",
+  },
 };
 
 const ko: RustV2JjResources = {
@@ -1076,6 +1119,15 @@ const ko: RustV2JjResources = {
     notPushed: "푸시되지 않음",
     push: "Push",
     pushing: "Push 중...",
+  },
+  fork: {
+    newWorkspaceLabel: "새 워크스페이스",
+    newWorkspaceHint:
+      "이 워크스페이스의 작업 복사본에서 시작하는 새 워크스페이스에서 포크를 실행합니다",
+  },
+  move: {
+    description:
+      "이 워크스페이스의 변경 사항을 새 워크스페이스로 다른 호스트에 보냅니다. 에이전트는 이 호스트에 그대로 남습니다",
   },
 };
 
@@ -1257,6 +1309,14 @@ const ptBR: RustV2JjResources = {
     push: "Push",
     pushing: "Enviando...",
   },
+  fork: {
+    newWorkspaceLabel: "Novo workspace",
+    newWorkspaceHint: "Executa o fork em um novo workspace que começa na cópia de trabalho deste",
+  },
+  move: {
+    description:
+      "Envia as alterações deste workspace para outro host como um novo workspace. Os agentes permanecem neste host",
+  },
 };
 
 const ru: RustV2JjResources = {
@@ -1437,6 +1497,15 @@ const ru: RustV2JjResources = {
     push: "Push",
     pushing: "Push...",
   },
+  fork: {
+    newWorkspaceLabel: "Новое рабочее пространство",
+    newWorkspaceHint:
+      "Запустить форк в новом рабочем пространстве, которое начинается с рабочей копии текущего",
+  },
+  move: {
+    description:
+      "Отправить изменения этого рабочего пространства на другой хост как новое рабочее пространство. Агенты остаются на этом хосте",
+  },
 };
 
 const zhCN: RustV2JjResources = {
@@ -1612,6 +1681,13 @@ const zhCN: RustV2JjResources = {
     notPushed: "未推送",
     push: "Push",
     pushing: "正在推送...",
+  },
+  fork: {
+    newWorkspaceLabel: "新工作区",
+    newWorkspaceHint: "在新工作区中运行分叉，该工作区从当前工作区的工作副本开始",
+  },
+  move: {
+    description: "将此工作区的更改作为新工作区发送到另一个 Host。Agent 仍留在此 Host 上",
   },
 };
 
