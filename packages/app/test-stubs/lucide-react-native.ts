@@ -168,3 +168,6 @@ export const SquarePlus = StubIcon;
 export const FileDiff = StubIcon;
 export const FolderGit2 = StubIcon;
 export const ChevronUp = StubIcon;
+export const KeyRound = StubIcon;
+export const Cable = StubIcon;
+export const AlertCircle = StubIcon;
