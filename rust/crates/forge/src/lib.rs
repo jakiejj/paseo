@@ -399,14 +399,21 @@ impl Forge {
         let branch = current_branch(dir)
             .await
             .ok_or_else(|| ApiError::bad_request("HEAD is detached; check out a branch first"))?;
-        // gh needs the branch on the remote; git.push sets the upstream.
+        // gh needs the branch on the remote. Until forge keys on bookmarks
+        // (docs/jj.md chunk 7), push the bookmark named like the branch; a
+        // workspace that is not a jj workspace yet is not pushed.
         match self
             .ctx
-            .call_internal::<Value>("git.push", json!({ "workspace_id": w.id }))
+            .call_internal::<Value>(
+                "jj.git.push",
+                json!({ "workspace_id": w.id, "bookmark": branch }),
+            )
             .await
         {
             Ok(_) => {}
-            Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => {}
+            Err(e)
+                if e.code == paseo_protocol::code::UNKNOWN_METHOD
+                    || e.code == paseo_protocol::code::FAILED_PRECONDITION => {}
             Err(e) => return Err(e),
         }
         let base = p.base.clone().filter(|b| !b.trim().is_empty());
@@ -797,7 +804,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
                 continue;
             };
             match ev.kind.as_str() {
-                "git.pushed" => {
+                "jj.pushed" => {
                     forge.poke(&id);
                 }
                 // A new watch records the PR's state now, so a later merge is

@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use super::*;
 
 #[path = "../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
-use common::{Env, Setup, client, has_path, next_delta, sh, write};
+use common::{Env, Setup, client, next_delta, sh, write};
 
 async fn env_with(config: &str) -> anyhow::Result<Env> {
     Setup {
@@ -326,31 +326,6 @@ async fn base_is_only_stored_for_new_branches() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn status_compares_with_the_base() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, main_ws) = e.open().await?;
-    let w = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "ahead", "base": "main"}),
-        )
-        .await?;
-    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-    std::fs::write(dir.join("b.txt"), "b\n")?;
-    sh(&dir, &["add", "b.txt"]);
-    sh(&dir, &["commit", "-qm", "b"]);
-    let st = e
-        .call("git.status", json!({"workspace_id": w["id"]}))
-        .await?;
-    assert_eq!(st["base"], json!({"ref": "main", "ahead": 1, "behind": 0}));
-    let main = e
-        .call("git.status", json!({"workspace_id": main_ws}))
-        .await?;
-    assert!(main.get("base").is_none(), "{main}");
-    Ok(())
-}
-
-#[tokio::test]
 async fn existing_branch_held_by_a_deleted_worktree_is_freed() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
@@ -570,303 +545,6 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn status_topic_follows_file_writes() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    let mut sub = e
-        .ctx
-        .subscribe_local(client(), "git.status", json!({"workspace_id": wid}), None)
-        .await?;
-    let snap = sub.snapshot.clone().unwrap_or_default();
-    assert_eq!(snap["branch"], json!("main"));
-    assert_eq!(snap["files"], json!([]));
-
-    std::fs::create_dir_all(e.repo.join("src"))?;
-    std::fs::write(e.repo.join("a.txt"), "two\n")?;
-    // The watcher's first refresh publishes once even without a change.
-    let delta = loop {
-        let d = next_delta(&mut sub).await?;
-        if d["files"].as_array().is_some_and(|f| !f.is_empty()) {
-            break d;
-        }
-    };
-    assert!(
-        delta["files"].as_array().is_some_and(|f| f
-            .iter()
-            .any(|x| x["path"] == "a.txt" && x["worktree"] == "M")),
-        "{delta}"
-    );
-
-    // A file in a directory created after the watch started.
-    std::fs::write(e.repo.join("src/new.rs"), "fn main() {}\n")?;
-    let delta = loop {
-        let d = next_delta(&mut sub).await?;
-        if d["files"]
-            .as_array()
-            .is_some_and(|f| f.iter().any(|x| x["path"] == "src/new.rs"))
-        {
-            break d;
-        }
-    };
-    assert!(
-        delta["files"]
-            .as_array()
-            .is_some_and(|f| f.iter().any(|x| x["index"] == "?"))
-    );
-
-    // Ignored files change nothing: the next delta is the sentinel's.
-    std::fs::create_dir_all(e.repo.join("ignored"))?;
-    std::fs::write(e.repo.join("ignored/x"), "x")?;
-    std::fs::write(e.repo.join("sentinel.txt"), "x")?;
-    let delta = next_delta(&mut sub).await?;
-    assert!(has_path(&delta, "sentinel.txt"), "{delta}");
-    assert!(!has_path(&delta, "ignored/x"), "{delta}");
-
-    // Dropping the sub stops the watcher; changes made while nobody watches
-    // are not in the log, so a resume gets a fresh snapshot.
-    let seq = e.ctx.changes.current_seq();
-    drop(sub);
-    std::fs::write(e.repo.join("later.txt"), "x")?;
-    let sub2 = e
-        .ctx
-        .subscribe_local(
-            client(),
-            "git.status",
-            json!({"workspace_id": wid}),
-            Some(seq),
-        )
-        .await?;
-    let snap = sub2.snapshot.unwrap_or_default();
-    assert!(
-        snap["files"]
-            .as_array()
-            .is_some_and(|f| f.iter().any(|x| x["path"] == "later.txt")),
-        "{snap}"
-    );
-    Ok(())
-}
-
-/// Waits, bounded, for a git.status delta that satisfies `pred`.
-async fn delta_where(
-    sub: &mut paseo_core::Subscription,
-    pred: impl Fn(&Value) -> bool,
-) -> anyhow::Result<Value> {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let d = next_delta(sub).await?;
-            if pred(&d) {
-                return Ok(d);
-            }
-        }
-    })
-    .await?
-}
-
-#[tokio::test]
-async fn status_topic_follows_outside_git_commands() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    let mut sub = e
-        .ctx
-        .subscribe_local(client(), "git.status", json!({"workspace_id": wid}), None)
-        .await?;
-    let snap = sub.snapshot.clone().unwrap_or_default();
-    assert_eq!(snap["files"], json!([]));
-
-    let file = |d: &Value, path: &str| {
-        d["files"]
-            .as_array()
-            .and_then(|f| f.iter().find(|x| x["path"] == path).cloned())
-    };
-
-    // Wait for the unstaged edit first, so the next change is in `.git` only.
-    std::fs::write(e.repo.join("a.txt"), "two\n")?;
-    delta_where(&mut sub, |d| {
-        file(d, "a.txt").is_some_and(|x| x["worktree"] == "M" && x["index"] != "M")
-    })
-    .await?;
-
-    // `git add` touches only the index.
-    sh(&e.repo, &["add", "a.txt"]);
-    let delta = delta_where(&mut sub, |d| {
-        file(d, "a.txt").is_some_and(|x| x["index"] == "M")
-    })
-    .await?;
-    assert_ne!(
-        file(&delta, "a.txt").map(|x| x["worktree"].clone()),
-        Some(json!("M")),
-        "{delta}"
-    );
-
-    // `git commit` moves the branch ref and rewrites the index.
-    sh(&e.repo, &["commit", "-q", "-m", "outside"]);
-    let delta = delta_where(&mut sub, |d| d["files"] == json!([])).await?;
-    assert_eq!(delta["branch"], json!("main"), "{delta}");
-
-    // `git checkout -b` rewrites HEAD.
-    sh(&e.repo, &["checkout", "-q", "-b", "other"]);
-    delta_where(&mut sub, |d| d["branch"] == json!("other")).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn diff_stage_commit_discard() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    std::fs::write(e.repo.join("a.txt"), "one\ntwo\n")?;
-    std::fs::write(e.repo.join("new.txt"), "x\ny\n")?;
-
-    let d = e.call("git.diff", json!({"workspace_id": wid})).await?;
-    let files = d["files"].as_array().cloned().unwrap_or_default();
-    assert_eq!(files.len(), 2, "{d}");
-    assert_eq!(files[0]["path"], json!("a.txt"));
-    assert_eq!(files[0]["status"], json!("modified"));
-    assert_eq!(
-        (
-            files[0]["additions"].as_u64(),
-            files[0]["deletions"].as_u64()
-        ),
-        (Some(1), Some(0))
-    );
-    assert!(
-        files[0]["patch"]
-            .as_str()
-            .is_some_and(|p| p.contains("+two"))
-    );
-    assert_eq!(files[1]["status"], json!("untracked"));
-    assert_eq!(files[1]["additions"], json!(2));
-
-    e.call(
-        "git.stage",
-        json!({"workspace_id": wid, "paths": ["new.txt"]}),
-    )
-    .await?;
-    let staged = e
-        .call("git.diff", json!({"workspace_id": wid, "staged": true}))
-        .await?;
-    assert_eq!(staged["files"][0]["status"], json!("added"));
-    e.call(
-        "git.unstage",
-        json!({"workspace_id": wid, "paths": ["new.txt"]}),
-    )
-    .await?;
-    let st = e.call("git.status", json!({"workspace_id": wid})).await?;
-    assert!(st["files"].as_array().is_some_and(|f| {
-        f.iter()
-            .any(|x| x["path"] == "new.txt" && x["index"] == "?")
-    }));
-
-    e.call(
-        "git.discard",
-        json!({"workspace_id": wid, "paths": ["new.txt", "a.txt"]}),
-    )
-    .await?;
-    assert!(!e.repo.join("new.txt").exists());
-    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "one\n");
-
-    std::fs::write(e.repo.join("b.txt"), "b\n")?;
-    let err = e
-        .call(
-            "git.commit",
-            json!({"workspace_id": wid, "message": "nothing staged"}),
-        )
-        .await
-        .err();
-    assert_eq!(err.as_ref().map(|e| e.code.as_str()), Some("conflict"));
-    assert!(
-        err.and_then(|e| e.data).is_some(),
-        "git errors carry stderr"
-    );
-    let c = e
-        .call(
-            "git.commit",
-            json!({"workspace_id": wid, "message": "add b", "all": true}),
-        )
-        .await?;
-    assert_eq!(c["sha"].as_str().map(str::len), Some(40));
-    let base = e
-        .call("git.diff", json!({"workspace_id": wid, "base": "HEAD~1"}))
-        .await?;
-    assert_eq!(base["files"][0]["path"], json!("b.txt"));
-    // A diff against a ref that ends at the working tree lists untracked files.
-    std::fs::write(e.repo.join("u.txt"), "u\n")?;
-    let base = e
-        .call("git.diff", json!({"workspace_id": wid, "base": "HEAD~1"}))
-        .await?;
-    assert_eq!(base["files"][1]["path"], json!("u.txt"), "{base}");
-    assert_eq!(base["files"][1]["status"], json!("untracked"));
-    std::fs::remove_file(e.repo.join("u.txt"))?;
-
-    let b = e.call("git.branches", json!({"workspace_id": wid})).await?;
-    assert_eq!(b["current"], json!("main"));
-    assert_eq!(b["local"], json!(["main"]));
-    let date = b["dates"]["main"].as_i64().unwrap_or_default();
-    assert!(date > 1_700_000_000_000, "{b}");
-
-    // D5: the daemon never switches the main checkout's branch.
-    assert_eq!(
-        e.code(
-            "git.checkout",
-            json!({"workspace_id": wid, "branch": "side", "create": true}),
-        )
-        .await,
-        "forbidden"
-    );
-    let ws = e.call("workspace.get", json!({"id": wid})).await?;
-    assert_eq!(ws["branch"], json!("main"));
-    assert_eq!(sh(&e.repo, &["branch", "--list", "side"]).trim(), "");
-
-    // Merge a branch back (the user switches branches themselves).
-    sh(&e.repo, &["checkout", "-q", "-b", "side"]);
-    std::fs::write(e.repo.join("c.txt"), "c\n")?;
-    e.call(
-        "git.commit",
-        json!({"workspace_id": wid, "message": "c", "all": true}),
-    )
-    .await?;
-    // main moves on after side branched: merge_base hides main's new commit.
-    sh(&e.repo, &["checkout", "-q", "main"]);
-    std::fs::write(e.repo.join("m.txt"), "m\n")?;
-    e.call(
-        "git.stage",
-        json!({"workspace_id": wid, "paths": ["m.txt"]}),
-    )
-    .await?;
-    e.call("git.commit", json!({"workspace_id": wid, "message": "m"}))
-        .await?;
-    sh(&e.repo, &["checkout", "-q", "side"]);
-    let paths = |d: &Value| -> Vec<String> {
-        d["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f["path"].as_str().map(String::from))
-            .collect()
-    };
-    let plain = e
-        .call("git.diff", json!({"workspace_id": wid, "base": "main"}))
-        .await?;
-    assert_eq!(paths(&plain), ["c.txt", "m.txt"], "{plain}");
-    let mb = e
-        .call(
-            "git.diff",
-            json!({"workspace_id": wid, "base": "main", "merge_base": true}),
-        )
-        .await?;
-    assert_eq!(paths(&mb), ["c.txt"], "{mb}");
-    let err = e
-        .call("git.diff", json!({"workspace_id": wid, "merge_base": true}))
-        .await
-        .err();
-    assert_eq!(err.map(|e| e.code), Some("bad_request".to_string()));
-    sh(&e.repo, &["checkout", "-q", "main"]);
-    e.call("git.merge", json!({"workspace_id": wid, "branch": "side"}))
-        .await?;
-    assert!(e.repo.join("c.txt").exists());
-    Ok(())
-}
-
-#[tokio::test]
 async fn file_ops_and_escape() -> anyhow::Result<()> {
     let e = env().await?;
     let (_, wid) = e.open().await?;
@@ -1030,57 +708,6 @@ async fn clone_by_url() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn push_fetch_pull_through_a_bare_remote() -> anyhow::Result<()> {
-    let e = env().await?;
-    let remotes = tempfile::tempdir()?;
-    let bare = remotes.path().join("origin.git");
-    sh(
-        remotes.path(),
-        &["init", "-q", "--bare", "-b", "main", "origin.git"],
-    );
-    let bare_s = bare.to_string_lossy().into_owned();
-    sh(&e.repo, &["remote", "add", "origin", &bare_s]);
-    let (_, wid) = e.open().await?;
-    let ws = json!({"workspace_id": wid});
-
-    // No upstream yet: push sets it.
-    e.call("git.push", ws.clone()).await?;
-    let head = sh(&e.repo, &["rev-parse", "HEAD"]);
-    assert_eq!(sh(&bare, &["rev-parse", "main"]), head);
-    assert_eq!(
-        sh(&e.repo, &["rev-parse", "--abbrev-ref", "@{u}"]).trim(),
-        "origin/main"
-    );
-
-    // Someone else pushes a commit.
-    let other = remotes.path().join("other");
-    sh(remotes.path(), &["clone", "-q", &bare_s, "other"]);
-    std::fs::write(other.join("a.txt"), "two\n")?;
-    let id = [
-        "-c",
-        "user.email=o@example.com",
-        "-c",
-        "user.name=O",
-        "-c",
-        "commit.gpgsign=false",
-    ];
-    sh(&other, &[&id[..], &["commit", "-qam", "upstream"]].concat());
-    sh(&other, &["push", "-q", "origin", "main"]);
-    let theirs = sh(&other, &["rev-parse", "HEAD"]);
-
-    // Fetch moves origin/main only; pull fast-forwards.
-    e.call("git.fetch", ws.clone()).await?;
-    assert_eq!(sh(&e.repo, &["rev-parse", "origin/main"]), theirs);
-    assert_eq!(sh(&e.repo, &["rev-parse", "HEAD"]), head);
-    let st = e.call("git.status", ws.clone()).await?;
-    assert_eq!(st["behind"], json!(1));
-    e.call("git.pull", ws.clone()).await?;
-    assert_eq!(sh(&e.repo, &["rev-parse", "HEAD"]), theirs);
-    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "two\n");
-    Ok(())
-}
-
-#[tokio::test]
 async fn workspaces_topic_follows_create_rename_archive() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, main_id) = e.open().await?;
@@ -1134,119 +761,6 @@ async fn workspaces_topic_follows_create_rename_archive() -> anyhow::Result<()> 
 async fn every_result_is_an_object_or_list() -> anyhow::Result<()> {
     let e = env().await?;
     assert_eq!(e.ctx.registry().scalar_results(), Vec::<&str>::new());
-    Ok(())
-}
-
-#[tokio::test]
-async fn stash_save_and_pop_round_trip() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    let ws = json!({"workspace_id": wid});
-    // Nothing to save, nothing to pop.
-    let r = e.call("git.stash.save", ws.clone()).await?;
-    assert_eq!(r, json!({"stashed": false}));
-    assert_eq!(e.code("git.stash.pop", ws.clone()).await, "not_found");
-
-    std::fs::write(e.repo.join("a.txt"), "changed\n")?;
-    std::fs::write(e.repo.join("new.txt"), "new\n")?;
-    let r = e
-        .call(
-            "git.stash.save",
-            json!({"workspace_id": wid, "message": "wip"}),
-        )
-        .await?;
-    assert_eq!(r, json!({"stashed": true}));
-    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "one\n");
-    assert!(!e.repo.join("new.txt").exists(), "untracked stashed too");
-    assert!(sh(&e.repo, &["stash", "list"]).contains("wip"));
-    e.call("git.stash.pop", ws.clone()).await?;
-    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "changed\n");
-    assert!(e.repo.join("new.txt").exists());
-    assert_eq!(sh(&e.repo, &["stash", "list"]), "");
-
-    // A conflicting pop is a clear error and keeps the stash.
-    e.call("git.stash.save", ws.clone()).await?;
-    std::fs::write(e.repo.join("a.txt"), "other\n")?;
-    sh(&e.repo, &["commit", "-qam", "other"]);
-    let err = e.call("git.stash.pop", ws.clone()).await.err();
-    let err = err.map(|e| (e.code, e.message)).unwrap_or_default();
-    assert_eq!(err.0, "conflict", "{err:?}");
-    assert!(err.1.contains("a.txt") && err.1.contains("kept"), "{err:?}");
-    assert_ne!(sh(&e.repo, &["stash", "list"]), "");
-    Ok(())
-}
-
-#[tokio::test]
-async fn log_and_commit_diff() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, main_ws) = e.open().await?;
-    let log = e.call("git.log", json!({"workspace_id": main_ws})).await?;
-    let root = log[0]["sha"].as_str().unwrap_or_default().to_string();
-    assert_eq!(log.as_array().map(Vec::len), Some(1));
-    assert_eq!(log[0]["subject"], json!("init"));
-    assert_eq!(log[0]["author"], json!("Test"));
-    assert!(log[0]["at"].as_i64().unwrap_or_default() > 1_000_000_000_000);
-    // A root commit diffs against the empty tree.
-    let d = e
-        .call(
-            "git.commit.diff",
-            json!({"workspace_id": main_ws, "sha": root}),
-        )
-        .await?;
-    let files = d["files"].as_array().cloned().unwrap_or_default();
-    assert_eq!(files.len(), 2, "{d}");
-    assert!(files.iter().all(|f| f["status"] == "added"), "{d}");
-
-    let w = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "feat", "base": "main"}),
-        )
-        .await?;
-    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-    std::fs::write(dir.join("a.txt"), "one\ntwo\n")?;
-    sh(&dir, &["commit", "-qam", "second line"]);
-    std::fs::write(dir.join("untracked.txt"), "x\n")?;
-    let since = e
-        .call(
-            "git.log",
-            json!({"workspace_id": w["id"], "since_base": true}),
-        )
-        .await?;
-    assert_eq!(since.as_array().map(Vec::len), Some(1), "{since}");
-    assert_eq!(since[0]["subject"], json!("second line"));
-    let all = e
-        .call("git.log", json!({"workspace_id": w["id"], "limit": 1}))
-        .await?;
-    assert_eq!(all.as_array().map(Vec::len), Some(1));
-    let d = e
-        .call(
-            "git.commit.diff",
-            json!({"workspace_id": w["id"], "sha": since[0]["sha"]}),
-        )
-        .await?;
-    assert_eq!(
-        d["files"],
-        json!([{"path": "a.txt", "status": "modified", "additions": 1, "deletions": 0,
-                "binary": false, "patch": d["files"][0]["patch"]}]),
-        "untracked files stay out of a commit diff"
-    );
-    assert_eq!(
-        e.code(
-            "git.commit.diff",
-            json!({"workspace_id": w["id"], "sha": "nope"})
-        )
-        .await,
-        "not_found"
-    );
-    assert_eq!(
-        e.code(
-            "git.log",
-            json!({"workspace_id": main_ws, "since_base": true})
-        )
-        .await,
-        "bad_request"
-    );
     Ok(())
 }
 
@@ -1356,56 +870,6 @@ async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn squash_merge_makes_one_commit() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    let head = sh(&e.repo, &["rev-parse", "HEAD"]);
-    sh(&e.repo, &["checkout", "-q", "-b", "side"]);
-    for f in ["x.txt", "y.txt"] {
-        std::fs::write(e.repo.join(f), "x\n")?;
-        sh(&e.repo, &["add", f]);
-        sh(&e.repo, &["commit", "-qm", f]);
-    }
-    sh(&e.repo, &["checkout", "-q", "main"]);
-    let ws = json!({"workspace_id": wid, "branch": "side", "squash": true});
-    e.call("git.merge", ws.clone()).await?;
-    assert_eq!(
-        sh(&e.repo, &["rev-parse", "HEAD~1"]),
-        head,
-        "one new commit"
-    );
-    assert_eq!(
-        sh(&e.repo, &["log", "-1", "--format=%s"]).trim(),
-        "Squash merge side"
-    );
-    assert!(e.repo.join("y.txt").exists());
-    let parents = sh(&e.repo, &["rev-list", "--parents", "-n", "1", "HEAD"]);
-    assert_eq!(parents.split_whitespace().count(), 2, "not a merge commit");
-    // Nothing left to squash: no commit, no error.
-    let tip = sh(&e.repo, &["rev-parse", "HEAD"]);
-    e.call("git.merge", ws).await?;
-    assert_eq!(sh(&e.repo, &["rev-parse", "HEAD"]), tip);
-
-    // A conflicting squash leaves the checkout clean.
-    sh(&e.repo, &["checkout", "-q", "-b", "clash"]);
-    std::fs::write(e.repo.join("a.txt"), "theirs\n")?;
-    sh(&e.repo, &["commit", "-qam", "theirs"]);
-    sh(&e.repo, &["checkout", "-q", "main"]);
-    std::fs::write(e.repo.join("a.txt"), "ours\n")?;
-    sh(&e.repo, &["commit", "-qam", "ours"]);
-    let r = e
-        .call(
-            "git.merge",
-            json!({"workspace_id": wid, "branch": "clash", "squash": true, "message": "m"}),
-        )
-        .await;
-    assert!(r.is_err());
-    assert_eq!(sh(&e.repo, &["status", "--porcelain"]).trim(), "");
-    assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "ours\n");
-    Ok(())
-}
-
-#[tokio::test]
 async fn autoname_renames_placeholder_branch_once() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
@@ -1456,15 +920,12 @@ async fn autoname_renames_placeholder_branch_once() -> anyhow::Result<()> {
     );
 
     // Once only: a second first prompt keeps the name.
-    sh(&dir, &["branch", "-m", "fix/login-bug", "kept"]);
-    e.ctx
-        .call_internal::<Value>(
-            "git.checkout",
-            json!({"workspace_id": w.id, "branch": "kept"}),
-        )
-        .await?;
     let again = autoname(&placeholder["id"]).await?;
-    assert_eq!(again.branch.as_deref(), Some("kept"));
+    assert_eq!(again.branch.as_deref(), Some("fix/login-bug"));
+    assert_eq!(
+        sh(&dir, &["branch", "--show-current"]).trim(),
+        "fix/login-bug"
+    );
 
     // A branch the caller chose is never renamed.
     let w = autoname(&named["id"]).await?;
@@ -1640,119 +1101,6 @@ async fn create_checks_out_a_remote_only_branch_tracking_it() -> anyhow::Result<
             format!("{remote}/{branch}")
         );
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn branch_rename_renames_the_worktree_branch() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, main_id) = e.open().await?;
-    let w = e
-        .call("workspace.create", json!({"project_id": pid}))
-        .await?;
-    let id = w["id"].clone();
-    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-    let mut sub = e
-        .ctx
-        .subscribe_local(client(), "workspaces", Value::Null, None)
-        .await?;
-
-    let r = e
-        .call(
-            "git.branch.rename",
-            json!({"workspace_id": id, "name": " feat/login "}),
-        )
-        .await?;
-    assert_eq!(r["branch"], json!("feat/login"));
-    assert_eq!(sh(&dir, &["branch", "--show-current"]).trim(), "feat/login");
-    let item = loop {
-        let d = next_delta(&mut sub).await?;
-        if d["op"] == "upsert" && d["item"]["id"] == id {
-            break d["item"].clone();
-        }
-    };
-    assert_eq!(item["branch"], json!("feat/login"));
-
-    // The user named it: autoname no longer renames the branch.
-    struct BranchLlm;
-    #[async_trait]
-    impl LlmService for BranchLlm {
-        async fn generate_json(&self, _: &str, _: &str, _: Value) -> ApiResult<Value> {
-            Ok(json!({"title": "T", "branch": "other-name"}))
-        }
-    }
-    e.ctx.services.put::<dyn LlmService>(Arc::new(BranchLlm));
-    let after: Workspace = e
-        .ctx
-        .call_internal("workspace.autoname", json!({"id": id, "text": "x"}))
-        .await?;
-    assert_eq!(after.branch.as_deref(), Some("feat/login"));
-
-    for (params, code) in [
-        (
-            json!({"workspace_id": id, "name": "bad..name"}),
-            "bad_request",
-        ),
-        (json!({"workspace_id": id, "name": "-x"}), "bad_request"),
-        (json!({"workspace_id": id, "name": "main"}), "conflict"),
-        (
-            json!({"workspace_id": main_id, "name": "trunk"}),
-            "bad_request",
-        ),
-    ] {
-        assert_eq!(
-            e.code("git.branch.rename", params.clone()).await,
-            code,
-            "{params}"
-        );
-    }
-    assert_eq!(sh(&dir, &["branch", "--show-current"]).trim(), "feat/login");
-    assert_eq!(sh(&e.repo, &["branch", "--show-current"]).trim(), "main");
-    Ok(())
-}
-
-#[tokio::test]
-async fn status_watcher_is_shared_and_stops_after_the_last_holder() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (_, wid) = e.open().await?;
-    let watchers = Arc::new(watch::Watchers::default());
-    let branch = || async {
-        store::workspace(&e.ctx, &wid)
-            .await
-            .ok()
-            .and_then(|w| w.branch)
-    };
-    async fn wait_for_branch<F, Fut>(branch: F, want: &str) -> bool
-    where
-        F: Fn() -> Fut,
-        Fut: std::future::Future<Output = Option<String>>,
-    {
-        for _ in 0..100 {
-            if branch().await.as_deref() == Some(want) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        false
-    }
-
-    let first = watchers.acquire(&e.ctx, &wid, e.repo.clone());
-    let second = watchers.acquire(&e.ctx, &wid, e.repo.clone());
-    assert_eq!(watchers.holders(&wid), 2, "one watcher, two holders");
-    drop(first);
-    assert!(watchers.watching(&wid));
-    // The remaining holder's watcher still runs: a branch switch reaches the store.
-    sh(&e.repo, &["checkout", "-q", "-b", "one"]);
-    assert!(wait_for_branch(branch, "one").await);
-    // Let any refresh in flight finish before stopping.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    drop(second);
-    assert!(!watchers.watching(&wid));
-    sh(&e.repo, &["checkout", "-q", "-b", "two"]);
-    // Past the debounce's 2 s cap: a live watcher would have refreshed.
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(branch().await.as_deref(), Some("one"), "watcher stopped");
     Ok(())
 }
 
@@ -1937,24 +1285,6 @@ fn tree_paths(repo: &Path, commit: &str) -> Vec<String> {
         .collect()
 }
 
-fn diff_paths(r: &Value) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = r["files"]
-        .as_array()
-        .map(|f| {
-            f.iter()
-                .map(|x| {
-                    (
-                        x["path"].as_str().unwrap_or_default().to_string(),
-                        x["status"].as_str().unwrap_or_default().to_string(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
-}
-
 #[tokio::test]
 async fn checkpoint_restore_round_trip() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2013,48 +1343,11 @@ async fn checkpoint_restore_round_trip() -> anyhow::Result<()> {
     write(&repo.join("newdir/deep/f.txt"), "f\n");
     write(&repo.join("ignored/y"), "ignored too\n");
 
-    // Checkpoint against the working tree, untracked files included.
-    let d = e
-        .call(
-            "git.diff",
-            json!({"workspace_id": wid, "from_checkpoint": c1_id}),
-        )
-        .await?;
-    let want = vec![
-        ("a.txt".to_string(), "modified".to_string()),
-        ("new.txt".into(), "added".into()),
-        ("newdir/deep/f.txt".into(), "added".into()),
-        ("u.txt".into(), "deleted".into()),
-    ];
-    assert_eq!(diff_paths(&d), want);
     let c2 = e
         .call("workspace.checkpoint", json!({"workspace_id": wid}))
         .await?;
     let c2_id = c2["id"].as_str().unwrap_or_default().to_string();
     assert!(c2.get("label").is_none());
-    let d = e
-        .call(
-            "git.diff",
-            json!({"workspace_id": wid, "from_checkpoint": c1_id, "to_checkpoint": c2_id}),
-        )
-        .await?;
-    assert_eq!(diff_paths(&d), want);
-    // Working tree to a checkpoint: the reverse.
-    let d = e
-        .call(
-            "git.diff",
-            json!({"workspace_id": wid, "to_checkpoint": c1_id, "path": "u.txt"}),
-        )
-        .await?;
-    assert_eq!(diff_paths(&d), vec![("u.txt".into(), "added".into())]);
-    assert_eq!(
-        e.code(
-            "git.diff",
-            json!({"workspace_id": wid, "from_checkpoint": c1_id, "staged": true})
-        )
-        .await,
-        "bad_request"
-    );
 
     // Restore the first: tracked and untracked files come back, files it
     // lacked go, ignored files stay.
@@ -2067,14 +1360,6 @@ async fn checkpoint_restore_round_trip() -> anyhow::Result<()> {
     assert!(!repo.join("newdir").exists(), "emptied directories go too");
     assert!(repo.join("ignored/x").exists() && repo.join("ignored/y").exists());
     assert_eq!(user_state(&repo), state, "the user's index is as it was");
-    // Same content as the checkpoint, so its snapshot diff is empty.
-    let d = e
-        .call(
-            "git.diff",
-            json!({"workspace_id": wid, "from_checkpoint": c1_id}),
-        )
-        .await?;
-    assert_eq!(diff_paths(&d), vec![]);
 
     // Undo the restore with the "before restore" checkpoint.
     let before = r["before"]["id"].as_str().unwrap_or_default().to_string();
@@ -2250,43 +1535,6 @@ async fn restore_refuses_while_an_agent_runs_a_turn() -> anyhow::Result<()> {
     *paseo_core::lock(&status) = "idle";
     e.call("workspace.restore", json!({"id": c["id"]})).await?;
     assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "one\n");
-    Ok(())
-}
-
-/// A changed branch emits `workspace.checkout_changed` (the
-/// `checkout_changed` hook); checking out the current branch does not.
-#[tokio::test]
-async fn checkout_emits_checkout_changed() -> anyhow::Result<()> {
-    let e = env().await?;
-    let (pid, _) = e.open().await?;
-    let w = e
-        .call(
-            "workspace.create",
-            json!({"project_id": pid, "branch": "feat/hook"}),
-        )
-        .await?;
-    let wid = w["id"].as_str().unwrap_or_default().to_string();
-    let mut events = e.ctx.events.subscribe();
-    e.call(
-        "git.checkout",
-        json!({"workspace_id": wid, "branch": "feat/hook"}),
-    )
-    .await?;
-    e.call(
-        "git.checkout",
-        json!({"workspace_id": wid, "branch": "feat/other", "create": true}),
-    )
-    .await?;
-    let mut seen = vec![];
-    while let Ok(ev) = events.try_recv() {
-        if ev.kind == "workspace.checkout_changed" {
-            seen.push(ev.data);
-        }
-    }
-    assert_eq!(
-        seen,
-        vec![json!({"workspace_id": wid, "branch": "feat/other"})]
-    );
     Ok(())
 }
 

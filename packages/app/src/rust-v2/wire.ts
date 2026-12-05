@@ -10,7 +10,6 @@ import type {
   Check,
   Checkpoint as GeneratedCheckpoint,
   Created,
-  DiffFile as GeneratedDiffFile,
   ForgeStatus as GeneratedForgeStatus,
   HostInfoResult,
   JjCommitted,
@@ -180,6 +179,8 @@ export const restoredSchema = z.object({
 /** The `conflict` data of `workspace.restore`: the agents running a turn in the workspace. */
 export const restoreConflictSchema = z.object({ agents: z.array(z.string()) });
 
+// The daemon no longer serves `git.diff`; the checkpoints sheet's diff moves to `jj.diff {from: "op:<id>"}`
+// with checkpoints as operations (docs/jj.md, chunk 5). Until then its calls fail as unknown methods.
 export const diffFileSchema = z.object({
   path: z.string(),
   old_path: optionalString,
@@ -189,7 +190,7 @@ export const diffFileSchema = z.object({
   deletions: z.number(),
   patch: z.string(),
   truncated: z.boolean().optional(),
-}) satisfies z.ZodType<GeneratedDiffFile>;
+});
 export type DiffFile = z.infer<typeof diffFileSchema>;
 export const diffResultSchema = z.object({ files: z.array(diffFileSchema) });
 

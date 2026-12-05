@@ -347,7 +347,7 @@ export interface Methods {
   };
   /** Merge the workspace's open pull request (merge, squash or rebase) */
   "forge.pr.merge": {
-    params: T.ForgePrMergeParams;
+    params: T.MergeParams;
     result: T.ForgeStatus;
   };
   /** Pull request for the workspace's branch, its checks and review state (gh) */
@@ -379,91 +379,6 @@ export interface Methods {
   "fs.suggest": {
     params: T.SuggestParams;
     result: T.Suggestion[];
-  };
-  /** Rename a worktree workspace's current branch (`git branch -m`) */
-  "git.branch.rename": {
-    params: T.BranchRenameParams;
-    result: T.Workspace;
-  };
-  /** Current, local and remote branches */
-  "git.branches": {
-    params: T.GitBranchesParams;
-    result: T.Branches;
-  };
-  /** Switch a worktree workspace's branch (optionally creating it) */
-  "git.checkout": {
-    params: T.CheckoutParams;
-    result: T.Done;
-  };
-  /** Commit (optionally `git add -A` first) */
-  "git.commit": {
-    params: T.CommitParams;
-    result: T.CommitResult;
-  };
-  /** What one commit changed, against its first parent */
-  "git.commit.diff": {
-    params: T.CommitDiffParams;
-    result: T.DiffResult;
-  };
-  /** Per-file diff with counts and patch */
-  "git.diff": {
-    params: T.DiffParams;
-    result: T.DiffResult;
-  };
-  /** Discard changes to paths (tracked: back to HEAD; untracked: deleted) */
-  "git.discard": {
-    params: T.PathsParams;
-    result: T.Done;
-  };
-  /** Fetch all remotes */
-  "git.fetch": {
-    params: T.GitBranchesParams;
-    result: T.Output;
-  };
-  /** Commits on HEAD, newest first */
-  "git.log": {
-    params: T.LogParams;
-    result: T.LogEntry[];
-  };
-  /** Merge (or squash) a branch into the current one; aborts on conflict */
-  "git.merge": {
-    params: T.GitMergeParams;
-    result: T.Output;
-  };
-  /** Pull (fast-forward only) */
-  "git.pull": {
-    params: T.GitBranchesParams;
-    result: T.Output;
-  };
-  /** Push; sets the upstream on first push */
-  "git.push": {
-    params: T.GitBranchesParams;
-    result: T.Output;
-  };
-  /** Stage paths */
-  "git.stage": {
-    params: T.PathsParams;
-    result: T.Done;
-  };
-  /** Apply and drop the newest stash; a conflict keeps it */
-  "git.stash.pop": {
-    params: T.GitBranchesParams;
-    result: T.Done;
-  };
-  /** Stash all changes, untracked files included */
-  "git.stash.save": {
-    params: T.StashSaveParams;
-    result: T.StashSaved;
-  };
-  /** Branch, upstream, ahead/behind and changed files */
-  "git.status": {
-    params: T.GitBranchesParams;
-    result: T.GitStatus;
-  };
-  /** Unstage paths */
-  "git.unstage": {
-    params: T.PathsParams;
-    result: T.Done;
   };
   /** Store this host's Groq key ("" clears it); a config.toml key wins and makes this a conflict */
   "groq.key.set": {
@@ -499,6 +414,106 @@ export interface Methods {
   "host.ping": {
     params: T.Empty;
     result: T.PingResult;
+  };
+  /** Delete a local bookmark (its remote bookmarks stay until the next push) */
+  "jj.bookmark.delete": {
+    params: T.BookmarkNameParams;
+    result: T.Done;
+  };
+  /** Rename a local bookmark */
+  "jj.bookmark.rename": {
+    params: T.BookmarkRenameParams;
+    result: T.Bookmark;
+  };
+  /** Point a bookmark at a change (creating it), default the working copy */
+  "jj.bookmark.set": {
+    params: T.BookmarkSetParams;
+    result: T.Bookmark;
+  };
+  /** Track a remote bookmark with a local bookmark of the same name */
+  "jj.bookmark.track": {
+    params: T.BookmarkTrackParams;
+    result: T.Bookmark;
+  };
+  /** Local bookmarks with their remote counterparts */
+  "jj.bookmarks": {
+    params: T.JjBookmarksParams;
+    result: T.Bookmark[];
+  };
+  /** Abandon a change; its descendants move to its parent */
+  "jj.change.abandon": {
+    params: T.AbandonParams;
+    result: T.Done;
+  };
+  /** Commit the working copy: the files named in `paths` (default all) go into a change, the rest stays in `@` */
+  "jj.change.commit": {
+    params: T.CommitParams;
+    result: T.JjCommitted;
+  };
+  /** Set a change's description */
+  "jj.change.describe": {
+    params: T.DescribeParams;
+    result: T.Change;
+  };
+  /** Make a change the working copy; refused while another workspace has it as its `@` */
+  "jj.change.edit": {
+    params: T.EditParams;
+    result: T.Change;
+  };
+  /** Start a new change on top of the given parents (default `@`) and make it the working copy */
+  "jj.change.new": {
+    params: T.NewParams;
+    result: T.Change;
+  };
+  /** Rebase a source, a branch or a single change onto another revision (default: the working copy's branch onto trunk) */
+  "jj.change.rebase": {
+    params: T.RebaseParams;
+    result: T.Change;
+  };
+  /** Restore files of a change from its parent (or from `from`): discards the working copy's edits by default */
+  "jj.change.restore": {
+    params: T.RestoreParams;
+    result: T.Change;
+  };
+  /** Split a change: `paths` stay in the change, the rest moves to a new change on top of it; returns both, newest first */
+  "jj.change.split": {
+    params: T.SplitParams;
+    result: T.Change[];
+  };
+  /** Move files (default all) from one change into its parent */
+  "jj.change.squash": {
+    params: T.SquashParams;
+    result: T.Change;
+  };
+  /** Resolve a two-sided conflict in one file by taking one side; more than two sides is `bad_request`: resolve it in the editor */
+  "jj.conflict.resolve": {
+    params: T.ResolveParams;
+    result: T.Change;
+  };
+  /** Files changed by a change, or between two sides, with Git-format patches; conflicted files carry their sides */
+  "jj.diff": {
+    params: T.DiffParams;
+    result: T.JjDiff;
+  };
+  /** Fetch from a remote through jj (the network lane) */
+  "jj.git.fetch": {
+    params: T.FetchParams;
+    result: T.JjOutput;
+  };
+  /** Push a bookmark through jj: by default the workspace's bookmark, set on the top non-empty committed change of the stack */
+  "jj.git.push": {
+    params: T.PushParams;
+    result: T.JjPushed;
+  };
+  /** Changes in a revset, newest first; default the stack and its trunk */
+  "jj.log": {
+    params: T.LogParams;
+    result: T.Change[];
+  };
+  /** A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing */
+  "jj.status": {
+    params: T.JjBookmarksParams;
+    result: T.WorkspaceJj;
   };
   /** Notification settings of this host: enabled, ntfy topic and server */
   "notify.config.get": {
@@ -557,7 +572,7 @@ export interface Methods {
   };
   /** Merged project config (.paseo/config.toml plus host overrides) */
   "project.config": {
-    params: T.GitBranchesParams;
+    params: T.JjBookmarksParams;
     result: T.ProjectConfig;
   };
   /** Make a new directory under the home directory and open it as a project */
@@ -835,19 +850,14 @@ export interface Methods {
     params: T.IdParams;
     result: T.Restored;
   };
-  /** Set the ref a workspace compares against (git.status base, git.log since_base) */
-  "workspace.set_base": {
-    params: T.SetBaseParams;
-    result: T.Workspace;
-  };
   /** Run the project's worktree.setup again in a worktree workspace */
   "workspace.setup.run": {
-    params: T.GitBranchesParams;
+    params: T.JjBookmarksParams;
     result: T.WorkspaceSetup;
   };
   /** Status and output of a workspace's worktree.setup run */
   "workspace.setup.status": {
-    params: T.GitBranchesParams;
+    params: T.JjBookmarksParams;
     result: T.WorkspaceSetup;
   };
   /** Undo an archive while the workspace directory still exists; its agents stay archived */
@@ -918,17 +928,17 @@ export interface Topics {
     snapshot: T.FileContent;
     delta: T.FileContent;
   };
-  /** Git status of a workspace; delta = full new status */
-  "git.status": {
-    params: T.GitBranchesParams;
-    snapshot: T.GitStatus;
-    delta: T.GitStatus;
-  };
   /** Collection of hosts with reachability */
   "hosts": {
     params: T.Empty;
     snapshot: T.HostStatus[];
     delta: T.HostStatusChange;
+  };
+  /** A workspace's jj status: snapshot first, then the full status after every operation that touches the repo */
+  "jj.status": {
+    params: T.JjBookmarksParams;
+    snapshot: T.WorkspaceJj;
+    delta: T.WorkspaceJj;
   };
   /** Projects: snapshot then upsert/remove deltas */
   "projects": {
@@ -968,7 +978,7 @@ export interface Topics {
   };
   /** A workspace's setup with output: snapshot (null before any run), delta = full status */
   "workspace.setup": {
-    params: T.GitBranchesParams;
+    params: T.JjBookmarksParams;
     snapshot: T.Nullable_WorkspaceSetup;
     delta: T.Nullable_WorkspaceSetup;
   };
@@ -1072,23 +1082,6 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "fs.entry.duplicate": { perm: "agent", mcp: false, doc: "Copy a file or directory (symlinks stay links)" },
   "fs.entry.rename": { perm: "agent", mcp: false, doc: "Rename or move a file or directory; an existing `to` is `conflict`" },
   "fs.suggest": { perm: "client", mcp: false, doc: "Directory autocomplete for adding a project" },
-  "git.branch.rename": { perm: "client", mcp: false, doc: "Rename a worktree workspace's current branch (`git branch -m`)" },
-  "git.branches": { perm: "agent", mcp: false, doc: "Current, local and remote branches" },
-  "git.checkout": { perm: "client", mcp: false, doc: "Switch a worktree workspace's branch (optionally creating it)" },
-  "git.commit": { perm: "agent", mcp: false, doc: "Commit (optionally `git add -A` first)" },
-  "git.commit.diff": { perm: "agent", mcp: false, doc: "What one commit changed, against its first parent" },
-  "git.diff": { perm: "agent", mcp: false, doc: "Per-file diff with counts and patch" },
-  "git.discard": { perm: "client", mcp: false, doc: "Discard changes to paths (tracked: back to HEAD; untracked: deleted)" },
-  "git.fetch": { perm: "client", mcp: false, doc: "Fetch all remotes" },
-  "git.log": { perm: "agent", mcp: false, doc: "Commits on HEAD, newest first" },
-  "git.merge": { perm: "client", mcp: false, doc: "Merge (or squash) a branch into the current one; aborts on conflict" },
-  "git.pull": { perm: "client", mcp: false, doc: "Pull (fast-forward only)" },
-  "git.push": { perm: "client", mcp: false, doc: "Push; sets the upstream on first push" },
-  "git.stage": { perm: "client", mcp: false, doc: "Stage paths" },
-  "git.stash.pop": { perm: "client", mcp: false, doc: "Apply and drop the newest stash; a conflict keeps it" },
-  "git.stash.save": { perm: "client", mcp: false, doc: "Stash all changes, untracked files included" },
-  "git.status": { perm: "agent", mcp: false, doc: "Branch, upstream, ahead/behind and changed files" },
-  "git.unstage": { perm: "client", mcp: false, doc: "Unstage paths" },
   "groq.key.set": { perm: "client", mcp: false, doc: "Store this host's Groq key (\"\" clears it); a config.toml key wins and makes this a conflict" },
   "groq.key.status": { perm: "client", mcp: false, doc: "Whether this host has a Groq key for dictation and the LLM, and where it comes from" },
   "heartbeat.create": { perm: "agent", mcp: true, doc: "Send a periodic check-in prompt to the calling agent" },
@@ -1096,6 +1089,26 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "host.info": { perm: "agent", mcp: false, doc: "This host's id, name, version and capabilities" },
   "host.list": { perm: "agent", mcp: true, doc: "Hosts in this cluster with reachability and hops" },
   "host.ping": { perm: "agent", mcp: false, doc: "Cheap liveness check: this host's clock in ms" },
+  "jj.bookmark.delete": { perm: "client", mcp: false, doc: "Delete a local bookmark (its remote bookmarks stay until the next push)" },
+  "jj.bookmark.rename": { perm: "client", mcp: false, doc: "Rename a local bookmark" },
+  "jj.bookmark.set": { perm: "agent", mcp: false, doc: "Point a bookmark at a change (creating it), default the working copy" },
+  "jj.bookmark.track": { perm: "client", mcp: false, doc: "Track a remote bookmark with a local bookmark of the same name" },
+  "jj.bookmarks": { perm: "agent", mcp: true, doc: "Local bookmarks with their remote counterparts" },
+  "jj.change.abandon": { perm: "client", mcp: false, doc: "Abandon a change; its descendants move to its parent" },
+  "jj.change.commit": { perm: "agent", mcp: false, doc: "Commit the working copy: the files named in `paths` (default all) go into a change, the rest stays in `@`" },
+  "jj.change.describe": { perm: "agent", mcp: false, doc: "Set a change's description" },
+  "jj.change.edit": { perm: "client", mcp: false, doc: "Make a change the working copy; refused while another workspace has it as its `@`" },
+  "jj.change.new": { perm: "agent", mcp: false, doc: "Start a new change on top of the given parents (default `@`) and make it the working copy" },
+  "jj.change.rebase": { perm: "client", mcp: false, doc: "Rebase a source, a branch or a single change onto another revision (default: the working copy's branch onto trunk)" },
+  "jj.change.restore": { perm: "client", mcp: false, doc: "Restore files of a change from its parent (or from `from`): discards the working copy's edits by default" },
+  "jj.change.split": { perm: "client", mcp: false, doc: "Split a change: `paths` stay in the change, the rest moves to a new change on top of it; returns both, newest first" },
+  "jj.change.squash": { perm: "client", mcp: false, doc: "Move files (default all) from one change into its parent" },
+  "jj.conflict.resolve": { perm: "client", mcp: false, doc: "Resolve a two-sided conflict in one file by taking one side; more than two sides is `bad_request`: resolve it in the editor" },
+  "jj.diff": { perm: "agent", mcp: false, doc: "Files changed by a change, or between two sides, with Git-format patches; conflicted files carry their sides" },
+  "jj.git.fetch": { perm: "client", mcp: false, doc: "Fetch from a remote through jj (the network lane)" },
+  "jj.git.push": { perm: "agent", mcp: true, doc: "Push a bookmark through jj: by default the workspace's bookmark, set on the top non-empty committed change of the stack" },
+  "jj.log": { perm: "agent", mcp: true, doc: "Changes in a revset, newest first; default the stack and its trunk" },
+  "jj.status": { perm: "agent", mcp: true, doc: "A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing" },
   "notify.config.get": { perm: "client", mcp: false, doc: "Notification settings of this host: enabled, ntfy topic and server" },
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
   "notify.subscribe_url": { perm: "client", mcp: false, doc: "ntfy subscribe URLs for this host's topic, for a QR code or link" },
@@ -1163,7 +1176,6 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's branch (and optionally its uncommitted changes) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
   "workspace.restore": { perm: "client", mcp: false, doc: "Set the working tree to a checkpoint (after taking a \"before restore\" one); conflict while an agent in the workspace runs a turn" },
-  "workspace.set_base": { perm: "client", mcp: false, doc: "Set the ref a workspace compares against (git.status base, git.log since_base)" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },
   "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive while the workspace directory still exists; its agents stay archived" },
@@ -1180,8 +1192,8 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "clone": { perm: "client", mcp: false, doc: "Progress of a `project.clone` started with this `clone_id`" },
   "forge.status": { perm: "client", mcp: false, doc: "forge.status of a workspace, polled every 60 s and after each push; delta = full new status" },
   "fs.file": { perm: "agent", mcp: false, doc: "A file's content: snapshot = file.read result, delta = new content" },
-  "git.status": { perm: "client", mcp: false, doc: "Git status of a workspace; delta = full new status" },
   "hosts": { perm: "client", mcp: false, doc: "Collection of hosts with reachability" },
+  "jj.status": { perm: "client", mcp: false, doc: "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo" },
   "projects": { perm: "client", mcp: false, doc: "Projects: snapshot then upsert/remove deltas" },
   "terminal.output": { perm: "client", mcp: false, doc: "Terminal output (binary): snapshot {cols, rows, replay}, then raw bytes" },
   "terminals": { perm: "client", mcp: false, doc: "Terminals: snapshot then upsert/remove deltas" },

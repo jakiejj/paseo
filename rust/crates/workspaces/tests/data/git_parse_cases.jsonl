@@ -121,129 +121,6 @@
 {"fn": "parseWorktreeEntries", "args": ["one\r\ntwo threefour", true], "ok": []}
 {"fn": "parseWorktreeEntries", "args": ["café café", true], "ok": []}
 {"fn": "parseWorktreeEntries", "args": ["ΣΑΣ σας ς", true], "ok": []}
-{"fn": "parseRevListLeftRight", "args": ["abc"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["{name} has {count} items"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["abckey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ns:key.path"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["İstanbul"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["./x/**/*.json"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["HELLO./x/**/*.json"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a:b:c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["line1\nline2key_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ünïcödé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["line1\nline2trailing."], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [""], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["line1\nline2"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [".leading"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["﻿bom"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a.b.c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["line1\nline2ünïcödé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [":"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["HELLO"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["😀"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hello world"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["😀key_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["tab\tseparated"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a..b"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["trailing.:"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["line1\nline2a:b:c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["é"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a.b.cstraße"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ΣΊΣΥΦΟΣ"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hello"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["src/a/b.ts"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["helloa..b"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["  padded  "], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["emoji 👍🏽 mix"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["日本語のテキストab"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ab"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ünïcödétab\tseparated"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["trailing."], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["日本語のテキスト"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["abca.b.c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["key_name-1Hello World"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["src/a/b.tsstraße"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["tab\tseparatedé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["😀abc"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a😀b😀c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["😀İstanbul"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["trailing.hello world"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a..bkey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hellohello world"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["Hello World"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["éa:b:c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["  padded  ﻿bom"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["src/a/b.tstrailing."], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["key_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["./x/**/*.json.leading"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["abkey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a..bünïcödé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["  padded  HELLO"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [".leadinga😀b😀c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["straßeemoji 👍🏽 mix"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hellohello"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["straße"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a.b.c😀"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["😀line1\nline2"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["éé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["key_name-1straße"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["{name} has {count} items😀"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["tab\tseparateda"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ünïcödé😀"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hello worldkey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [":trailing."], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["helloa😀b😀c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a:b:cİstanbul"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["HELLO  padded  "], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["straßehello world"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hello{name} has {count} items"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["emoji 👍🏽 mixHELLO"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["tab\tseparatedΣΊΣΥΦΟΣ"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a.b.cab"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["straße./x/**/*.json"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["aba😀b😀c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["hello worldé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ΣΊΣΥΦΟΣkey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a.b.cHELLO"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["src/a/b.tsİstanbul"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ns:key.path:"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["  padded  abc"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ünïcödé./x/**/*.json"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [":İstanbul"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ünïcödéHello World"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ns:key.pathtab\tseparated"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["İstanbula"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ns:key.pathab"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["éa.b.c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["./x/**/*.jsona😀b😀c"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": [":ab"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["emoji 👍🏽 mixkey_name-1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["trailing.ünïcödé"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ns:key.pathHELLO"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["héllo wörld"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["👍🏽 thumbs"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["日本語"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ılık ırmak"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["👨‍👩‍👧 family"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a b"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a😀b"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a²b x½ y①"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["aⅠb Ⅻ"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a𐐀b 𝐀bc"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["कि ٣٤"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["Iı İi"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["K K k"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ſ s S"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["x‍y 👨‍👩‍👧"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["a b c　d"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["١٢٣ ٤٥"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["𝟘𝟙 ²³"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["snake_case foo-bar o'neil"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ǅungla Ǆ"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["one\r\ntwo threefour"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["café café"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["ΣΑΣ σας ς"], "ok": null}
 {"fn": "parseWorktreeEntries", "args": ["worktree /home/user/repo\nbranch refs/heads/main\n\nworktree /home/user/.paseo/worktrees/feature\nbranch refs/heads/feature\n", true], "ok": [{"path": "/home/user/repo", "branchName": "main"}, {"path": "/home/user/.paseo/worktrees/feature", "branchName": "feature"}]}
 {"fn": "parseWorktreeEntries", "args": ["worktree /home/user/repo.git\nbare\n", true], "ok": [{"path": "/home/user/repo.git", "isBare": true, "unusable": true}]}
 {"fn": "parseWorktreeEntries", "args": ["worktree /tmp/ra-gitfix/repo\nHEAD 6f291b8019e558a5626308748adf977a4e434005\nbranch refs/heads/main\n\nworktree /tmp/ra-gitfix/gone-wt/p\nHEAD 6f291b8019e558a5626308748adf977a4e434005\nbranch refs/heads/prun\nprunable gitdir file points to non-existent location\n\nworktree /tmp/ra-gitfix/wt space \nHEAD 6f291b8019e558a5626308748adf977a4e434005\nbranch refs/heads/sp\n\nworktree /tmp/ra-gitfix/wt-detached\nHEAD 6f291b8019e558a5626308748adf977a4e434005\ndetached\n\nworktree /tmp/ra-gitfix/wt-feature\nHEAD 6f291b8019e558a5626308748adf977a4e434005\nbranch refs/heads/feature/x\n\n", true], "ok": [{"path": "/tmp/ra-gitfix/repo", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "main"}, {"path": "/tmp/ra-gitfix/gone-wt/p", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "prun", "unusable": true}, {"path": "/tmp/ra-gitfix/wt space ", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "sp"}, {"path": "/tmp/ra-gitfix/wt-detached", "head": "6f291b8019e558a5626308748adf977a4e434005"}, {"path": "/tmp/ra-gitfix/wt-feature", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "feature/x"}]}
@@ -254,15 +131,3 @@
 {"fn": "parseWorktreeEntries", "args": ["worktree \nbranch refs/heads/x\n", true], "ok": []}
 {"fn": "parseWorktreeEntries", "args": ["worktree /tmp/ra-gitfix/repo\u0000HEAD 6f291b8019e558a5626308748adf977a4e434005\u0000branch refs/heads/main\u0000\u0000worktree /tmp/ra-gitfix/gone-wt/p\u0000HEAD 6f291b8019e558a5626308748adf977a4e434005\u0000branch refs/heads/prun\u0000prunable gitdir file points to non-existent location\u0000\u0000worktree /tmp/ra-gitfix/wt space \u0000HEAD 6f291b8019e558a5626308748adf977a4e434005\u0000branch refs/heads/sp\u0000\u0000worktree /tmp/ra-gitfix/wt-detached\u0000HEAD 6f291b8019e558a5626308748adf977a4e434005\u0000detached\u0000\u0000worktree /tmp/ra-gitfix/wt-feature\u0000HEAD 6f291b8019e558a5626308748adf977a4e434005\u0000branch refs/heads/feature/x\u0000\u0000", false], "ok": [{"path": "/tmp/ra-gitfix/repo", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "main"}, {"path": "/tmp/ra-gitfix/gone-wt/p", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "prun", "unusable": true}, {"path": "/tmp/ra-gitfix/wt space ", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "sp"}, {"path": "/tmp/ra-gitfix/wt-detached", "head": "6f291b8019e558a5626308748adf977a4e434005"}, {"path": "/tmp/ra-gitfix/wt-feature", "head": "6f291b8019e558a5626308748adf977a4e434005", "branchName": "feature/x"}]}
 {"fn": "parseWorktreeEntries", "args": ["worktree /p\u0000HEAD abc\u0000branch refs/heads/main\u0000\u0000worktree /q\u0000bare\u0000\u0000worktree /r\u0000detached\u0000prunable gitdir file points to non-existent location\u0000\u0000", false], "ok": [{"path": "/p", "head": "abc", "branchName": "main"}, {"path": "/q", "isBare": true, "unusable": true}, {"path": "/r", "unusable": true}]}
-{"fn": "parseRevListLeftRight", "args": ["0\t0\n"], "ok": {"ahead": 0, "behind": 0}}
-{"fn": "parseRevListLeftRight", "args": ["3\t5\n"], "ok": {"ahead": 5, "behind": 3}}
-{"fn": "parseRevListLeftRight", "args": ["0\t0"], "ok": {"ahead": 0, "behind": 0}}
-{"fn": "parseRevListLeftRight", "args": [" 7  2 \n"], "ok": {"ahead": 2, "behind": 7}}
-{"fn": "parseRevListLeftRight", "args": [""], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["abc\t1"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["1"], "ok": {"ahead": 0, "behind": 1}}
-{"fn": "parseRevListLeftRight", "args": ["-0\t1"], "ok": {"ahead": 1, "behind": {"$num": "-0"}}}
-{"fn": "parseRevListLeftRight", "args": ["1e3\t2"], "ok": {"ahead": 2, "behind": 1}}
-{"fn": "parseRevListLeftRight", "args": ["  \n"], "ok": null}
-{"fn": "parseRevListLeftRight", "args": ["4 5"], "ok": {"ahead": 5, "behind": 4}}
-{"fn": "parseRevListLeftRight", "args": ["+2\t3"], "ok": {"ahead": 3, "behind": 2}}

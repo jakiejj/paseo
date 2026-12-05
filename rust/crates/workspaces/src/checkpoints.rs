@@ -466,32 +466,6 @@ pub(crate) async fn forget_workspace(ctx: &Ctx, repo: &Path, workspace: &str) {
     }
 }
 
-/// The two sides of `git.diff {from_checkpoint, to_checkpoint}` as tree-ish
-/// ids; an absent side is the working tree (snapshotted to a tree).
-pub(crate) async fn diff_sides(
-    ctx: &Ctx,
-    w: &Workspace,
-    dir: &Path,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> ApiResult<(String, String)> {
-    async fn side(ctx: &Ctx, w: &Workspace, dir: &Path, id: Option<&str>) -> ApiResult<String> {
-        match id {
-            Some(id) => {
-                let c = get(ctx, id).await?;
-                if c.workspace != w.id {
-                    return Err(ApiError::bad_request(format!(
-                        "checkpoint {id} belongs to another workspace"
-                    )));
-                }
-                Ok(c.commit)
-            }
-            None => snapshot_tree(dir).await,
-        }
-    }
-    Ok((side(ctx, w, dir, from).await?, side(ctx, w, dir, to).await?))
-}
-
 // ---------------------------------------------------------------- methods
 
 pub(crate) fn register(reg: &mut Registry) {

@@ -170,9 +170,24 @@ struct Flow {
 async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let addr = &d.addr;
     let repo = common::init_repo(&d.home)?;
+    // Colocate with jj, as Paseo will before opening a git repo.
+    let jj = std::process::Command::new("jj")
+        .args(["git", "init", "--colocate"])
+        .current_dir(&repo)
+        .output()
+        .context("run jj")?;
+    anyhow::ensure!(
+        jj.status.success(),
+        "jj git init: {}",
+        String::from_utf8_lossy(&jj.stderr)
+    );
     let opened = client
         .call("project.open", json!({ "path": repo }), None)
         .await?;
+    let main_id = opened["workspace"]["id"]
+        .as_str()
+        .context("main workspace id")?
+        .to_string();
     let project_id = opened["project"]["id"]
         .as_str()
         .context("project id")?
@@ -190,22 +205,23 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let ws_path = PathBuf::from(ws["path"].as_str().context("workspace path")?);
     assert!(ws_path.join("README.md").exists(), "worktree checked out");
 
-    // git.status follows a file write.
+    // jj.status follows a file write in the Main workspace.
     let mut status = client
-        .subscribe("git.status", json!({ "workspace_id": ws_id }), None, None)
+        .subscribe("jj.status", json!({ "workspace_id": main_id }), None, None)
         .await?;
     let snap = status
         .first
         .snapshot
         .clone()
-        .context("git.status snapshot")?;
-    assert_eq!(snap["branch"], "e2e-branch");
-    std::fs::write(ws_path.join("new.txt"), "fresh\n")?;
-    next_matching(&mut status, "git.status delta with new.txt", |ev| {
-        delta(ev).is_some_and(|d| d.to_string().contains("new.txt"))
+        .context("jj.status snapshot")?;
+    assert_eq!(snap["files"], json!([]), "{snap}");
+    std::fs::write(repo.join("new.txt"), "fresh\n")?;
+    next_matching(&mut status, "jj.status delta with new.txt", |ev| {
+        delta(ev).is_some_and(|d| d["files"].to_string().contains("new.txt"))
     })
     .await?;
     client.unsubscribe(status.id).await?;
+    std::fs::remove_file(repo.join("new.txt"))?;
 
     // Terminal output arrives on the subscription's binary channel.
     let term = client

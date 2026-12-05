@@ -12,13 +12,12 @@ mod setup;
 mod slug;
 mod store;
 mod transfer;
-mod watch;
+mod vcs;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use futures::future::BoxFuture;
 use paseo_core::ids::now_ms;
 use paseo_core::services::WorkspaceService;
@@ -34,10 +33,6 @@ use serde_json::{Value, json};
 pub use checkpoints::{Checkpoint, snapshot_tree, snapshot_worktree};
 pub use clone::CloneProgress;
 pub use files::{Entry, FileContent};
-pub use git::{
-    Branches, DiffFile, GitStatus, MAX_DIFF_FILES, MAX_PATCH_BYTES, MAX_UNTRACKED_FILES,
-    MAX_UNTRACKED_PATCHES, StatusFile,
-};
 pub use remote::normalize as normalize_remote;
 pub use setup::{SetupCommand, SetupState, SetupSummary, WorkspaceSetup};
 pub use slug::slugify;
@@ -74,36 +69,6 @@ pub struct CreateDirParams {
     pub parent: String,
     /// The new directory's name: one path component.
     pub name: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct StashSaveParams {
-    pub workspace_id: String,
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct StashSaved {
-    /// False when there were no changes to save.
-    pub stashed: bool,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct LogParams {
-    pub workspace_id: String,
-    /// Default 50, at most 1000.
-    #[serde(default)]
-    pub limit: Option<usize>,
-    /// Only commits not on the workspace's base branch.
-    #[serde(default)]
-    pub since_base: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CommitDiffParams {
-    pub workspace_id: String,
-    pub sha: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -176,13 +141,6 @@ pub struct UpdateParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SetBaseParams {
-    pub workspace_id: String,
-    /// A branch, tag or commit that resolves to a commit.
-    pub base: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct AutonameParams {
     pub id: String,
     /// Usually the first prompt sent in the workspace.
@@ -195,87 +153,6 @@ pub struct AutonameParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WsParams {
     pub workspace_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DiffParams {
-    pub workspace_id: String,
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Index against HEAD (or `base`) instead of the working tree.
-    #[serde(default)]
-    pub staged: Option<bool>,
-    /// Compare against this ref instead of the index.
-    #[serde(default)]
-    pub base: Option<String>,
-    /// Compare against the merge-base of `base` and HEAD (what a PR shows).
-    #[serde(default)]
-    pub merge_base: Option<bool>,
-    /// Old side: this checkpoint. With only `to_checkpoint`, the working tree.
-    #[serde(default)]
-    pub from_checkpoint: Option<String>,
-    /// New side: this checkpoint. With only `from_checkpoint`, the working tree.
-    #[serde(default)]
-    pub to_checkpoint: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct DiffResult {
-    pub files: Vec<DiffFile>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct PathsParams {
-    pub workspace_id: String,
-    pub paths: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CommitParams {
-    pub workspace_id: String,
-    pub message: String,
-    /// Stage everything (`git add -A`) first.
-    #[serde(default)]
-    pub all: Option<bool>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct CommitResult {
-    pub sha: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CheckoutParams {
-    pub workspace_id: String,
-    pub branch: String,
-    #[serde(default)]
-    pub create: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct BranchRenameParams {
-    pub workspace_id: String,
-    /// New name for the worktree's current branch.
-    pub name: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct MergeParams {
-    pub workspace_id: String,
-    /// Branch merged into the workspace's current branch.
-    pub branch: String,
-    /// Squash the branch into one commit instead of a merge commit.
-    #[serde(default)]
-    pub squash: Option<bool>,
-    /// Commit message for `squash`; default `Squash merge <branch>`.
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Output {
-    /// Combined git output, for showing in the app.
-    pub output: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -304,7 +181,7 @@ pub struct SearchParams {
 // ---------------------------------------------------------------- helpers
 
 /// Look up a workspace the caller may use (the full agent-scope rule).
-async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
+pub(crate) async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
     ctx.check_workspace(caller, id).await?;
     store::workspace(ctx, id).await
 }
@@ -323,6 +200,7 @@ impl ScopeProvider for CreatedBy {
     }
 }
 
+/// Workspace and its path for a git-only method; used by checkpoints.rs.
 async fn git_ws(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<(Workspace, PathBuf)> {
     let w = ws_for(ctx, caller, id).await?;
     let p = store::project(ctx, &w.project_id).await?;
@@ -337,15 +215,6 @@ fn dir_name(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-/// Refuse an empty path list (git would act on the whole tree). Paths always
-/// follow `--`, so none is read as an option.
-fn check_paths(paths: &[String]) -> ApiResult<()> {
-    if paths.is_empty() {
-        return Err(ApiError::bad_request("paths is empty"));
-    }
-    Ok(())
 }
 
 fn check_ref(r: &str) -> ApiResult<()> {
@@ -1076,34 +945,6 @@ async fn rename_placeholder_branch(ctx: &Ctx, w: &Workspace, suggested: &str) {
     }
 }
 
-/// `git.branch.rename`: the user names the worktree's branch, so autoname
-/// never renames it afterwards.
-async fn rename_branch(ctx: &Ctx, w: &Workspace, dir: &Path, new: &str) -> ApiResult<Workspace> {
-    if w.kind != WorkspaceKind::Worktree {
-        return Err(ApiError::bad_request(
-            "only a worktree workspace's branch can be renamed",
-        ));
-    }
-    check_branch_name(dir, new).await?;
-    // Same lock as create and autoname: the name stays free until `-m` takes it.
-    let naming = create_lock(&w.project_id);
-    let _naming = naming.lock().await;
-    let Some(old) = git::current_branch(dir).await else {
-        return Err(ApiError::bad_request(
-            "HEAD is detached: no branch to rename",
-        ));
-    };
-    if old != new {
-        if git::branch_exists(dir, new).await {
-            return Err(ApiError::conflict(format!("branch `{new}` already exists")));
-        }
-        store::claim_auto_branch(ctx, &w.id, &old).await?;
-        git::git(dir).run(&["branch", "-m", &old, new]).await?;
-        tracing::info!(workspace_id = %w.id, old, new, "branch renamed");
-    }
-    store::set_field(ctx, &w.id, store::WsField::Branch(new.into())).await
-}
-
 // ---------------------------------------------------------------- service
 
 struct Service {
@@ -1160,7 +1001,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     ctx.services
         .put::<dyn WorkspaceService>(Arc::new(Service { ctx: ctx.clone() }));
     ctx.scopes.add(Arc::new(CreatedBy { ctx: ctx.clone() }));
-    let watchers = Arc::new(watch::Watchers::default());
     {
         let ctx = ctx.clone();
         tokio::spawn(async move {
@@ -1340,474 +1180,13 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
     setup::register(ctx, reg);
 
-    register_git(reg, watchers);
-    register_git_history(reg);
+    vcs::register(reg, Arc::new(vcs::Vcs::detect().await));
     checkpoints::register(reg);
     register_files(reg);
     fileops::register(reg);
     fileops::spawn_staged_sweeper(ctx);
     download::register(reg);
     entries::register(reg);
-    Ok(())
-}
-
-fn register_git(reg: &mut Registry, watchers: Arc<watch::Watchers>) {
-    let w2 = watchers.clone();
-    reg.method(
-        "workspace.set_base",
-        MethodOpts::client(
-            "Set the ref a workspace compares against (git.status base, git.log since_base)",
-        ),
-        move |req, p: SetBaseParams| {
-            let watchers = w2.clone();
-            async move {
-                let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-                let base = p.base.trim();
-                check_ref(base)?;
-                git::git(&dir)
-                    .run(&[
-                        "rev-parse",
-                        "-q",
-                        "--verify",
-                        // No `--end-of-options` (git 2.30+): `check_ref`
-                        // already refused a leading `-`.
-                        &format!("{base}^{{commit}}"),
-                    ])
-                    .await
-                    .map_err(|_| ApiError::not_found(format!("no commit {base}")))?;
-                let w =
-                    store::set_field(&req.ctx, &p.workspace_id, store::WsField::Base(base.into()))
-                        .await?;
-                // No file changes, so the watcher would not republish: a
-                // subscriber sees the new comparison now, not on the next edit.
-                if watchers.watching(&w.id) {
-                    match git::status(&dir, w.base.as_deref(), git::Lane::High).await {
-                        Ok(st) => {
-                            if let Err(e) = req
-                                .ctx
-                                .changes
-                                .emit(watch::TOPIC, &w.id, to_json(st)?)
-                                .await
-                            {
-                                tracing::warn!("emit git.status: {e}");
-                            }
-                        }
-                        Err(e) => tracing::debug!("git.status {}: {e}", w.id),
-                    }
-                }
-                tracing::info!(workspace_id = %w.id, base, "workspace base set");
-                Ok(w)
-            }
-        },
-    );
-    reg.method(
-        "git.status",
-        MethodOpts::agent("Branch, upstream, ahead/behind and changed files"),
-        |req, p: WsParams| async move {
-            let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            git::status(&dir, w.base.as_deref(), git::Lane::High).await
-        },
-    );
-    reg.topic::<WsParams, _, _>(
-        watch::TOPIC,
-        MethodOpts::client("Git status of a workspace; delta = full new status"),
-        move |req| {
-            let watchers = watchers.clone();
-            async move {
-                let p: WsParams = serde_json::from_value(req.params)
-                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
-                let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-                let guard = watchers.acquire(&req.ctx, &p.workspace_id, dir.clone());
-                // Computed after `subscribe` starts listening, so a change right
-                // after it still arrives as a delta. Always a snapshot, never a
-                // resume: no deltas are logged while nobody watches, so the log
-                // cannot say what changed since `from`.
-                let snap = Box::pin(async move {
-                    to_json(git::status(&dir, w.base.as_deref(), git::Lane::High).await?)
-                });
-                let mut sub = req
-                    .ctx
-                    .changes
-                    .subscribe(watch::TOPIC, Some(&p.workspace_id), None, snap)
-                    .await?;
-                sub.events = sub
-                    .events
-                    .map(move |e| {
-                        let _keep = &guard;
-                        e
-                    })
-                    .boxed();
-                Ok(sub)
-            }
-        },
-    );
-    reg.topic_events::<git::GitStatus, git::GitStatus>(watch::TOPIC);
-    reg.method(
-        "git.diff",
-        MethodOpts::agent("Per-file diff with counts and patch"),
-        |req, p: DiffParams| async move {
-            let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            if let Some(path) = &p.path {
-                files::resolve(&dir, Some(path)).or_else(|e| {
-                    if e.code == "not_found" {
-                        Ok(dir.clone())
-                    } else {
-                        Err(e)
-                    }
-                })?;
-            }
-            if p.from_checkpoint.is_some() || p.to_checkpoint.is_some() {
-                if p.staged.unwrap_or(false) || p.base.is_some() || p.merge_base.unwrap_or(false) {
-                    return Err(ApiError::bad_request(
-                        "from_checkpoint and to_checkpoint do not combine with staged, base or merge_base",
-                    ));
-                }
-                let (from, to) = checkpoints::diff_sides(
-                    &req.ctx,
-                    &w,
-                    &dir,
-                    p.from_checkpoint.as_deref(),
-                    p.to_checkpoint.as_deref(),
-                )
-                .await?;
-                let files = git::diff(
-                    &dir,
-                    git::DiffOpts {
-                        path: p.path.as_deref(),
-                        staged: false,
-                        base: Some(&from),
-                        merge_base: false,
-                        to: Some(&to),
-                    },
-                )
-                .await?;
-                return Ok(DiffResult { files });
-            }
-            let files = git::diff(
-                &dir,
-                git::DiffOpts {
-                    path: p.path.as_deref(),
-                    staged: p.staged.unwrap_or(false),
-                    base: p.base.as_deref(),
-                    merge_base: p.merge_base.unwrap_or(false),
-                    to: None,
-                },
-            )
-            .await?;
-            Ok(DiffResult { files })
-        },
-    );
-    reg.method(
-        "git.branches",
-        MethodOpts::agent("Current, local and remote branches"),
-        |req, p: WsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            git::branches(&dir).await
-        },
-    );
-    reg.method(
-        "git.stage",
-        MethodOpts::client("Stage paths"),
-        |req, p: PathsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            check_paths(&p.paths)?;
-            git::git(&dir)
-                .run(
-                    &[
-                        &["add", "-A", "--"][..],
-                        &p.paths.iter().map(String::as_str).collect::<Vec<_>>(),
-                    ]
-                    .concat(),
-                )
-                .await?;
-            Ok(Done::ok())
-        },
-    );
-    reg.method(
-        "git.unstage",
-        MethodOpts::client("Unstage paths"),
-        |req, p: PathsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            check_paths(&p.paths)?;
-            // `reset` also works before the first commit, unlike `restore --staged`.
-            git::git(&dir)
-                .run(
-                    &[
-                        &["reset", "-q", "--"][..],
-                        &p.paths.iter().map(String::as_str).collect::<Vec<_>>(),
-                    ]
-                    .concat(),
-                )
-                .await?;
-            Ok(Done::ok())
-        },
-    );
-    reg.method(
-        "git.discard",
-        MethodOpts::client("Discard changes to paths (tracked: back to HEAD; untracked: deleted)"),
-        |req, p: PathsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            check_paths(&p.paths)?;
-            discard(&dir, &p.paths).await?;
-            Ok(Done::ok())
-        },
-    );
-    reg.method(
-        "git.commit",
-        MethodOpts::agent("Commit (optionally `git add -A` first)"),
-        |req, p: CommitParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            if p.message.trim().is_empty() {
-                return Err(ApiError::bad_request("message is empty"));
-            }
-            let g = git::git(&dir);
-            if p.all.unwrap_or(false) {
-                g.run(&["add", "-A"]).await?;
-            }
-            g.run(&["commit", "-m", &p.message]).await?;
-            let sha = g.run(&["rev-parse", "HEAD"]).await?.trim().to_string();
-            Ok(CommitResult { sha })
-        },
-    );
-    reg.method(
-        "git.push",
-        MethodOpts::client("Push; sets the upstream on first push"),
-        |req, p: WsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            let tracked = git::git(&dir)
-                .run(&["rev-parse", "--verify", "-q", "@{u}"])
-                .await
-                .is_ok();
-            let args: &[&str] = if tracked {
-                &["push"]
-            } else {
-                &["push", "-u", "origin", "HEAD"]
-            };
-            let out = combined(git::git(&dir).network().output(args).await?);
-            // paseo-forge refreshes `forge.status` after a push.
-            req.ctx
-                .events
-                .emit("git.pushed", json!({ "workspace_id": p.workspace_id }));
-            Ok(out)
-        },
-    );
-    for (name, doc, args) in [
-        (
-            "git.pull",
-            "Pull (fast-forward only)",
-            &["pull", "--ff-only"][..],
-        ),
-        (
-            "git.fetch",
-            "Fetch all remotes",
-            &["fetch", "--all", "--prune"][..],
-        ),
-    ] {
-        reg.method(
-            name,
-            MethodOpts::client(doc),
-            move |req, p: WsParams| async move {
-                let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-                Ok(combined(git::git(&dir).network().output(args).await?))
-            },
-        );
-    }
-    reg.method(
-        "git.checkout",
-        MethodOpts::client("Switch a worktree workspace's branch (optionally creating it)"),
-        |req, p: CheckoutParams| async move {
-            let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            // D5: the main checkout is the user's; the daemon never moves its branch.
-            if w.kind == WorkspaceKind::Main {
-                return Err(ApiError::forbidden(
-                    "the daemon never switches the main checkout's branch; \
-                     use workspace.create {branch} for a worktree on it",
-                ));
-            }
-            check_ref(&p.branch)?;
-            let args: Vec<&str> = if p.create.unwrap_or(false) {
-                vec!["checkout", "-b", &p.branch]
-            } else {
-                vec!["checkout", &p.branch, "--"]
-            };
-            git::git(&dir).run(&args).await?;
-            if let Some(b) = git::current_branch(&dir).await {
-                store::set_field(&req.ctx, &w.id, store::WsField::Branch(b)).await?;
-            }
-            Ok(Done::ok())
-        },
-    );
-    reg.method(
-        "git.branch.rename",
-        MethodOpts::client("Rename a worktree workspace's current branch (`git branch -m`)"),
-        |req, p: BranchRenameParams| async move {
-            let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            rename_branch(&req.ctx, &w, &dir, p.name.trim()).await
-        },
-    );
-    reg.method(
-        "git.merge",
-        MethodOpts::client("Merge (or squash) a branch into the current one; aborts on conflict"),
-        |req, p: MergeParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            check_ref(&p.branch)?;
-            let g = git::git(&dir);
-            // Never abort a merge the user started: it holds their resolutions.
-            if merging(&dir).await {
-                return Err(ApiError::conflict(
-                    "a merge is already in progress; finish or abort it first",
-                ));
-            }
-            if !p.squash.unwrap_or(false) {
-                return match g.output(&["merge", "--no-edit", &p.branch]).await {
-                    Ok(out) => Ok(combined(out)),
-                    Err(e) => {
-                        // Leave the checkout clean; the error carries git's explanation.
-                        if merging(&dir).await {
-                            let _ = g.run(&["merge", "--abort"]).await;
-                        }
-                        Err(e)
-                    }
-                };
-            }
-            // `git merge` refuses a dirty index, so after a failure a reset to
-            // HEAD drops only what the squash staged.
-            let squashed = g.output(&["merge", "--squash", &p.branch]).await;
-            let mut out = match squashed {
-                Ok(out) => combined(out),
-                Err(e) => {
-                    let _ = g.run(&["reset", "--merge"]).await;
-                    return Err(e);
-                }
-            };
-            let staged = g.run(&["diff", "--cached", "--quiet"]).await.is_err();
-            if !staged {
-                // Already up to date: nothing to commit.
-                return Ok(out);
-            }
-            let message = p
-                .message
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| format!("Squash merge {}", p.branch));
-            match g.output(&["commit", "-m", &message]).await {
-                Ok(c) => {
-                    let c = combined(c);
-                    out.output = format!("{}\n{}", out.output, c.output).trim().to_string();
-                    Ok(out)
-                }
-                Err(e) => {
-                    let _ = g.run(&["reset", "--merge"]).await;
-                    Err(e)
-                }
-            }
-        },
-    );
-}
-
-fn register_git_history(reg: &mut Registry) {
-    reg.method(
-        "git.stash.save",
-        MethodOpts::client("Stash all changes, untracked files included"),
-        |req, p: StashSaveParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            let stashed = git::stash_save(&dir, p.message.as_deref()).await?;
-            Ok(StashSaved { stashed })
-        },
-    );
-    reg.method(
-        "git.stash.pop",
-        MethodOpts::client("Apply and drop the newest stash; a conflict keeps it"),
-        |req, p: WsParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            git::stash_pop(&dir).await?;
-            Ok(Done::ok())
-        },
-    );
-    reg.method(
-        "git.log",
-        MethodOpts::agent("Commits on HEAD, newest first"),
-        |req, p: LogParams| async move {
-            let (w, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            let since = if p.since_base.unwrap_or(false) {
-                Some(
-                    w.base
-                        .ok_or_else(|| ApiError::bad_request("the workspace has no base branch"))?,
-                )
-            } else {
-                None
-            };
-            git::log(&dir, since.as_deref(), p.limit.unwrap_or(50).clamp(1, 1000)).await
-        },
-    );
-    reg.method(
-        "git.commit.diff",
-        MethodOpts::agent("What one commit changed, against its first parent"),
-        |req, p: CommitDiffParams| async move {
-            let (_, dir) = git_ws(&req.ctx, &req.caller, &p.workspace_id).await?;
-            let files = git::commit_diff(&dir, &p.sha).await?;
-            Ok(DiffResult { files })
-        },
-    );
-}
-
-/// True while a merge is in progress (`MERGE_HEAD` exists).
-async fn merging(dir: &Path) -> bool {
-    git::git(dir)
-        .run(&["rev-parse", "-q", "--verify", "MERGE_HEAD"])
-        .await
-        .is_ok()
-}
-
-fn combined(out: std::process::Output) -> Output {
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
-    Output {
-        output: s.trim().to_string(),
-    }
-}
-
-/// A path may be a file or a directory holding both tracked and untracked
-/// files: tracked matches go back to HEAD, untracked ones are deleted.
-async fn discard(dir: &Path, paths: &[String]) -> ApiResult<()> {
-    let g = git::git(dir);
-    let paths: Vec<&str> = paths
-        .iter()
-        .map(|p| match p.trim_end_matches('/') {
-            "" => ".",
-            p => p,
-        })
-        .collect();
-    let mut args = vec!["ls-files", "-z", "--"];
-    args.extend(&paths);
-    let tracked_out = g.run(&args).await?;
-    let tracked: Vec<&str> = tracked_out.split('\0').filter(|s| !s.is_empty()).collect();
-    let known: Vec<&str> = paths
-        .iter()
-        .copied()
-        .filter(|p| {
-            (*p == "." && !tracked.is_empty())
-                || tracked
-                    .iter()
-                    .any(|t| t == p || t.strip_prefix(*p).is_some_and(|r| r.starts_with('/')))
-        })
-        .collect();
-    if !known.is_empty() {
-        let has_head = g
-            .run(&["rev-parse", "--verify", "-q", "HEAD"])
-            .await
-            .is_ok();
-        let mut a = if has_head {
-            vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"]
-        } else {
-            vec!["restore", "--worktree", "--"]
-        };
-        a.extend(&known);
-        g.run(&a).await?;
-    }
-    // `clean` never touches tracked or ignored files, so every path can go to it.
-    let mut a = vec!["clean", "-f", "-d", "-q", "--"];
-    a.extend(&paths);
-    g.run(&a).await?;
     Ok(())
 }
 

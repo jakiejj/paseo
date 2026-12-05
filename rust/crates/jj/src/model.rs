@@ -28,7 +28,9 @@ pub struct Change {
     pub conflicted_paths: Vec<String>,
     /// Local bookmarks on this change.
     pub bookmarks: Vec<String>,
-    /// jj workspace names whose working copy (`@`) is this change.
+    /// Workspaces whose working copy (`@`) is this change: jj workspace names
+    /// as parsed; the daemon API maps them to Paseo workspace ids and drops
+    /// names it doesn't know.
     pub working_copies: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<DiffStats>,
@@ -38,8 +40,8 @@ pub struct Change {
 pub struct Author {
     pub name: String,
     pub email: String,
-    /// RFC 3339, with the author's UTC offset.
-    pub at: String,
+    /// Milliseconds since the Unix epoch, like every time in the API.
+    pub at: i64,
 }
 
 /// Lines changed against the parents.
@@ -97,8 +99,8 @@ pub struct Operation {
     /// daemon, or the user's login.
     pub username: String,
     pub hostname: String,
-    /// When the operation finished, RFC 3339.
-    pub at: String,
+    /// When the operation finished, in milliseconds since the Unix epoch.
+    pub at: i64,
     pub is_snapshot: bool,
     /// The jj command line that made it, when jj recorded one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

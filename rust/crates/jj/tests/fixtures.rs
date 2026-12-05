@@ -47,7 +47,7 @@ fn changes() -> Result<()> {
     assert_eq!(edits.bookmarks, ["edits"]);
     assert_eq!(edits.author.name, "Fixture User");
     assert_eq!(edits.author.email, "fixture@example.com");
-    assert!(!edits.author.at.is_empty());
+    assert!(edits.author.at > 1_700_000_000_000, "{}", edits.author.at);
 
     // Pushed to origin, so immutable.
     assert!(base.immutable && !edits.immutable);

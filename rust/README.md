@@ -21,6 +21,8 @@ set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.provider
 
 Both adapters support ACP's steering extension, so their agents report the `steer` capability: `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. Stopping a single background task (`agent.task.stop`) is not supported by any provider yet.
 
+Workspaces are jj workspaces: the `jj.*` methods need jj 0.48 or later on the daemon host's `PATH`, and answer `failed_precondition` for a project without a `.jj` directory. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
+
 Hosts in a cluster must run the same build. A link to a host on another build is refused, and the reason shows in `paseo hosts`.
 
 ### Smaller builds
@@ -225,7 +227,7 @@ turn_finished = "…"                    # every turn end
 workspace_archived = "…"
 agent_started = "…"                    # an agent was created in the workspace
 permission_requested = "…"             # an agent asks for a permission
-checkout_changed = "…"                 # the checked-out branch changed
+working_copy_changed = "…"             # the workspace's working copy (`@`) became another change
 ```
 
 #### Lifecycle hooks
@@ -235,13 +237,13 @@ checkout_changed = "…"                 # the checked-out branch changed
 | Variable           | Value                                                                                                                                                                                   |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PASEO_HOOK`       | the hook's key under `[hooks]`                                                                                                                                                          |
-| `PASEO_AGENT`      | the agent id; empty for `workspace_archived` and `checkout_changed`                                                                                                                     |
+| `PASEO_AGENT`      | the agent id; empty for `workspace_archived` and `working_copy_changed`                                                                                                                 |
 | `PASEO_WORKSPACE`  | the workspace id                                                                                                                                                                        |
 | `PASEO_STATUS`     | `idle` or `error` (`agent_finished`); the stop reason, e.g. `end_turn`, `cancelled`, or `error` (`turn_finished`); `archived`; `started`; `pending` (`permission_requested`); `changed` |
 | `PASEO_PERMISSION` | `permission_requested` only: the request's title, prefixed with the agent's                                                                                                             |
-| `PASEO_BRANCH`     | `checkout_changed` only: the new branch                                                                                                                                                 |
+| `PASEO_CHANGE`     | `working_copy_changed` only: the new `@` change id                                                                                                                                      |
 
-A hook runs after the event and never holds it up or fails it. Each command gets 60 s, after which its process group is killed; its exit code and output go to the daemon log. A cancelled turn fires `turn_finished` but not `agent_finished`. `checkout_changed` fires on a `git.checkout`, a branch rename, and a switch made outside Paseo that the daemon notices while the app shows the workspace's git status. For anything bigger, connect as a client.
+A hook runs after the event and never holds it up or fails it. Each command gets 60 s, after which its process group is killed; its exit code and output go to the daemon log. A cancelled turn fires `turn_finished` but not `agent_finished`. `working_copy_changed` fires when a `jj.status` refresh finds a new `@` change: `jj new`, `jj edit`, a commit, from Paseo or from a jj in a terminal, noticed while a client subscribes to the workspace's `jj.status`. For anything bigger, connect as a client.
 
 ### Trust
 

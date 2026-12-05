@@ -130,7 +130,8 @@ pub fn parse_changes(out: &str, current_workspace: &str) -> ApiResult<Vec<Change
                 author: Author {
                     name: r.author.name,
                     email: r.author.email,
-                    at: r.author.timestamp,
+                    at: epoch_ms(&r.author.timestamp)
+                        .ok_or_else(|| bad_time(&r.author.timestamp))?,
                 },
                 empty: r.empty,
                 conflict: r.conflict,
@@ -253,12 +254,76 @@ pub fn parse_operations(out: &str) -> ApiResult<Vec<Operation>> {
                 workspace_name: r.workspace_name.unwrap_or_default(),
                 username: r.username,
                 hostname: r.hostname,
-                at: r.time.end,
+                at: epoch_ms(&r.time.end).ok_or_else(|| bad_time(&r.time.end))?,
                 is_snapshot: r.is_snapshot,
                 args,
             })
         })
         .collect()
+}
+
+fn bad_time(s: &str) -> ApiError {
+    ApiError::internal(format!("unexpected jj timestamp {s:?}"))
+}
+
+/// Milliseconds since the Unix epoch for the RFC 3339 times jj's `json()`
+/// prints (`2026-12-04T16:43:45-08:00`, optionally with a fraction or `Z`).
+pub fn epoch_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let mut i = 19;
+    let mut ms = 0;
+    if b.get(i) == Some(&b'.') {
+        let start = i + 1;
+        i = start;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        let frac = s.get(start..i)?;
+        if frac.is_empty() {
+            return None;
+        }
+        // Milliseconds: the first three digits, padded.
+        let three: String = frac.chars().chain("000".chars()).take(3).collect();
+        ms = three.parse::<i64>().ok()?;
+    }
+    let offset_min = match b.get(i)? {
+        b'Z' if i + 1 == b.len() => 0,
+        sign @ (b'+' | b'-') if i + 6 == b.len() && b[i + 3] == b':' => {
+            let m = num(i + 1..i + 3)? * 60 + num(i + 4..i + 6)?;
+            if *sign == b'-' { -m } else { m }
+        }
+        _ => return None,
+    };
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    // Days from 1970-01-01 to y-mo-d (proleptic Gregorian; Howard Hinnant's days_from_civil).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + h * 3600 + mi * 60 + sec - offset_min * 60;
+    Some(secs * 1000 + ms)
 }
 
 /// One line of [`DIFF_ENTRY`] output.
@@ -307,4 +372,29 @@ pub fn parse_diff_entries(out: &str) -> ApiResult<Vec<DiffEntry>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::epoch_ms;
+
+    #[test]
+    fn rfc3339_times_become_epoch_milliseconds() {
+        assert_eq!(epoch_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            epoch_ms("2026-12-04T16:43:45-08:00"),
+            Some(1_796_431_425_000)
+        );
+        assert_eq!(
+            epoch_ms("2026-12-05T00:43:45+00:00"),
+            Some(1_796_431_425_000)
+        );
+        assert_eq!(
+            epoch_ms("2026-12-05T06:13:45.25+05:30"),
+            Some(1_796_431_425_250)
+        );
+        assert_eq!(epoch_ms("2000-02-29T12:00:00Z"), Some(951_825_600_000));
+        assert_eq!(epoch_ms("not a time"), None);
+        assert_eq!(epoch_ms("2026-12-04T16:43:45"), None);
+    }
 }

@@ -308,11 +308,14 @@ async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     assert_eq!(r["url"], json!("https://github.com/acme/app/pull/43"));
     assert_eq!(r["number"], json!(43));
     assert_eq!(r["status"]["pr"]["number"], json!(42));
-    // Pushed with an upstream, and git.push announced it.
-    sh(&e.remote, &["rev-parse", "--verify", "refs/heads/feat/gen"]);
-    let ev = events.try_recv()?;
-    assert_eq!(ev.kind, "git.pushed");
-    assert_eq!(ev.data["workspace_id"], json!(id));
+    // A git worktree is not a jj workspace, so nothing was pushed: create
+    // pushes through `jj.git.push`, which only jj workspaces take.
+    let remote_ref = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "refs/heads/feat/gen"])
+        .current_dir(&e.remote)
+        .output()?;
+    assert!(!remote_ref.status.success());
+    assert!(events.try_recv().is_err(), "no jj.pushed");
 
     let calls = e.gh.calls("pr create");
     let (cwd, args) = &calls[0];
@@ -450,7 +453,10 @@ async fn topic_snapshot_then_refresh_after_push() -> anyhow::Result<()> {
 
     // A push through the daemon refreshes at once (the poll is an hour here).
     e.gh.set("pr view", GhOutput::ok(OPEN));
-    e.call("git.push", json!({"workspace_id": id})).await?;
+    e.ctx.events.emit(
+        "jj.pushed",
+        json!({"workspace_id": id, "bookmark": "feat/topic", "commit_id": "0"}),
+    );
     let d = next_delta(&mut sub).await?;
     assert_eq!(d["pr"]["number"], json!(42));
 

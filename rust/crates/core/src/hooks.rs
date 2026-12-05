@@ -10,13 +10,13 @@
 //! | `workspace.archived`  | `workspace_archived`             | `archived`            |
 //! | `agent.started`       | `agent_started`                  | `started`             |
 //! | `agent.permission`    | `permission_requested`           | `pending`             |
-//! | `workspace.checkout_changed` | `checkout_changed`        | `changed`             |
+//! | `jj.working_copy_changed` | `working_copy_changed`   | `changed`             |
 //!
 //! Each command runs through the shell in the workspace directory (the
 //! project directory once an archived worktree is gone), with `PASEO_HOOK`,
 //! `PASEO_AGENT`, `PASEO_WORKSPACE` and `PASEO_STATUS` set, plus
 //! `PASEO_PERMISSION` (the request's title) for `permission_requested` and
-//! `PASEO_BRANCH` (the new branch) for `checkout_changed`. A hook gets
+//! `PASEO_CHANGE` (the new working copy's change id) for `working_copy_changed`. A hook gets
 //! [`HOOK_TIMEOUT`], after which its whole process group is killed. Its
 //! output goes to the daemon log. Hooks run after the event, on their own
 //! task: a slow or failing hook never holds up or fails the event.
@@ -45,7 +45,7 @@ pub enum Hook {
     WorkspaceArchived,
     AgentStarted,
     PermissionRequested,
-    CheckoutChanged,
+    WorkingCopyChanged,
 }
 
 impl Hook {
@@ -57,7 +57,7 @@ impl Hook {
             Hook::WorkspaceArchived => "workspace_archived",
             Hook::AgentStarted => "agent_started",
             Hook::PermissionRequested => "permission_requested",
-            Hook::CheckoutChanged => "checkout_changed",
+            Hook::WorkingCopyChanged => "working_copy_changed",
         }
     }
 
@@ -68,7 +68,7 @@ impl Hook {
             Hook::WorkspaceArchived => &h.workspace_archived,
             Hook::AgentStarted => &h.agent_started,
             Hook::PermissionRequested => &h.permission_requested,
-            Hook::CheckoutChanged => &h.checkout_changed,
+            Hook::WorkingCopyChanged => &h.working_copy_changed,
         }
     }
 }
@@ -80,7 +80,7 @@ struct Firing {
     workspace_id: String,
     agent_id: Option<String>,
     status: String,
-    /// Event-specific variables (`PASEO_PERMISSION`, `PASEO_BRANCH`).
+    /// Event-specific variables (`PASEO_PERMISSION`, `PASEO_CHANGE`).
     extra: Vec<(&'static str, String)>,
 }
 
@@ -125,10 +125,10 @@ fn firings(ev: &Event) -> Vec<Firing> {
             extra: vec![("PASEO_PERMISSION", s("title").to_string())],
             ..one(Hook::PermissionRequested, "pending")
         }],
-        "workspace.checkout_changed" => vec![Firing {
+        "jj.working_copy_changed" => vec![Firing {
             agent_id: None,
-            extra: vec![("PASEO_BRANCH", s("branch").to_string())],
-            ..one(Hook::CheckoutChanged, "changed")
+            extra: vec![("PASEO_CHANGE", s("change_id").to_string())],
+            ..one(Hook::WorkingCopyChanged, "changed")
         }],
         _ => vec![],
     }
@@ -366,7 +366,7 @@ mod tests {
              workspace_archived = 'echo \"[$PASEO_AGENT] $PASEO_STATUS\" >> archived.log'\n\
              agent_started = 'echo \"$PASEO_HOOK $PASEO_AGENT $PASEO_STATUS\" >> started.log'\n\
              permission_requested = 'echo \"$PASEO_HOOK $PASEO_AGENT $PASEO_STATUS $PASEO_PERMISSION\" >> perm.log'\n\
-             checkout_changed = 'echo \"$PASEO_HOOK [$PASEO_AGENT] $PASEO_STATUS $PASEO_BRANCH\" >> checkout.log'\n",
+             working_copy_changed = 'echo \"$PASEO_HOOK [$PASEO_AGENT] $PASEO_STATUS $PASEO_CHANGE\" >> wc.log'\n",
         )?;
         let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
         ctx.install_registry(ctx.new_registry());
@@ -425,12 +425,12 @@ mod tests {
             "permission_requested agt_2 pending A: Run ls\n"
         );
         ctx.events.emit(
-            "workspace.checkout_changed",
-            json!({"workspace_id": "wks_1", "branch": "feat/x"}),
+            "jj.working_copy_changed",
+            json!({"workspace_id": "wks_1", "change_id": "kpqxywonksrlqnvw"}),
         );
         assert_eq!(
-            wait_for(&path.join("checkout.log")).await?,
-            "checkout_changed [] changed feat/x\n"
+            wait_for(&path.join("wc.log")).await?,
+            "working_copy_changed [] changed kpqxywonksrlqnvw\n"
         );
         ctx.cancel.cancel();
         Ok(())

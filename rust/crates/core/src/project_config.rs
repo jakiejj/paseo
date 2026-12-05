@@ -62,11 +62,11 @@ pub struct LifecycleHooks {
     /// `PASEO_PERMISSION` is the request's title).
     #[serde(default)]
     pub permission_requested: Vec<String>,
-    /// The workspace's checked-out branch changed: a switch or a rename
-    /// (`PASEO_STATUS=changed`; `PASEO_BRANCH` is the new branch; no
-    /// `PASEO_AGENT`).
+    /// The workspace's working copy became another change: `jj new`,
+    /// `jj edit`, a commit (`PASEO_STATUS=changed`; `PASEO_CHANGE` is the new
+    /// change id; no `PASEO_AGENT`).
     #[serde(default)]
-    pub checkout_changed: Vec<String>,
+    pub working_copy_changed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
@@ -325,7 +325,7 @@ fn parse_lenient(v: &Value, order: &[String], skips: &mut Skips) -> ProjectConfi
                 ("workspace_archived", &mut hooks.workspace_archived),
                 ("agent_started", &mut hooks.agent_started),
                 ("permission_requested", &mut hooks.permission_requested),
-                ("checkout_changed", &mut hooks.checkout_changed),
+                ("working_copy_changed", &mut hooks.working_copy_changed),
             ] {
                 *slot = commands(h.get(name), &format!("hooks.{name}"), skips);
             }
