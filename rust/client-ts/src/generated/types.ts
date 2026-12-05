@@ -32,6 +32,12 @@ export interface Agent {
   capabilities: string[];
   created_at: number;
   id: string;
+  /**
+   * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
+   * turns set it, so clients can tell real activity from record changes (renames, model and
+   * mode switches, favorites). Null until the agent has run a turn.
+   */
+  last_turn_at?: number;
   mode?: string;
   model?: string;
   /**

@@ -121,6 +121,8 @@ export const wireAgent = parses<Agent>()(
     archived: z.boolean(),
     created_at: z.number(),
     updated_at: z.number(),
+    // Set only when a turn starts or ends; `updated_at` moves on every record change.
+    last_turn_at: z.number().optional(),
   }),
 );
 export type WireAgent = z.infer<typeof wireAgent>;

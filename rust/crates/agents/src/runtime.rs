@@ -1356,6 +1356,7 @@ impl AgentRt {
             data["images"] = json!(p.images.len());
         }
         self.push(st, TimelineKind::UserMessage, data).await;
+        self.update(st, |a| a.last_turn_at = Some(now_ms())).await;
         if p.source.is_none() {
             self.dismiss_async_questions(st).await;
         }
@@ -1520,6 +1521,8 @@ impl AgentRt {
                 end["promoted"] = json!(prompt);
             }
             self.push(&mut st, TimelineKind::TurnEnd, end).await;
+            self.update(&mut st, |a| a.last_turn_at = Some(now_ms()))
+                .await;
             // Lifecycle hooks (`turn_finished`) and turn checkpoints listen
             // for this. `rev` is the saved turn-end item's (the last rev
             // written): `agent.rewind {files}` finds the checkpoint of the
@@ -3383,6 +3386,7 @@ impl Agents {
             archived: false,
             created_at: now,
             updated_at: now,
+            last_turn_at: None,
         };
         // Token and map entry first: once the row is visible (and the upsert
         // sent), `get` must find this runtime, not load a second one.
@@ -4643,6 +4647,7 @@ mod tests {
             archived: false,
             created_at: 0,
             updated_at: 0,
+            last_turn_at: None,
         };
         let rt = AgentRt::new(ctx.clone(), providers, agent, false, 0, 0);
         let launch = crate::acp::Launch {

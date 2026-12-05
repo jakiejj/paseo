@@ -162,6 +162,11 @@ pub struct Agent {
     pub archived: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
+    /// turns set it, so clients can tell real activity from record changes (renames, model and
+    /// mode switches, favorites). Null until the agent has run a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_at: Option<Timestamp>,
 }
 
 /// One entry in an agent timeline. `kind` is ours (provider-neutral, D3);

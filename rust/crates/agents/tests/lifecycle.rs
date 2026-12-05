@@ -5765,3 +5765,45 @@ async fn a_second_agent_in_the_working_copy_turns_on_shared_mode() -> anyhow::Re
     assert_eq!(prompts[4], vec!["a4".to_string()]);
     Ok(())
 }
+
+/// Record changes move `updated_at` but never `last_turn_at`; a prompt and its turn do.
+#[tokio::test]
+async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    assert_eq!(a.last_turn_at, None, "a new agent has run no turn");
+
+    e.call("agent.set_model", json!({"id": a.id, "model": "m2"}))
+        .await?;
+    e.call("agent.set_mode", json!({"id": a.id, "mode": "plan"}))
+        .await?;
+    e.call("agent.rename", json!({"id": a.id, "title": "renamed"}))
+        .await?;
+    e.call(
+        "agent.tab.set",
+        json!({"id": a.id, "client": "c1", "open": true}),
+    )
+    .await?;
+    let edited: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(edited.last_turn_at, None, "record edits are not turns");
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    let done = e.wait(&a.id).await?;
+    let turned = done.last_turn_at.expect("a turn sets last_turn_at");
+    let items = e.items(&a.id).await?;
+    let user = of_kind(&items, TimelineKind::UserMessage)[0].created_at;
+    let end = of_kind(&items, TimelineKind::TurnEnd)
+        .last()
+        .map(|i| i.created_at)
+        .expect("the turn ends");
+    assert!(turned >= user, "stamped no earlier than the prompt");
+    assert!(turned >= end, "the turn end stamps it too");
+
+    // A rename after the turn keeps the turn's stamp.
+    e.call("agent.rename", json!({"id": a.id, "title": "again"}))
+        .await?;
+    let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(after.last_turn_at, Some(turned));
+    Ok(())
+}

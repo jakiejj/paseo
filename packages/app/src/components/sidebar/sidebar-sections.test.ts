@@ -230,6 +230,20 @@ describe("splitSidebarSections", () => {
     });
   });
 
+  describe("only turns count", () => {
+    // The view-model gives a workspace no activity time until one of its agents runs a turn, so
+    // renames, model and mode switches and favorites leave the row under its project.
+    it("keeps a metadata-only workspace under its project, beside a turn that did run", () => {
+      const projects = [project("p1", [placement("edited", "p1"), placement("ran", "p1")])];
+      const result = split(projects, {
+        "a:edited": entry({ statusEnteredAt: null }),
+        "a:ran": entry({ statusEnteredAt: hoursAgo(1) }),
+      });
+      expect(result.recent).toEqual(["a:ran"]);
+      expect(result.projects).toEqual([["p1", ["a:edited"]]]);
+    });
+  });
+
   describe("grouped by project", () => {
     it("groups Recent by project, projects ordered by their newest workspace", () => {
       const projects = [

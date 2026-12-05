@@ -21,6 +21,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         agent_instructions,
         agent_commands,
         timeline_retirements,
+        agent_last_turn,
     ],
 };
 
@@ -105,6 +106,22 @@ fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
             -- JSON array of the retired item ids, oldest first.
             item_ids TEXT NOT NULL,
             created_at INTEGER NOT NULL);",
+    )?;
+    Ok(())
+}
+
+/// Backfill `last_turn_at` from each agent's newest turn row that a rewind did not retire, so
+/// Recent has history to read before the agent runs another turn. Agents with none stay null.
+fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "UPDATE agents SET json = json_set(json, '$.last_turn_at', (
+            SELECT MAX(t.created_at) FROM timeline_items t
+            WHERE t.agent_id = agents.id AND t.kind IN ('user_message', 'turn_end')
+              AND t.retired_by IS NULL))
+         WHERE json_extract(json, '$.last_turn_at') IS NULL
+           AND EXISTS (SELECT 1 FROM timeline_items t
+                       WHERE t.agent_id = agents.id AND t.kind IN ('user_message', 'turn_end')
+                         AND t.retired_by IS NULL);",
     )?;
     Ok(())
 }
@@ -624,4 +641,39 @@ pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<Timel
             item
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_takes_the_newest_turn_row_and_leaves_turnless_agents_null() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE timeline_items (agent_id TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL, retired_by INTEGER);
+             INSERT INTO agents VALUES ('ran', '{\"id\":\"ran\",\"updated_at\":900}');
+             INSERT INTO agents VALUES ('idle', '{\"id\":\"idle\",\"updated_at\":900}');
+             INSERT INTO agents VALUES ('stamped', '{\"id\":\"stamped\",\"last_turn_at\":5}');
+             INSERT INTO timeline_items VALUES ('ran', 'user_message', 100, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'turn_end', 250, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'assistant_message', 400, NULL);
+             INSERT INTO timeline_items VALUES ('ran', 'turn_end', 700, 3);
+             INSERT INTO timeline_items VALUES ('stamped', 'turn_end', 999, NULL);",
+        )?;
+        agent_last_turn(&c)?;
+        let stamp = |id: &str| -> anyhow::Result<Option<i64>> {
+            let json: String =
+                c.query_row("SELECT json FROM agents WHERE id=?1", [id], |r| r.get(0))?;
+            let v: Value = serde_json::from_str(&json)?;
+            Ok(v.get("last_turn_at").and_then(Value::as_i64))
+        };
+        // Newest turn row, not the newest item: an assistant message after the turn is not a turn.
+        assert_eq!(stamp("ran")?, Some(250));
+        assert_eq!(stamp("idle")?, None);
+        // An existing stamp is kept.
+        assert_eq!(stamp("stamped")?, Some(5));
+        Ok(())
+    }
 }

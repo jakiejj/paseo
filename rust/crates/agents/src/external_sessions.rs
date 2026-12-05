@@ -820,6 +820,7 @@ mod tests {
             archived: false,
             created_at: 0,
             updated_at: 0,
+            last_turn_at: None,
         };
         ctx.db.with(|c| store::save_agent(c, &agent, false))?;
 
