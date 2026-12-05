@@ -135,6 +135,11 @@ export interface Methods {
     params: T.RewindParams;
     result: T.RewindResult;
   };
+  /** Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind */
+  "agent.rewind.undo": {
+    params: T.RewindIdParams;
+    result: T.RewindUndone;
+  };
   /** Full-text search over this host's timelines (messages and tool titles), best first */
   "agent.search": {
     params: T.AgentSearchParams;
@@ -1059,6 +1064,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
   "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
+  "agent.rewind.undo": { perm: "agent", mcp: true, doc: "Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },
   "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
   "agent.set_mode": { perm: "client", mcp: false, doc: "Switch the agent's mode" },

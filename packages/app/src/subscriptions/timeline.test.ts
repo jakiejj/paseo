@@ -151,6 +151,40 @@ describe("agent.timeline rewind removal", () => {
   });
 });
 
+describe("agent.timeline rewind markers on resume", () => {
+  it("drops the rows a rewind marker names, even when the removals were missed", () => {
+    // A client that was away during the rewind: the marker is the first thing it sees.
+    const marker = item(4, {
+      kind: "system",
+      data: { text: "Rewound to rev 2.", rewind: { to_rev: 2, retired: ["it_2", "it_3"] } },
+    });
+    const state = mergeTimelineItems(
+      agentTimelineTopic.snapshot([item(0), item(1), item(2), item(3)]),
+      [marker],
+    );
+    expect(ids(state)).toEqual(["it_0", "it_1", "it_4"]);
+  });
+
+  it("drops the marker an undo names, and keeps the rows the undo brings back", () => {
+    const state = mergeTimelineItems(
+      agentTimelineTopic.snapshot([
+        item(0),
+        item(1),
+        item(4, { kind: "system", data: { text: "Rewound", rewind: { retired: ["it_2"] } } }),
+      ]),
+      [
+        item(5, {
+          kind: "system",
+          data: { text: "Undid", rewind_undone: { dropped: ["it_4"] } },
+          rev: 9,
+        }),
+        item(2, { rev: 10 }),
+      ],
+    );
+    expect(ids(state)).toEqual(["it_0", "it_1", "it_2", "it_5"]);
+  });
+});
+
 describe("agent.timeline in the subscription store", () => {
   beforeEach(() => {
     vi.useFakeTimers();

@@ -20,6 +20,7 @@ mod procs;
 mod profiles;
 mod provider_llm;
 mod providers;
+mod rewind;
 mod runtime;
 mod search;
 mod seed;

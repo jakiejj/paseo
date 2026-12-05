@@ -304,6 +304,15 @@ function notice(
  * from_session_id?, context}}` from `agent.provider.switch`: the provider switch row, which the
  * composer's pending switch row reconciles against.
  */
+function systemRows(item: WireTimelineItem): StreamItem[] {
+  const switched = providerSwitchRow(item);
+  if (switched) return [switched];
+  if (item.data.rewind && typeof item.data.rewind === "object") {
+    return [{ ...notice(item, "info", String(item.data.text ?? "")), rewindMarker: true }];
+  }
+  return [notice(item, "info", String(item.data.text ?? item.data.message ?? ""))];
+}
+
 function providerSwitchRow(item: WireTimelineItem): ProviderSwitchItem | null {
   const data = item.data.provider_switch;
   if (!data || typeof data !== "object") return null;
@@ -453,11 +462,8 @@ export function toStreamItems(
       return reducedRows(item, toolCallEvent(item), provider);
     case "plan":
       return reducedRows(item, planEvent(item), provider);
-    case "system": {
-      const switched = providerSwitchRow(item);
-      if (switched) return [switched];
-      return [notice(item, "info", String(item.data.text ?? item.data.message ?? ""))];
-    }
+    case "system":
+      return systemRows(item);
     case "error":
       return [notice(item, "error", String(item.data.message ?? "error"))];
     case "seeded_from":

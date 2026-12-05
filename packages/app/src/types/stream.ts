@@ -965,6 +965,8 @@ export interface NotificationItem {
   message: string;
   /** Rust daemon: the agent started from another agent's conversation (`seeded_from`). */
   seededFrom?: SeededFrom;
+  /** Rust daemon: a rewind marker, which offers its undo. */
+  rewindMarker?: boolean;
 }
 
 /** The quoted span a reaction answers: the quote as the user selected it, and which occurrence of it. */

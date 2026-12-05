@@ -8,7 +8,7 @@ use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
     BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
-    SideConversations, Transcripts,
+    SessionRewind, SideConversations, Transcripts,
 };
 
 /// Pinned adapters, run through npx when not installed (npx only until
@@ -116,6 +116,10 @@ impl ProviderPlugin for Claude {
     fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
         Some(Arc::new(crate::background::claude::Claude))
     }
+
+    fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
+        Some(Arc::new(crate::rewind::ClaudeRewind))
+    }
 }
 
 pub(crate) struct Codex;
@@ -146,5 +150,9 @@ impl ProviderPlugin for Codex {
 
     fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
         Some(Arc::new(crate::background::codex::Codex))
+    }
+
+    fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
+        Some(Arc::new(crate::rewind::CodexRewind))
     }
 }

@@ -667,6 +667,21 @@ pub async fn pending_block(ctx: &Ctx, agent_id: &str, embedded: bool) -> Option<
     })
 }
 
+/// Whether a transcript waits for the agent's next prompt.
+pub async fn pending(ctx: &Ctx, agent_id: &str) -> bool {
+    let id = agent_id.to_string();
+    ctx.db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_seeds WHERE agent_id=?1)",
+                params![id],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await
+        .unwrap_or(false)
+}
+
 /// The transcript reached the adapter: forget it.
 pub async fn sent(ctx: &Ctx, agent_id: &str) {
     let id = agent_id.to_string();
@@ -735,6 +750,11 @@ struct HandoffParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct RewindIdParams {
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RewindParams {
     id: String,
     /// Last timeline rev the conversation keeps; the rows after it retire.
@@ -743,6 +763,14 @@ struct RewindParams {
     /// at or before `rev` (a workspace-scope `jj.op.restore`).
     #[serde(default)]
     files: bool,
+}
+
+/// `agent.rewind.undo`'s result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RewindUndone {
+    pub agent: Agent,
+    /// Child agents the rewind archived, now back in the listing.
+    pub restored_agents: Vec<String>,
 }
 
 /// `agent.rewind`'s result.
@@ -970,6 +998,22 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     );
 
     let a = agents;
+    let a2 = a.clone();
+    reg.method(
+        "agent.rewind.undo",
+        MethodOpts::agent(
+            "Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind",
+        )
+        .mcp(),
+        move |req, p: RewindIdParams| {
+            let a = a2.clone();
+            async move {
+                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                a.undo_rewind(&rt).await
+            }
+        },
+    );
     reg.method(
         "agent.rewind",
         MethodOpts::agent(

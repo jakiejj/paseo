@@ -117,6 +117,31 @@ pub enum CommandKind {
     Skill,
 }
 
+/// A rewound prompt, as a provider's native rewind needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindFork {
+    /// The session the agent runs on now. It is left as it is.
+    pub session_id: String,
+    /// The workspace directory the session runs in.
+    pub cwd: std::path::PathBuf,
+    /// Where the provider keeps its CLI state (the `Transcripts` state dir), when it has one.
+    pub state_dir: Option<std::path::PathBuf>,
+    /// The launch the agent's adapter runs with, for a provider that talks to its own process.
+    pub launch: ProviderLaunch,
+    /// The rewound prompt's place among the session's prompts, 0-based.
+    pub ordinal: usize,
+    /// The rewound prompt's text. A provider that can check it does, and refuses on a mismatch.
+    pub prompt: String,
+}
+
+/// Native rewind: the provider forks its session just before a prompt and returns the fork's id.
+/// The original session is left intact, so an undo can resume it. Providers without this fall
+/// back to rewinding through Paseo's transcript seed.
+#[async_trait]
+pub trait SessionRewind: Send + Sync {
+    async fn fork_before_prompt(&self, fork: &RewindFork) -> anyhow::Result<String>;
+}
+
 /// An ACP provider contributed by a plugin.
 #[async_trait]
 pub trait ProviderPlugin: Send + Sync {
@@ -187,6 +212,11 @@ pub trait ProviderPlugin: Send + Sync {
 
     /// The background tasks of this provider's sessions; none by default.
     fn background_tasks(&self) -> Option<Arc<dyn crate::BackgroundTasks>> {
+        None
+    }
+
+    /// Native rewind of this provider's sessions; none by default (the transcript seed is used).
+    fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
         None
     }
 }

@@ -2074,6 +2074,10 @@ export interface RevokeResult {
   revoked: number;
 }
 
+export interface RewindIdParams {
+  id: string;
+}
+
 export interface RewindParams {
   /**
    * Also restore the workspace's files to the agent's last turn checkpoint
@@ -2095,6 +2099,13 @@ export interface RewindResult {
   retired_agents: string[];
   /** Timeline rows that left the conversation. */
   retired_items: number;
+}
+
+/** `agent.rewind.undo`'s result. */
+export interface RewindUndone {
+  agent: Agent;
+  /** Child agents the rewind archived, now back in the listing. */
+  restored_agents: string[];
 }
 
 export interface Run {

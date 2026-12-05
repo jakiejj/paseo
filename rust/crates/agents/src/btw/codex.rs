@@ -74,7 +74,7 @@ fn model_effort(id: &str) -> (&str, Option<&str>) {
 }
 
 /// `codex app-server`: the agent's own command when it runs one, else `codex` on PATH.
-fn launch(l: &ProviderLaunch) -> Launch {
+pub(crate) fn launch(l: &ProviderLaunch) -> Launch {
     let app_server = l.args.iter().any(|a| a == "app-server");
     Launch {
         command: if app_server {
