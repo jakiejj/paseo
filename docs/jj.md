@@ -50,7 +50,7 @@ Revisit if profiling shows jj process cost on a hot path. The likely candidate i
 
 ### Repo and workspace model
 
-- A **project** is a jj repo, usually colocated with git, or a plain directory with no version control. `Project.git` becomes `Project.jj?: {colocated: bool}`, absent for a plain directory; `remote` and `key` still come from the git remote URL (`jj git remote list`).
+- A **project** is a jj repo, usually colocated with git, or a plain directory with no version control. `Project.git` becomes `Project.jj?: {colocated: bool}`, absent for a plain directory; `remote` and `key` still come from the git remote URL (`jj git remote list`). `remotes` lists every remote's key, and `root_commit` and `shallow` say whether the history is complete. Clients group a project by its root commit first, then by remotes; see [project-identity.md](project-identity.md).
 - The **Main workspace** is the jj `default` workspace at the project root.
 - Every other Paseo workspace is a jj workspace named `paseo-<slug>` at `<worktree_root>/<project hash>/<slug>`, the same path rule as today (`workspaces/src/lib.rs:773`).
 - Secondary workspaces are colocated too (`jj workspace add --colocate`, a git worktree with a detached HEAD). That keeps `.gitignore`-aware tools working (ripgrep only reads `.gitignore` inside a git checkout), along with `gh` and build scripts that call `git rev-parse` (this repo's snapshot build does). Colocated workspaces need git ≥ 2.42 (`git worktree add --orphan`). On older git, the daemon adds a non-colocated workspace and `jj.doctor` warns. Pass `--no-colocate` explicitly: jj 0.48's `git.colocate` defaults to true, so a plain `jj workspace add` tries `git worktree add --orphan` and fails on old git even in a non-colocated repo.
