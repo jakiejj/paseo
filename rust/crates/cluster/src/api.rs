@@ -97,6 +97,27 @@ struct RemoveHostParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct RenameParams {
+    name: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RenameResult {
+    name: String,
+}
+
+/// A name the CLI and app show and `--host` takes: trimmed, 1–64 characters, no control characters.
+fn clean_host_name(raw: &str) -> ApiResult<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "a host name is 1–64 characters with no control characters",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct LeaveParams {
     /// Reset even when no member could be told that this host is leaving.
     #[serde(default)]
@@ -459,7 +480,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                         },
                         ClusterCmd::AddMember {
                             host_id: c.me().into(),
-                            name: c.ctx.host_name.clone(),
+                            name: c.my_name(),
                             address,
                         },
                     ])
@@ -505,7 +526,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 let accept = AcceptParams {
                     secret: code.secret.clone(),
                     host_id: c.me().into(),
-                    name: c.ctx.host_name.clone(),
+                    name: c.my_name(),
                     address: advertised(p.self_address.as_deref(), c.default_address.clone()),
                     version: c.ctx.version.clone(),
                 };
@@ -763,6 +784,33 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     );
     reg.topic_events::<Vec<HostStatus>, paseo_core::protocol::CollectionChange<HostStatus>>(
         "hosts",
+    );
+
+    let cl = c.clone();
+    reg.method(
+        "cluster.rename",
+        MethodOpts::client("Rename this host: its config, and its member record on every peer"),
+        move |_req, p: RenameParams| {
+            let c = cl.clone();
+            async move {
+                let name = clean_host_name(&p.name)?;
+                let taken = c
+                    .log
+                    .state()
+                    .members()
+                    .iter()
+                    .any(|m| !m.removed && m.host_id != c.me() && m.name == name);
+                if taken {
+                    return Err(ApiError::conflict(format!(
+                        "another member is already named {name}"
+                    )));
+                }
+                paseo_core::config::write_host_name(&c.ctx.config.home, &name).map_err(internal)?;
+                c.set_my_name(name.clone());
+                c.announce_name().await?;
+                Ok(RenameResult { name })
+            }
+        },
     );
 
     let cl = c.clone();

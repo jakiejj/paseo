@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{RemovedParams, RemovedResult};
 use crate::code::{advertised, removed_url, ws_url};
 use crate::log::{ClusterLog, Flood, LwwLog};
-use crate::state::{ClusterCmd, ClusterState, Entry};
+use crate::state::{ClusterCmd, ClusterState, Entry, name_announcement};
 
 /// Calls stop after this many links (loops between hosts with stale views).
 pub const MAX_HOPS: u32 = 8;
@@ -207,6 +207,8 @@ pub struct Cluster {
     /// Offered reverse tunnels not yet subscribed, by tunnel id.
     tunnels: Mutex<HashMap<String, Tunnel>>,
     link_secret: Mutex<Option<String>>,
+    /// The name this host announces: `host_name` from config, updated by a rename.
+    name: Mutex<String>,
     hosts_dirty: Notify,
     flood_rx: Mutex<Option<mpsc::UnboundedReceiver<Flood>>>,
     /// Latest [`LinkReport`] per host, this one's included.
@@ -254,12 +256,32 @@ impl Cluster {
             reverse: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             link_secret: Mutex::new(secret),
+            name: Mutex::new(ctx.host_name.clone()),
             hosts_dirty: Notify::new(),
             flood_rx: Mutex::new(Some(flood_rx)),
             reports: Mutex::new(HashMap::new()),
             sync_timeout,
             anti_entropy,
         }))
+    }
+
+    /// The name this host announces about itself.
+    pub fn my_name(&self) -> String {
+        self.name.lock().expect("name lock").clone()
+    }
+
+    pub fn set_my_name(&self, name: String) {
+        *self.name.lock().expect("name lock") = name;
+    }
+
+    /// Proposes this host's name when its member record holds another. Runs on every connection,
+    /// so a stale record (a join under a default name) heals as soon as a link is up.
+    pub async fn announce_name(&self) -> ApiResult<()> {
+        let state = self.log.state();
+        if let Some(cmd) = name_announcement(&state, self.me(), &self.my_name()) {
+            self.log.propose(cmd).await?;
+        }
+        Ok(())
     }
 
     pub fn me(&self) -> &str {
@@ -747,7 +769,7 @@ impl Cluster {
                 // The record's name: a join may have made it unique.
                 name: member
                     .as_ref()
-                    .map_or_else(|| self.ctx.host_name.clone(), |m| m.name.clone()),
+                    .map_or_else(|| self.my_name(), |m| m.name.clone()),
                 address: member.and_then(|m| m.address),
                 reachable: true,
                 hops: Some(0),
@@ -993,6 +1015,10 @@ impl Cluster {
         flood: &mut mpsc::UnboundedReceiver<Vec<Entry>>,
     ) -> Option<Instant> {
         let half = slot.half();
+        // Before the exchange, so the peer learns the current name in this connection's first sync.
+        if let Err(e) = self.announce_name().await {
+            tracing::warn!(peer = slot.peer, half, "announce host name: {e}");
+        }
         // Set before the exchange so floods committed meanwhile queue up.
         slot.set_conn(Some(conn.clone()));
         let mut since = None;

@@ -106,6 +106,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ClusterCmd,
     },
+    /// This host: its name.
+    Host {
+        #[command(subcommand)]
+        cmd: HostCmd,
+    },
     /// Eternal Terminal: the embedded ET server's sessions.
     Et {
         #[command(subcommand)]
@@ -521,6 +526,13 @@ enum SkillCmd {
         #[arg(long)]
         name: Option<String>,
     },
+}
+
+/// This host's own settings.
+#[derive(Subcommand)]
+enum HostCmd {
+    /// Rename this host: its `host_name` in config.toml, and its member record on every peer.
+    Rename { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1374,6 +1386,11 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 api.show(View::Skills, "skill.add", p).await?
             }
         },
+        Cmd::Host { cmd } => {
+            let HostCmd::Rename { name } = cmd;
+            api.show(View::Json, "cluster.rename", json!({ "name": name }))
+                .await?
+        }
         Cmd::Cluster { cmd } => {
             let (method, p) = match cmd {
                 ClusterCmd::Create { name, address } => (

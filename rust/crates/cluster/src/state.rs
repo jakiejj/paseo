@@ -444,9 +444,93 @@ impl ClusterState {
     }
 }
 
+/// The command that makes this host's member record carry `name`. `None` when this host is not
+/// a live member, the record already has the name, or another live member holds it. The record's
+/// address is kept, so the announcement never drops how peers dial this host.
+pub fn name_announcement(state: &ClusterState, me: &str, name: &str) -> Option<ClusterCmd> {
+    let member = state.member(me)?;
+    if member.removed || member.name == name {
+        return None;
+    }
+    let taken = state
+        .members()
+        .iter()
+        .any(|m| !m.removed && m.host_id != me && m.name == name);
+    if taken {
+        return None;
+    }
+    Some(ClusterCmd::AddMember {
+        host_id: me.into(),
+        name: name.into(),
+        address: member.address,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_announced_after_a_restart_reaches_the_creator() -> anyhow::Result<()> {
+        let mut creator = ClusterState::default();
+        let add = |h: &str, name: &str, address: Option<&str>| ClusterCmd::AddMember {
+            host_id: h.into(),
+            name: name.into(),
+            address: address.map(String::from),
+        };
+        creator.merge(
+            add("creator", "box", None)
+                .into_entry(&creator, 1, "creator")
+                .expect("entry"),
+        );
+        // m1 joined under the default name, so the creator stores "host" with m1's address.
+        creator.merge(
+            add("m1", "host", Some("ws://m1"))
+                .into_entry(&creator, 2, "creator")
+                .expect("entry"),
+        );
+        // m1 restarts with its configured name and announces it.
+        let m1 = creator.clone();
+        let cmd = name_announcement(&m1, "m1", "m1pro").expect("the record is stale");
+        creator.merge(cmd.into_entry(&m1, 3, "m1").expect("entry"));
+        let m1_record = creator.member("m1").expect("m1 is a member");
+        assert_eq!(m1_record.name, "m1pro");
+        assert_eq!(m1_record.address.as_deref(), Some("ws://m1"));
+        Ok(())
+    }
+
+    #[test]
+    fn name_announcement_is_quiet_when_nothing_needs_saying() -> anyhow::Result<()> {
+        let mut s = ClusterState::default();
+        s.merge(
+            ClusterCmd::AddMember {
+                host_id: "a".into(),
+                name: "box".into(),
+                address: None,
+            }
+            .into_entry(&s, 1, "a")
+            .expect("entry"),
+        );
+        s.merge(
+            ClusterCmd::AddMember {
+                host_id: "b".into(),
+                name: "m1pro".into(),
+                address: None,
+            }
+            .into_entry(&s, 1, "b")
+            .expect("entry"),
+        );
+        assert!(
+            name_announcement(&s, "a", "box").is_none(),
+            "already has the name"
+        );
+        assert!(
+            name_announcement(&s, "a", "m1pro").is_none(),
+            "another live member holds it"
+        );
+        assert!(name_announcement(&s, "c", "box").is_none(), "not a member");
+        Ok(())
+    }
 
     fn apply(s: &mut ClusterState, cmd: ClusterCmd, at: i64, origin: &str) -> bool {
         let e = cmd

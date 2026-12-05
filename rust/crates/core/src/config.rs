@@ -312,6 +312,23 @@ fn kernel_nodename() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
+/// Persists `host_name` in `home/config.toml` and keeps the rest of the file. The file is
+/// replaced by rename, so a crash never leaves a half-written config.
+pub fn write_host_name(home: &Path, name: &str) -> anyhow::Result<()> {
+    let path = home.join("config.toml");
+    let mut table: toml::Table = match std::fs::read_to_string(&path) {
+        Ok(s) => toml::from_str(&s).with_context(|| path.display().to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(e) => return Err(e.into()),
+    };
+    table.insert("host_name".into(), toml::Value::String(name.into()));
+    let tmp = home.join("config.toml.tmp");
+    std::fs::create_dir_all(home)?;
+    std::fs::write(&tmp, toml::to_string(&table)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +337,20 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("config.toml"), toml)?;
         Config::load(dir.path())
+    }
+
+    #[test]
+    fn write_host_name_keeps_the_rest_of_the_file() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[server]\nlisten = \"127.0.0.1:1\"\n",
+        )?;
+        write_host_name(dir.path(), "m1pro")?;
+        let cfg = Config::load(dir.path())?;
+        assert_eq!(cfg.host_name(), "m1pro");
+        assert_eq!(cfg.server.listen.addrs(), ["127.0.0.1:1"]);
+        Ok(())
     }
 
     #[test]
