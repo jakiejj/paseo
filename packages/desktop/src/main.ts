@@ -759,6 +759,10 @@ function getAppDistDir(): string {
 }
 
 function getWindowIconCandidates(): string[] {
+  // FORK(rs-icon): Paseo RS shows the blue icon in dev too; packaged RS ships it as icon.png.
+  if (isRustDesktopDaemon && !app.isPackaged) {
+    return [path.resolve(__dirname, "../assets/rs/icon.png")];
+  }
   if (app.isPackaged) {
     if (process.platform === "win32") {
       return [

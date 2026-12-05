@@ -337,4 +337,43 @@ describe("app icons", () => {
       expect(existsSync(resolve(__dirname, "public", icon.src.replace(/^\//, "")))).toBe(true);
     }
   });
+
+  // FORK(rs-icon): the Rust build gets the blue icon set; upstream builds keep the black one.
+  // Each variant loads app.config.js in a child process: Expo caches the config per process.
+  it("picks the blue RS icon set for the rust variant and the black set otherwise", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const readExpo = (variant: string | undefined) => {
+      const env = { ...process.env };
+      delete env.APP_VARIANT;
+      if (variant) env.APP_VARIANT = variant;
+      const out = execFileSync(
+        process.execPath,
+        [
+          "-e",
+          "const c = require('./app.config.js'); process.stdout.write(JSON.stringify((c.default || c).expo))",
+        ],
+        { cwd: __dirname, env, encoding: "utf8" },
+      );
+      return JSON.parse(out);
+    };
+
+    const rust = readExpo("rust");
+    expect(rust.icon).toBe("./assets/images/rs/icon.png");
+    expect(rust.ios.icon).toBe("./assets/images/rs/Paseo-rs.icon");
+    expect(rust.web.favicon).toBe("./assets/images/rs/favicon.png");
+    for (const file of [rust.icon, rust.web.favicon, rust.ios.icon]) {
+      expect(existsSync(resolve(__dirname, file))).toBe(true);
+    }
+    const iconJson = JSON.parse(
+      readFileSync(resolve(__dirname, "assets/images/rs/Paseo-rs.icon/icon.json"), "utf8"),
+    );
+    expect(iconJson.fill.solid).toBe("srgb:0.14510,0.38824,0.92157,1.00000");
+
+    const production = readExpo(undefined);
+    expect(production.icon).toBe("./assets/images/icon.png");
+    expect(production.ios.icon).toBe("./assets/images/Paseo.icon");
+    expect(production.web.favicon).toBe("./assets/images/favicon.png");
+  }, 60_000);
 });
