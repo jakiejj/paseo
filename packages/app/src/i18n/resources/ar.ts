@@ -89,6 +89,7 @@ export const ar: TranslationResources = {
     navigation: {
       back: "رجوع",
       forward: "تقدم",
+      exitSettings: "الخروج من الإعدادات",
     },
     menu: {
       toggleSidebar: "تبديل الشريط الجانبي",

@@ -67,6 +67,7 @@ import {
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
 import { NavigationHistoryButtons } from "@/navigation/history/navigation-history-buttons";
+import { ExitSettingsButton } from "@/components/headers/sidebar-menu-toggle";
 import { setNavigationLeaveGuard } from "@/navigation/history/runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
@@ -1241,6 +1242,7 @@ function SettingsSidebar({
               style={sidebarStyles.historyHeader}
               testID="settings-sidebar-header"
             >
+              {windowOwnsTopLeft ? null : <ExitSettingsButton tooltipSide="bottom" />}
               <NavigationHistoryButtons extraMutedIcons={windowOwnsTopLeft} />
             </WindowChromeSafeArea>
           </View>

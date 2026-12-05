@@ -90,6 +90,7 @@ export const ru: TranslationResources = {
     navigation: {
       back: "Назад",
       forward: "Вперёд",
+      exitSettings: "Выйти из настроек",
     },
     menu: {
       toggleSidebar: "Переключить боковую панель",

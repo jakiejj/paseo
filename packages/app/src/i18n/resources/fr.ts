@@ -90,6 +90,7 @@ export const fr: TranslationResources = {
     navigation: {
       back: "Précédent",
       forward: "Suivant",
+      exitSettings: "Quitter les paramètres",
     },
     menu: {
       toggleSidebar: "Afficher/masquer la barre latérale",

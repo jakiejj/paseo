@@ -119,3 +119,31 @@ describe("navigation history store", () => {
     expect(entries()).toEqual([workspace("a"), workspace("c")]);
   });
 });
+
+describe("exit from Settings", () => {
+  function screen(pathname: string): NavigationPlace {
+    return { kind: "screen", pathname, serverId: null };
+  }
+
+  it("moves to the place before Settings and keeps Settings ahead for Forward", () => {
+    const { clock, history, entries, index } = setup();
+    history.observe(workspace("a"));
+    clock.advance(NAVIGATION_SETTLE_MS);
+    history.observe(screen("/settings/general"));
+    clock.advance(NAVIGATION_SETTLE_MS);
+
+    expect(history.exitSettings(always)).toEqual(workspace("a"));
+    expect(index()).toBe(0);
+    expect(entries()).toEqual([workspace("a"), screen("/settings/general")]);
+  });
+
+  it("returns null and leaves the history alone when nothing earlier is available", () => {
+    const { clock, history, entries, index } = setup();
+    history.observe(screen("/settings/general"));
+    clock.advance(NAVIGATION_SETTLE_MS);
+
+    expect(history.exitSettings(always)).toBeNull();
+    expect(index()).toBe(0);
+    expect(entries()).toEqual([screen("/settings/general")]);
+  });
+});

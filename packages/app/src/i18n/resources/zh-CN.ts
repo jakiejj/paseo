@@ -89,6 +89,7 @@ export const zhCN: TranslationResources = {
     navigation: {
       back: "后退",
       forward: "前进",
+      exitSettings: "退出设置",
     },
     menu: {
       toggleSidebar: "切换侧边栏",

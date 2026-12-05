@@ -96,8 +96,27 @@ export function replaceCurrentNavigationPlace(
  * Settings is a place you step into from somewhere else, so Back always leaves it:
  * with nothing earlier in the history it goes to the last workspace.
  */
+export function isSettingsPathname(pathname: string): boolean {
+  return pathname === "/settings" || pathname.startsWith("/settings/");
+}
+
 export function isSettingsNavigationPlace(place: NavigationPlace | null): boolean {
-  return place?.kind === "screen" && place.pathname.startsWith("/settings");
+  return place?.kind === "screen" && isSettingsPathname(place.pathname);
+}
+
+/**
+ * Index of the nearest place at or before the current one that is not Settings and
+ * is available, or null when there is none. Exit from Settings goes there.
+ */
+export function findPlaceBeforeSettingsIndex(
+  state: NavigationHistoryState,
+  isAvailable: (place: NavigationPlace) => boolean,
+): number | null {
+  for (let candidate = state.index; candidate >= 0; candidate -= 1) {
+    const place = state.entries[candidate];
+    if (place && !isSettingsNavigationPlace(place) && isAvailable(place)) return candidate;
+  }
+  return null;
 }
 
 export function canGoBackFromNavigationPlace(state: NavigationHistoryState): boolean {

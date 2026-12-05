@@ -87,6 +87,7 @@ export const en = {
     navigation: {
       back: "Back",
       forward: "Forward",
+      exitSettings: "Exit settings",
     },
     menu: {
       toggleSidebar: "Toggle sidebar",

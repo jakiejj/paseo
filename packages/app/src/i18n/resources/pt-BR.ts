@@ -90,6 +90,7 @@ export const ptBR: TranslationResources = {
     navigation: {
       back: "Voltar",
       forward: "Avançar",
+      exitSettings: "Sair das configurações",
     },
     menu: {
       toggleSidebar: "Alternar barra lateral",

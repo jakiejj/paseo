@@ -89,6 +89,7 @@ export const ko: TranslationResources = {
     navigation: {
       back: "뒤로",
       forward: "앞으로",
+      exitSettings: "설정 나가기",
     },
     menu: {
       toggleSidebar: "사이드바 토글",

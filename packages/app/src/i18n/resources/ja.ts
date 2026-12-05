@@ -90,6 +90,7 @@ export const ja: TranslationResources = {
     navigation: {
       back: "戻る",
       forward: "進む",
+      exitSettings: "設定を終了",
     },
     menu: {
       toggleSidebar: "サイドバーを切り替え",

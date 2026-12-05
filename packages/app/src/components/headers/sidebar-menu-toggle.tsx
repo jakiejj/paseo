@@ -2,7 +2,8 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { PanelLeft } from "lucide-react-native";
+import { ArrowUp, PanelLeft } from "lucide-react-native";
+import { usePathname } from "expo-router";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -17,8 +18,15 @@ import {
   NavigationHistoryButtons,
   NavigationHistoryButtonsPlaceholder,
 } from "@/navigation/history/navigation-history-buttons";
+import { isSettingsPathname } from "@/navigation/history/model";
+import { exitSettingsNow } from "@/navigation/history/runtime";
+import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import type { ShortcutKey } from "@/utils/format-shortcut";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
+const ThemedArrowUp = withUnistyles(ArrowUp);
+
+const NO_SHORTCUT_KEYS: ShortcutKey[] = [];
 
 interface SidebarMenuToggleProps {
   style?: StyleProp<ViewStyle>;
@@ -100,6 +108,44 @@ function SidebarMenuToggleButton({
   );
 }
 
+/**
+ * Up arrow that leaves Settings for the place before it. Wide layouts only; compact keeps
+ * its own Back. It sits where the sidebar toggle sits on other screens.
+ */
+export function ExitSettingsButton({
+  extraMutedIdleIcon = false,
+  style,
+  tooltipSide = "right",
+}: {
+  extraMutedIdleIcon?: boolean;
+  style?: StyleProp<ViewStyle>;
+  tooltipSide?: SidebarMenuToggleProps["tooltipSide"];
+}) {
+  const { t } = useTranslation();
+  const exitKeys = useShortcutKeys("toggle-settings")?.[0] ?? NO_SHORTCUT_KEYS;
+  const label = t("shell.navigation.exitSettings");
+  return (
+    <HeaderToggleButton
+      onPress={exitSettingsNow}
+      tooltipLabel={label}
+      tooltipKeys={exitKeys}
+      tooltipSide={tooltipSide}
+      testID="exit-settings-button"
+      nativeID="exit-settings-button"
+      style={style}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <ThemedArrowUp
+        size={iconButtonChromeGlyphSize("large")}
+        strokeWidth={1.5}
+        uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
+      />
+    </HeaderToggleButton>
+  );
+}
+
 export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
   const isMobile = useIsCompactFormFactor();
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
@@ -140,15 +186,24 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
+  const inSettings = isSettingsPathname(usePathname());
   const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
   return (
     <View style={styles.desktopRow}>
-      <SidebarMenuToggleButton
-        {...props}
-        isMobile={false}
-        extraMutedIdleIcon
-        resolvedStyle={resolvedStyle}
-      />
+      {inSettings ? (
+        <ExitSettingsButton
+          extraMutedIdleIcon
+          style={resolvedStyle}
+          tooltipSide={props.tooltipSide}
+        />
+      ) : (
+        <SidebarMenuToggleButton
+          {...props}
+          isMobile={false}
+          extraMutedIdleIcon
+          resolvedStyle={resolvedStyle}
+        />
+      )}
       <NavigationHistoryButtons tooltipSide={props.tooltipSide ?? "right"} extraMutedIcons />
     </View>
   );

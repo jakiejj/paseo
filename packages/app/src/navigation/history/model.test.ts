@@ -3,7 +3,10 @@ import {
   canGoBackFromNavigationPlace,
   canTraverseNavigationHistory,
   EMPTY_NAVIGATION_HISTORY,
+  findPlaceBeforeSettingsIndex,
   getCurrentNavigationPlace,
+  isSameNavigationPlace,
+  isSettingsPathname,
   pushNavigationPlace,
   replaceCurrentNavigationPlace,
   resolveNavigationPlace,
@@ -251,5 +254,57 @@ describe("Back from Settings", () => {
     let history = pushNavigationPlace(EMPTY_NAVIGATION_HISTORY, workspace("a"));
     history = pushNavigationPlace(history, screen("/sessions"));
     expect(canGoBackFromNavigationPlace(history)).toBe(true);
+  });
+});
+
+describe("exit from Settings", () => {
+  const anyPlace = () => true;
+
+  it("finds the nearest earlier place that is not Settings", () => {
+    const state: NavigationHistoryState = {
+      entries: [
+        workspace("a"),
+        screen("/sessions"),
+        screen("/settings/general"),
+        screen("/settings/hosts"),
+      ],
+      index: 3,
+    };
+    expect(findPlaceBeforeSettingsIndex(state, anyPlace)).toBe(1);
+  });
+
+  it("skips earlier places that are no longer available", () => {
+    const state: NavigationHistoryState = {
+      entries: [workspace("a"), workspace("gone"), screen("/settings/general")],
+      index: 2,
+    };
+    expect(
+      findPlaceBeforeSettingsIndex(
+        state,
+        (place) => !isSameNavigationPlace(place, workspace("gone")),
+      ),
+    ).toBe(0);
+  });
+
+  it("finds nothing when only Settings places come before", () => {
+    const state: NavigationHistoryState = {
+      entries: [screen("/settings/general"), screen("/settings/hosts")],
+      index: 1,
+    };
+    expect(findPlaceBeforeSettingsIndex(state, anyPlace)).toBeNull();
+  });
+
+  it("finds nothing on an empty history", () => {
+    expect(findPlaceBeforeSettingsIndex(EMPTY_NAVIGATION_HISTORY, anyPlace)).toBeNull();
+  });
+});
+
+describe("isSettingsPathname", () => {
+  it("matches the settings routes and nothing that only starts with the same letters", () => {
+    expect(isSettingsPathname("/settings")).toBe(true);
+    expect(isSettingsPathname("/settings/general")).toBe(true);
+    expect(isSettingsPathname("/settings/hosts/srv/plugins")).toBe(true);
+    expect(isSettingsPathname("/settings-old")).toBe(false);
+    expect(isSettingsPathname("/h/srv/workspace/ws")).toBe(false);
   });
 });

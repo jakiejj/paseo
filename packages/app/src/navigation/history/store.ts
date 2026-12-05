@@ -1,6 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import {
   EMPTY_NAVIGATION_HISTORY,
+  findPlaceBeforeSettingsIndex,
   getCurrentNavigationPlace,
   isSameNavigationPlace,
   pushNavigationPlace,
@@ -94,6 +95,19 @@ export function createNavigationHistoryStore(timers: NavigationHistoryTimers = d
     },
     /** Commits a place that has not settled yet, so Back starts from it. */
     flush,
+    /**
+     * Moves the pointer to the place before Settings and returns it, or null when
+     * there is none. Settings entries stay ahead, so Forward returns to them.
+     */
+    exitSettings(isAvailable: (place: NavigationPlace) => boolean): NavigationPlace | null {
+      flush();
+      const { history } = store.getState();
+      const index = findPlaceBeforeSettingsIndex(history, isAvailable);
+      if (index === null) return null;
+      setHistory({ entries: history.entries, index });
+      traversalLandingDeadline = timers.now() + NAVIGATION_TRAVERSAL_LANDING_MS;
+      return history.entries[index] ?? null;
+    },
     /**
      * Moves the history pointer and returns the place to open, or null when there
      * is nowhere available to go.

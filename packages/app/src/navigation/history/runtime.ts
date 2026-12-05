@@ -54,9 +54,11 @@ export function isNavigationPlaceAvailable(place: NavigationPlace): boolean {
   return place.serverId === null || isHostKnown(place.serverId);
 }
 
-function openNavigationPlace(place: NavigationPlace): void {
+function openNavigationPlace(place: NavigationPlace, options: { replace?: boolean } = {}): void {
   if (place.kind === "screen") {
-    router.push(place.pathname as Href);
+    // Leaving Settings swaps its entry: pushing would stack the target above Settings.
+    if (options.replace) router.replace(place.pathname as Href);
+    else router.push(place.pathname as Href);
     return;
   }
   navigateToWorkspace({ serverId: place.serverId, workspaceId: place.workspaceId });
@@ -89,6 +91,24 @@ function traverse(direction: NavigationDirection): void {
   if (direction === "back" && isSettingsNavigationPlace(current)) {
     returnFromSettings({ kind: "root" });
   }
+}
+
+function exit(): void {
+  const target = navigationHistoryStore.exitSettings(isNavigationPlaceAvailable);
+  if (target) {
+    openNavigationPlace(target, { replace: true });
+    return;
+  }
+  returnFromSettings({ kind: "root" });
+}
+
+/** Leaves Settings for the last place before it, or the last workspace when there is none. */
+export function exitSettingsNow(): void {
+  if (leaveGuard) {
+    leaveGuard(exit);
+    return;
+  }
+  exit();
 }
 
 /** Goes one place Back or Forward; does nothing when there is nowhere to go. */
