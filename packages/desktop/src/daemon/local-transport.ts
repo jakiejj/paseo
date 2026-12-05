@@ -1,4 +1,4 @@
-import { createEtTunnel, describeEtTunnelFailure } from "@getpaseo/client/node";
+import { createEtTunnel, describeEtTunnelFailure } from "@getpaseo/client/node/lean";
 import { validateEtHost, type EtTransportTarget } from "@getpaseo/protocol/et-transport";
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
 import { BrowserWindow } from "electron";

@@ -1,4 +1,4 @@
-import { createSshTunnel } from "@getpaseo/client/node";
+import { createSshTunnel } from "@getpaseo/client/node/lean";
 import {
   buildSshTunnelArgs,
   DEFAULT_SSH_DAEMON_PORT,
@@ -6,7 +6,7 @@ import {
 } from "@getpaseo/protocol/ssh-transport";
 import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
 
-export { resolveSshFailureDetail } from "@getpaseo/client/node";
+export { resolveSshFailureDetail } from "@getpaseo/client/node/lean";
 
 export interface SshProxyTarget {
   host: string;

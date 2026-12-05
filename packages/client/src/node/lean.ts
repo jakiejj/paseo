@@ -11,6 +11,7 @@ export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
+export { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
 export { DaemonClientCore };
 export {
   createTerminalActions,

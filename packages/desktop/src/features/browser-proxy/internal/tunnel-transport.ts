@@ -7,7 +7,7 @@ import {
 import {
   WSTunnelHandshakeResponseSchema,
   type WSTunnelHandshakeResponse,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/network-tunnel/handshake";
 import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
 
 export interface TunnelReadyLimits {

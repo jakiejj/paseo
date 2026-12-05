@@ -46,6 +46,8 @@ import {
   WorkspaceScriptTunnelSchema,
 } from "./tunnels.js";
 export * from "./tunnels.js";
+export * from "./network-tunnel/handshake.js";
+import { WSTunnelHelloMessageSchema } from "./network-tunnel/handshake.js";
 import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
@@ -9117,29 +9119,6 @@ export const WSHelloRejectedMessageSchema = z.object({
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
 
-export const WSTunnelHelloMessageSchema = z.object({
-  type: z.literal("tunnel_hello"),
-  ticket: z.string().min(1),
-});
-
-export const WSTunnelReadyMessageSchema = z.object({
-  type: z.literal("tunnel_ready"),
-  maxFramePayloadBytes: z.number().int().positive(),
-  initialStreamWindowBytes: z.number().int().positive(),
-  initialConnectionWindowBytes: z.number().int().positive(),
-});
-
-export const WSTunnelErrorMessageSchema = z.object({
-  type: z.literal("tunnel_error"),
-  code: z.string().min(1),
-  message: z.string(),
-});
-
-export const WSTunnelHandshakeResponseSchema = z.discriminatedUnion("type", [
-  WSTunnelReadyMessageSchema,
-  WSTunnelErrorMessageSchema,
-]);
-
 // Complete WebSocket message schemas
 export const WSInboundMessageSchema = z.discriminatedUnion("type", [
   WSPingMessageSchema,
@@ -9158,10 +9137,6 @@ export const WSOutboundMessageSchema = z.discriminatedUnion("type", [
 export type WSInboundMessage = z.infer<typeof WSInboundMessageSchema>;
 export type WSOutboundMessage = z.infer<typeof WSOutboundMessageSchema>;
 export type WSHelloMessage = z.infer<typeof WSHelloMessageSchema>;
-export type WSTunnelHelloMessage = z.infer<typeof WSTunnelHelloMessageSchema>;
-export type WSTunnelReadyMessage = z.infer<typeof WSTunnelReadyMessageSchema>;
-export type WSTunnelErrorMessage = z.infer<typeof WSTunnelErrorMessageSchema>;
-export type WSTunnelHandshakeResponse = z.infer<typeof WSTunnelHandshakeResponseSchema>;
 
 // ============================================================================
 // Helper functions for message conversion
