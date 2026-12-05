@@ -85,3 +85,32 @@ export function findQuoteSpans(raw: string, quote: string): QuoteSpan[] {
 export function locateQuoteSpan(raw: string, quote: string, occurrence: number): QuoteSpan | null {
   return findQuoteSpans(raw, quote)[occurrence] ?? null;
 }
+
+/**
+ * The reply's text as the native text view lays it out: block markers and inline syntax removed,
+ * one line per source line. A native selection's offsets index this text.
+ */
+export function nativeReplyText(markdown: string): string {
+  return markdown
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) =>
+      stripInlineMarkdown(line.replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|(?:[-*+]|\d+[.)])\s+)/, "")),
+    )
+    .join("\n");
+}
+
+/**
+ * The occurrence of `quote` that a native selection starting at `offset` of the reply's text is,
+ * counted the way the web surface counts it. Undefined when no match starts at or after `offset`.
+ */
+export function occurrenceAtOffset(
+  markdown: string,
+  quote: string,
+  offset: number,
+): number | undefined {
+  const index = findQuoteSpans(nativeReplyText(markdown), quote).findIndex(
+    (span) => span.start >= offset,
+  );
+  return index >= 0 ? index : undefined;
+}
