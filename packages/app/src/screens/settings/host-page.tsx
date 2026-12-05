@@ -160,7 +160,7 @@ function HostNotFound() {
   );
 }
 
-function HostStatusBadges({ serverId }: { serverId: string }) {
+export function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);

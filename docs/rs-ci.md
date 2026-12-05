@@ -28,6 +28,8 @@ The M1 Pro is not in the RS cluster yet. Its unit ships disabled (`scripts/ci/sh
 4. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
 5. Records the verdict and sends one ntfy message per verdict.
 
+The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`, so the daemon, the apps and the verdict carry one label, `0.1.0-<revision>`. The verdict line records that label next to the commit, and the deploy wrappers print `<attempt> <label>` on stdout.
+
 Rules:
 
 - At most one deploy per host per 30 minutes. A newer commit that arrives inside the gap is built and deployed when the gap passes.

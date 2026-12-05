@@ -87,9 +87,11 @@ ntfy() { # one message per verdict; the topic comes from the cluster record
 get() { cat "$STATE/$1" 2>/dev/null; }
 put() { printf '%s\n' "$2" > "$STATE/$1.tmp" && mv "$STATE/$1.tmp" "$STATE/$1"; }
 
+# LABEL is the build's version label (`0.1.0-<revision>`, from the binary's --version), set once the
+# deploy wrapper has built it. A verdict names the commit and the label it was for.
 record() { # commit verdict detail
-  put last "$1 $2 $(date +%s) $3"
-  put "verdict.$1" "$2 $(date +%s) $3"
+  put last "$1 $2 ${LABEL:--} $(date +%s) $3"
+  put "verdict.$1" "$2 ${LABEL:--} $(date +%s) $3"
 }
 
 if [ "$CMD" = status ]; then
@@ -129,8 +131,11 @@ if [ "$ROLE" = m1 ]; then
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
   c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")
   log "deploying bundle $c from bakery"
-  if "$DEPLOY" "$out" >>"$LOG" 2>&1; then
-    ATT=$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)
+  # The bundle was built from $c, so its build revision is $c.
+  export PASEO_BUILD_REVISION=$c
+  if OUT=$("$DEPLOY" "$out" 2>>"$LOG"); then
+    read -r ATT LABEL _ <<<"$OUT"
+    ATT=${ATT:-$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)}
     date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
     if "$PASEO" daemon upgrades --wait "$ATT" >>"$LOG" 2>&1; then
       put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
@@ -144,7 +149,12 @@ if [ "$ROLE" = m1 ]; then
 fi
 
 git -C "$REPO" fetch -q fork || { log "fetch failed"; exit 0; }
-TARGET=$(git -C "$REPO" rev-parse --short=9 fork/main)
+# The build's revision comes from jj, the same way every other build names itself
+# (scripts/build-revision.mjs). Builds read it from PASEO_BUILD_REVISION, so the daemon, the
+# app and the verdict all carry one string.
+TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)' 2>/dev/null)
+[ -n "$TARGET" ] || { log "jj could not name fork/main; not building"; exit 0; }
+export PASEO_BUILD_REVISION=$TARGET
 SEEN=$(get seen)
 if [ "$TARGET" = "$SEEN" ]; then exit 0; fi
 put seen "$TARGET"   # newest only: a commit that moved on before its build starts is skipped
@@ -160,7 +170,7 @@ fi
 [ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; exit 0; }
 
 log "building $TARGET"
-if ! "$DEPLOY" "$TARGET" >>"$LOG" 2>&1; then
+if ! OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); then
   # The deploy wrapper builds, then starts the upgrade. A build failure ends here.
   ENDS=$(tail -40 "$LOG" | grep -iE "error|failed" | tail -3 | tr '\n' ' ' | cut -c1-300)
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
@@ -171,7 +181,8 @@ if ! "$DEPLOY" "$TARGET" >>"$LOG" 2>&1; then
   exit 1
 fi
 
-ATTEMPT=$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)
+read -r ATTEMPT LABEL _ <<<"$OUT"
+[ -n "$ATTEMPT" ] || ATTEMPT=$("$PASEO" daemon upgrades --last 1 2>/dev/null | awk '{print $1}' | head -1)
 [ -n "$ATTEMPT" ] || { log "no attempt found after deploy"; exit 1; }
 date +%s > "$STATE/last_deploy_at"
 record "$TARGET" trial "$ATTEMPT"

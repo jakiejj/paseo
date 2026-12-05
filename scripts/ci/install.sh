@@ -10,7 +10,7 @@ ROLE=${1:?m2 | bakery}
 # Directories of the tools the loop needs, deduplicated, in the order the shell finds them.
 tool_path() {
   local d out=""
-  for t in npm node cargo git; do
+  for t in npm node cargo git jj; do
     d=$(command -v "$t" 2>/dev/null) || continue
     # Only absolute paths: a bare name (a builtin) would put the current directory on PATH.
     case "$d" in /*) d=$(dirname "$d") ;; *) continue ;; esac

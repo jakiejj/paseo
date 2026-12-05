@@ -81,6 +81,8 @@ export interface DesktopDaemonStatus {
   pid: number | null;
   home: string;
   version: string | null;
+  /** The daemon's display label (`version` plus build revision); compare builds with it. */
+  versionLabel?: string | null;
   desktopManaged: boolean;
   ownedByDesktop: boolean;
   startedAt: string | null;

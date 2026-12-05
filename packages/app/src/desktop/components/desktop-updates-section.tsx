@@ -319,6 +319,15 @@ function showsVersionMismatch(appVersion: string | null, daemonVersion: string |
   return !isRustDaemonAdapterBuild && isVersionMismatch(appVersion, daemonVersion);
 }
 
+// The label is the daemon's own (host.info / daemon.status): the same string the Hosts screen shows.
+function daemonDetailText(
+  t: (key: string, options: { pid: number | string }) => string,
+  status: { pid: number | null; versionLabel?: string | null } | null,
+): string {
+  const pid = t("desktop.daemon.status.pid", { pid: status?.pid ? status.pid : "—" });
+  return [pid, status?.versionLabel].filter(Boolean).join(" · ");
+}
+
 export function LocalDaemonSection() {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
@@ -353,9 +362,7 @@ export function LocalDaemonSection() {
     (daemonStatus?.status === "running"
       ? t("desktop.daemon.status.running")
       : t("desktop.daemon.status.notRunning"));
-  const daemonStatusDetailText = t("desktop.daemon.status.pid", {
-    pid: daemonStatus?.pid ? daemonStatus.pid : "—",
-  });
+  const daemonStatusDetailText = daemonDetailText(t, daemonStatus);
   const isDaemonManagementPaused = !daemonSettings.manageBuiltInDaemon;
 
   const { isUpdating: isUpdatingDaemonManagement, toggle: handleToggleDaemonManagement } =

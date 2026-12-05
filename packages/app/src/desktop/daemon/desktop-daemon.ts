@@ -23,6 +23,8 @@ export interface DesktopDaemonStatus {
   pid: number | null;
   home: string;
   version: string | null;
+  /** The daemon's display label (`version` plus build revision), from its own status. */
+  versionLabel?: string | null;
   desktopManaged: boolean;
   ownedByDesktop: boolean;
   startedAt: string | null;
@@ -140,6 +142,7 @@ function parseDesktopDaemonStatus(raw: unknown): DesktopDaemonStatus {
     pid: toNumberOrNull(raw.pid),
     home: toStringOrNull(raw.home) ?? "",
     version: toStringOrNull(raw.version),
+    versionLabel: toStringOrNull(raw.versionLabel),
     desktopManaged: raw.desktopManaged === true,
     ownedByDesktop: raw.ownedByDesktop === true,
     startedAt: typeof raw.startedAt === "string" ? raw.startedAt : null,

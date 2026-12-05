@@ -322,6 +322,7 @@ export function statusFromRustDaemonStatus(input: {
     pid: typeof payload.pid === "number" ? payload.pid : pid,
     home,
     version: typeof payload.version === "string" ? payload.version : null,
+    versionLabel: typeof payload.version_label === "string" ? payload.version_label : null,
     desktopManaged: launchedByDesktop,
     ownedByDesktop: owned?.pid === pid,
     startedAt: launchedByDesktop && launch ? launch.startedAt : input.since,
@@ -528,9 +529,13 @@ async function startRustDaemon(): Promise<DesktopDaemonStatus> {
   const current = await resolveRustDaemonStatus();
   if (current.status === "running" || current.status === "starting") {
     const bundled = await resolveBundledVersion();
-    if (!current.desktopManaged || sameVersion(bundled, current.version)) return current;
+    // Both sides are build labels (`--version` and daemon.status): a rebuilt binary with the same
+    // semver is a different build and restarts too.
+    if (!current.desktopManaged || sameVersion(bundled, current.versionLabel ?? current.version)) {
+      return current;
+    }
     logLifecycle("daemon version differs from the bundled one, restarting", {
-      daemonVersion: current.version,
+      daemonVersion: current.versionLabel ?? current.version,
       bundledVersion: bundled,
     });
     await stopRustDaemon("version_mismatch");

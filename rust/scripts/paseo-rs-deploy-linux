@@ -20,7 +20,8 @@ LIVE_BIN=${PASEO_DEPLOY_BIN:-$HOME/.local/bin/paseo-rs}
 H=${PASEO_RS_HOME:-$HOME/.paseo-rs}
 LIVE_WEB=$H/web
 LOG=$H/deploy.log
-log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
+# Logs go to stderr: stdout carries only "<attempt> <label>" for the caller.
+log() { echo "$(date '+%F %T') $*" | tee -a "$LOG" >&2; }
 
 # After the verdict: swap the web app in on a pass.
 if [ "${1:-}" = --follow ]; then
@@ -39,7 +40,9 @@ if [ "${1:-}" = --follow ]; then
 fi
 
 git -C "$REPO" fetch -q fork
-C=$(git -C "$REPO" rev-parse --short "${1:-fork/main}")
+C=$(git -C "$REPO" rev-parse --short=9 "${1:-fork/main}")
+# The build names itself with this revision: build.rs and the web app read it.
+export PASEO_BUILD_REVISION="$C"
 log "deploy $C: building"
 cd "$SRC"
 git fetch -q "$REPO" "$C" 2>/dev/null || git fetch -q fork
@@ -59,10 +62,12 @@ if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/de
   exec "$HOME/.local/bin/paseo-rs-deploy.legacy" "$TARGET/deploy/paseo" "$WEB" "$C"
 fi
 
-OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$C")
+# The label is what the built binary reports (`paseo --version`), the same string the daemon shows.
+LABEL=$("$TARGET/deploy/paseo" --version | awk '{print $2}')
+OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$LABEL")
 ATTEMPT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
-log "deploy $C: upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
+log "deploy $C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, 5 min trial)"
 # The follower runs in its own unit: pass this shell's PATH (node, cargo) explicitly.
 systemd-run --user --collect --unit="paseo-rs-deploy-$C-$(date +%s)" --setenv=PATH="$PATH" \
   "$(readlink -f "$0")" --follow "$ATTEMPT" "$WEB" "$C" >/dev/null
-echo "$ATTEMPT"
+echo "$ATTEMPT $LABEL"
