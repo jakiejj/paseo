@@ -321,9 +321,16 @@ async fn passes() -> anyhow::Result<()> {
     if owner == h.pid {
         bail!("the old process still owns the home");
     }
-    let anchor = command_of(h.pid);
-    if !anchor.contains("daemon anchor") {
-        bail!("the service process is not the anchor: {anchor:?}");
+    // The standby records the pass, then execs the anchor.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !command_of(h.pid).contains("daemon anchor") {
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "the service process is not the anchor: {:?}",
+                command_of(h.pid)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !PathBuf::from(format!("{}.previous", h.bin.display())).exists()
         || PathBuf::from(format!("{}.candidate", h.bin.display())).exists()
