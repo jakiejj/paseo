@@ -1,5 +1,0 @@
-{"name":"edits","remote":null,"present":true,"conflict":false,"tracked":false,"synced":true,"change_ids":["zloxxxwymkxlnnypyztyuuonouptvlvm"],"commit_ids":["9f6ffca401a190b4b847f46c064969c1412407ef"]}
-{"name":"edits","remote":"git","present":true,"conflict":false,"tracked":true,"synced":true,"change_ids":["zloxxxwymkxlnnypyztyuuonouptvlvm"],"commit_ids":["9f6ffca401a190b4b847f46c064969c1412407ef"]}
-{"name":"main","remote":null,"present":true,"conflict":false,"tracked":false,"synced":false,"change_ids":["lrwommqnmzknmrwylywxxlrwprkrmssm"],"commit_ids":["f34f7b9834d71c38c54c2180b6fa82af55b41ac4"]}
-{"name":"main","remote":"git","present":true,"conflict":false,"tracked":true,"synced":true,"change_ids":["lrwommqnmzknmrwylywxxlrwprkrmssm"],"commit_ids":["f34f7b9834d71c38c54c2180b6fa82af55b41ac4"]}
-{"name":"main","remote":"origin","present":true,"conflict":false,"tracked":true,"synced":false,"change_ids":["ovkzmwqptzowypzupowypxzkmtmruoxs"],"commit_ids":["7031f6d9759c30ad35e6e49b474e87fa9f3f6257"]}

@@ -1,4 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <!-- Network-change callbacks, so open ET tunnels recover as soon as the path changes. -->
-  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-</manifest>
