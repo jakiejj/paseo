@@ -13,6 +13,15 @@ describe("pageDaemonConnectionHint", () => {
     ).toEqual({ listen: "box.local:7767", useTls: false });
   });
 
+  it("keeps the WebSocket host identical to the page host for loopback cookie sign-in", () => {
+    expect(
+      pageDaemonConnectionHint({
+        ...page,
+        location: { protocol: "http:", hostname: "127.0.0.1", port: "7767" },
+      }),
+    ).toEqual({ listen: "127.0.0.1:7767", useTls: false });
+  });
+
   it("uses TLS and the default port for https pages", () => {
     expect(
       pageDaemonConnectionHint({

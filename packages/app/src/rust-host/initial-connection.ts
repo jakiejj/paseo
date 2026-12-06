@@ -27,6 +27,8 @@ export function pageDaemonConnectionHint(input: {
   if (!location.hostname) {
     return null;
   }
+  // Loopback DNS names can resolve to the same daemon, but browser cookies are
+  // scoped to the exact host used for sign-in. Keep the websocket on this page's host.
   const port = location.port || (useTls ? "443" : "80");
   return { listen: `${location.hostname}:${port}`, useTls };
 }
