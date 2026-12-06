@@ -64,6 +64,9 @@ import { getIsElectron, isDev, isWeb } from "@/constants/platform";
 import { isRustDaemonAdapterBuild } from "@/rust-host/client";
 import { pageDaemonConnectionHint } from "@/rust-host/initial-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import { acquireProbeSlot, isLimitExceededError, limitRetryDelayMs } from "./host-probe-limits";
+
+const noopRelease = (): void => undefined;
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -851,6 +854,9 @@ export class HostRuntimeController {
   private started = false;
   private connectionFirstSeenAt = new Map<string, number>();
   private connectionLastProbedAt = new Map<string, number>();
+  /** Probes refused with `limit_exceeded` in a row, per connection; cleared by a successful probe. */
+  private limitRefusals = new Map<string, number>();
+  private limitRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private switchCandidateConnectionId: string | null = null;
   private switchCandidateHitCount = 0;
   private inactiveOnlineProbeBackoffStep = 0;
@@ -938,6 +944,8 @@ export class HostRuntimeController {
     this.switchRequestVersion += 1;
     this.probeRequestVersion += 1;
     this.started = false;
+    for (const timer of this.limitRetryTimers.values()) clearTimeout(timer);
+    this.limitRetryTimers.clear();
     if (this.probeIntervalHandle) {
       clearInterval(this.probeIntervalHandle);
       this.probeIntervalHandle = null;
@@ -1148,7 +1156,22 @@ export class HostRuntimeController {
     }
   }
 
+  /** A refused probe is retried soon, with backoff, and is not reported as the member being offline. */
+  private scheduleLimitRetry(connectionId: string): void {
+    const attempt = this.limitRefusals.get(connectionId) ?? 0;
+    this.limitRefusals.set(connectionId, attempt + 1);
+    clearTimeout(this.limitRetryTimers.get(connectionId));
+    const timer = setTimeout(() => {
+      this.limitRetryTimers.delete(connectionId);
+      if (!this.started) return;
+      this.connectionLastProbedAt.delete(connectionId);
+      void this.runProbeCycleNow();
+    }, limitRetryDelayMs(attempt));
+    this.limitRetryTimers.set(connectionId, timer);
+  }
+
   private setConnectionProbe(connectionId: string, probe: ConnectionProbeState): void {
+    if (probe.status === "available") this.limitRefusals.delete(connectionId);
     const probeByConnectionId = new Map(this.snapshot.probeByConnectionId);
     probeByConnectionId.set(connectionId, probe);
     this.updateSnapshot({ probeByConnectionId });
@@ -1403,6 +1426,9 @@ export class HostRuntimeController {
         void (async () => {
           let connectedClient: DaemonClient | null = null;
           let shouldCloseClient = false;
+          // Routed probes share their origin's socket: one at a time per origin, under its limit.
+          let releaseSlot = noopRelease;
+          if (connection.type === "routed") releaseSlot = await acquireProbeSlot(connection);
           try {
             const activeClient =
               this.snapshot.activeConnectionId === connection.id ? this.snapshot.client : null;
@@ -1467,7 +1493,10 @@ export class HostRuntimeController {
               latencyMs: rttMs,
             });
           } catch (error) {
-            if (this.isCurrentProbeRequest(requestVersion)) {
+            // A refusal says nothing about the member; a stale one only adds a retry the cycle dedupes.
+            if (isLimitExceededError(error)) {
+              this.scheduleLimitRetry(connection.id);
+            } else if (this.isCurrentProbeRequest(requestVersion)) {
               const rejection = getConnectionHelloRejection(error);
               if (rejection) {
                 this.refusedConnectionIds.add(connection.id);
@@ -1482,6 +1511,7 @@ export class HostRuntimeController {
             if (connectedClient && shouldCloseClient) {
               await connectedClient.close().catch(() => undefined);
             }
+            releaseSlot();
             settleProbe();
           }
         })();
