@@ -14,6 +14,11 @@ The script runs in a detached worktree of fork main, so the checkout's branch an
 2. `git merge --no-ff` upstream main into the worktree.
 3. Run `npm ci`, typecheck, lint, `format:check`, `cargo check -p paseo-daemon`, and the RS desktop build (`PASEO_RS_CARGO_PROFILE=deploy`).
 4. Push `HEAD:main` to fork as a plain push. Nothing is forced.
+5. After a successful push, `scripts/upstream-triage.sh` appends the upstream commits in the merge
+   that touch the TS daemon to `~/paseo-rs-upstream-triage.md` (`UPSTREAM_TRIAGE_FILE` overrides it).
+   Each line is marked `untriaged` until someone decides the RS outcome. Tests, docs and helper
+   files are left out; a sync with no daemon commit appends nothing. A failure here is logged and
+   does not change the sync's exit code.
 
 Exit codes:
 
@@ -24,6 +29,7 @@ Exit codes:
 | 3    | A check failed                             | Nothing pushed. The log path is printed.                                                                         |
 | 4    | Fork main moved three times during the run | Nothing pushed. Run again.                                                                                       |
 
+To list a range without the sync, run `scripts/upstream-triage.sh <fork-head> <upstream-head> --dry-run`.
 Run it by hand with `scripts/upstream-sync.sh --dry-run` to get merge and checks without a push. Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
 
 ## Push races

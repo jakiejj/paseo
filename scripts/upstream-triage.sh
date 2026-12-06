@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Lists the upstream commits a sync brought in that touch the TS daemon, for RS triage. See
+# docs/upstream-sync.md.
+#
+#   scripts/upstream-triage.sh <fork-head> <upstream-head> [--date YYYY-MM-DD] [--dry-run]
+#
+# Appends one `untriaged` line per commit to UPSTREAM_TRIAGE_FILE (default
+# ~/paseo-rs-upstream-triage.md). --dry-run prints the lines instead. Writes nothing when the
+# range has no daemon commit.
+set -euo pipefail
+
+DAEMON_PATHS=(packages/server packages/protocol packages/client)
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+TRIAGE_FILE="${UPSTREAM_TRIAGE_FILE:-$HOME/paseo-rs-upstream-triage.md}"
+
+from="${1:?fork head}"
+to="${2:?upstream head}"
+shift 2
+DATE="$(date -u +%F)"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --date) DATE="${2:?date}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 64 ;;
+  esac
+done
+
+# A file counts when it is daemon code: not a test, not a helper for tests, not markdown.
+counts() {
+  case "$1" in
+    *.md | *.mdx) return 1 ;;
+    *.test.* | *.spec.* | */test-utils/* | */__tests__/* | */tests/*) return 1 ;;
+    packages/server/* | packages/protocol/* | packages/client/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The area a changed file belongs to, by its path. The first match wins.
+area_of() {
+  case "$1" in
+    */schedule/*) echo schedule ;;
+    *permission*) echo permissions ;;
+    *timeline*) echo timeline ;;
+    *workspace*) echo workspaces ;;
+    *agent-manager* | */agent/* | */agent-*) echo agent ;;
+    packages/protocol/*) echo protocol ;;
+    packages/client/*) echo client ;;
+    *session*) echo session ;;
+    *) echo other ;;
+  esac
+}
+
+lines=""
+while read -r commit; do
+  [ -n "$commit" ] || continue
+  areas=""
+  touches=0
+  while read -r file; do
+    counts "$file" || continue
+    touches=1
+    areas="$areas $(area_of "$file")"
+  done < <(git diff-tree --no-commit-id --name-only -r --root "$commit")
+  [ "$touches" = 1 ] || continue
+  area_list="$(printf '%s\n' $areas | sort -u | paste -sd, - | sed 's/,/, /g')"
+  subject="$(git log -1 --format=%s "$commit")"
+  lines="${lines}- ${DATE} \`$(git rev-parse --short=9 "$commit")\` ${subject} — areas: ${area_list} — untriaged"$'\n'
+done < <(git rev-list --reverse --no-merges "$from..$to" -- "${DAEMON_PATHS[@]}")
+
+if [ -z "$lines" ]; then
+  echo "upstream-triage: no daemon commits in $from..$to"
+  exit 0
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  printf '%s' "$lines"
+  exit 0
+fi
+
+if [ ! -s "$TRIAGE_FILE" ]; then
+  cat > "$TRIAGE_FILE" <<'HEADER'
+# Upstream daemon commits to triage
+
+One line per upstream commit that touches the TS daemon (`packages/server`, `packages/protocol`,
+`packages/client`), appended by `scripts/upstream-triage.sh` after each upstream sync pushes. Tests,
+docs and helpers are left out. Each line starts `untriaged`; change it to the RS outcome once it is
+decided.
+
+HEADER
+fi
+printf '%s' "$lines" >> "$TRIAGE_FILE"
+echo "upstream-triage: appended $(printf '%s' "$lines" | wc -l) line(s) to $TRIAGE_FILE"

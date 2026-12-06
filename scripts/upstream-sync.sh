@@ -4,6 +4,7 @@
 #   scripts/upstream-sync.sh [--dry-run]
 #
 # Remotes: UPSTREAM_REMOTE (default origin, the getpaseo repo) and FORK_REMOTE (default fork).
+# After a push, scripts/upstream-triage.sh lists the daemon commits the merge brought in.
 # Exit: 0 pushed or already up to date (dry run: merge and checks passed), 2 merge conflicts,
 # 3 a check failed, 4 gave up after push races. Nothing is pushed unless every check passes.
 set -euo pipefail
@@ -80,6 +81,9 @@ for attempt in 1 2 3; do
   fi
   if git -C "$work" push --quiet "$FORK_REMOTE" "HEAD:refs/heads/main"; then
     say "pushed $(git -C "$work" rev-parse --short HEAD) to $FORK_REMOTE/main"
+    # Triage is bookkeeping after the push: a failure here does not fail the sync.
+    (cd "$repo" && scripts/upstream-triage.sh "$fork_head" "$upstream_head") ||
+      say "triage append failed; daemon commits in $fork_head..$upstream_head are not listed"
     exit 0
   fi
   say "push rejected; retrying"
