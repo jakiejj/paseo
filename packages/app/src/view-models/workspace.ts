@@ -170,10 +170,9 @@ export function toWorkspaceDescriptor(
   const projectPath = project?.path ?? workspace.path;
   const isGit = isVcsWorkspace(workspace, project);
   const worktree = isAddedWorkspace(workspace);
-  // Recent counts a workspace's last open (any device) and its newest turn, whichever is later.
-  const turnAt = lastTurnAt(ctx.agents);
-  const openedAt = workspace.last_opened_at ?? null;
-  const activityAt = Math.max(turnAt ?? -Infinity, openedAt ?? -Infinity);
+  // Recent dates a workspace by its newest agent turn only. Opening it writes `last_opened_at`, and
+  // an open must not reorder the sidebar, the same as TypeScript's sort key.
+  const activityAt = lastTurnAt(ctx.agents) ?? -Infinity;
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -195,8 +194,8 @@ export function toWorkspaceDescriptor(
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
     // The tab the status came from; a click lands on it (see `openTargetFor`).
     latestTab: latestActiveTab(ctx.agents, ctx.terminals),
-    // The sidebar's Recent section reads this as the last activity: the later of the newest turn
-    // and the last open, or null when neither has happened.
+    // The sidebar's Recent section reads this as the last agent activity: the newest turn, or null
+    // when none has happened.
     statusEnteredAt: Number.isFinite(activityAt) ? new Date(activityAt) : null,
     archivingAt: null,
     diffStat: null,

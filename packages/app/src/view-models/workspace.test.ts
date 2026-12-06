@@ -161,8 +161,8 @@ describe("toWorkspaceDirectory", () => {
     expect(directory.workspaces.get("w2")?.statusEnteredAt).toBeNull();
   });
 
-  it("counts an open on any device: a workspace another device opened is recent here", () => {
-    // Client B never saw client A's click: only the host's stored open reaches it.
+  it("does not date a workspace by opening it, on any device: a click must not reorder the sidebar", () => {
+    // Opening writes the host's `last_opened_at` on every device; the sort key is agent activity only.
     const opened = { ...workspace("w1", { created_at: 1_000 }), last_opened_at: 7_000 };
     const quiet = workspace("w2", { created_at: 1_000 });
     const directory = toWorkspaceDirectory({
@@ -173,12 +173,12 @@ describe("toWorkspaceDirectory", () => {
       terminals: [],
       setups: new Map(),
     });
-    expect(directory.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(7_000);
+    expect(directory.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(4_000);
     expect(directory.workspaces.get("w2")?.statusEnteredAt).toBeNull();
   });
 
-  it("takes the later of an open and a turn, and a turn does not undo an open", () => {
-    const later_turn = toWorkspaceDirectory({
+  it("dates a workspace by its newest turn; an open after it does not move it", () => {
+    const withTurn = toWorkspaceDirectory({
       workspaces: [{ ...workspace("w1"), last_opened_at: 2_000 }],
       projects: [project],
       agents: [{ ...agent("a1", "idle"), last_turn_at: 9_000 }],
@@ -186,8 +186,8 @@ describe("toWorkspaceDirectory", () => {
       terminals: [],
       setups: new Map(),
     });
-    expect(later_turn.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(9_000);
-    const later_open = toWorkspaceDirectory({
+    expect(withTurn.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(9_000);
+    const openedLater = toWorkspaceDirectory({
       workspaces: [{ ...workspace("w1"), last_opened_at: 9_000 }],
       projects: [project],
       agents: [{ ...agent("a1", "idle"), last_turn_at: 2_000 }],
@@ -195,7 +195,7 @@ describe("toWorkspaceDirectory", () => {
       terminals: [],
       setups: new Map(),
     });
-    expect(later_open.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(9_000);
+    expect(openedLater.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(2_000);
   });
 
   it("does not date a workspace by record changes that move updated_at but not a turn", () => {
