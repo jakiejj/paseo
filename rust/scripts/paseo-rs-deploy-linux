@@ -81,6 +81,7 @@ else
   rm -rf "$WEB_CACHE.tmp"
   (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
     npx expo export --platform web --output-dir "$WEB_CACHE.tmp")
+  node scripts/apply-rs-web-icons.mjs "$WEB_CACHE.tmp" # FORK(rs-icon): blue PWA icons
   mv "$WEB_CACHE.tmp" "$WEB_CACHE"
   log "timing: web export $((SECONDS-T0))s"
 fi

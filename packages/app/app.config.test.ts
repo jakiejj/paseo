@@ -376,4 +376,31 @@ describe("app icons", () => {
     expect(production.ios.icon).toBe("./assets/images/Paseo.icon");
     expect(production.web.favicon).toBe("./assets/images/favicon.png");
   }, 60_000);
+
+  // FORK(rs-icon): RS web exports replace Expo's copies of the PWA icons with the blue set.
+  it("swaps the blue PWA and apple-touch icons into an RS web export", async () => {
+    const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const { applyRsWebIcons } = await import("../../scripts/apply-rs-web-icons.mjs");
+    const { RS_WEB_ICON_FILES } = await import("../../scripts/generate-rs-icons.mjs");
+    const exportDir = mkdtempSync(join(tmpdir(), "paseo-rs-web-icons-"));
+    try {
+      for (const name of RS_WEB_ICON_FILES) {
+        writeFileSync(join(exportDir, name), "black icon");
+      }
+      applyRsWebIcons(exportDir);
+      for (const name of RS_WEB_ICON_FILES) {
+        const blue = readFileSync(resolve(__dirname, "assets/images/rs/web", name));
+        const copied = readFileSync(join(exportDir, name));
+        expect(copied.equals(blue)).toBe(true);
+        // The blue set is the recoloured original: same dimensions as the Paseo icon it came from.
+        const original = readFileSync(resolve(__dirname, "public", name));
+        expect(blue.readUInt32BE(16)).toBe(original.readUInt32BE(16));
+        expect(blue.readUInt32BE(20)).toBe(original.readUInt32BE(20));
+      }
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -94,6 +94,8 @@ run("npx", ["expo", "export", "--platform", "web"], appDir, {
   APP_VARIANT: "rust",
   EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
 });
+// FORK(rs-icon): the export copies the black PWA icons from packages/app/public; swap in the blue ones.
+run("node", ["scripts/apply-rs-web-icons.mjs", path.join(appDir, "dist")], root);
 
 // 3. The main process. tsc needs the server's declarations; the bundle inlines the helpers it uses.
 run("npm", ["run", "build:server"], root);

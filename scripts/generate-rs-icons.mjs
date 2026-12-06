@@ -27,6 +27,17 @@ const SOURCE_PNG = path.join(root, "packages/app/assets/images/icon.png");
 const PASEO_ICON_BUNDLE = path.join(root, "packages/app/assets/images/Paseo.icon");
 const APP_OUT = path.join(root, "packages/app/assets/images/rs");
 const DESKTOP_OUT = path.join(root, "packages/desktop/assets/rs");
+const PUBLIC_DIR = path.join(root, "packages/app/public");
+const WEB_OUT = path.join(APP_OUT, "web");
+// The PWA and apple-touch icons Expo copies from packages/app/public into every web export.
+// scripts/apply-rs-web-icons.mjs swaps these in for RS exports.
+export const RS_WEB_ICON_FILES = [
+  "apple-touch-icon.png",
+  "pwa-icon-192.png",
+  "pwa-icon-512.png",
+  "pwa-icon-maskable-192.png",
+  "pwa-icon-maskable-512.png",
+];
 
 // The RS accent: the blue of the blue scale in packages/app/src/styles/theme.ts.
 export const RS_BLUE = "#2563eb";
@@ -57,6 +68,17 @@ export function blueIconHtml(sourcePath, size, { radius = "0" } = {}) {
 <div style="width:${size}px;height:${size}px;background:${RS_BLUE};border-radius:${radius};overflow:hidden;isolation:isolate;position:relative">
 <img src="file://${sourcePath}" style="position:absolute;inset:0;width:100%;height:100%;mix-blend-mode:screen;display:block">
 </div></body></html>`;
+}
+
+// Black to blue, white stays white, alpha kept (the rounded corners of the 'any' icons). The
+// colour matrix maps the red channel, which equals the luminance for these black-and-white icons.
+export function recolourHtml(sourcePath, size) {
+  return `<!doctype html><html><body style="margin:0;background:transparent">
+<svg width="0" height="0" style="position:absolute"><filter id="rs" color-interpolation-filters="sRGB">
+<feColorMatrix type="matrix" values="0.8549 0 0 0 0.1451  0.6118 0 0 0 0.3882  0.0784 0 0 0 0.9216  0 0 0 1 0"/>
+</filter></svg>
+<img src="file://${sourcePath}" style="display:block;width:${size}px;height:${size}px;filter:url(#rs)">
+</body></html>`;
 }
 
 function pngSize(bytes) {
@@ -146,6 +168,14 @@ function main() {
     path.join(APP_OUT, "favicon.png"),
   );
   writeLiquidGlassBundle(APP_OUT);
+
+  // Web: the PWA and apple-touch icons, recoloured from the originals at their own sizes.
+  mkdirSync(WEB_OUT, { recursive: true });
+  for (const name of RS_WEB_ICON_FILES) {
+    const source = path.join(PUBLIC_DIR, name);
+    const { width } = pngSize(readFileSync(source));
+    rasterize(chrome, recolourHtml(source, width), width, path.join(WEB_OUT, name));
+  }
 
   // Desktop: window and dock icon (also the packaged resource), .icns for macOS, PNG sizes.
   rasterize(chrome, blueIconHtml(SOURCE_PNG, 512), 512, path.join(DESKTOP_OUT, "icon.png"));
