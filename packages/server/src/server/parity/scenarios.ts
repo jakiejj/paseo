@@ -1,0 +1,79 @@
+import type { ParityDriver } from "./driver.js";
+
+export interface Scenario {
+  name: string;
+  /** The TS test this scenario mirrors. Parity is measured against TS behaviour. */
+  mirrors: string;
+  /** Set when the scenario is not yet runnable; the runner skips it and reports why. */
+  pending?: string;
+  /** RS-only scenarios name the daemon they run on; TS-only ones name no RS fix. */
+  only?: "ts" | "rs";
+  run: (driver: ParityDriver) => Promise<void>;
+}
+
+/** Waits until `check` passes, polling. Throws with `what` when it times out. */
+export async function until(what: string, check: () => Promise<boolean>, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** For a negative assertion: give a wrong start time to happen. */
+export const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+export const SCENARIOS: Scenario[] = [
+  {
+    name: "a prompt sent during a running turn is queued until the turn ends",
+    mirrors: "agent-manager.test.ts: queue behaviour for a running turn",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.send(id, "second hang", "queue");
+      await settle();
+      if ((await d.startedPrompts(id)).join() !== "first hang") {
+        throw new Error("queued prompt started while the turn was running");
+      }
+      await d.releaseTurn(id);
+      await until("queued prompt to start", async () => (await d.startedPrompts(id)).length === 2);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "interrupt replaces the running turn with the new prompt",
+    mirrors: "agent-manager.test.ts: interrupting send waits behind startup then runs",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.send(id, "second hang", "interrupt");
+      await until(
+        "interrupting prompt to start",
+        async () => (await d.startedPrompts(id)).length === 2,
+      );
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "cancel clears a pending permission request",
+    mirrors: "agent-manager.ts:5678 resolves pending permissions as Interrupted on cancel",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "rm -f permission.txt", "queue");
+      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
+      await d.cancel(id);
+      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "a schedule that fires during a running turn is not queued",
+    mirrors: "schedule/service.ts:1026 throws 'already has an active run'; service.test.ts",
+    pending: "driver has no schedule operations yet",
+    run: async () => {},
+  },
+];
