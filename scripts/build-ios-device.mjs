@@ -2,14 +2,15 @@
 // signed for development, and installs and launches it when a phone is connected. Run on a Mac
 // with Xcode signed in to an Apple ID (Xcode → Settings → Accounts).
 //
-//   IOS_TEAM_ID       Apple developer team ID (required; the OU of your "Apple Development" cert)
+//   IOS_TEAM_ID       Apple developer team ID (required for signed device builds)
 //   IOS_DEVICE_ID     devicectl identifier or hardware UDID of the target iPhone (optional; default:
 //                     the only available paired iPhone, or build-only when there is none)
 //   IOS_CONFIGURATION Release (default; bundled JS, no Metro needed) or Debug
+//   IOS_UNSIGNED=1    Build for generic iOS with code signing disabled; does not need a device/team
 //
 // A personal (free) team cannot sign the Push Notifications capability, so IOS_PERSONAL_TEAM=1
 // drops aps-environment from the entitlements. The Rust daemon sends notifications through ntfy.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -19,8 +20,9 @@ import { buildRevision } from "./build-revision.mjs";
 if (process.platform !== "darwin") {
   throw new Error("The iOS device build needs macOS with Xcode.");
 }
+const unsigned = process.env.IOS_UNSIGNED === "1";
 const teamId = process.env.IOS_TEAM_ID;
-if (!teamId) {
+if (!unsigned && !teamId) {
   throw new Error("Set IOS_TEAM_ID to your Apple developer team ID.");
 }
 const configuration = process.env.IOS_CONFIGURATION || "Release";
@@ -121,11 +123,19 @@ if (process.env.IOS_PERSONAL_TEAM === "1") {
 
 // Building for a specific device lets Xcode register it with the team and fold it into the
 // development provisioning profile; the generic destination only builds.
-const device = findDevice();
+const device = unsigned ? undefined : findDevice();
 const destination = device
   ? `platform=iOS,id=${device.hardwareProperties.udid}`
   : "generic/platform=iOS";
 const derivedData = path.join(ios, "build");
+const signingArgs = unsigned
+  ? ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO"]
+  : [
+      "-allowProvisioningUpdates",
+      `DEVELOPMENT_TEAM=${teamId}`,
+      "CODE_SIGN_STYLE=Automatic",
+      "CODE_SIGN_IDENTITY=Apple Development",
+    ];
 run(
   "xcodebuild",
   [
@@ -139,10 +149,7 @@ run(
     destination,
     "-derivedDataPath",
     derivedData,
-    "-allowProvisioningUpdates",
-    `DEVELOPMENT_TEAM=${teamId}`,
-    "CODE_SIGN_STYLE=Automatic",
-    "CODE_SIGN_IDENTITY=Apple Development",
+    ...signingArgs,
     "build",
   ],
   ios,
@@ -153,6 +160,11 @@ const bundle = readdirSync(products).find((name) => name.endsWith(".app"));
 if (!bundle) throw new Error(`No .app in ${products}`);
 const appPath = path.join(products, bundle);
 console.log(`\nDevice app: ${appPath}\nWorkspace: ${path.join(ios, workspace)}\n`);
+
+if (unsigned) {
+  console.log("Unsigned generic iOS build complete.");
+  process.exit(0);
+}
 
 if (!device) {
   console.log(
