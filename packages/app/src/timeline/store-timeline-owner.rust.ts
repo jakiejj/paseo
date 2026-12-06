@@ -244,7 +244,24 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
   private disposed = false;
 
   constructor(private readonly input: StoreTimelineOwnerInput) {
-    this.stopWatching = subscriptions.subscribe(() => this.schedule());
+    const stopSubscriptions = subscriptions.subscribe(() => this.schedule());
+    // A reconnect bumps the host's history generation; a resumed chat with nothing new
+    // changes no rows, so it is re-marked here or it reads as catching up until the next item.
+    let generation = this.historySyncGeneration();
+    const stopSession = useSessionStore.subscribe(() => {
+      const next = this.historySyncGeneration();
+      if (next === generation) return;
+      generation = next;
+      this.schedule();
+    });
+    this.stopWatching = () => {
+      stopSubscriptions();
+      stopSession();
+    };
+  }
+
+  private historySyncGeneration(): number | undefined {
+    return useSessionStore.getState().sessions[this.input.serverId]?.historySyncGeneration;
   }
 
   // ------------------------------------------------------------ membership
@@ -518,6 +535,7 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     const session = store.sessions[this.input.serverId];
     if (!value || !session) return statusChanged;
     const synchronized = state.status === "live";
+    if (synchronized) store.markAgentHistorySynchronized(this.input.serverId, agentId);
     const currentTail = session.agentStreamTail.get(agentId) ?? [];
     const currentHead = session.agentStreamHead.get(agentId) ?? [];
     // Another topic changed, or nothing did: the rows committed still stand.

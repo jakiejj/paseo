@@ -270,6 +270,34 @@ describe("store timeline owner", () => {
     expect(second.open().params()).toEqual({ id: "a1", since_rev: 4 });
   });
 
+  it("marks the chat synchronized after a reconnect that brought nothing new", async () => {
+    await start({ items: [user(0), assistant(1)], has_more: false });
+    const second = createSource(() => NO_PAGE);
+    subscriptions.setSource(serverId, second.source);
+    second.open().handlers.snapshot([], { resumed: true });
+    frame();
+    expect(owner?.getAgentTimelineStatus("a1")).toBe("ready");
+
+    // The host runtime bumps the generation when the connection comes back online, which can
+    // land after the resumed subscription is already live.
+    useSessionStore.getState().bumpHistorySyncGeneration(serverId);
+    frame();
+
+    expect(session().agentHistorySyncGeneration.get("a1")).toBe(session().historySyncGeneration);
+  });
+
+  it("marks the chat synchronized when the reconnect resumes within one frame", async () => {
+    await start({ items: [user(0), assistant(1)], has_more: false });
+    useSessionStore.getState().bumpHistorySyncGeneration(serverId);
+    const second = createSource(() => NO_PAGE);
+    subscriptions.setSource(serverId, second.source);
+    second.open().handlers.snapshot([], { resumed: true });
+    frame();
+
+    expect(owner?.getAgentTimelineStatus("a1")).toBe("ready");
+    expect(session().agentHistorySyncGeneration.get("a1")).toBe(session().historySyncGeneration);
+  });
+
   it("indexes prompts and finds text across pages the chat has not loaded", async () => {
     const host = createSource((params) =>
       params.before === undefined
