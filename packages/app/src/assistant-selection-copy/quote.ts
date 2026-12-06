@@ -31,6 +31,28 @@ export function appendQuoteReply(prompt: string, markdown: string, reply: string
   return text ? `${quoted}${text}` : quoted;
 }
 
+/** The part of the composer a quote is appended to. */
+export interface QuoteTarget {
+  getState(): { prompt: string };
+  setPrompt(prompt: string): void;
+  focus(options: { selection: { start: number; end: number } }): Promise<unknown>;
+}
+
+/**
+ * Appends a quote to the composer. A reply from the floating input (`reply` given, even empty)
+ * leaves focus where it is, so Enter neither moves the caret nor raises the keyboard. Bare Quote
+ * (no `reply`) focuses the composer at the end of the prompt.
+ */
+export function quoteIntoComposer(composer: QuoteTarget, markdown: string, reply?: string): void {
+  const prompt = appendQuoteReply(composer.getState().prompt, markdown, reply ?? "");
+  composer.setPrompt(prompt);
+  if (reply !== undefined) return;
+  // The composer may be mid-reveal; a quote that lands without focus is still in the draft.
+  composer
+    .focus({ selection: { start: prompt.length, end: prompt.length } })
+    .catch(() => undefined);
+}
+
 /** The quick replies offered next to Quote when text of an agent's reply is selected. */
 export const QUICK_EMOJIS: readonly string[] = ["👍", "👎", "❓", "🤔", "✋"];
 

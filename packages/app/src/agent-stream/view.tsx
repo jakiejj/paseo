@@ -103,7 +103,7 @@ import {
 } from "./bottom-anchor-controller";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
-import { appendQuoteReply } from "@/assistant-selection-copy/quote";
+import { quoteIntoComposer } from "@/assistant-selection-copy/quote";
 import { useReactToReply } from "@/rust-v2/reactions";
 import { agentComposer } from "@/composer/agent-composer";
 import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
@@ -413,14 +413,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
     const quoteSelection = useCallback(
-      (markdown: string, reply = "") => {
-        const composer = agentComposer(resolvedServerId, agentId);
-        const prompt = appendQuoteReply(composer.getState().prompt, markdown, reply);
-        composer.setPrompt(prompt);
-        // The composer may be mid-reveal; a quote that lands without focus is still in the draft.
-        composer
-          .focus({ selection: { start: prompt.length, end: prompt.length } })
-          .catch(() => undefined);
+      (markdown: string, reply?: string) => {
+        quoteIntoComposer(agentComposer(resolvedServerId, agentId), markdown, reply);
       },
       [agentId, resolvedServerId],
     );

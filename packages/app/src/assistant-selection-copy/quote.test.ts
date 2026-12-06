@@ -9,6 +9,7 @@ import {
   formatReactionReply,
   locateQuoteSpan,
   openQuoteDraft,
+  quoteIntoComposer,
   reduceQuoteDraft,
 } from "./quote";
 
@@ -122,6 +123,51 @@ describe("closing a quote draft", () => {
       messageId: "m2",
     });
     expect(second).toEqual({ messageId: "m2", markdown: "Other" });
+  });
+});
+
+describe("quoteIntoComposer", () => {
+  function fakeComposer(prompt = "") {
+    const state = { prompt, focusedAt: [] as number[] };
+    const composer = {
+      getState: () => ({ prompt: state.prompt }),
+      setPrompt: (next: string) => {
+        state.prompt = next;
+      },
+      focus: async (options: { selection: { start: number; end: number } }) => {
+        state.focusedAt.push(options.selection.end);
+      },
+    };
+    return { composer, state };
+  }
+
+  it("a reply from the floating input appends the quote and reply and leaves focus alone", () => {
+    const { composer, state } = fakeComposer();
+    quoteIntoComposer(composer, "the cache", "agreed");
+    expect(state.prompt).toBe("> the cache\n\nagreed");
+    expect(state.focusedAt).toEqual([]);
+  });
+
+  it("an empty reply from the floating input appends the bare quote and leaves focus alone", () => {
+    const { composer, state } = fakeComposer();
+    quoteIntoComposer(composer, "the cache", "");
+    expect(state.prompt).toBe("> the cache\n\n");
+    expect(state.focusedAt).toEqual([]);
+  });
+
+  it("bare Quote appends the quote and focuses the composer at the end", () => {
+    const { composer, state } = fakeComposer("hi");
+    quoteIntoComposer(composer, "the cache");
+    expect(state.prompt).toBe("hi\n\n> the cache\n\n");
+    expect(state.focusedAt).toEqual([state.prompt.length]);
+  });
+
+  it("stacks replies in the order taken, and none of them moves focus", () => {
+    const { composer, state } = fakeComposer();
+    quoteIntoComposer(composer, "first", "one");
+    quoteIntoComposer(composer, "second", "two");
+    expect(state.prompt).toBe("> first\n\none\n\n> second\n\ntwo");
+    expect(state.focusedAt).toEqual([]);
   });
 });
 
