@@ -3,6 +3,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react-native";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { HostConnectionDot } from "@/components/host-status-dot";
+import type { HostDotStatus } from "@/components/sidebar/folded-project-status";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -110,11 +112,26 @@ export function ProjectLeadingVisual({
 // surfaced bucket lands in the identical corner badge — an amber alert glyph for needs_input,
 // a colored disc for the rest, nothing for done — so the badge reads as one fixed shell and
 // only its contents change.
+/**
+ * Which badge a project icon's corner shows: the host's dot while its host is not online (that
+ * replaces the workspace's own status), else the workspace's bucket, else none.
+ */
+export function projectStatusBadgeKind(input: {
+  statusBucket: SidebarStateBucket | null;
+  hostDot: HostDotStatus | null;
+  loading: boolean;
+}): "host" | "bucket" | null {
+  if (input.hostDot) return "host";
+  if (input.loading || (input.statusBucket && input.statusBucket !== "done")) return "bucket";
+  return null;
+}
+
 export function ProjectStatusIndicator({
   iconDataUri,
   displayName,
   projectViewKey,
   statusBucket,
+  hostDot = null,
   backdrop,
   loading = false,
   testID,
@@ -123,6 +140,8 @@ export function ProjectStatusIndicator({
   displayName: string;
   projectViewKey: string;
   statusBucket: SidebarStateBucket | null;
+  /** The workspace's host is not online: its dot replaces the status badge. */
+  hostDot?: HostDotStatus | null;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
@@ -136,6 +155,11 @@ export function ProjectStatusIndicator({
   // and they share one badge.
   const badgeBucket = loading ? "running" : statusBucket;
   const badgeContent = getProjectStatusBadgeContent(badgeBucket);
+  const badgeKind = projectStatusBadgeKind({ statusBucket, hostDot, loading });
+  const bucketBadge =
+    badgeContent === null || badgeBucket === null ? null : (
+      <ProjectStatusBadge content={badgeContent} statusBucket={badgeBucket} backdrop={backdrop} />
+    );
 
   return (
     <View
@@ -153,14 +177,32 @@ export function ProjectStatusIndicator({
           placeholderInitial={placeholderInitial}
           projectViewKey={projectViewKey}
         />
-        {badgeContent === null || badgeBucket === null ? null : (
-          <ProjectStatusBadge
-            content={badgeContent}
-            statusBucket={badgeBucket}
-            backdrop={backdrop}
-          />
+        {badgeKind === "host" && hostDot ? (
+          <ProjectHostBadge hostDot={hostDot} backdrop={backdrop} />
+        ) : (
+          bucketBadge
         )}
       </View>
+    </View>
+  );
+}
+
+function ProjectHostBadge({
+  hostDot,
+  backdrop,
+}: {
+  hostDot: HostDotStatus;
+  backdrop: SidebarSurfaceBackdrop;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View
+      role="status"
+      accessibilityLabel={t(`common.connectionStatus.${hostDot}`)}
+      style={[styles.statusBadge, getStatusBadgeBackdropStyle(backdrop)]}
+      testID="project-host-badge"
+    >
+      <HostConnectionDot status={hostDot} />
     </View>
   );
 }

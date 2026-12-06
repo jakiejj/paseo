@@ -596,6 +596,63 @@ describe("sidebar sections", () => {
     await vi.waitFor(() => expect(showMore()).toHaveLength(0));
   });
 
+  it("a host that goes offline turns its rows and its folded headers offline, in every section", async () => {
+    const runtime = getHostRuntimeStore();
+    const realSnapshot = runtime.getSnapshot.bind(runtime);
+    let status = "online";
+    const spy = vi
+      .spyOn(runtime, "getSnapshot")
+      .mockImplementation(
+        (serverId: string) => ({ ...realSnapshot(serverId), connectionStatus: status }) as never,
+      );
+    const current = (): WorkspaceDescriptor[] => [
+      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("touched", "alpha", {
+        status: "running",
+        statusEnteredAt: new Date(NOW - 2 * HOUR),
+      }),
+      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
+      workspace("old-a", "alpha", { statusEnteredAt: new Date(NOW - HOUR) }),
+      workspace("old-b", "beta"),
+    ];
+    update(current());
+    click("sidebar-projects-show-more");
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+      useCollapsedStore.getState().setSectionProjectExpanded("recent", []);
+      useCollapsedStore.getState().setSectionProjectExpanded("projects", []);
+    });
+    // Online: running workspaces show their own status, not the host's offline dot.
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('[data-testid="workspace-status-indicator-running"]'),
+      ).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid^="workspace-status-indicator-host-"]')).toBeNull();
+
+    status = "offline";
+    update(current());
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('[data-testid="workspace-status-indicator-host-offline"]'),
+      ).not.toBeNull(),
+    );
+    // Rows in Recent and Favorites, and the running rows, all show the offline state.
+    expect(document.querySelector('[data-testid="workspace-status-indicator-running"]')).toBeNull();
+    expect(
+      document.querySelectorAll('[data-testid="workspace-status-indicator-host-offline"]').length,
+    ).toBeGreaterThan(1);
+    // Each folded section header for alpha shows the host's offline dot, not its workspace status.
+    for (const sectionContainer of [
+      `sidebar-favorites-section-project-alpha`,
+      `sidebar-recent-section-project-alpha`,
+    ]) {
+      const scope = byTestId(sectionContainer);
+      expect(scope?.querySelector('[data-testid^="sidebar-project-host-"]')).not.toBeNull();
+    }
+    spy.mockRestore();
+  });
+
   it("every section header carries the kebab, as Show more's headers do", () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-header-project-"]',

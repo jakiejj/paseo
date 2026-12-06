@@ -195,7 +195,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         iconDataUri={leadingProjectIconDataUri}
         displayName={leadingProjectName}
         projectViewKey={workspace.projectViewKey}
-        statusBucket={bucketUnlessHostDown(workspace.statusBucket, hostDot)}
+        statusBucket={workspace.statusBucket}
+        hostDot={hostDot}
         backdrop={backdrop}
         loading={isLoading}
         testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
@@ -273,14 +274,6 @@ function WorkspaceSelectionCheckbox({
 
 function useWorkspaceHostDot(serverId: string): HostDotStatus | null {
   return hostDotStatus(useHostRuntimeConnectionStatus(serverId));
-}
-
-/** The workspace's bucket, or none while its host is not online: the host's dot stands for it. */
-function bucketUnlessHostDown(
-  bucket: SidebarStateBucket,
-  hostDot: HostDotStatus | null,
-): SidebarStateBucket | null {
-  return hostDot ? null : bucket;
 }
 
 function WorkspaceStatusIndicator({
