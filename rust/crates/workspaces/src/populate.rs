@@ -112,6 +112,11 @@ pub(crate) async fn add_with(
     // 3. Adopt: jj keeps the matching files on disk (warning that it
     // skipped them) and writes the rest.
     let t = Instant::now();
+    // The new workspace holds no work yet, so bringing it up to date cannot lose anything. Another
+    // workspace's operation can leave it stale before this call; the Main workspace is never touched.
+    jj.write(spec.dest)
+        .run(&["workspace", "update-stale"])
+        .await?;
     let mut args = vec!["sparse".to_string()];
     match spec.sparse {
         None => args.push("reset".into()),
