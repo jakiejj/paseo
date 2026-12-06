@@ -39,8 +39,25 @@ Set `PASEO_PARITY_FAKE_ACP` to the built fake ACP binary, the e2e test executabl
 `cargo test -p paseo-daemon --test e2e --no-run`. Set `PASEO_PARITY_RS_BIN` to a `paseo-rs` build.
 Without the fake, RS scenarios skip.
 
-## Gaps
+## Adapter rules
 
-- RS has no send that interrupts the running turn (one `agent.cancel` plus `agent.prompt` is two
-  calls). The `interrupt` scenario fails on RS for that reason.
-- Schedule scenarios are pending until the driver can fire a schedule.
+- RS prefixes each prompt with a `<paseo-system>` instructions block. The RS adapter strips it, so
+  scenarios compare what the user sent.
+- RS has no send that interrupts. The RS adapter maps `interrupt` onto `agent.cancel`, waits for
+  the turn to end, then `agent.prompt`. That matches TS's outcome on a steer-capable provider.
+  `agent.queue.promote` steers those providers instead of interrupting, so it is not the mapping.
+- RS has no run-now call for a schedule. The RS adapter creates a one-second cadence and waits for
+  the first run. TS uses `schedule/run-once`.
+- A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
+
+## CI
+
+The server job (`server-tests-ubuntu`) builds the RS daemon (`paseo`) and the fake ACP binary (the
+`e2e` test target), then sets `PASEO_PARITY_RS_BIN` and `PASEO_PARITY_FAKE_ACP` before the integration
+run. The job's changes filter is `server`, so a Rust-only change does not run the RS scenarios.
+
+## Known gap
+
+- The RS app's "Send now" on a queued prompt calls `agent.queue.promote` (`packages/app/src/rust-v2/queue-track.tsx`),
+  which steers on steer-capable providers rather than interrupting. The daemon-level scenario passes
+  because the adapter cancels. The app does not match TS's interrupt yet.

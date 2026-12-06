@@ -68,6 +68,18 @@ export async function createRsDriver(): Promise<ParityDriver> {
   const opened = await call(rsBin, env, listen, token, "project.open", { path: repo });
   const mainWorkspace = (opened as { workspace: { id: string } }).workspace.id;
   let agentId: string | null = null;
+  const runsOf = async (scheduleId: string) => {
+    // `schedule.logs` answers with the run list itself.
+    const runs = (await call(rsBin, env, listen, token, "schedule.logs", { id: scheduleId })) as
+      | Array<{ status: string; error: string | null }>
+      | { runs?: Array<{ status: string; error: string | null }> };
+    const list = Array.isArray(runs) ? runs : (runs.runs ?? []);
+    // RS keeps a failed run's message in `detail`; TS calls it `error`.
+    return list.map((entry) => ({
+      status: entry.status,
+      error: (entry as { detail?: string | null }).detail ?? entry.error ?? null,
+    }));
+  };
 
   const requireAgent = (): string => {
     if (!agentId) throw new Error("createAgent was not called");
@@ -86,8 +98,17 @@ export async function createRsDriver(): Promise<ParityDriver> {
     },
     async send(id, text, behavior: SendBehavior) {
       if (behavior === "interrupt") {
-        // RS has no single send-with-interrupt: the parity gap this driver reports.
-        throw new Error("RS has no send that interrupts the running turn");
+        // TS's send-with-interrupt cancels the running turn and starts the prompt. RS has no
+        // single call for it, so cancel, wait for the turn to end, then prompt.
+        await call(rsBin, env, listen, token, "agent.cancel", { id });
+        await waitFor("the cancelled turn to end", async () => {
+          const agent = (await call(rsBin, env, listen, token, "agent.get", { id })) as {
+            status: string;
+          };
+          return agent.status !== "running";
+        });
+        await call(rsBin, env, listen, token, "agent.prompt", { id, text });
+        return;
       }
       if (behavior === "steer") {
         await call(rsBin, env, listen, token, "agent.steer", { id, text });
@@ -116,14 +137,36 @@ export async function createRsDriver(): Promise<ParityDriver> {
       };
       return agent.status;
     },
+    async scheduleFor(id, prompt) {
+      // A cadence the tests fire through; RS has no run-now call.
+      const schedule = (await call(rsBin, env, listen, token, "schedule.create", {
+        name: "parity",
+        prompt,
+        cadence: { type: "every", every_ms: 1000 },
+        target: { kind: "agent", agent_id: id },
+      })) as { id?: string; schedule?: { id: string } };
+      return schedule.id ?? schedule.schedule?.id ?? "";
+    },
+    async fireSchedule(scheduleId) {
+      await waitFor("a schedule run", async () => (await runsOf(scheduleId)).length > 0);
+    },
+    async scheduleRuns(scheduleId) {
+      return await runsOf(scheduleId);
+    },
+    async deleteSchedule(scheduleId) {
+      await call(rsBin, env, listen, token, "schedule.delete", { id: scheduleId });
+    },
     async close() {
       if (agentId) {
         await call(rsBin, env, listen, token, "agent.archive", { id: requireAgent() }).catch(
           () => undefined,
         );
       }
+      // Wait for the daemon to exit before removing its files, or the removal races its writes.
+      const exited = new Promise<void>((resolve) => daemon.once("exit", () => resolve()));
       daemon.kill("SIGTERM");
-      await rm(root, { recursive: true, force: true });
+      await exited;
+      await rm(root, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }
@@ -160,7 +203,27 @@ async function call(
     ],
     { env },
   );
-  return JSON.parse(stdout) as unknown;
+  try {
+    return JSON.parse(stdout) as unknown;
+  } catch {
+    throw new Error(`${method} did not answer with JSON: ${stdout.slice(0, 300)}`);
+  }
+}
+
+/**
+ * RS prefixes a prompt with the workspace's agent instructions in a `<paseo-system>` block. The
+ * scenario compares what the user sent, so the block is removed here.
+ */
+function stripInjectedInstructions(text: string): string {
+  return text.replace(/^<paseo-system[\s\S]*?<\/paseo-system>\s*/, "");
+}
+
+async function waitFor(what: string, check: () => Promise<boolean>, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 /** The prompts the fake provider received as `session/prompt`, in order. */
@@ -174,7 +237,8 @@ async function readStartedPrompts(logPath: string): Promise<string[]> {
       params?: { prompt?: Array<{ text?: string }> };
     };
     if (message.method === "session/prompt") {
-      prompts.push((message.params?.prompt ?? []).map((block) => block.text ?? "").join(""));
+      const text = (message.params?.prompt ?? []).map((block) => block.text ?? "").join("");
+      prompts.push(stripInjectedInstructions(text));
     }
   }
   return prompts;

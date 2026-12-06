@@ -71,9 +71,26 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: "a schedule that fires during a running turn is not queued",
-    mirrors: "schedule/service.ts:1026 throws 'already has an active run'; service.test.ts",
-    pending: "driver has no schedule operations yet",
-    run: async () => {},
+    name: "a schedule that fires during a running turn is not delivered",
+    mirrors: "schedule/service.ts:1026 refuses a fire while the agent has an active run",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      const schedule = await d.scheduleFor(id, "scheduled hang");
+      await d.fireSchedule(schedule);
+      await settle();
+      if ((await d.startedPrompts(id)).join() !== "first hang") {
+        throw new Error("a scheduled prompt reached the provider during a running turn");
+      }
+      const runs = await d.scheduleRuns(schedule);
+      if (runs.length === 0) throw new Error("the fire left no run");
+      if (runs.some((run) => run.status === "succeeded")) {
+        throw new Error("a fire during a running turn succeeded");
+      }
+      await d.deleteSchedule(schedule);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
   },
 ];

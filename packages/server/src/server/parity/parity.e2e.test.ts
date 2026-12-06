@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, test } from "vitest";
 import type { ParityDriver } from "./driver.js";
 import { createTsDriver } from "./ts-driver.js";
 import { SCENARIOS } from "./scenarios.js";
@@ -33,7 +33,4 @@ describe("daemon parity", () => {
       );
     }
   }
-  test("the schedule scenario is pending until the driver can fire schedules", () => {
-    expect(SCENARIOS.filter((s) => s.pending).length).toBeGreaterThan(0);
-  });
 });

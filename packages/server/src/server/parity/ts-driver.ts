@@ -86,6 +86,27 @@ export async function createTsDriver(): Promise<ParityDriver> {
     async cancel(agentId: string) {
       await client.cancelAgent(agentId);
     },
+    async scheduleFor(agentId: string, prompt: string) {
+      // A cron that never comes round: only `fireSchedule` runs it.
+      const { schedule } = await client.scheduleCreate({
+        prompt,
+        name: "parity",
+        cadence: { type: "cron", expression: "0 0 1 1 *" },
+        target: { type: "agent", agentId },
+      });
+      if (!schedule) throw new Error("schedule/create returned no schedule");
+      return schedule.id;
+    },
+    async fireSchedule(scheduleId: string) {
+      await client.scheduleRunOnce({ id: scheduleId });
+    },
+    async scheduleRuns(scheduleId: string) {
+      const { runs } = await client.scheduleLogs({ id: scheduleId });
+      return runs.map((run) => ({ status: run.status, error: run.error }));
+    },
+    async deleteSchedule(scheduleId: string) {
+      await client.scheduleDelete({ id: scheduleId });
+    },
     async status(agentId: string) {
       const result = await client.fetchAgent(agentId);
       return result?.agent.status ?? "missing";

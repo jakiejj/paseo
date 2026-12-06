@@ -16,6 +16,13 @@ export interface ParityDriver {
   releaseTurn(agentId: string): Promise<void>;
   /** Permission requests the agent is waiting on. */
   pendingPermissions(agentId: string): Promise<number>;
+  /** Schedules `prompt` for the agent with no cadence of its own; `fireSchedule` runs it. */
+  scheduleFor(agentId: string, prompt: string): Promise<string>;
+  /** Runs the schedule now, or lets its cadence fire it once. Returns after the run exists. */
+  fireSchedule(scheduleId: string): Promise<void>;
+  /** The schedule's runs, newest last, with their status and error. */
+  scheduleRuns(scheduleId: string): Promise<Array<{ status: string; error: string | null }>>;
+  deleteSchedule(scheduleId: string): Promise<void>;
   /** Stops the running turn and whatever it waits on. */
   cancel(agentId: string): Promise<void>;
   /** The agent's status as the daemon reports it, e.g. "idle" or "running". */
