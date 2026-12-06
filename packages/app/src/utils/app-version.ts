@@ -22,7 +22,10 @@ function toVersionOrNull(value: unknown): string | null {
 export function resolveAppVersionLabel(): string | null {
   const version = resolveAppVersion();
   const revision = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_REVISION);
-  return version ? buildVersionLabel(version, revision) : null;
+  const iosSlot = toVersionOrNull(process.env.EXPO_PUBLIC_IOS_SLOT);
+  return version
+    ? `${buildVersionLabel(version, revision)}${iosSlot ? ` (${iosSlot})` : ""}`
+    : null;
 }
 
 /**

@@ -3,6 +3,7 @@
 // with Xcode signed in to an Apple ID (Xcode → Settings → Accounts).
 //
 //   IOS_TEAM_ID       Apple developer team ID (required for signed device builds)
+//   PASEO_RS_SLOT     Optional A or B iOS bundle/display-name slot for the Rust app
 //   IOS_DEVICE_ID     devicectl identifier or hardware UDID of the target iPhone (optional; default:
 //                     the only available paired iPhone, or build-only when there is none)
 //   IOS_CONFIGURATION Release (default; bundled JS, no Metro needed) or Debug
@@ -26,7 +27,9 @@ if (!unsigned && !teamId) {
   throw new Error("Set IOS_TEAM_ID to your Apple developer team ID.");
 }
 const configuration = process.env.IOS_CONFIGURATION || "Release";
-const bundleId = "sh.paseo.rs";
+const slot = process.env.PASEO_RS_SLOT?.toUpperCase();
+if (slot && slot !== "A" && slot !== "B") throw new Error("PASEO_RS_SLOT must be A or B");
+const bundleId = slot === "B" ? "sh.paseo.rs.b" : "sh.paseo.rs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
@@ -35,6 +38,7 @@ const revision = buildRevision({ cwd: root });
 const env = {
   ...process.env,
   APP_VARIANT: "rust",
+  ...(slot ? { PASEO_RS_SLOT: slot, EXPO_PUBLIC_IOS_SLOT: slot } : {}),
   PASEO_BUILD_REVISION: revision,
   // CocoaPods crashes (Encoding::CompatibilityError) under a non-UTF-8 locale.
   LANG: "en_US.UTF-8",

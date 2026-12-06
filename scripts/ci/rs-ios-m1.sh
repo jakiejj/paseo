@@ -1,6 +1,5 @@
 #!/bin/bash
-# Build the newest fork/main Paseo RS iOS app unsigned on the M1, publish it to bakery,
-# then ask the M2 to refresh provisioning as needed and install the candidate on iFirst.
+# Build unsigned Paseo RS A and B apps for each new fork/main revision and publish both to bakery.
 set -euo pipefail
 
 REPO=${1:?repository path required}
@@ -59,19 +58,27 @@ TARGET=$("$JJ" -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
 [[ "$TARGET" =~ ^[A-Fa-f0-9]{9}$ ]] || { log "jj returned an invalid fork/main revision"; exit 1; }
 log "target is $TARGET"
 if [[ "$DRY_RUN" = 1 ]]; then
-  log "DRY RUN: build unsigned revision $TARGET, publish it to bakery, and request an iFirst-only candidate install"
+  log "DRY RUN: build and publish slots A/B for $TARGET, then ask M2 to install the inactive slot on iFirst"
   exit 0
 fi
 
-remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
-  "cat \$HOME/$XFER_DIR/PaseoRS.app.meta" 2>/dev/null || true)
-remote_revision=$(sed -n 's/^revision=//p' <<<"$remote_meta" | head -1)
-remote_sha=$(sed -n 's/^sha256=//p' <<<"$remote_meta" | head -1)
-archive_sha=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
-  "sha256sum \$HOME/$XFER_DIR/PaseoRS.app.tgz 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)
+need_build=0
+for slot in A B; do
+  remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+    "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta" 2>/dev/null || true)
+  remote_slot=$(sed -n 's/^slot=//p' <<<"$remote_meta" | head -1)
+  remote_revision=$(sed -n 's/^revision=//p' <<<"$remote_meta" | head -1)
+  remote_sha=$(sed -n 's/^sha256=//p' <<<"$remote_meta" | head -1)
+  archive_sha=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+    "sha256sum \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)
+  if [[ "$remote_slot" != "$slot" || "$remote_revision" != "$TARGET" || \
+    ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
+    need_build=1
+  fi
+done
 
-if [[ "$remote_revision" != "$TARGET" || ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
-  log "building unsigned PaseoRS.app for $TARGET"
+if [[ "$need_build" = 1 ]]; then
+  log "building unsigned Paseo RS A and B apps for $TARGET"
 
   # Keep one build checkout so node_modules and the npm lockfile cache are reused. The main
   # checkout is shared by agents, so advance only this dedicated jj clone.
@@ -142,33 +149,36 @@ if [[ "$remote_revision" != "$TARGET" || ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ ||
     log "ET SDK revision lacks SSHBootstrap.swift"; exit 1;
   }
 
-  (
-    cd "$BUILD_REPO"
-    ET_TUNNEL_SDK="$SDK_ROOT" PASEO_BUILD_REVISION="$TARGET" \
-      IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
-  )
-
-  products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
-  [[ -d "$products/PaseoRS.app" ]] || { log "unsigned PaseoRS.app was not built"; exit 1; }
-  tmp=$(mktemp "${TMPDIR:-/tmp}/PaseoRS.app.XXXXXXXX")
-  (cd "$products" && tar czf "$tmp" PaseoRS.app)
-  local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
-
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
-  remote_part="$XFER_DIR/PaseoRS.app.tgz.part.$TARGET"
-  scp -q "$tmp" "$BAKERY:$remote_part"
-  ssh -o BatchMode=yes "$BAKERY" \
-    "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS.app.tgz"
-  meta="$tmp.meta"
-  printf 'revision=%s\nsha256=%s\n' "$TARGET" "$local_sha" > "$meta"
-  scp -q "$meta" "$BAKERY:$XFER_DIR/PaseoRS.app.meta.part.$TARGET"
-  ssh -o BatchMode=yes "$BAKERY" \
-    "mv \$HOME/$XFER_DIR/PaseoRS.app.meta.part.$TARGET \$HOME/$XFER_DIR/PaseoRS.app.meta"
-  rm -f "$tmp" "$meta"
-  tmp=""
-  log "published unsigned app $TARGET ($local_sha) to bakery"
+  for slot in A B; do
+    (
+      cd "$BUILD_REPO"
+      ET_TUNNEL_SDK="$SDK_ROOT" PASEO_BUILD_REVISION="$TARGET" PASEO_RS_SLOT="$slot" \
+        IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
+    )
+    products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
+    [[ -d "$products/PaseoRS.app" ]] || { log "unsigned slot $slot PaseoRS.app was not built"; exit 1; }
+    built_slot=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$products/PaseoRS.app/Info.plist")
+    expected_slot=sh.paseo.rs
+    [[ "$slot" != B ]] || expected_slot=sh.paseo.rs.b
+    [[ "$built_slot" = "$expected_slot" ]] || { log "slot $slot built bundle ID $built_slot, expected $expected_slot"; exit 1; }
+    tmp=$(mktemp "${TMPDIR:-/tmp}/PaseoRS-$slot.app.XXXXXXXX")
+    (cd "$products" && tar czf "$tmp" PaseoRS.app)
+    local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
+    remote_part="$XFER_DIR/PaseoRS-$slot.app.tgz.part.$TARGET"
+    scp -q "$tmp" "$BAKERY:$remote_part"
+    ssh -o BatchMode=yes "$BAKERY" "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz"
+    meta="$tmp.meta"
+    printf 'slot=%s\nrevision=%s\nsha256=%s\n' "$slot" "$TARGET" "$local_sha" > "$meta"
+    scp -q "$meta" "$BAKERY:$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET"
+    ssh -o BatchMode=yes "$BAKERY" \
+      "mv \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta"
+    rm -f "$tmp" "$meta"
+    tmp=""
+    log "published slot $slot revision $TARGET ($local_sha) to bakery"
+  done
 else
-  log "bakery already has the unsigned app for $TARGET"
+  log "bakery already has both unsigned slots for $TARGET"
 fi
 
 run_m2_signer() {
@@ -176,9 +186,9 @@ run_m2_signer() {
   [[ -x "$PASEO_CLI" ]] || { log "Paseo CLI not found: $PASEO_CLI"; return 1; }
 
   # codesign needs the M2 login keychain, which is available in its GUI session but not over SSH.
-  remote_command="RS_CI_BAKERY='$BAKERY' ~/.local/bin/paseo-rs-ios-sign-m2 '$TARGET'; rc=\$?; echo EXIT=\$rc; exit 0"
+  remote_command="RS_CI_BAKERY='$BAKERY' ~/.local/bin/paseo-rs-ios-sign-m2 candidate '$TARGET'; rc=\$?; echo EXIT=\$rc; exit 0"
   if ! create_output=$("$PASEO_CLI" --host "$M2_PASEO_HOST" terminal create --json \
-    --cwd /Users/macuser --title "iOS sign $TARGET" -- /bin/zsh -lc "$remote_command"); then
+    --cwd /Users/macuser --title "iOS A/B $TARGET" -- /bin/zsh -lc "$remote_command"); then
     log "could not start the M2 signer through Paseo; will retry on the next CI run"
     return 1
   fi
@@ -238,4 +248,4 @@ print(matches[-1] if matches else "")
 if ! run_m2_signer; then
   exit 1
 fi
-log "M2 signed and installed candidate $TARGET on iFirst only"
+log "M2 processed A/B build $TARGET on iFirst; other phones were not touched"

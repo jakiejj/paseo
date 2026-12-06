@@ -15,6 +15,10 @@ const appVariant = process.env.APP_VARIANT ?? "production";
 const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
+const rsSlot = process.env.PASEO_RS_SLOT?.toUpperCase();
+if (appVariant === "rust" && rsSlot && rsSlot !== "A" && rsSlot !== "B") {
+  throw new Error(`PASEO_RS_SLOT must be A or B, got ${rsSlot}`);
+}
 
 const buildProfile = isFdroidBuild
   ? {
@@ -87,8 +91,8 @@ const variants = {
   // Paseo, and no Firebase: the Rust daemon sends notifications through ntfy. Metro swaps in the
   // Rust adapter for this variant (metro.config.cjs).
   rust: {
-    name: "Paseo RS",
-    packageId: "sh.paseo.rs",
+    name: rsSlot ? `Paseo RS ${rsSlot}` : "Paseo RS",
+    packageId: rsSlot === "B" ? "sh.paseo.rs.b" : "sh.paseo.rs",
     scheme: "paseo-rs",
   },
   development: {

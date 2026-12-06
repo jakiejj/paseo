@@ -7,6 +7,7 @@ import {
 
 describe("app version", () => {
   const original = process.env.EXPO_PUBLIC_SNAPSHOT_REVISION;
+  const originalIosSlot = process.env.EXPO_PUBLIC_IOS_SLOT;
 
   beforeEach(() => {
     delete process.env.EXPO_PUBLIC_SNAPSHOT_REVISION;
@@ -15,6 +16,8 @@ describe("app version", () => {
   afterEach(() => {
     if (original === undefined) delete process.env.EXPO_PUBLIC_SNAPSHOT_REVISION;
     else process.env.EXPO_PUBLIC_SNAPSHOT_REVISION = original;
+    if (originalIosSlot === undefined) delete process.env.EXPO_PUBLIC_IOS_SLOT;
+    else process.env.EXPO_PUBLIC_IOS_SLOT = originalIosSlot;
   });
 
   it("shows the plain version when the build has no revision", () => {
@@ -26,6 +29,12 @@ describe("app version", () => {
     const version = resolveAppVersion();
     expect(version).not.toContain("abc123def");
     expect(resolveAppVersionLabel()).toBe(`${version}-abc123def`);
+  });
+
+  it("shows the iOS A/B slot after the version and revision", () => {
+    process.env.EXPO_PUBLIC_SNAPSHOT_REVISION = "abc123def";
+    process.env.EXPO_PUBLIC_IOS_SLOT = "B";
+    expect(resolveAppVersionLabel()).toBe(`${resolveAppVersion()}-abc123def (B)`);
   });
 });
 
