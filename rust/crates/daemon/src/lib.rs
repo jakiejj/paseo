@@ -158,6 +158,15 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     paseo_terminals::init(ctx, &mut reg).await?;
     paseo_plugins::init(ctx, &mut reg).await?;
     paseo_agents::init(ctx, &mut reg).await?;
+    // Composition root: profile listings read the usage engine the plugins crate built.
+    if let (Some(agents), Some(engine)) = (
+        ctx.services.get::<paseo_agents::Agents>(),
+        ctx.services.get::<paseo_plugins::usage::UsageEngine>(),
+    ) {
+        agents.set_profile_usage(std::sync::Arc::new(
+            paseo_plugins::usage::EngineProfileUsage(engine),
+        ));
+    }
     #[cfg(feature = "extras")]
     paseo_extras::init(ctx, &mut reg).await?;
     #[cfg(feature = "skills")]

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
+use paseo_plugin::usage::{ProfileTarget, ProfileUsageReport};
 use paseo_protocol::types::{Agent, AgentStatus, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -546,7 +547,33 @@ struct ProfilesReplaceParams {
 
 #[derive(Serialize, JsonSchema)]
 struct AdvisorProfiles {
+    /// Each usage report a listed profile references, by id; absent when none applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<std::collections::BTreeMap<String, Value>>,
     profiles: Vec<DelegationProfile>,
+}
+
+/// The profiles with the usage their targets read, and the report ids each one references
+/// (`usageReportIds`). The reports come from the injected [`ProfileUsage`] resolver, in target
+/// order, one list per profile.
+fn advisor_profiles(
+    profiles: Vec<profiles::Profile>,
+    reports: Vec<Vec<ProfileUsageReport>>,
+) -> AdvisorProfiles {
+    let mut usage = std::collections::BTreeMap::new();
+    let mut listed = Vec::with_capacity(profiles.len());
+    for (index, profile) in profiles.into_iter().enumerate() {
+        let mut delegation = DelegationProfile::from(profile);
+        for report in reports.get(index).into_iter().flatten() {
+            usage.insert(report.id.clone(), report.compact.clone());
+            delegation.usage_report_ids.push(report.id.clone());
+        }
+        listed.push(delegation);
+    }
+    AdvisorProfiles {
+        usage: (!usage.is_empty()).then_some(usage),
+        profiles: listed,
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -560,6 +587,8 @@ struct DelegationProfile {
     system_prompt: Option<String>,
     notes: Option<String>,
     options: std::collections::BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    usage_report_ids: Vec<String>,
 }
 
 impl From<profiles::Profile> for DelegationProfile {
@@ -571,6 +600,7 @@ impl From<profiles::Profile> for DelegationProfile {
             provider: p.provider,
             model: p.model,
             mode_id: p.mode,
+            usage_report_ids: Vec::new(),
             thinking_option_id: p.details.thinking_option_id.or(thought_level),
             system_prompt: p.details.system_prompt,
             notes: p.details.notes,
@@ -738,14 +768,27 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         MethodOpts::client("Save the host's complete agent profile list atomically"),
         |req, p: ProfilesReplaceParams| async move { profiles::replace(&req.ctx, p.profiles).await },
     );
+    let a = agents.clone();
     reg.method(
         "profiles.list",
         MethodOpts::agent("List named launch profiles, including their delegation notes").mcp(),
-        |req, p: ProfilesListParams| async move {
-            let profiles = profiles::list(&req.ctx, p.provider).await?;
-            ApiResult::<AdvisorProfiles>::Ok(AdvisorProfiles {
-                profiles: profiles.into_iter().map(DelegationProfile::from).collect(),
-            })
+        move |req, p: ProfilesListParams| {
+            let a = a.clone();
+            async move {
+                let profiles = profiles::list(&req.ctx, p.provider).await?;
+                let targets: Vec<ProfileTarget> = profiles
+                    .iter()
+                    .map(|profile| ProfileTarget {
+                        provider: profile.provider.clone(),
+                        model: profile.model.clone(),
+                    })
+                    .collect();
+                let reports = match a.profile_usage() {
+                    Some(usage) if !targets.is_empty() => usage.profile_usage(&targets).await,
+                    _ => Vec::new(),
+                };
+                ApiResult::<AdvisorProfiles>::Ok(advisor_profiles(profiles, reports))
+            }
         },
     );
     reg.capability("agent_profiles");
@@ -1776,4 +1819,58 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
     reg.topic_events::<Vec<TimelineItem>, TimelineDelta>(TIMELINE_TOPIC);
+}
+
+#[cfg(test)]
+mod advisor_profile_tests {
+    use super::*;
+    use paseo_plugin::usage::ProfileUsageReport;
+
+    fn profile(name: &str, provider: &str, model: Option<&str>) -> profiles::Profile {
+        serde_json::from_value(json!({
+            "provider": provider,
+            "name": name,
+            "model": model,
+            "updatedAt": 0,
+        }))
+        .expect("a profile")
+    }
+
+    fn report(id: &str) -> ProfileUsageReport {
+        ProfileUsageReport {
+            id: id.into(),
+            compact: json!({"status": "available"}),
+        }
+    }
+
+    #[test]
+    fn a_profile_references_the_reports_of_its_target_by_id() {
+        let listed = advisor_profiles(
+            vec![
+                profile("fast", "claude", Some("haiku")),
+                profile("plain", "codex", None),
+            ],
+            vec![vec![report("claude-usage:work")], vec![]],
+        );
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(
+            value["profiles"][0]["usageReportIds"],
+            json!(["claude-usage:work"])
+        );
+        assert!(
+            value["profiles"][1].get("usageReportIds").is_none(),
+            "no reports, no ids"
+        );
+        assert_eq!(
+            value["usage"]["claude-usage:work"],
+            json!({"status": "available"})
+        );
+    }
+
+    #[test]
+    fn no_reports_means_no_usage_key() {
+        let listed = advisor_profiles(vec![profile("fast", "claude", None)], vec![vec![]]);
+        let value = serde_json::to_value(&listed).unwrap();
+        assert!(value.get("usage").is_none());
+    }
 }
