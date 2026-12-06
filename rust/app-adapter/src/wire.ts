@@ -235,6 +235,9 @@ export interface HostInfo {
   address?: string;
   reachable: boolean;
   hops?: number;
+  /** host.list entries also carry the version and build revision a member gossips. */
+  version?: string;
+  revision?: string;
 }
 
 export interface HostInfoResult {

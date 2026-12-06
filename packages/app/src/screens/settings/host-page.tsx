@@ -61,7 +61,8 @@ import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import { resolveAppVersion, resolveDaemonVersionLabel } from "@/utils/app-version";
+import { resolveAppVersion } from "@/utils/app-version";
+import { useHostVersionLabel } from "@/hosts/display-name";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
@@ -164,9 +165,7 @@ export function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
-  const daemonVersionLabel = useSessionStore((state) =>
-    resolveDaemonVersionLabel(state.sessions[serverId]?.serverInfo),
-  );
+  const daemonVersionLabel = useHostVersionLabel(serverId);
 
   const connectionStatus = snapshot?.connectionStatus ?? "connecting";
   const activeConnection = snapshot?.activeConnection ?? null;

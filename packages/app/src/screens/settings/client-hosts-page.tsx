@@ -23,7 +23,7 @@ import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
-import { useHostNames } from "@/hosts/display-name";
+import { useHostDisplayName, useHostNames, useHostVersionLabel } from "@/hosts/display-name";
 import {
   describeActiveConnection,
   describeHostConnection,
@@ -42,7 +42,6 @@ import {
   type HostConnection,
   type HostProfile,
 } from "@/types/host-connection";
-import { resolveDaemonVersionLabel } from "@/utils/app-version";
 import { formatLatency } from "@/utils/latency";
 
 const ThemedPlus = withUnistyles(Plus);
@@ -88,6 +87,8 @@ function ClientHostListRow({
 }) {
   const { t } = useTranslation();
   const nameOf = useHostNames();
+  const displayName = useHostDisplayName(host.serverId);
+  const versionLabel = useHostVersionLabel(host.serverId);
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo);
   const detectedMachineKind = serverInfo?.machineKind ?? null;
@@ -137,12 +138,12 @@ function ClientHostListRow({
 
   let summary: string | undefined;
   if (status === "online") {
-    summary = resolveDaemonVersionLabel(serverInfo) ?? undefined;
+    summary = versionLabel ?? undefined;
   } else if (status === "offline" || status === "error") {
     summary = snapshot?.helloRejection
       ? resolveHostRefusal({
           rejection: snapshot.helloRejection,
-          hostName: host.label,
+          hostName: displayName,
           t,
         }).shortStatus
       : t("settings.about.offline");
@@ -160,11 +161,11 @@ function ClientHostListRow({
 
   return (
     <SettingsDetailRow
-      label={host.label}
+      label={displayName}
       leading={leading}
       hint={hint}
       summary={summary}
-      accessibilityLabel={[host.label, hint, summary].filter(Boolean).join(", ")}
+      accessibilityLabel={[displayName, hint, summary].filter(Boolean).join(", ")}
       onPress={handleOpen}
       testID={`client-host-row-${host.serverId}`}
     />

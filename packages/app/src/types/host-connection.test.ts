@@ -906,3 +906,56 @@ describe("upsertHostConnectionInProfiles identity replacement", () => {
     ).toBe(false);
   });
 });
+
+describe("upsertHostConnectionInProfiles labels", () => {
+  const route: HostConnection = {
+    id: "via:srv_entry",
+    type: "routed",
+    originServerId: "srv_entry",
+  };
+  const directTcp: HostConnection = {
+    id: "direct:box:6767",
+    type: "directTcp",
+    endpoint: "box:6767",
+  };
+
+  it("refreshes a discovered profile's label when the cluster renames the member", () => {
+    // Discovery named the member "host" before it was renamed to "m1pro" in the cluster.
+    const discovered = upsertHostConnectionInProfiles({
+      profiles: [],
+      serverId: "hst_bc9dd388b16f9594",
+      label: "host",
+      connection: route,
+      now: "2026-12-06T00:00:00.000Z",
+    }).profiles;
+    expect(discovered[0]?.label).toBe("host");
+
+    const { profiles } = upsertHostConnectionInProfiles({
+      profiles: discovered,
+      serverId: "hst_bc9dd388b16f9594",
+      label: "m1pro",
+      connection: route,
+      now: "2026-12-06T00:01:00.000Z",
+    });
+    expect(profiles[0]?.label).toBe("m1pro");
+  });
+
+  it("keeps a label the user typed when discovery reports another name", () => {
+    const typed = upsertHostConnectionInProfiles({
+      profiles: [],
+      serverId: "hst_bc9dd388b16f9594",
+      label: "Office Mac",
+      connection: directTcp,
+      now: "2026-12-06T00:00:00.000Z",
+    }).profiles;
+
+    const { profiles } = upsertHostConnectionInProfiles({
+      profiles: typed,
+      serverId: "hst_bc9dd388b16f9594",
+      label: "m1pro",
+      connection: route,
+      now: "2026-12-06T00:01:00.000Z",
+    });
+    expect(profiles[0]?.label).toBe("Office Mac");
+  });
+});

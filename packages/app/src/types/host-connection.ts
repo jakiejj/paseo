@@ -347,6 +347,16 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+function nextProfileLabel(input: {
+  prev: HostProfile;
+  derivedLabel: string;
+  labelTrimmed: string;
+  discoveredThroughCluster: boolean;
+}): string {
+  if (input.discoveredThroughCluster && input.labelTrimmed) return input.labelTrimmed;
+  return input.prev.label === input.prev.serverId ? input.derivedLabel : input.prev.label;
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
@@ -411,7 +421,17 @@ export function upsertHostConnectionInProfiles(input: {
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = password || (identityReplaced ? undefined : savedPassword);
   const nextLifecycle = prev.lifecycle;
-  const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
+  // A profile whose only connections are routed was discovered through the cluster, not typed by
+  // the user: it takes the cluster's current name. Any other label is the user's and stays.
+  const discoveredThroughCluster =
+    normalizedConnection.type === "routed" &&
+    savedConnections.every((connection) => connection.type === "routed");
+  const nextLabel = nextProfileLabel({
+    prev,
+    derivedLabel,
+    labelTrimmed,
+    discoveredThroughCluster,
+  });
   const nextPreferredConnectionId =
     prev.preferredConnectionId &&
     nextConnections.some((connection) => connection.id === prev.preferredConnectionId)

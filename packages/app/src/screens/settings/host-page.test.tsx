@@ -65,6 +65,10 @@ vi.mock("react-i18next", () => ({
   Trans: () => null,
 }));
 
+// The badge reads the cluster's member list; this test has no cluster.
+vi.mock("@/rust-v2/hooks", () => ({ useClusterHosts: () => ({ data: [] }) }));
+vi.mock("@/hooks/use-is-local-daemon", () => ({ useLocalDaemonServerId: () => null }));
+
 // No live connection in this test: the badge only needs the session's server info.
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeSnapshot: () => null,

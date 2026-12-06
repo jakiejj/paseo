@@ -465,6 +465,9 @@ export function toHostDirectory(
         registrationId: h.id,
         serverId: h.id,
         label: h.name,
+        // What the member reports about itself; the app labels it with buildVersionLabel.
+        version: h.version ?? null,
+        revision: h.revision ?? null,
         source: { id: "cluster", key: h.id },
         metadata: {},
         enabled: true,

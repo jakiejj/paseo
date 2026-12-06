@@ -56,7 +56,15 @@ export type RustDaemonStatus = z.infer<typeof DaemonStatusSchema>;
 
 // The adapter's `listHosts` maps cluster members (`host.list`) onto the old host directory.
 const ClusterHostsSchema = z.object({
-  hosts: z.array(z.object({ serverId: z.string(), label: z.string(), status: z.string() })),
+  hosts: z.array(
+    z.object({
+      serverId: z.string(),
+      label: z.string(),
+      status: z.string(),
+      version: z.string().nullish(),
+      revision: z.string().nullish(),
+    }),
+  ),
 });
 export type ClusterHost = z.infer<typeof ClusterHostsSchema>["hosts"][number];
 
