@@ -3,10 +3,16 @@
 // registers what it is showing (`registerSidebarFoldTargets`): a fold clears a section's expansions,
 // and an unfold expands every project on screen.
 
+import { isGroupMarked } from "@/projects/group-aliases";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import type { SidebarFoldSection } from "@/stores/sidebar-collapsed-sections-store/state";
 
-export type SidebarFoldTargets = Record<SidebarFoldSection, readonly string[]>;
+/**
+ * One project per entry, as its aliases: the store may hold the project under any of them, and a
+ * project is expanded when one is (the same rule the rows read with).
+ */
+export type SidebarFoldGroup = readonly string[];
+export type SidebarFoldTargets = Record<SidebarFoldSection, readonly SidebarFoldGroup[]>;
 
 const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
 const SECTIONS: readonly SidebarFoldSection[] = ["favorites", "recent", "projects"];
@@ -36,7 +42,7 @@ export function foldSidebarSectionProjects(section: SidebarFoldSection): void {
 
 /** Expand every project the section shows. */
 export function unfoldSidebarSectionProjects(section: SidebarFoldSection): void {
-  setExpanded(section, readSidebarFoldTargets()[section]);
+  setExpanded(section, readSidebarFoldTargets()[section].flat());
 }
 
 export function foldAllSidebarProjects(): void {
@@ -47,15 +53,16 @@ export function unfoldAllSidebarProjects(): void {
   for (const section of SECTIONS) unfoldSidebarSectionProjects(section);
 }
 
-/** Whether one section shows a folded project. */
+/** Whether one section shows a folded project (its "Unfold all" has something to do). */
 export function hasFoldedSidebarProjects(section: SidebarFoldSection): boolean {
   const expanded = expandedIn(section);
-  return readSidebarFoldTargets()[section].some((key) => !expanded.has(key));
+  return readSidebarFoldTargets()[section].some((group) => !isGroupMarked(expanded, group));
 }
 
-/** Whether a section has an expanded project (its "Fold all" has something to do). */
+/** Whether a section shows an expanded project (its "Fold all" has something to do). */
 export function hasExpandedSidebarProjects(section: SidebarFoldSection): boolean {
-  return expandedIn(section).size > 0;
+  const expanded = expandedIn(section);
+  return readSidebarFoldTargets()[section].some((group) => isGroupMarked(expanded, group));
 }
 
 /** Unfolds everything when anything is folded; otherwise folds everything on screen. */

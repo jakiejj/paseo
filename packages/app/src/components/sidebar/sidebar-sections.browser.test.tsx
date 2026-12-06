@@ -25,6 +25,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { toggleFoldAllSidebarProjects } from "@/components/sidebar/sidebar-fold-all";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
 import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -429,6 +430,58 @@ describe("sidebar sections", () => {
     await vi.waitFor(() => expect(byTestId(`${menu}-unfold`)).not.toBeNull());
     expect(byTestId(`${menu}-unfold`)?.getAttribute("aria-disabled")).not.toBe("true");
     expect(byTestId(`${menu}-fold`)?.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  // Opens a section's fold menu and picks one of its items; the items carry the menu's testID as a prefix.
+  async function pickFoldItem(menu: string, item: "fold" | "unfold") {
+    await act(async () => {
+      click(menu);
+    });
+    await vi.waitFor(() => expect(byTestId(`${menu}-${item}`)).not.toBeNull());
+    await act(async () => {
+      click(`${menu}-${item}`);
+    });
+  }
+
+  it("Favorites' fold menu folds every favorites row and unfolds them all", async () => {
+    const menu = "sidebar-favorites-section-fold-menu";
+    expect(layout()).toContain("starred");
+    await pickFoldItem(menu, "fold");
+    await vi.waitFor(() => expect(layout()).not.toContain("starred"));
+    expect(layout()).toContain("busy");
+    await pickFoldItem(menu, "unfold");
+    await vi.waitFor(() => expect(layout()).toContain("starred"));
+  });
+
+  it("Recent's fold menu folds every recent row and unfolds them all", async () => {
+    const menu = "sidebar-recent-section-fold-menu";
+    expect(layout()).toContain("busy");
+    await pickFoldItem(menu, "fold");
+    await vi.waitFor(() => expect(layout()).not.toContain("busy"));
+    expect(layout()).not.toContain("touched");
+    expect(layout()).toContain("starred");
+    await pickFoldItem(menu, "unfold");
+    await vi.waitFor(() => expect(layout()).toContain("touched"));
+  });
+
+  it("Show more's fold menu folds and unfolds the projects behind it", async () => {
+    const menu = "sidebar-projects-show-more-fold-menu";
+    click("sidebar-projects-show-more");
+    await vi.waitFor(() => expect(layout().slice(9)).toContain("old-a"));
+    await pickFoldItem(menu, "fold");
+    await vi.waitFor(() => expect(layout().slice(9)).not.toContain("old-a"));
+    expect(layout().slice(9)).toEqual(["project", "project"]);
+    await pickFoldItem(menu, "unfold");
+    await vi.waitFor(() => expect(layout().slice(9)).toContain("old-b"));
+  });
+
+  it("the global fold toggle (Command Center and keyboard) folds every section, then unfolds it", async () => {
+    act(() => toggleFoldAllSidebarProjects());
+    await vi.waitFor(() => expect(layout()).not.toContain("starred"));
+    for (const row of ["busy", "touched", "old-a", "old-b"]) expect(layout()).not.toContain(row);
+    act(() => toggleFoldAllSidebarProjects());
+    await vi.waitFor(() => expect(layout()).toContain("starred"));
+    for (const row of ["busy", "touched"]) expect(layout()).toContain(row);
   });
 
   it("every section header carries the kebab, as Show more's headers do", () => {

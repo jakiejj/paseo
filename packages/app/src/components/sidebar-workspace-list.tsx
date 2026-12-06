@@ -2675,9 +2675,9 @@ function ProjectModeList({
   );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
-    favorites: favorites.flatMap((group) => group.projectAliases),
-    recent: recent.flatMap((group) => group.projectAliases),
-    projects: unpinnedProjects.flatMap((project) => project.aliases),
+    favorites: favorites.map((group) => group.projectAliases),
+    recent: recent.map((group) => group.projectAliases),
+    projects: unpinnedProjects.map((project) => project.aliases),
   };
   useEffect(() => registerSidebarFoldTargets(() => foldTargetsRef.current), []);
 
@@ -3060,12 +3060,17 @@ function ProjectModeList({
   } else if (isRustDaemonAdapterBuild) {
     projectBody = (
       <>
-        <SidebarGroupToggleRow
-          expanded={!projectsHidden}
-          onPress={toggleShowAllProjects}
-          hiddenCount={hiddenProjectWorkspaceCount}
-          testID="sidebar-projects-show-more"
-        />
+        <View style={styles.showMoreRow}>
+          <View style={styles.showMoreToggle}>
+            <SidebarGroupToggleRow
+              expanded={!projectsHidden}
+              onPress={toggleShowAllProjects}
+              hiddenCount={hiddenProjectWorkspaceCount}
+              testID="sidebar-projects-show-more"
+            />
+          </View>
+          <SidebarFoldMenu section="projects" testID="sidebar-projects-show-more-fold-menu" />
+        </View>
         {projectsHidden ? null : projectList}
       </>
     );
@@ -3213,6 +3218,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   projectListContainer: {
     width: "100%",
+  },
+  showMoreRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: 8,
+  },
+  showMoreToggle: {
+    flex: 1,
+    minWidth: 0,
   },
   pinnedSection: {
     marginBottom: theme.spacing[1],
