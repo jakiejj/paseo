@@ -1,3 +1,4 @@
+import { isEtAddress } from "@/rust-host/et/et-address";
 import {
   type Cluster,
   type EntryAddress,
@@ -84,7 +85,25 @@ function validate(
   };
 }
 
-export function openClusterForm(mode: ClusterFormMode): ClusterFormModel {
+export interface ClusterFormOptions {
+  /**
+   * A new cluster given an et:// address is joined over the ET tunnel, which Add host sets up
+   * (key pair, verified host key): the form hands the address over instead of rejecting it.
+   */
+  openEt?: (address: string) => void;
+}
+
+function etLine(text: string): string | null {
+  for (const line of text.split("\n")) {
+    if (isEtAddress(line)) return line.trim();
+  }
+  return null;
+}
+
+export function openClusterForm(
+  mode: ClusterFormMode,
+  options: ClusterFormOptions = {},
+): ClusterFormModel {
   let state = initialState(mode);
   let closed = false;
   const listeners = new Set<() => void>();
@@ -118,6 +137,11 @@ export function openClusterForm(mode: ClusterFormMode): ClusterFormModel {
     },
     async submit(save) {
       if (state.submit.status === "pending") return false;
+      const et = mode.kind === "create" && options.openEt ? etLine(state.addressesText) : null;
+      if (et && options.openEt) {
+        options.openEt(et);
+        return true;
+      }
       const result = validate(state);
       if (!result.ok) {
         publish({ errors: result.errors, submit: { status: "idle" } });

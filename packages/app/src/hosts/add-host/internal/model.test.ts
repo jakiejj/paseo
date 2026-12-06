@@ -23,6 +23,16 @@ describe("add host flow", () => {
     expect(added).toEqual(["new-host"]);
   });
 
+  it("carries an et:// address into the ET tunnel step", () => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "etTunnel", etAddress: "et://jakie@bakery.entercontinuum.ai" });
+    const session = flow.store.getState().session!;
+    expect(session.step.getState()).toEqual({ method: "etTunnel" });
+    expect(session.etAddress).toBe("et://jakie@bakery.entercontinuum.ai");
+    flow.open({ method: "etTunnel" });
+    expect(flow.store.getState().session!.etAddress).toBeNull();
+  });
+
   it("cancels without a success action and accepts a fresh request", () => {
     const flow = createAddHostFlow();
     const added: string[] = [];

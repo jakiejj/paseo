@@ -57,6 +57,12 @@ describe("add et host form", () => {
     expect(form.getState().key).toEqual({ status: "ready", publicKeyLine: KEY.publicKeyLine });
   });
 
+  it("starts with an address another form handed over", async () => {
+    const form = openAddEtHostForm(deps(), () => {}, "et://jakie@bakery.entercontinuum.ai");
+    expect(form.inputs().address).toBe("et://jakie@bakery.entercontinuum.ai");
+    expect(openAddEtHostForm(deps(), () => {}).inputs().address).toBe("");
+  });
+
   it("asks before trusting a new host key, then pins it and connects", async () => {
     const trustHostKey = vi.fn(async () => {});
     const connect = vi.fn(async () => ({ serverId: "srv_1" }));

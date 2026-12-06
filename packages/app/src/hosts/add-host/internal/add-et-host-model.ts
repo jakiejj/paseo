@@ -80,8 +80,10 @@ function errorDetail(error: unknown): string {
 export function openAddEtHostForm(
   deps: AddEtHostDeps,
   onSaved: (result: { serverId: string }) => void,
+  /** An address another form handed over (Add cluster given an et:// address). */
+  initialAddress = "",
 ): AddEtHostForm {
-  let address = "";
+  let address = initialAddress;
   let importText = "";
   let importPassphrase = "";
   let pending: { address: EtAddress; text: string; blob: Uint8Array } | null = null;

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useOpenEtHost } from "@/hosts/add-host";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   type ClusterFormFieldError,
@@ -108,7 +109,16 @@ function submitError(state: ClusterFormState, t: TFunction): string | null {
 
 function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: () => void }) {
   const { t } = useTranslation();
-  const [form] = useState<ClusterFormModel>(() => openClusterForm(mode));
+  const openEtHost = useOpenEtHost();
+  const [form] = useState<ClusterFormModel>(() =>
+    openClusterForm(mode, {
+      // Close this sheet first, the way Add host switches between its own sheets.
+      openEt: (address) => {
+        onClose();
+        openEtHost(address);
+      },
+    }),
+  );
   useEffect(() => () => form.close(), [form]);
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
   const [isTokenVisible, setIsTokenVisible] = useState(false);

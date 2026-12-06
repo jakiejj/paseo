@@ -31,6 +31,16 @@ export function useAddHost({ method, onAdded }: AddHostOptions = {}) {
   return useCallback(() => flow.open({ method, onAdded }), [flow, method, onAdded]);
 }
 
+/** Opens Add host on the ET tunnel step with `address` filled in. */
+export function useOpenEtHost() {
+  const flow = useContext(Context);
+  if (!flow) throw new Error("useOpenEtHost requires AddHostProvider");
+  return useCallback(
+    (address: string) => flow.open({ method: "etTunnel", etAddress: address }),
+    [flow],
+  );
+}
+
 function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
   const method = useStore(session.step, (state) => state.method);
@@ -75,6 +85,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
       ) : null}
       <AddEtHostModal
         visible={method === "etTunnel"}
+        initialAddress={session.etAddress ?? undefined}
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}

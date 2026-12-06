@@ -75,6 +75,7 @@ export interface AddEtHostModalProps {
   onClose: () => void;
   onCancel?: () => void;
   onSaved?: (result: { serverId: string }) => void;
+  initialAddress?: string;
 }
 
 /** Mounts a fresh form per open (docs/forms.md). */
@@ -83,7 +84,10 @@ export function AddEtHostModal(props: AddEtHostModalProps) {
   return <AddEtHostSheet {...props} />;
 }
 
-function useAddEtHostForm(onSaved: (result: { serverId: string }) => void): AddEtHostForm {
+function useAddEtHostForm(
+  onSaved: (result: { serverId: string }) => void,
+  initialAddress: string | undefined,
+): AddEtHostForm {
   const { probeAndUpsertEtConnection } = useHostMutations();
   const [form] = useState(() => {
     const deps: AddEtHostDeps = {
@@ -94,13 +98,13 @@ function useAddEtHostForm(onSaved: (result: { serverId: string }) => void): AddE
       trustHostKey: trustEtHostKey,
       connect: (address) => probeAndUpsertEtConnection({ address }),
     };
-    return openAddEtHostForm(deps, onSaved);
+    return openAddEtHostForm(deps, onSaved, initialAddress);
   });
   useEffect(() => () => form.close(), [form]);
   return form;
 }
 
-function AddEtHostSheet({ onClose, onCancel, onSaved }: AddEtHostModalProps) {
+function AddEtHostSheet({ onClose, onCancel, onSaved, initialAddress }: AddEtHostModalProps) {
   const { t } = useTranslation();
   const handleSaved = useCallback(
     (result: { serverId: string }) => {
@@ -109,7 +113,7 @@ function AddEtHostSheet({ onClose, onCancel, onSaved }: AddEtHostModalProps) {
     },
     [onClose, onSaved],
   );
-  const form = useAddEtHostForm(handleSaved);
+  const form = useAddEtHostForm(handleSaved, initialAddress);
   const state = useSyncExternalStore(form.subscribe, form.getState);
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.et.title") }), [t]);
 
