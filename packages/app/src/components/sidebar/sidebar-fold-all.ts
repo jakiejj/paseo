@@ -2,10 +2,10 @@
 // menu, the Command Center and the keyboard. Projects default to folded, so the store keeps the
 // expanded ones.
 //
-// The project list publishes the rows it is drawing (`publishSidebarFoldTargets`): per section, one
-// entry per project row, as that row's aliases. A collapsed section, Show more while closed, and a
-// section with nothing in it publish no rows, so they are outside every scope. Every question below
-// reads a row's folded state through `isSectionProjectFolded`, the function the rows draw with.
+// The project list publishes visible rows and complete section rows (`publishSidebarFoldTargets`).
+// Section menus use visible rows; global actions also include groups under a collapsed Favorites or
+// Recent header so unfolding the header restores its groups too. Show more while closed is out of
+// scope. Every question reads row state through `isSectionProjectFolded`, the function rows use.
 
 import { useCallback } from "react";
 import { create } from "zustand";
@@ -29,16 +29,40 @@ export const ALL_SIDEBAR_FOLD_SECTIONS: readonly SidebarFoldSection[] = [
 
 const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
 
-const useSidebarFoldTargetsStore = create<{ targets: SidebarFoldTargets }>(() => ({
+interface SectionPresence {
+  favorites: boolean;
+  recent: boolean;
+}
+
+const NO_SECTIONS: SectionPresence = { favorites: false, recent: false };
+
+const useSidebarFoldTargetsStore = create<{
+  targets: SidebarFoldTargets;
+  globalTargets: SidebarFoldTargets;
+  sectionPresence: SectionPresence;
+}>(() => ({
   targets: NO_TARGETS,
+  globalTargets: NO_TARGETS,
+  sectionPresence: NO_SECTIONS,
 }));
 
 /** The project list calls this with the rows it draws; returns the unpublish. */
-export function publishSidebarFoldTargets(targets: SidebarFoldTargets): () => void {
-  useSidebarFoldTargetsStore.setState({ targets });
+export function publishSidebarFoldTargets(
+  targets: SidebarFoldTargets,
+  globalTargets: SidebarFoldTargets = targets,
+  sectionPresence: SectionPresence = {
+    favorites: globalTargets.favorites.length > 0,
+    recent: globalTargets.recent.length > 0,
+  },
+): () => void {
+  useSidebarFoldTargetsStore.setState({ targets, globalTargets, sectionPresence });
   return () => {
     if (useSidebarFoldTargetsStore.getState().targets === targets) {
-      useSidebarFoldTargetsStore.setState({ targets: NO_TARGETS });
+      useSidebarFoldTargetsStore.setState({
+        targets: NO_TARGETS,
+        globalTargets: NO_TARGETS,
+        sectionPresence: NO_SECTIONS,
+      });
     }
   };
 }
@@ -55,12 +79,26 @@ export function sidebarFoldAvailability(
   state: CollapsedProjectsState,
   targets: SidebarFoldTargets,
   sections: readonly SidebarFoldSection[],
+  sectionPresence: SectionPresence = {
+    favorites: targets.favorites.length > 0,
+    recent: targets.recent.length > 0,
+  },
 ): SidebarFoldAvailability {
   let canFold = false;
   let canUnfold = false;
   for (const section of sections) {
     for (const row of targets[section]) {
       if (isSectionProjectFolded(state, section, row)) canUnfold = true;
+      else canFold = true;
+    }
+  }
+  if (ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section))) {
+    if (sectionPresence.favorites) {
+      if (state.collapsedFavorites) canUnfold = true;
+      else canFold = true;
+    }
+    if (sectionPresence.recent) {
+      if (state.collapsedRecent) canUnfold = true;
       else canFold = true;
     }
   }
@@ -71,28 +109,34 @@ export function sidebarFoldAvailability(
 export function useSidebarFoldAvailability(
   sections: readonly SidebarFoldSection[],
 ): SidebarFoldAvailability {
-  const targets = useSidebarFoldTargetsStore((state) => state.targets);
+  const published = useSidebarFoldTargetsStore();
+  const global = ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section));
+  const targets = global ? published.globalTargets : published.targets;
   const canFold = useSidebarCollapsedSectionsStore(
     useCallback(
-      (state: CollapsedProjectsState) => sidebarFoldAvailability(state, targets, sections).canFold,
-      [targets, sections],
+      (state: CollapsedProjectsState) =>
+        sidebarFoldAvailability(state, targets, sections, published.sectionPresence).canFold,
+      [targets, sections, published.sectionPresence],
     ),
   );
   const canUnfold = useSidebarCollapsedSectionsStore(
     useCallback(
       (state: CollapsedProjectsState) =>
-        sidebarFoldAvailability(state, targets, sections).canUnfold,
-      [targets, sections],
+        sidebarFoldAvailability(state, targets, sections, published.sectionPresence).canUnfold,
+      [targets, sections, published.sectionPresence],
     ),
   );
   return { canFold, canUnfold };
 }
 
 function readAvailability(sections: readonly SidebarFoldSection[]): SidebarFoldAvailability {
+  const published = useSidebarFoldTargetsStore.getState();
+  const global = ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section));
   return sidebarFoldAvailability(
     useSidebarCollapsedSectionsStore.getState(),
-    useSidebarFoldTargetsStore.getState().targets,
+    global ? published.globalTargets : published.targets,
     sections,
+    published.sectionPresence,
   );
 }
 
@@ -101,10 +145,18 @@ export function setSidebarRowsFolded(
   sections: readonly SidebarFoldSection[],
   folded: boolean,
 ): void {
-  const { targets } = useSidebarFoldTargetsStore.getState();
+  const published = useSidebarFoldTargetsStore.getState();
+  const global = ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section));
+  const targets = global ? published.globalTargets : published.targets;
   const store = useSidebarCollapsedSectionsStore.getState();
   for (const section of sections) {
     store.setSectionProjectsFolded(section, targets[section], folded);
+  }
+  if (global) {
+    useSidebarCollapsedSectionsStore.setState({
+      collapsedFavorites: folded && published.sectionPresence.favorites,
+      collapsedRecent: folded && published.sectionPresence.recent,
+    });
   }
 }
 

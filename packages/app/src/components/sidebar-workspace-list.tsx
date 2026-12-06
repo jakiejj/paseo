@@ -2835,7 +2835,22 @@ function ProjectModeList({
     }),
     [favorites, favoritesCollapsed, recent, recentCollapsed, unpinnedProjects, showsProjectList],
   );
-  useEffect(() => publishSidebarFoldTargets(foldTargets), [foldTargets]);
+  const allFoldTargets = useMemo<SidebarFoldTargets>(
+    () => ({
+      favorites: favorites.map((group) => group.projectAliases),
+      recent: recent.map((group) => group.projectAliases),
+      projects: showsProjectList ? unpinnedProjects.map((project) => project.aliases) : [],
+    }),
+    [favorites, recent, unpinnedProjects, showsProjectList],
+  );
+  useEffect(
+    () =>
+      publishSidebarFoldTargets(foldTargets, allFoldTargets, {
+        favorites: favorites.length > 0,
+        recent: recent.length > 0,
+      }),
+    [allFoldTargets, favorites.length, foldTargets, recent.length],
+  );
 
   const visibleOrderInput = {
     favorites,

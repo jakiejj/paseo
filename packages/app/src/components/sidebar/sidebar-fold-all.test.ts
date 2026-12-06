@@ -1,5 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: async () => null,
+    setItem: async () => undefined,
+    removeItem: async () => undefined,
+  },
+}));
 import {
   ALL_SIDEBAR_FOLD_SECTIONS,
   foldAllSidebarProjects,
@@ -33,6 +41,8 @@ describe("fold all sidebar projects", () => {
       expandedProjectKeys: new Set(),
       expandedFavoriteProjectKeys: new Set(),
       expandedRecentProjectKeys: new Set(),
+      collapsedFavorites: false,
+      collapsedRecent: false,
     });
   });
 
@@ -41,8 +51,8 @@ describe("fold all sidebar projects", () => {
     unpublish = null;
   });
 
-  it("starts every row folded: only Unfold all has something to do", () => {
-    expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
+  it("counts open Favorites and Recent headers as foldable", () => {
+    expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: true });
   });
 
   it("has nothing to do over no rows", () => {
@@ -92,5 +102,18 @@ describe("fold all sidebar projects", () => {
     expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: false });
     toggleFoldAllSidebarProjects();
     expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
+  });
+
+  it("global Fold all and Unfold all also persist the Favorites and Recent section state", () => {
+    unpublish = publishSidebarFoldTargets(TARGETS);
+    foldAllSidebarProjects();
+    expect(store()).toMatchObject({ collapsedFavorites: true, collapsedRecent: true });
+    expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
+
+    unfoldAllSidebarProjects();
+    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
+    expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: false });
+    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha", "alpha-placement"]);
+    expect(keysOf(store().expandedRecentProjectKeys)).toEqual(["alpha", "alpha-placement", "beta"]);
   });
 });

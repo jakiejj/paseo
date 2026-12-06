@@ -402,8 +402,12 @@ describe("sidebar Fold all / Unfold all", () => {
       expect(await readMenu(section)).toEqual({ fold: true, unfold: false });
     }
     await pick("header", "fold");
-    expect(allRowFolds()).toEqual(ALL_FOLDED);
+    expect(store()).toMatchObject({ collapsedFavorites: true, collapsedRecent: true });
+    expect(allRowFolds()).toEqual({ favorites: {}, recent: {}, projects: ALL_FOLDED.projects });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
+    await pick("header", "unfold");
+    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
+    expect(allRowFolds()).toEqual(ALL_EXPANDED);
   });
 
   it("an open menu's items follow the rows while it stays open", async () => {
@@ -428,9 +432,11 @@ describe("sidebar Fold all / Unfold all", () => {
     await expandOnly({ favorites: ["alpha"], recent: ["alpha", "beta"] });
     await run(toggleFoldAllSidebarProjects);
     expect(allRowFolds()).toEqual(ALL_EXPANDED);
+    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
     await run(toggleFoldAllSidebarProjects);
-    expect(allRowFolds()).toEqual(ALL_FOLDED);
+    expect(store()).toMatchObject({ collapsedFavorites: true, collapsedRecent: true });
+    expect(allRowFolds()).toEqual({ favorites: {}, recent: {}, projects: ALL_FOLDED.projects });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
@@ -438,9 +444,11 @@ describe("sidebar Fold all / Unfold all", () => {
     await mount();
     await run(unfoldAllSidebarProjects);
     expect(allRowFolds()).toEqual(ALL_EXPANDED);
+    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
     await run(foldAllSidebarProjects);
-    expect(allRowFolds()).toEqual(ALL_FOLDED);
+    expect(store()).toMatchObject({ collapsedFavorites: true, collapsedRecent: true });
+    expect(allRowFolds()).toEqual({ favorites: {}, recent: {}, projects: ALL_FOLDED.projects });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
@@ -468,20 +476,18 @@ describe("sidebar Fold all / Unfold all", () => {
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
-  it("a section collapsed by its own header counts as nothing", async () => {
+  it("a section collapsed by its own header is reopened by global Unfold all", async () => {
     await mount();
     await expandOnly({ favorites: ["alpha"] });
     await run(() => store().toggleSectionCollapsed("favorites"));
     expect(rowFolds("favorites")).toEqual({});
     expect(await readMenu("favorites")).toEqual({ fold: false, unfold: false });
-    // Only the collapsed section has an expanded row, so the header has nothing to fold.
-    expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
+    // The global menu still sees the remembered group row and can unfold the collapsed header.
+    expect(await readMenu("header")).toEqual({ fold: true, unfold: true });
     await pick("header", "unfold");
-    expect(allRowFolds()).toEqual({ ...ALL_EXPANDED, favorites: {} });
+    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
+    expect(allRowFolds()).toEqual(ALL_EXPANDED);
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
-    // The collapsed section was out of scope: reopened, it is as the user left it.
-    await run(() => store().toggleSectionCollapsed("favorites"));
-    expect(rowFolds("favorites")).toEqual({ alpha: false });
   });
 
   it("Show more's projects count as nothing while Show more is closed", async () => {
