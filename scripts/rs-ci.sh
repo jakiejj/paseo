@@ -211,7 +211,7 @@ if [ $(( $(date +%s) - ${LAST_DEPLOY:-0} )) -lt "$MIN_GAP" ]; then
   put seen "$SEEN"
   exit 0
 fi
-[ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; exit 0; }
+[ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; put seen "$SEEN"; exit 0; }
 
 log "building $TARGET"
 if ! OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); then
