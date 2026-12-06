@@ -300,6 +300,8 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
             <FormTextInput
               key={textKey}
               multiline
+              // One line to start; the field grows with what is typed (form-field.tsx).
+              numberOfLines={1}
               initialValue=""
               onChangeText={setText}
               autoFocus={textKey > 0}

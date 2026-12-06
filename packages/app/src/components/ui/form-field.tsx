@@ -1,3 +1,4 @@
+import { isWeb } from "@/constants/platform";
 import {
   forwardRef,
   useCallback,
@@ -45,6 +46,24 @@ const FIELD_INLINE_ACTION = {
 } as const satisfies Record<ControlSize, string>;
 const FIELD_TEXT = { sm: "inputSm", md: "inputMd" } as const satisfies Record<ControlSize, string>;
 const DEFAULT_MULTILINE_LINES = 3;
+/** Web textareas grow with their content up to this height, then scroll. */
+const WEB_TEXTAREA_MAX_HEIGHT_PX = 160;
+
+/**
+ * React Native Web does not size a multiline textarea to its content, so the field would stay at
+ * its minimum height. Native inputs grow on their own.
+ */
+function growWebTextarea(ref: unknown): void {
+  const node =
+    ref instanceof HTMLTextAreaElement
+      ? ref
+      : ref instanceof HTMLElement && ref.querySelector("textarea");
+  if (!(node instanceof HTMLTextAreaElement)) return;
+  node.style.height = "auto";
+  const height = Math.min(node.scrollHeight, WEB_TEXTAREA_MAX_HEIGHT_PX);
+  node.style.height = `${height}px`;
+  node.style.overflowY = node.scrollHeight > WEB_TEXTAREA_MAX_HEIGHT_PX ? "auto" : "hidden";
+}
 
 const ThemedX = withUnistyles(X);
 const ThemedEye = withUnistyles(Eye);
@@ -496,8 +515,9 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       (nextText: string) => {
         setHasText(nextText.length > 0);
         onChangeText?.(nextText);
+        if (isWeb && isMultiline) growWebTextarea(inputRef.current?.getNativeRef() ?? null);
       },
-      [onChangeText],
+      [isMultiline, onChangeText],
     );
     const handleFocus = useCallback<NonNullable<EditingTextInputProps["onFocus"]>>(
       (event) => {

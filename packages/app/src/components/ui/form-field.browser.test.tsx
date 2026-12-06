@@ -172,6 +172,34 @@ function SearchHarness() {
   );
 }
 
+const ignoreText = () => undefined;
+
+describe("FormTextInput one-line multiline", () => {
+  it("is one line tall, and grows with its content up to the default three lines", () => {
+    const one = mount(
+      <FormTextInput
+        multiline
+        numberOfLines={1}
+        initialValue=""
+        onChangeText={ignoreText}
+        placeholder="Ask on the side"
+        testID="one-line"
+      />,
+    );
+    const three = mount(
+      <FormTextInput multiline initialValue="" onChangeText={ignoreText} testID="three-line" />,
+    );
+    const oneHeight = one.firstElementChild!.getBoundingClientRect().height;
+    const threeHeight = three.firstElementChild!.getBoundingClientRect().height;
+    expect(threeHeight - oneHeight).toBeGreaterThan(30);
+    expect(oneHeight).toBeLessThan(threeHeight * 0.6);
+    // Typing more lines makes the one-line field grow beyond its minimum.
+    const textarea = one.querySelector("textarea")!;
+    typeText(textarea, "first\nsecond\nthird\nfourth");
+    expect(one.firstElementChild!.getBoundingClientRect().height).toBeGreaterThan(oneHeight + 20);
+  });
+});
+
 describe("SearchField", () => {
   it("shares FormTextInput chrome, clears via button, and clears on Escape", () => {
     const container = mount(<SearchHarness />);
