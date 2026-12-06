@@ -8,6 +8,7 @@ import {
   formatQuote,
   formatReactionReply,
   locateQuoteSpan,
+  openQuoteDraft,
 } from "./quote";
 
 describe("formatQuote", () => {
@@ -60,6 +61,34 @@ describe("appendQuoteReply", () => {
 
   it("leaves the prompt alone for an empty selection", () => {
     expect(appendQuoteReply("draft", "  ", "reply")).toBe("draft");
+  });
+});
+
+describe("openQuoteDraft", () => {
+  it("opens a draft for the selection under the message it came from", () => {
+    expect(openQuoteDraft("Hello", "m1")).toEqual({ messageId: "m1", markdown: "Hello" });
+  });
+
+  it("opens nothing for an empty selection", () => {
+    expect(openQuoteDraft(" \n ", "m1")).toBeNull();
+  });
+
+  it("keeps the selection's Markdown, so the composer gets the same quote as Quote", () => {
+    const draft = openQuoteDraft("First\n\nsecond", "m1");
+    expect(appendQuoteReply("", draft?.markdown ?? "", "why?")).toBe(
+      "> First\n>\n> second\n\nwhy?",
+    );
+  });
+});
+
+describe("a quote draft submitted in turn", () => {
+  it("is Enter appending the quote and reply, and stacks the next draft after it", () => {
+    const first = openQuoteDraft("one", "m1");
+    const second = openQuoteDraft("two", "m2");
+    const prompt = appendQuoteReply("", first?.markdown ?? "", "first reply");
+    expect(appendQuoteReply(prompt, second?.markdown ?? "", "second reply")).toBe(
+      "> one\n\nfirst reply\n\n> two\n\nsecond reply",
+    );
   });
 });
 

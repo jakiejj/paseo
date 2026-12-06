@@ -17,7 +17,11 @@ import {
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { RustRewindButton } from "@/rust-v2/rewind-button";
 import { useReplyReactions } from "@/rust-v2/reaction-state";
-import { useAssistantSelectionMenu } from "@/assistant-selection-copy/actions";
+import {
+  useAssistantQuoteDraft,
+  useAssistantSelectionMenu,
+} from "@/assistant-selection-copy/actions";
+import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
 import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
@@ -1166,6 +1170,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
   const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
+  const quoteDraft = useAssistantQuoteDraft(messageId);
   const containerRef = useRef<View>(null);
   const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
   const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
@@ -1213,6 +1218,9 @@ export const AssistantMessage = memo(function AssistantMessage({
         serverId={serverId}
         contextMenuItems={selectionMenu}
       />
+      {quoteDraft ? (
+        <QuoteReplyRow onSubmit={quoteDraft.submit} onCancel={quoteDraft.cancel} />
+      ) : null}
       {anchored.groups.map((group) => (
         <React.Fragment key={group.key}>
           {group.highlights.map((rect) => (

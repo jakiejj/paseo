@@ -13,7 +13,7 @@ describe("buildSelectionMenu", () => {
   });
 
   it("lists Quote and the five quick emojis in order", () => {
-    const menu = buildSelectionMenu({ onQuote: vi.fn(), onReact: vi.fn() }, "m1", {
+    const menu = buildSelectionMenu({ openQuote: vi.fn(), onReact: vi.fn() }, "m1", {
       quote: "Quote",
     });
     expect(menu?.map((item) => item.text)).toEqual(["Quote", "👍", "👎", "❓", "🤔", "✋"]);
@@ -38,10 +38,19 @@ describe("buildSelectionMenu", () => {
     expect(onReact).toHaveBeenNthCalledWith(2, "m1", "👍", "yes", 2);
   });
 
-  it("leaves the emojis out where the message has no id", () => {
-    const menu = buildSelectionMenu({ onQuote: vi.fn(), onReact: vi.fn() }, undefined, {
+  it("opens a quote draft under the message with the selected text", () => {
+    const openQuote = vi.fn();
+    const menu = buildSelectionMenu({ openQuote }, "m1", { quote: "Quote" });
+    menu?.[0]?.onPress?.(event("some text"));
+    menu?.[0]?.onPress?.(event("   "));
+    expect(openQuote).toHaveBeenCalledTimes(1);
+    expect(openQuote).toHaveBeenCalledWith("some text", "m1");
+  });
+
+  it("offers nothing where the message has no id, since a draft needs its row", () => {
+    const menu = buildSelectionMenu({ openQuote: vi.fn(), onReact: vi.fn() }, undefined, {
       quote: "Quote",
     });
-    expect(menu?.map((item) => item.text)).toEqual(["Quote"]);
+    expect(menu).toBeUndefined();
   });
 });

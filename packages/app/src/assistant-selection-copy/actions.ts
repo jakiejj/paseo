@@ -1,12 +1,12 @@
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TextContextMenuItem as ContextMenuItem } from "react-native-enriched-markdown";
-import { occurrenceAtOffset, QUICK_EMOJIS } from "./quote";
+import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft } from "./quote";
 
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
 export interface AssistantSelectionActions {
-  /** Append the selection to the composer as a quote. */
-  onQuote?: (markdown: string) => void;
+  /** Open the reply input under the message the selection is in, quoting the selection. */
+  openQuote?: (markdown: string, messageId: string) => void;
   /**
    * Reply to the message the selection is in with an emoji and the quoted text. `occurrence` is
    * which match of the quote the selection is, when the surface could tell.
@@ -17,6 +17,24 @@ export interface AssistantSelectionActions {
 export const AssistantSelectionActionsContext = createContext<AssistantSelectionActions | null>(
   null,
 );
+
+/** The open quote draft and what its reply input does. Native only; web places its input itself. */
+export interface AssistantQuoteDraftValue {
+  draft: QuoteDraft;
+  /** Append the quote and `reply` to the composer; an empty reply appends the bare quote. */
+  submit: (reply: string) => void;
+  cancel: () => void;
+}
+
+export const AssistantQuoteDraftContext = createContext<AssistantQuoteDraftValue | null>(null);
+
+/** The quote draft open under the message `messageId`, or null when none is open there. */
+export function useAssistantQuoteDraft(
+  messageId: string | undefined,
+): AssistantQuoteDraftValue | null {
+  const value = useContext(AssistantQuoteDraftContext);
+  return value && messageId === value.draft.messageId ? value : null;
+}
 
 interface SelectionMenuLabels {
   quote: string;
@@ -35,12 +53,12 @@ export function buildSelectionMenu(
 ): ContextMenuItem[] | undefined {
   if (!actions) return undefined;
   const items: ContextMenuItem[] = [];
-  const { onQuote, onReact } = actions;
-  if (onQuote) {
+  const { openQuote, onReact } = actions;
+  if (openQuote && messageId) {
     items.push({
       text: labels.quote,
       onPress: ({ text }) => {
-        if (text.trim()) onQuote(text);
+        if (text.trim()) openQuote(text, messageId);
       },
     });
   }

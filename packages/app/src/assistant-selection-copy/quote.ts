@@ -125,3 +125,14 @@ export function occurrenceAtOffset(
   );
   return index >= 0 ? index : undefined;
 }
+
+/** A quote whose reply is being typed under the message it was taken from. One is open at a time. */
+export interface QuoteDraft {
+  messageId: string;
+  markdown: string;
+}
+
+/** The draft a quote of `markdown` in the message `messageId` opens; null for an empty selection. */
+export function openQuoteDraft(markdown: string, messageId: string): QuoteDraft | null {
+  return formatQuote(markdown) ? { messageId, markdown } : null;
+}
