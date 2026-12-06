@@ -153,6 +153,15 @@ export interface WorkspaceViewContext {
  * ended. Null when none has, so renames, model and mode switches and favorites never make a
  * workspace recent (`updated_at` moves on all of those).
  */
+function lastUserMessageAt(agents: readonly WireAgent[]): number | null {
+  let latest: number | null = null;
+  for (const agent of agents) {
+    const at = agent.last_user_message_at;
+    if (at != null && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
+}
+
 function lastTurnAt(agents: readonly WireAgent[]): number | null {
   let latest: number | null = null;
   for (const agent of agents) {
@@ -173,6 +182,7 @@ export function toWorkspaceDescriptor(
   // Recent dates a workspace by its newest agent turn only. Opening it writes `last_opened_at`, and
   // an open must not reorder the sidebar, the same as TypeScript's sort key.
   const activityAt = lastTurnAt(ctx.agents) ?? -Infinity;
+  const promptAt = lastUserMessageAt(ctx.agents);
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -200,7 +210,8 @@ export function toWorkspaceDescriptor(
     archivingAt: null,
     diffStat: null,
     createdAt: new Date(workspace.created_at),
-    lastUserMessageAt: null,
+    // The "last prompt" sort reads this; a workspace no one has prompted has none.
+    lastUserMessageAt: promptAt === null ? null : new Date(promptAt),
     // Scripts arrive as `script_status` updates; the replica keeps the row's current list.
     scripts: [],
     gitRuntime: isGit

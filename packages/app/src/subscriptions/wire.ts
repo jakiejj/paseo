@@ -129,6 +129,8 @@ export const wireAgent = parses<Agent>()(
     updated_at: z.number(),
     // Set only when a turn starts or ends; `updated_at` moves on every record change.
     last_turn_at: z.number().optional(),
+    // Set only when the user sends a prompt; the "last prompt" sort reads it.
+    last_user_message_at: z.number().optional(),
   }),
 );
 export type WireAgent = z.infer<typeof wireAgent>;

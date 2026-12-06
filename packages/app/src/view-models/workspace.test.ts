@@ -198,6 +198,22 @@ describe("toWorkspaceDirectory", () => {
     expect(openedLater.workspaces.get("w1")?.statusEnteredAt?.getTime()).toBe(2_000);
   });
 
+  it("reads a workspace's last prompt as its newest user prompt, not its newest turn", () => {
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1", { created_at: 1_000 }), workspace("w2", { created_at: 1_000 })],
+      projects: [project],
+      agents: [
+        { ...agent("a1", "idle"), last_turn_at: 9_000, last_user_message_at: 3_000 },
+        { ...agent("a2", "idle"), last_turn_at: 4_000, last_user_message_at: 6_000 },
+      ],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.lastUserMessageAt?.getTime()).toBe(6_000);
+    expect(directory.workspaces.get("w2")?.lastUserMessageAt).toBeNull();
+  });
+
   it("does not date a workspace by record changes that move updated_at but not a turn", () => {
     const metadataOnly = { ...agent("a1", "idle"), updated_at: 8_000 };
     const directory = toWorkspaceDirectory({
