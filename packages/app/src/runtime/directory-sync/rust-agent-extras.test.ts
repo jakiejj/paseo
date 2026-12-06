@@ -1,3 +1,4 @@
+import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicSource } from "@/subscriptions/source";
 import type { WireAgent, WirePendingPermission } from "@/subscriptions/wire";
@@ -57,6 +58,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let extras: RustAgentExtras | null = null;
 afterEach(() => {
+  vi.useRealTimers();
   extras?.dispose();
   extras = null;
 });
@@ -120,7 +122,9 @@ describe("RustAgentExtras", () => {
       "agent.options.list": () => ({ options: [option(effort)] }),
     });
     extras = new RustAgentExtras(fake.source, () => {});
-    extras.sync(agents(wireAgent("a1", { capabilities: ["set_option"] }), wireAgent("a2")));
+    const agent = wireAgent("a1", { capabilities: ["set_option"] });
+    extras.sync(agents(agent, wireAgent("a2")));
+    extras.loadOptions(agent);
     await settle();
     expect(extras.get("a1").providerModes?.map((m) => m.id)).toEqual(["plan"]);
     expect(extras.get("a1").options?.[0]?.current).toBe("low");
@@ -147,7 +151,9 @@ describe("RustAgentExtras", () => {
         ? new Promise((resolve) => answers.push(resolve))
         : call(method, params);
     extras = new RustAgentExtras(fake.source, () => {});
-    extras.sync(agents(wireAgent("a1", { capabilities: ["set_option"] })));
+    const agent = wireAgent("a1", { capabilities: ["set_option"] });
+    extras.sync(agents(agent));
+    extras.loadOptions(agent);
     answers[0]?.({ options: [option("low")] });
     await settle();
 
@@ -161,6 +167,27 @@ describe("RustAgentExtras", () => {
 
     expect(extras.get("a1").options?.[0]?.current).toBe("high");
   });
+
+  it.each([true, false])(
+    "retries a refused options request once (recovery: %s)",
+    async (recovers) => {
+      vi.useFakeTimers();
+      const error = new DaemonRpcError({ requestId: "1", error: "busy", code: "limit_exceeded" });
+      const list = vi.fn<() => Promise<unknown>>().mockRejectedValue(error);
+      if (recovers) {
+        list.mockRejectedValueOnce(error).mockResolvedValueOnce({ options: [option("low")] });
+      }
+      const fake = createSource({ "agent.options.list": list });
+      extras = new RustAgentExtras(fake.source, () => {});
+      const agent = wireAgent("a1", { capabilities: ["set_option"] });
+      extras.sync(agents(agent));
+      extras.loadOptions(agent);
+      expect(list).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(extras.get("a1").options?.[0]?.current).toBe(recovers ? "low" : undefined);
+    },
+  );
 
   it("stops following calls on dispose", () => {
     const fake = createSource({});

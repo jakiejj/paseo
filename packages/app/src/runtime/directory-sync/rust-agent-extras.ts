@@ -18,6 +18,7 @@ import {
 } from "@/subscriptions/wire";
 import type { AgentExtras } from "@/view-models/agent";
 import { toPermissionRequest } from "@/view-models/permission";
+import { isLimitExceededError, limitRetryDelayMs } from "../host-probe-limits";
 
 const NO_PERMISSIONS: AgentPermissionRequest[] = [];
 const OPTION_CHANGES = new Set(["agent.set_option", "agent.set_model", "agent.set_mode"]);
@@ -35,7 +36,6 @@ export class RustAgentExtras {
   private permissionsDirty = false;
   /** `agent.options.list` per agent with the `set_option` capability. */
   private readonly options = new Map<string, WireAgentOption[]>();
-  private readonly optionsLoading = new Set<string>();
   /** The latest `agent.options.list` per agent; an older answer arriving after it is dropped. */
   private readonly optionsFetch = new Map<string, object>();
   /** Each provider's modes from `provider.list`; null until loaded. */
@@ -61,13 +61,14 @@ export class RustAgentExtras {
       source.onCalled?.((method, params) => {
         if (!OPTION_CHANGES.has(method)) return;
         const id = (params as { id?: unknown } | null)?.id;
-        if (typeof id === "string" && this.options.has(id)) void this.fetchOptions(id);
+        if (typeof id === "string" && (this.options.has(id) || this.optionsFetch.has(id))) {
+          void this.fetchOptions(id);
+        }
       }) ?? null;
   }
 
   /**
-   * Follows a new `agents` value: times turns, loads options of agents that gained them and
-   * refetches permissions when one may have been raised or answered.
+   * Follows a new `agents` value: times turns and refetches permissions when one may have been raised or answered.
    */
   sync(agents: Collection<WireAgent>): void {
     if (this.disposed || agents === this.agents) return;
@@ -81,7 +82,6 @@ export class RustAgentExtras {
       this.cache.delete(agent.id);
       if (!isTurnOpen(agent)) this.turnStarts.delete(agent.id);
       else if (before && !isTurnOpen(before)) this.turnStarts.set(agent.id, agent.updated_at);
-      this.loadOptions(agent);
       // Raising or answering a permission upserts the agent.
       if (
         agent.status === "blocked" ||
@@ -95,6 +95,7 @@ export class RustAgentExtras {
       if (agents.has(id)) continue;
       if (this.permissions.has(id)) refetch = true;
       this.options.delete(id);
+      this.optionsFetch.delete(id);
       this.turnStarts.delete(id);
       this.cache.delete(id);
     }
@@ -150,32 +151,33 @@ export class RustAgentExtras {
       });
   }
 
-  private loadOptions(agent: WireAgent): void {
-    if (!agent.capabilities.includes("set_option")) return;
-    if (this.options.has(agent.id) || this.optionsLoading.has(agent.id)) return;
+  loadOptions(agent: WireAgent): void {
+    if (this.disposed || !agent.capabilities.includes("set_option")) return;
+    if (this.options.has(agent.id) || this.optionsFetch.has(agent.id)) return;
     void this.fetchOptions(agent.id);
   }
 
-  /** A failed fetch leaves the agent without option controls. */
   private async fetchOptions(agentId: string): Promise<void> {
     const fetch = {};
     this.optionsFetch.set(agentId, fetch);
-    this.optionsLoading.add(agentId);
     const latest = () => this.optionsFetch.get(agentId) === fetch;
+    const canApply = () => latest() && !this.disposed && this.agents?.has(agentId);
+    const call = () => this.source.call("agent.options.list", { id: agentId });
     try {
-      const parsed = wireOptionsList.safeParse(
-        await this.source.call("agent.options.list", { id: agentId }),
-      );
-      if (!latest() || !parsed.success || !this.agents?.has(agentId)) return;
+      const result = await call().catch(async (error: unknown) => {
+        if (!isLimitExceededError(error) || !canApply()) throw error;
+        await new Promise((resolve) => setTimeout(resolve, limitRetryDelayMs(0)));
+        if (!canApply()) throw error;
+        return call();
+      });
+      const parsed = wireOptionsList.safeParse(result);
+      if (!canApply() || !parsed.success) return;
       this.options.set(agentId, parsed.data.options);
       this.changed([agentId]);
     } catch {
-      // Not started yet, or gone: the next change of the agent tries again.
+      // An upsert or reopening the chat can try again.
     } finally {
-      if (latest()) {
-        this.optionsFetch.delete(agentId);
-        this.optionsLoading.delete(agentId);
-      }
+      if (latest()) this.optionsFetch.delete(agentId);
     }
   }
 

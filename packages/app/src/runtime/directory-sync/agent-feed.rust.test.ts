@@ -135,6 +135,50 @@ describe("StoreAgentFeed", () => {
     expect(commits.at(-1)!.get("a1")?.lastUserMessageAt).toEqual(new Date(10));
   });
 
+  it("only requests options for the opened agent after syncing 100 capable agents", async () => {
+    const host = "h-feed-options";
+    let projected = new Map<string, Agent>();
+    feed = createAgentFeed(host, (agents) => (projected = agents))!;
+    const call = vi.fn((method: string, _params: unknown) =>
+      Promise.resolve(
+        method === "agent.options.list"
+          ? {
+              options: [
+                {
+                  id: "effort",
+                  name: "Effort",
+                  type: "select",
+                  current: "low",
+                  choices: [{ id: "low", name: "Low" }],
+                },
+              ],
+            }
+          : { items: [], has_more: false },
+      ),
+    );
+    const fake = createClient(call);
+    feed.connect(fake.client);
+    const refreshed = feed.refresh();
+    fake.snapshotAll(
+      Array.from({ length: 100 }, (_, id) =>
+        wireAgent(`agent-${id}`, { provider: "codex", capabilities: ["set_option"] }),
+      ),
+    );
+    expect((await refreshed).size).toBe(100);
+    const optionCalls = () => call.mock.calls.filter(([method]) => method === "agent.options.list");
+    expect(optionCalls()).toEqual([]);
+
+    const release = subscriptions.acquire(host, agentTimelineTopic, { id: "agent-42" });
+    try {
+      await vi.waitFor(() => expect(fake.open("agent.timeline")).toBeDefined());
+      fake.open("agent.timeline").handlers.snapshot([], { resumed: false });
+      await vi.waitFor(() => expect(projected.get("agent-42")?.options).toEqual({ effort: "low" }));
+      expect(optionCalls()).toEqual([["agent.options.list", { id: "agent-42" }]]);
+    } finally {
+      release();
+    }
+  });
+
   it("dates an open turn from its prompt while a chat holds the agent's timeline", async () => {
     const prompt = {
       id: "it_4",

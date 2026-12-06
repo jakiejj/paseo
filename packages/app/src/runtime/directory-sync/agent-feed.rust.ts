@@ -97,6 +97,7 @@ class StoreAgentFeed implements AgentFeed {
   private stopExtras(): void {
     this.extras?.dispose();
     this.extras = null;
+    this.turnStartCache.clear();
   }
 
   private hold(): void {
@@ -165,13 +166,15 @@ class StoreAgentFeed implements AgentFeed {
       const state = subscriptions.read(this.hostKey, agentTimelineTopic, { id: agent.id });
       if (state.status === "loading") continue;
       const previous = this.turnStartCache.get(agent.id);
-      if (previous && previous.items === state.value.items) {
+      if (previous?.agent !== agent) this.extras?.loadOptions(agent);
+      if (previous?.agent === agent && previous.items === state.value.items) {
         cache.set(agent.id, previous);
         starts.push(previous);
         continue;
       }
       const start: TurnStart = {
         id: agent.id,
+        agent,
         items: state.value.items,
         at: openTurnStartedAt(state.value.items),
       };
@@ -187,6 +190,7 @@ type WireAgentValue = Parameters<typeof toAgent>[0];
 
 interface TurnStart {
   id: string;
+  agent: WireAgentValue;
   items: readonly unknown[];
   at: number | undefined;
 }
