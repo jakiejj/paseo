@@ -442,3 +442,86 @@ describe("sidebar sections", () => {
     }
   });
 });
+
+describe("sidebar project group across placements", () => {
+  const LOCAL_ID = "sections-host";
+  const REMOTE_ID = "sections-remote";
+
+  function hostFor(serverId: string, label: string): HostProfile {
+    return { ...makeHost(), serverId, label };
+  }
+
+  function titleOf(serverId: string, workspaceId: string): string | null {
+    return byTestId(`sidebar-workspace-title-${serverId}:${workspaceId}`)?.textContent ?? null;
+  }
+
+  let placementRoot: Root | null = null;
+  let placementContainer: HTMLElement | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
+    useCollapsedStore.setState({ showAllProjects: true, expandedProjectKeys: new Set(["shared"]) });
+    act(() => {
+      setHosts([hostFor(LOCAL_ID, "Sections host"), hostFor(REMOTE_ID, "Remote host")]);
+      for (const serverId of [LOCAL_ID, REMOTE_ID]) {
+        useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
+        useSessionStore.getState().setHasHydratedWorkspaces(serverId, true);
+      }
+      useSidebarOrderStore.setState({ projectOrder: [] });
+      useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
+    });
+    act(() => {
+      seedRuntimeWorkspaces(
+        LOCAL_ID,
+        new Map([
+          ["ws-a", workspace("ws-a", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
+        ]),
+      );
+      seedRuntimeWorkspaces(
+        REMOTE_ID,
+        new Map([
+          ["ws-b", workspace("ws-b", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
+        ]),
+      );
+    });
+    placementContainer = document.createElement("div");
+    document.body.appendChild(placementContainer);
+    const created = createRoot(placementContainer);
+    placementRoot = created;
+    act(() =>
+      created.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider>
+              <KeyboardActionDispatcherProvider>
+                <ToastProvider>
+                  <SidebarModelProvider active>
+                    <ModelList />
+                  </SidebarModelProvider>
+                </ToastProvider>
+              </KeyboardActionDispatcherProvider>
+            </SafeAreaProvider>
+          </I18nextProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  });
+
+  afterEach(() => {
+    act(() => {
+      placementRoot?.unmount();
+      useSessionStore.getState().clearSession(LOCAL_ID);
+      useSessionStore.getState().clearSession(REMOTE_ID);
+      setHosts([]);
+    });
+    placementContainer?.remove();
+    placementRoot = null;
+    placementContainer = null;
+    vi.useRealTimers();
+  });
+
+  it("labels each row with its host and folder when one project spans two hosts", () => {
+    expect(titleOf(LOCAL_ID, "ws-a")).toBe("Sections host · ws-a");
+    expect(titleOf(REMOTE_ID, "ws-b")).toBe("Remote host · ws-b");
+  });
+});

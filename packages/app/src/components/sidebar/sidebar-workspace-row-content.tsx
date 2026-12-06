@@ -30,8 +30,7 @@ import {
 } from "@/utils/status-indicator-geometry";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
 import { StatusRing } from "@/components/status-ring";
-import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
-import { resolveRowTitle } from "@/projects/placement-label";
+import { resolveSidebarRowTitle } from "@/components/sidebar/sidebar-workspace-title";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SCRIM_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import {
@@ -158,13 +157,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const {
     settings: { workspaceTitleSource },
   } = useAppSettings();
-  const primaryLabel = resolveSidebarWorkspacePrimaryLabel({ workspace, workspaceTitleSource });
-  const workspaceLabel = resolveRowTitle({
-    primary: primaryLabel,
-    spansPlacements: workspace.spansPlacements ?? false,
-    hostLabel: hostBadge?.label ?? null,
-    directory: workspace.workspaceDirectory,
-  });
+  const workspaceLabel = resolveSidebarRowTitle({ workspace, workspaceTitleSource, hostBadge });
   // The workspace carries label names; their colors live in its host's catalog, so the row is
   // where the two meet — the meta line is handed finished definitions.
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
