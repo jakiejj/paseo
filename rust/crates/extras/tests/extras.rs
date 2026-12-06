@@ -1975,3 +1975,79 @@ async fn dictation_forwards_through_via_host() -> anyhow::Result<()> {
     ws.close();
     Ok(())
 }
+
+#[tokio::test]
+async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
+-> anyhow::Result<()> {
+    let status = std::sync::Arc::new(std::sync::Mutex::new("running"));
+    let (sent, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        let status = status.clone();
+        reg.method("agent.get", MethodOpts::agent("Find agent"), move |_, p: WatchParams| {
+            let status = status.clone();
+            async move {
+                let now = *status.lock().unwrap();
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Busy target",
+                    "status": now, "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            }
+        });
+        reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
+            let sent = sent.clone();
+            async move {
+                sent.send(p).map_err(paseo_core::internal)?;
+                Ok(json!({"prompt": "prm_1"}))
+            }
+        });
+    })
+    .await?;
+    let call = |method, params| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let schedule = call(
+        "schedule.create",
+        json!({
+            "name": "Review", "prompt": "Check the queue",
+            "cadence": {"type": "every", "every_ms": 1000},
+            "target": {"kind": "agent", "agent_id": "agt_1"}, "max_runs": 2
+        }),
+    )
+    .await?;
+
+    // The first firing lands while the turn runs (say, held open by a question): nothing is queued.
+    let logs = wait_for_runs(&call, &schedule["id"], 1).await?;
+    assert_eq!(logs[0]["status"], "failed");
+    assert_eq!(logs[0]["detail"], "Agent agt_1 already has an active run");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), prompts.recv())
+            .await
+            .is_err(),
+        "a firing during a turn queues no prompt"
+    );
+
+    // Once the turn ends, the next firing queues its prompt.
+    *status.lock().unwrap() = "idle";
+    let queued = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+        .await?
+        .expect("a prompt arrives after the turn ends");
+    assert_eq!(queued["sender"], "schedule:Review");
+    Ok(())
+}
+
+/// Polls `schedule.logs` until it holds `n` runs; returns them.
+async fn wait_for_runs<F, Fut>(call: &F, id: &Value, n: usize) -> anyhow::Result<Vec<Value>>
+where
+    F: Fn(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, paseo_core::ApiError>>,
+{
+    for _ in 0..100 {
+        let logs = call("schedule.logs", json!({ "id": id })).await?;
+        if logs.as_array().map_or(0, Vec::len) >= n {
+            return Ok(logs.as_array().cloned().unwrap_or_default());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("no run recorded")
+}

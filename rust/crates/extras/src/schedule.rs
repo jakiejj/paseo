@@ -432,6 +432,21 @@ async fn deliver(ctx: Ctx, run: Claim) {
 async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
     match &run.definition.target {
         Target::Agent { agent_id } => {
+            // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
+            // as failed, as the TypeScript daemon records it. A turn waiting on a permission or a
+            // question counts as in flight.
+            let agent: Value = ctx
+                .call_internal("agent.get", json!({ "id": agent_id }))
+                .await?;
+            if matches!(
+                agent["status"].as_str(),
+                Some("starting" | "running" | "blocked")
+            ) {
+                return Err(ApiError::new(
+                    "busy",
+                    format!("Agent {agent_id} already has an active run"),
+                ));
+            }
             let kind = if run.heartbeat {
                 "heartbeat"
             } else {
