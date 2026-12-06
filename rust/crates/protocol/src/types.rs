@@ -189,6 +189,10 @@ pub struct Agent {
     /// mode switches, favorites). Null until the agent has run a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_at: Option<Timestamp>,
+    /// When the user last sent a prompt, unix ms; null until one is sent. Unlike `last_turn_at`, a
+    /// turn that runs without a prompt never sets it. The "last prompt" sort reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_user_message_at: Option<Timestamp>,
     /// How many background tasks the agent's live session runs (`agent.tasks`); absent when
     /// none. Clients count them from here without listing them.
     #[serde(default, skip_serializing_if = "is_zero")]

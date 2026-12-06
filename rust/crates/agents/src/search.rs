@@ -177,6 +177,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             last_turn_at: None,
+            last_user_message_at: None,
             background_tasks: 0,
         }
     }

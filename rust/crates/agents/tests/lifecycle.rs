@@ -5953,3 +5953,32 @@ async fn only_turns_move_last_turn_at() -> anyhow::Result<()> {
     assert_eq!(after.last_turn_at, Some(turned));
     Ok(())
 }
+
+/// A prompt sets `last_user_message_at`, the time the workspace's "last prompt" sort reads; the
+/// turn it starts sets `last_turn_at` only, and record edits never touch either.
+#[tokio::test]
+async fn a_prompt_sets_last_user_message_at() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    assert_eq!(a.last_user_message_at, None, "a new agent has no prompt");
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    let done = e.wait(&a.id).await?;
+    let prompted = done
+        .last_user_message_at
+        .expect("a prompt sets last_user_message_at");
+    let items = e.items(&a.id).await?;
+    let user = of_kind(&items, TimelineKind::UserMessage)[0].created_at;
+    assert!(prompted >= user, "stamped no earlier than the prompt row");
+
+    e.call("agent.rename", json!({"id": a.id, "title": "again"}))
+        .await?;
+    let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!(
+        after.last_user_message_at,
+        Some(prompted),
+        "a rename keeps the prompt's stamp"
+    );
+    Ok(())
+}

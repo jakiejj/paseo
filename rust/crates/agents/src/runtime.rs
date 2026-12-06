@@ -1562,7 +1562,12 @@ impl AgentRt {
             data["images"] = json!(p.images.len());
         }
         self.push(st, TimelineKind::UserMessage, data).await;
-        self.update(st, |a| a.last_turn_at = Some(now_ms())).await;
+        let prompted_at = Some(now_ms());
+        self.update(st, |a| {
+            a.last_turn_at = prompted_at;
+            a.last_user_message_at = prompted_at;
+        })
+        .await;
         if p.source.is_none() {
             self.dismiss_async_questions(st).await;
         }
@@ -3603,6 +3608,7 @@ impl Agents {
             created_at: now,
             updated_at: now,
             last_turn_at: None,
+            last_user_message_at: None,
             background_tasks: 0,
         };
         // Token and map entry first: once the row is visible (and the upsert
@@ -4879,6 +4885,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             last_turn_at: None,
+            last_user_message_at: None,
             background_tasks: 0,
         };
         let rt = AgentRt::new(ctx.clone(), providers, agent, false, 0, 0);
