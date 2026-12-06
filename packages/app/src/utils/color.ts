@@ -78,6 +78,15 @@ export function hexColorWithAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/**
+ * Adds alpha to any theme colour. On web, Unistyles hands styles CSS variables such as
+ * `var(--colors-surface0)` instead of hex, so non-hex input goes through `color-mix`.
+ */
+export function themeColorWithAlpha(color: string, alpha: number): string {
+  if (parseHexColor(color)) return hexColorWithAlpha(color, alpha);
+  return `color-mix(in srgb, ${color} ${alpha * 100}%, transparent)`;
+}
+
 function toHexChannel(channel: number): string {
   const clamped = Math.min(255, Math.max(0, Math.round(channel * 255)));
   return clamped.toString(16).padStart(2, "0");

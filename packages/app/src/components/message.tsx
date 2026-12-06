@@ -32,7 +32,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSettings } from "@/hooks/use-settings";
-import { hexColorWithAlpha } from "@/utils/color";
+import { themeColorWithAlpha } from "@/utils/color";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
@@ -876,7 +876,7 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    backgroundColor: hexColorWithAlpha(theme.colors.surface0, backgroundOpacity),
+    backgroundColor: themeColorWithAlpha(theme.colors.surface0, backgroundOpacity),
     borderRadius: theme.borderRadius.full,
   }),
   reactions: {

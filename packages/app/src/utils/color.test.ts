@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  themeColorWithAlpha,
   contrastRatio,
   desaturateHexColor,
   hexColorWithAlpha,
@@ -34,6 +35,18 @@ describe("hexColorWithAlpha", () => {
   it("rejects colors and alpha values outside its contract", () => {
     expect(() => hexColorWithAlpha("currentColor", 0.15)).toThrow();
     expect(() => hexColorWithAlpha("#3e704a", 1.1)).toThrow();
+  });
+});
+
+describe("themeColorWithAlpha", () => {
+  it("returns rgba for hex theme colours", () => {
+    expect(themeColorWithAlpha("#ffffff", 0.6)).toBe("rgba(255, 255, 255, 0.6)");
+  });
+
+  it("mixes CSS variable theme colours instead of throwing", () => {
+    expect(themeColorWithAlpha("var(--colors-surface0)", 0.6)).toBe(
+      "color-mix(in srgb, var(--colors-surface0) 60%, transparent)",
+    );
   });
 });
 
