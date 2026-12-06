@@ -198,6 +198,9 @@ impl State {
             self.missing.insert(a.id.clone(), Instant::now());
             return;
         };
+        // File events carry the canonical path (macOS reports /private/var for /var, the temp
+        // dir's form), and changes are matched by equality, so track the canonical path too.
+        let path = path.canonicalize().unwrap_or(path);
         let Some(dir) = path.parent().map(Path::to_path_buf) else {
             return;
         };
