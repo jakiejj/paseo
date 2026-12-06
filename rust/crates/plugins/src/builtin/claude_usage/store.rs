@@ -153,31 +153,15 @@ fn enabled(env: &Env, key: &str) -> bool {
     })
 }
 
-fn is_wrapper_launch(launch: Option<&Launch>, expected_binary: &str) -> bool {
-    let Some(launch) = launch else {
-        return false;
-    };
-    if !launch.args.is_empty() {
-        return true;
-    }
-    let command = launch.command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    let normalized = command.replace('\\', "/");
-    let base = normalized.rsplit('/').next().unwrap_or("").to_lowercase();
-    let stem = [".exe", ".cmd", ".bat", ".ps1"]
-        .iter()
-        .find_map(|ext| base.strip_suffix(ext))
-        .unwrap_or(&base);
-    stem != expected_binary
-}
+/// Flags that point Claude at its own settings or configuration instead of the local store
+/// (`CLAUDE_ISOLATING_FLAGS` in the TypeScript usage source). Other flags leave local usage alone.
+const CLAUDE_ISOLATING_FLAGS: &[&str] = &["--settings", "--setting-sources", "--bare"];
 
 /// Skip the local `~/.claude` / Keychain login when the provider authenticates through env
 /// tokens, a non-Anthropic endpoint, or a wrapper command. A custom `CLAUDE_CONFIG_DIR` on the
 /// default binary is unaffected.
 pub fn suppress_local_auth(env: &Env, launch: Option<&Launch>) -> bool {
-    if is_wrapper_launch(launch, "claude") {
+    if paseo_plugin::usage::is_wrapper_launch(launch, "claude", CLAUDE_ISOLATING_FLAGS) {
         return true;
     }
     if has_non_empty(env, "CLAUDE_CODE_OAUTH_TOKEN")
@@ -259,5 +243,39 @@ mod join_tests {
         assert_eq!(join("/a/./b/../c", "x"), "/a/c/x");
         assert_eq!(join("", ".credentials.json"), ".credentials.json");
         assert_eq!(join("rel//dir", "x"), "rel/dir/x");
+    }
+}
+
+#[cfg(test)]
+mod launch_flag_tests {
+    use super::*;
+    use paseo_plugin::usage::Launch;
+
+    fn launch(args: &[&str]) -> Launch {
+        Launch {
+            command: "claude".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Default::default(),
+        }
+    }
+
+    #[test]
+    fn harmless_flags_keep_the_local_login() {
+        let env = Env::new();
+        assert!(!suppress_local_auth(&env, Some(&launch(&["--chrome"]))));
+        assert!(!suppress_local_auth(
+            &env,
+            Some(&launch(&["--model", "opus"]))
+        ));
+    }
+
+    #[test]
+    fn an_isolating_flag_suppresses_the_local_login() {
+        let env = Env::new();
+        assert!(suppress_local_auth(&env, Some(&launch(&["--bare"]))));
+        assert!(suppress_local_auth(
+            &env,
+            Some(&launch(&["--settings=/tmp/x.json"]))
+        ));
     }
 }

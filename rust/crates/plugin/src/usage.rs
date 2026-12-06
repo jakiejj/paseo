@@ -207,3 +207,154 @@ pub fn window_from_used_pct(
         ..UsageWindow::default()
     }
 }
+
+/// Whether a provider launch makes its usage endpoint foreign to the stock binary: a different
+/// executable (a wrapper script), or an isolating flag before `--`. Other flags are harmless and
+/// keep the local store. Long flags (`--name`) match `--name` and `--name=value`; short flags
+/// (`-x`) match `-x`, `-xvalue` and `-x=value`. Mirrors the TypeScript `isWrapperLaunch`.
+pub fn is_wrapper_launch(
+    launch: Option<&Launch>,
+    expected_binary: &str,
+    isolating_flags: &[&str],
+) -> bool {
+    let Some(launch) = launch else {
+        return false;
+    };
+    let command = launch.command.trim();
+    if command.is_empty() {
+        return false;
+    }
+    let normalized = command.replace('\\', "/");
+    let base = normalized.rsplit('/').next().unwrap_or("").to_lowercase();
+    let stem = [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|ext| base.strip_suffix(ext))
+        .unwrap_or(&base);
+    if stem != expected_binary.to_lowercase() {
+        return true;
+    }
+    launch
+        .args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| {
+            isolating_flags
+                .iter()
+                .any(|flag| matches_isolating_flag(arg, flag))
+        })
+}
+
+fn matches_isolating_flag(arg: &str, flag: &str) -> bool {
+    if flag.starts_with("--") {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    } else if flag.starts_with('-') && flag.len() == 2 {
+        arg == flag || arg.starts_with(flag)
+    } else {
+        arg == flag
+    }
+}
+
+#[cfg(test)]
+mod wrapper_launch_tests {
+    use super::*;
+
+    const CLAUDE_FLAGS: &[&str] = &["--settings", "--setting-sources", "--bare"];
+    const CODEX_FLAGS: &[&str] = &["-c", "--config", "-p", "--profile"];
+
+    fn launch(command: &str, args: &[&str]) -> Launch {
+        Launch {
+            command: command.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_stock_binary_with_harmless_flags_is_not_a_wrapper() {
+        assert!(!is_wrapper_launch(None, "claude", CLAUDE_FLAGS));
+        assert!(!is_wrapper_launch(
+            Some(&launch("   ", &[])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+        assert!(!is_wrapper_launch(
+            Some(&launch("claude", &["--chrome"])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+        assert!(!is_wrapper_launch(
+            Some(&launch(
+                "C:\\Users\\alice\\.local\\bin\\claude.exe",
+                &["--chrome", "-C", "dir"]
+            )),
+            "claude",
+            CLAUDE_FLAGS,
+        ));
+        // Flags after `--` are operands, not options.
+        assert!(!is_wrapper_launch(
+            Some(&launch(
+                "/opt/claude-nightly/claude",
+                &["--settings-extra", "--", "--bare"]
+            )),
+            "claude",
+            CLAUDE_FLAGS,
+        ));
+    }
+
+    #[test]
+    fn a_renamed_binary_is_a_wrapper() {
+        assert!(is_wrapper_launch(
+            Some(&launch("/opt/homebrew/bin/teamclaude", &[])),
+            "claude",
+            &[]
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("claude-proxy-wrapper.cmd", &[])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+    }
+
+    #[test]
+    fn an_isolating_flag_before_double_dash_makes_a_wrapper() {
+        assert!(is_wrapper_launch(
+            Some(&launch("claude", &["--settings", "x.json"])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("claude", &["--bare"])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("claude", &["--settings=x.json"])),
+            "claude",
+            CLAUDE_FLAGS
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("codex", &["-c", "model=x"])),
+            "codex",
+            CODEX_FLAGS
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("codex", &["-cmodel=x"])),
+            "codex",
+            CODEX_FLAGS
+        ));
+        assert!(is_wrapper_launch(
+            Some(&launch("codex", &["--profile=work"])),
+            "codex",
+            CODEX_FLAGS
+        ));
+        // Without an isolating list, the same arguments are harmless.
+        assert!(!is_wrapper_launch(
+            Some(&launch("claude", &["--bare"])),
+            "claude",
+            &[]
+        ));
+    }
+}

@@ -20,25 +20,19 @@ fn has_non_empty(env: &Env, name: &str) -> bool {
     env.get(name).is_some_and(|v| !v.trim().is_empty())
 }
 
-fn is_wrapper_launch(launch: Option<&Launch>, expected_binary: &str) -> bool {
-    let Some(launch) = launch else {
-        return false;
-    };
-    if !launch.args.is_empty() {
-        return true;
-    }
-    let command = launch.command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    let normalized = command.replace('\\', "/");
-    let base = normalized.rsplit('/').next().unwrap_or("").to_lowercase();
-    let stem = [".exe", ".cmd", ".bat", ".ps1"]
-        .iter()
-        .find_map(|ext| base.strip_suffix(ext))
-        .unwrap_or(&base);
-    stem != expected_binary
-}
+/// Flags that point Codex at a profile, endpoint or credentials other than the local store
+/// (`CODEX_ISOLATING_FLAGS` in the TypeScript usage source).
+const CODEX_ISOLATING_FLAGS: &[&str] = &[
+    "-c",
+    "--config",
+    "-p",
+    "--profile",
+    "--oss",
+    "--local-provider",
+    "--remote",
+    "--remote-auth-token-env",
+    "--startup-sign-out",
+];
 
 /// Skip the local `auth.json` when Codex authenticates through `CODEX_API_KEY`,
 /// `CODEX_ACCESS_TOKEN`, a custom `OPENAI_BASE_URL`, or a wrapper command. A plain
@@ -46,7 +40,7 @@ fn is_wrapper_launch(launch: Option<&Launch>, expected_binary: &str) -> bool {
 /// in a shell must not hide a ChatGPT login. Custom `CODEX_HOME` profiles on the default binary
 /// are unaffected.
 fn should_suppress_local_codex_auth(env: &Env, launch: Option<&Launch>) -> bool {
-    is_wrapper_launch(launch, "codex")
+    paseo_plugin::usage::is_wrapper_launch(launch, "codex", CODEX_ISOLATING_FLAGS)
         || has_non_empty(env, "CODEX_API_KEY")
         || has_non_empty(env, "CODEX_ACCESS_TOKEN")
         || has_non_empty(env, "OPENAI_BASE_URL")
@@ -128,4 +122,40 @@ pub async fn discover(scope: &UsageScope) -> Vec<UsageAccount> {
         });
     }
     present
+}
+
+#[cfg(test)]
+mod launch_flag_tests {
+    use super::*;
+    use paseo_plugin::usage::Launch;
+
+    fn launch(args: &[&str]) -> Launch {
+        Launch {
+            command: "codex".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Default::default(),
+        }
+    }
+
+    #[test]
+    fn harmless_flags_keep_the_local_auth() {
+        let env = Env::new();
+        assert!(!should_suppress_local_codex_auth(
+            &env,
+            Some(&launch(&["--search"]))
+        ));
+    }
+
+    #[test]
+    fn an_isolating_flag_suppresses_the_local_auth() {
+        let env = Env::new();
+        assert!(should_suppress_local_codex_auth(
+            &env,
+            Some(&launch(&["-c", "model=x"]))
+        ));
+        assert!(should_suppress_local_codex_auth(
+            &env,
+            Some(&launch(&["--profile=work"]))
+        ));
+    }
 }
