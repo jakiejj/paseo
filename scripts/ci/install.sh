@@ -16,6 +16,11 @@ tool_path() {
     case "$d" in /*) d=$(dirname "$d") ;; *) continue ;; esac
     case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
   done
+  # Tool managers' directories are not on a non-login shell's PATH: add the newest nvm node and cargo.
+  for extra in "$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1)" "$HOME/.cargo/bin"; do
+    [ -n "$extra" ] && [ -d "$extra" ] || continue
+    case ":$out:" in *":$extra:"*) ;; *) out="${out:+$out:}$extra" ;; esac
+  done
   echo "$out:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 }
 install -m 755 "$HERE/../rs-ci.sh" "$HOME/.local/bin/rs-ci.sh"
