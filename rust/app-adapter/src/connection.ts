@@ -16,7 +16,7 @@
 // and a probe keeps dialing the entry host to move back once it answers.
 
 import { DaemonAuthenticationError, DaemonConnectionError, DaemonRpcError } from "./errors";
-import { ChannelInflaters, decoderFactoryFor, offeredCodecs } from "./inflate";
+import { ChannelInflaters, decoderFactoryFor, isLocalDaemonUrl, offeredCodecs } from "./inflate";
 import type { DaemonTransport, DaemonTransportFactory } from "./transport-types";
 import {
   CONTROL_CHANNEL,
@@ -49,6 +49,8 @@ export interface ConnectionOptions {
   transportFactory: DaemonTransportFactory;
   token?: string;
   clientName?: string;
+  /** Frame codecs to offer; unset, a loopback or Unix-socket connection offers none. */
+  frameCodecs?: string[];
   connectTimeoutMs?: number;
   reconnect?: { enabled?: boolean; baseDelayMs?: number; maxDelayMs?: number };
   /**
@@ -362,7 +364,9 @@ export class Connection {
     return JSON.stringify({
       hello: {
         protocol: PROTOCOL_VERSION,
-        codecs: offeredCodecs(),
+        // Compression costs CPU and saves no bandwidth on loopback or a Unix socket, so the hello
+        // offers none there (as the TypeScript client does).
+        codecs: this.opts.frameCodecs ?? (isLocalDaemonUrl(this.url) ? [] : offeredCodecs()),
         client: this.opts.clientName ?? "app",
       },
     });

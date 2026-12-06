@@ -31,6 +31,26 @@ export function registerZstdDecoder(factory: StreamDecoderFactory | null): void 
 }
 
 /** Codecs offered in `hello`, in preference order. */
+const IPV4_LOOPBACK = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+/** True when a daemon URL never leaves this machine: a loopback host or a Unix socket. */
+export function isLocalDaemonUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "ws+unix:") return true;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    IPV4_LOOPBACK.test(host)
+  );
+}
+
 export function offeredCodecs(): string[] {
   return zstdDecoderFactory ? [ZSTD, DEFLATE] : [DEFLATE];
 }

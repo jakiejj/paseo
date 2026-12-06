@@ -1,3 +1,4 @@
+import { isLocalDaemonUrl } from "../src/inflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DaemonAuthenticationError, DaemonClient } from "../src/daemon-client";
 import { Connection } from "../src/connection";
@@ -136,7 +137,8 @@ describe("connection", () => {
     const hello = daemon.received.find((m) => m.hello) as {
       hello: { protocol: number; codecs: string[] };
     };
-    expect(hello.hello).toMatchObject({ protocol: 1, codecs: ["deflate"] });
+    // The daemon is on loopback: a local connection offers no frame codec.
+    expect(hello.hello).toMatchObject({ protocol: 1, codecs: [] });
     // This fake picks no codec unless told to, so frames stay plain.
     expect(daemon.negotiated).toEqual([undefined]);
   });
@@ -851,7 +853,7 @@ describe("deflate", () => {
   });
 
   it("decodes compressed control and terminal frames, per channel", async () => {
-    const c = client();
+    const c = client({ frameCodecs: ["deflate"] });
     await c.connect();
     expect(daemon.negotiated).toEqual(["deflate"]);
     await until(() => c.getLastServerInfoMessage() !== null);
@@ -910,7 +912,7 @@ describe("deflate", () => {
   });
 
   it("drops the socket on an undecodable frame and reconnects with fresh decoders", async () => {
-    const c = client();
+    const c = client({ frameCodecs: ["deflate"] });
     await c.connect();
     const hellos = () => daemon.received.filter((m) => m.hello).length;
     // Flags compressed, channel 0, and a payload with an invalid deflate block type.
@@ -2307,5 +2309,17 @@ describe("provider subagents", () => {
     expect(updates[0]).toMatchObject({
       payload: { kind: "upsert", subagent: { id: "t1", status: "completed" } },
     });
+  });
+});
+
+describe("isLocalDaemonUrl", () => {
+  it("is true for loopback hosts and Unix sockets, false for anything that leaves the machine", () => {
+    expect(isLocalDaemonUrl("ws://127.0.0.1:6767/ws")).toBe(true);
+    expect(isLocalDaemonUrl("ws://localhost:6767/ws")).toBe(true);
+    expect(isLocalDaemonUrl("ws://[::1]:6767/ws")).toBe(true);
+    expect(isLocalDaemonUrl("ws+unix:///tmp/paseo.sock:/ws")).toBe(true);
+    expect(isLocalDaemonUrl("ws://bakery.entercontinuum.ai:6767/ws")).toBe(false);
+    expect(isLocalDaemonUrl("ws://10.0.0.5:6767/ws")).toBe(false);
+    expect(isLocalDaemonUrl("not a url")).toBe(false);
   });
 });

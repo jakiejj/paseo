@@ -167,6 +167,8 @@ export interface DaemonClientConfig extends Omit<
   OldDaemonClientConfig,
   "transportFactory" | "webSocketFactory" | "logger" | "trace" | "createPluginClientBundleStore"
 > {
+  /** Frame codecs to offer; unset, a loopback or Unix-socket connection offers none. */
+  frameCodecs?: string[];
   /** The Rust daemon's client token (`paseo token issue`). The app's password field carries it. */
   password?: string;
   /** `Bearer <token>` also works. */
@@ -605,6 +607,7 @@ class AdapterDaemonClient {
         connectTimeoutMs: config.connectTimeoutMs,
         reconnect: config.reconnect,
         liveness: config.livenessHeartbeat === false ? false : undefined,
+        frameCodecs: config.frameCodecs,
       });
       this.host = undefined;
       this.ownsConnection = true;
