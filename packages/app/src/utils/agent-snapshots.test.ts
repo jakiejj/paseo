@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { isControlActive, readSelectOption } from "@/agent-controls/option-controls";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
 
@@ -128,6 +128,21 @@ describe("normalizeAgentSnapshot", () => {
 
     expect(agent.parentAgentId).toBe("parent-1");
     expect(agent.labels).toEqual(labels);
+  });
+
+  it("keeps a parent on another server as its id and server, as the RS path does", () => {
+    const agent = normalizeAgentSnapshot(
+      createSnapshot({
+        labels: {
+          [PARENT_AGENT_ID_LABEL]: "parent-1",
+          [PARENT_SERVER_ID_LABEL]: "server-2",
+        },
+      }),
+      "server-1",
+    );
+
+    expect(agent.parentAgentId).toBe("parent-1");
+    expect(agent.parentServerId).toBe("server-2");
   });
 
   it("trims whitespace around the parent label", () => {

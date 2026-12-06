@@ -105,7 +105,9 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     : null;
   const archivedAt = snapshot.archivedAt ? new Date(snapshot.archivedAt) : null;
   const parent = getParentAddressFromLabels(snapshot.labels, serverId);
-  const parentAgentId = parent?.serverId === serverId ? parent.agentId : null;
+  // The parent's server is kept only when it is another server, matching the RS view model.
+  const parentAgentId = parent?.agentId ?? null;
+  const parentServerId = parent && parent.serverId !== serverId ? parent.serverId : null;
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   // Old daemons expose only status. Normalize that legacy signal once so the rest
   // of the app consumes one activity shape.
@@ -145,6 +147,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     archivedAt,
     background: snapshot.background === true,
     parentAgentId,
+    parentServerId,
     labels: snapshot.labels,
     metadata: snapshot.metadata,
   };
