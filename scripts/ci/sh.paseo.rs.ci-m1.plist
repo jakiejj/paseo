@@ -2,8 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <!-- DISABLED: the M1 Pro is not in the RS cluster yet. The lead enables it by loading this plist
-       after replacing __HOME__ and the M2 host name (docs/rs-ci.md, "M1 Pro"). -->
+  <!-- Ships disabled; scripts/ci/install.sh m1 fills in paths and enables this job. -->
   <key>Label</key><string>sh.paseo.rs.ci-m1</string>
   <key>ProgramArguments</key>
   <array>

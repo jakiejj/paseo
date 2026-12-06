@@ -3,7 +3,7 @@
 # this shell finds (npm, cargo, node) at install time, so no version is written by hand.
 #
 #   scripts/ci/install.sh m2      launchd agent and iOS signer (macOS)
-#   scripts/ci/install.sh m1      launchd agent sh.paseo.rs.ci-m1 (macOS)
+#   scripts/ci/install.sh m1      daemon CI and separate iOS launchd agents (macOS)
 #   scripts/ci/install.sh bakery  systemd user timer paseo-rs-ci.timer (Linux)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -41,7 +41,11 @@ case $ROLE in
     echo "m2: launchd sh.paseo.rs.ci-m2 installed with PATH $P" ;;
   m1)
     PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1.plist"
+    IOS_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist"
     REPO=$(cd "$HERE/../.." && pwd)
+    STATE="$HOME/.paseo-rs/ci"
+    BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
+    install -m 755 "$HERE/rs-ios-m1.sh" "$HOME/.local/bin/rs-ios-m1.sh"
     # The M1 role takes the M2's passed bundle from bakery; the template ships disabled.
     /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1.plist" "$PLIST" "$HOME" "$P" "$REPO" <<'PY'
 import plistlib, sys
@@ -54,10 +58,24 @@ d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__
 d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo}
 plistlib.dump(d, open(dst, "wb"))
 PY
+    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1-ios.plist" "$IOS_PLIST" "$HOME" "$P" "$REPO" "$STATE" "$BAKERY" <<'PY'
+import plistlib, sys
+src, dst, home, path, repo, state, bakery = sys.argv[1:]
+d = plistlib.load(open(src, "rb"))
+replace = {"__HOME__": home, "__REPO__": repo, "__STATE__": state, "__BAKERY__": bakery}
+d["ProgramArguments"] = [next((s.replace(k, v) for k, v in replace.items() if k in s), s)
+                          for s in d["ProgramArguments"]]
+d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__HOME__", home)
+d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo, "RS_CI_BAKERY": bakery}
+plistlib.dump(d, open(dst, "wb"))
+PY
     plutil -lint "$PLIST" >/dev/null
+    plutil -lint "$IOS_PLIST" >/dev/null
+    launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m1-ios" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m1" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$IOS_PLIST"
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    echo "m1: launchd sh.paseo.rs.ci-m1 installed with PATH $P" ;;
+    echo "m1: launchd sh.paseo.rs.ci-m1 and sh.paseo.rs.ci-m1-ios installed with PATH $P" ;;
   bakery)
     UNIT="$HOME/.config/systemd/user"
     mkdir -p "$UNIT/paseo-rs-ci.service.d"

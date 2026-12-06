@@ -160,11 +160,16 @@ if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); bu
 if [ "$ROLE" = m1 ]; then
   IOS_CI="$REPO/scripts/ci/rs-ios-m1.sh"
   out=$(pull_bundle); rc=$?
-  # Start iOS work only after the daemon bundle check, and let daemon deployment proceed without
-  # waiting for the slower app build. The helper has its own lock and its own process/trap.
-  if [ -x "$IOS_CI" ]; then
-    "$IOS_CI" "$REPO" "$STATE" "$BAKERY" >>"$LOG" 2>&1 </dev/null &
-    log "started iOS build/sign/install in background (pid $!)"
+  # A launchd job kills background children when its process exits. Run the iOS helper under its
+  # own LaunchAgent so long builds survive the daemon loop's return and timer ticks can retry.
+  if [ -x "$IOS_CI" ] && [ -f "$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist" ]; then
+    if launchctl kickstart "gui/$(id -u)/sh.paseo.rs.ci-m1-ios" 2>/dev/null; then
+      log "requested iOS build/sign/install in its own launchd job"
+    else
+      log "could not start the M1 iOS CI LaunchAgent"
+    fi
+  elif [ -x "$IOS_CI" ]; then
+    log "M1 iOS CI LaunchAgent is missing; run scripts/ci/install.sh m1"
   else
     log "M1 iOS CI helper is missing: $IOS_CI"
   fi

@@ -8,7 +8,7 @@ Timers on M2 and bakery build the newest `fork/main` commit and deploy it with `
 | ------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- | -------- |
 | M2     | Mac daemon and Paseo RS.app (arm64, `PASEO_RS_CARGO_PROFILE=deploy`) | `daemon upgrade` with the bundle; the app is relaunched after a pass | enabled  |
 | bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled  |
-| M1 Pro | Unsigned Paseo RS iOS app for each new `fork/main`                   | Publishes to bakery; asks M2 to sign and install on both iPhones     | disabled |
+| M1 Pro | Unsigned Paseo RS iOS app for each new `fork/main`                   | Publishes to bakery; asks M2 to sign and install on both iPhones     | enabled  |
 
 The M2 and bakery run in parallel. Neither waits for the other's verdict.
 
@@ -28,7 +28,7 @@ The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-r
 1. Takes a lock. A run that finds a build or trial still going exits.
 2. Fetches `fork/main`. If it has not moved since the last run, it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest.
-4. On M1, after checking for a daemon bundle, the loop starts the iOS role in the background. It checks or uploads the unsigned app, then starts the M2 signer through Paseo and waits for it to finish; daemon deployment does not wait for the iOS role.
+4. On M1, after checking for a daemon bundle, the loop kickstarts the separate iOS LaunchAgent. That agent owns the build and M2 handoff, so it remains alive after the daemon loop exits. Launchd sends `SIGTERM` to background children when the daemon job exits, so the iOS build must run as its own job. Its five-minute interval retries builds, uploads, or installs that have not completed.
 5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
 6. Records the verdict and sends one ntfy message per verdict.
 
@@ -62,8 +62,9 @@ Rules:
 | `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices          |
 | `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                               |
 | `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                   |
-| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 timer, disabled                                                   |
+| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 daemon CI timer, disabled by default                              |
+| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`    | M1 iOS build/sign/install worker timer                               |
 | `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                          |
 | `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                      |
 
-Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install and enable its timer; the plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.
+Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install both agents and enable their timers; each plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.
