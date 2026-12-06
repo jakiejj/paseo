@@ -332,6 +332,14 @@ impl Fake {
                 send(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}));
             }
             Some("turn/interrupt") => reply(&id, json!({})),
+            // One enabled skill and one disabled, for the composer-skill tests.
+            Some("skills/list") => reply(
+                &id,
+                json!({"data": [{"cwd": p["cwds"][0], "errors": [], "skills": [
+                    {"name": "deploy", "path": "/skills/deploy/SKILL.md", "enabled": true},
+                    {"name": "retired", "path": "/skills/retired/SKILL.md", "enabled": false},
+                ]}]}),
+            ),
             Some("thread/backgroundTerminals/list") => {
                 reply(&id, json!({"data": self.background, "nextCursor": null}));
             }

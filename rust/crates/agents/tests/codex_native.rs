@@ -661,3 +661,65 @@ async fn native_rewind_forks_the_thread_and_reverts_it_before_the_rewound_turn()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_skill_mention_anywhere_in_the_prompt_loads_the_skill() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("use /deploy, then /deploy again.").await?;
+    e.wait(&a.id).await?;
+
+    let log = e.log();
+    let starts = sent(&log, "turn/start");
+    assert_eq!(starts.len(), 1);
+    let input = starts[0]["params"]["input"].as_array().expect("input");
+    assert_eq!(
+        input[0],
+        json!({"type": "skill", "name": "deploy", "path": "/skills/deploy/SKILL.md"})
+    );
+    assert_eq!(input.len(), 2, "one skill input, once: {input:?}");
+    assert_eq!(input[1]["text"], "use $deploy, then $deploy again.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn paths_and_disabled_skills_load_nothing() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e
+        .create("read /docs/api.md and /retired, ignore /nope")
+        .await?;
+    e.wait(&a.id).await?;
+
+    // `/retired` names a skill Codex lists as disabled; `/docs/api.md` is a path.
+    let log = e.log();
+    let input = sent(&log, "turn/start")[0]["params"]["input"].clone();
+    assert_eq!(input.as_array().map(Vec::len), Some(1), "{input}");
+    assert_eq!(
+        input[0]["text"],
+        "read /docs/api.md and /retired, ignore /nope"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_steer_with_a_skill_mention_waits_for_the_next_turn() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("hang first").await?;
+    turn_started(&e).await?;
+    let r = e
+        .call("agent.steer", json!({"id": a.id, "text": "now /deploy"}))
+        .await?;
+    assert_eq!(r["steered"], false);
+    assert!(sent(&e.log(), "turn/steer").is_empty(), "not injected");
+
+    // The running turn ends; the queued steer runs as the next turn, which loads the skill.
+    let r = e
+        .call("agent.steer", json!({"id": a.id, "text": "please finish"}))
+        .await?;
+    assert_eq!(r["steered"], true);
+    e.wait(&a.id).await?;
+    let log = e.log();
+    let starts = sent(&log, "turn/start");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1]["params"]["input"][0]["name"], "deploy");
+    Ok(())
+}

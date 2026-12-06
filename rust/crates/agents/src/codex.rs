@@ -9,6 +9,7 @@
 //! is the Codex thread id, so `session/load` resumes the thread.
 
 pub(crate) mod items;
+mod skills;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -66,6 +67,8 @@ struct St {
     models: Vec<Value>,
     /// The `session/prompt` being answered.
     turn: Option<Turn>,
+    /// The session's working directory: `skills/list` is scoped to it.
+    cwd: Option<String>,
     /// Items whose text arrived as deltas: their completion adds nothing.
     streamed: HashSet<String>,
     /// Commands of the running turn, by item id and process id: those are
@@ -269,7 +272,8 @@ impl Inner {
 
     /// Thread params shared by `thread/start` and `thread/resume`.
     fn thread_params(&self, params: &Value) -> Value {
-        let st = self.st();
+        let mut st = self.st();
+        st.cwd = params["cwd"].as_str().map(String::from);
         let (approval, sandbox, _) = items::mode_policy(&st.mode);
         let mut p = json!({
             "cwd": params["cwd"],
@@ -344,7 +348,7 @@ impl Inner {
 
     async fn prompt(&self, params: &Value) -> Result<Value, RpcError> {
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
-        let input = items::user_input(&blocks);
+        let input = self.prompt_input(&blocks).await;
         let (tx, rx) = oneshot::channel();
         let req = {
             let mut st = self.st();
@@ -390,6 +394,36 @@ impl Inner {
         }
         rx.await
             .unwrap_or_else(|_| Err(RpcError::internal("codex app-server exited")))
+    }
+
+    /// The enabled skills Codex lists for the session's directory. A failed list
+    /// leaves the prompt's mentions as written, rather than failing the prompt.
+    async fn list_skills(&self) -> Vec<skills::Skill> {
+        let cwd = self.st().cwd.clone().unwrap_or_default();
+        let Ok(app) = self.app() else { return vec![] };
+        match app.request("skills/list", json!({"cwds": [cwd]})).await {
+            Ok(resp) => skills::from_list(&resp),
+            Err(e) => {
+                tracing::debug!("codex skills/list: {e}");
+                vec![]
+            }
+        }
+    }
+
+    /// Codex's `UserInput`s for a prompt. A skill mention in user text becomes a
+    /// `skill` input ahead of the prompt: that is how Codex loads the skill.
+    async fn prompt_input(&self, blocks: &[Value]) -> Vec<Value> {
+        if !skills::has_candidate(blocks) {
+            return items::user_input(blocks);
+        }
+        let resolved = skills::resolve(blocks, &self.list_skills().await);
+        let mut input: Vec<Value> = resolved
+            .mentioned
+            .iter()
+            .map(skills::Skill::to_input)
+            .collect();
+        input.extend(items::user_input(&resolved.blocks));
+        input
     }
 
     /// Codex named the running turn: interrupt it if a cancel was waiting.
@@ -481,6 +515,14 @@ impl Inner {
     async fn steer(&self, params: &Value) -> Result<Value, RpcError> {
         let not_running = Ok(json!({"outcome": "promptRequired"}));
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
+        // Codex loads skills only at turn start (`turn/steer` ignores them), so a steer that
+        // mentions one goes out as the next prompt, which starts a turn that loads it.
+        if skills::has_candidate(&blocks) {
+            let mentions = skills::resolve(&blocks, &self.list_skills().await).mentioned;
+            if !mentions.is_empty() {
+                return not_running;
+            }
+        }
         let input = items::user_input(&blocks);
         let deadline = Instant::now() + TURN_ID_WAIT;
         let (thread, turn) = loop {
