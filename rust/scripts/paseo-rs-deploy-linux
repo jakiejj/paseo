@@ -63,12 +63,23 @@ if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" 
   echo "$DEPS_KEY" > node_modules/.paseo-deps-key
   log "timing: npm ci $((SECONDS-T0))s"
 fi
-# App deps (protocol, client): rebuilt only when their sources or the dependencies changed.
-APPDEPS_KEY=$(git rev-parse "$C:packages/protocol" "$C:packages/client" | hash_of)$DEPS_KEY
-if [ "$(cat .paseo-appdeps-key 2>/dev/null)" != "$APPDEPS_KEY" ]; then
-  npm run build:app-deps:clean && echo "$APPDEPS_KEY" > .paseo-appdeps-key
-  log "timing: app deps $((SECONDS-T0))s"
-fi
+# App deps: highlight, protocol, client, plugin. Each has its own stamp (its git tree hash plus the
+# dependency key); only the stale ones are built. A protocol rebuild also rebuilds the client.
+hl=$(git rev-parse "$C:packages/highlight" | hash_of)$DEPS_KEY
+pr=$(git rev-parse "$C:packages/protocol" | hash_of)$DEPS_KEY
+cl=$(git rev-parse "$C:packages/client" | hash_of)$DEPS_KEY
+pl=$(git rev-parse "$C:packages/plugin" | hash_of)$DEPS_KEY
+stored() { cat ".paseo-app-$1.key" 2>/dev/null; }
+redo_pr=0; redo_cl=0
+[ "$(stored protocol)" = "$pr" ] || redo_pr=1
+{ [ "$redo_pr" = 1 ] || [ "$(stored client)" != "$cl" ]; } && redo_cl=1
+if [ "$(stored highlight)" != "$hl" ]; then npm run build:highlight:clean && echo "$hl" > .paseo-app-highlight.key; fi
+if [ "$redo_pr" = 1 ]; then npm run build:protocol:clean && echo "$pr" > .paseo-app-protocol.key; fi
+if [ "$redo_cl" = 1 ]; then npm run build:clean --workspace=@getpaseo/client && echo "$cl" > .paseo-app-client.key; fi
+if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean && echo "$pl" > .paseo-app-plugin.key; fi
+rm -f .paseo-appdeps-key node_modules/.paseo-deps-key.tmp
+APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
+log "timing: app deps $((SECONDS-T0))s (rebuilt: protocol=$redo_pr client=$redo_cl highlight/plugin as stale)"
 # Web bundle: reused when the app and the app deps are the same as the bundle it was built from.
 WEB_KEY=$(git rev-parse "$C:packages/app" | hash_of)$APPDEPS_KEY
 WEB_CACHE=$H/upgrade/web-cache/$WEB_KEY
