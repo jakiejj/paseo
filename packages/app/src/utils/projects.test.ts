@@ -12,6 +12,7 @@ function descriptor(
   return {
     projectId: id,
     projectKey: key,
+    projectRepoKey: key,
     projectDisplayName: "acme/app",
     projectCustomName: null,
     projectIconRevision: iconRevision,

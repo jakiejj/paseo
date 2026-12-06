@@ -1,6 +1,13 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 import { compareNames, compareText } from "@/utils/collation";
+import {
+  groupProjects,
+  placementKey,
+  projectRemotes,
+  type ProjectGroup,
+  type ProjectGroupInput,
+} from "./project-groups";
 
 export interface WorkspaceStructureHostPlacement {
   serverId: string;
@@ -39,15 +46,8 @@ interface WorkspaceSortItem {
   sortTime: number;
 }
 
-interface ProjectDraft {
-  viewKey: string;
-  projectKey: string | null;
-  projectName: string;
-  hasCustomName: boolean;
-  projectKind: WorkspaceDescriptor["projectKind"];
-  iconWorkingDir: string;
-  hosts: Map<string, WorkspaceStructureHostPlacement>;
-  workspaces: WorkspaceSortItem[];
+interface PlacementEntry extends ProjectGroupInput {
+  project: ProjectDescriptor;
 }
 
 /** The single app boundary that turns host-local projects into grouped display projects. */
@@ -55,69 +55,95 @@ export function buildWorkspaceStructureProjects(input: {
   sessions: WorkspaceStructureSession[];
   workspaceSort?: WorkspaceSort;
 }): WorkspaceStructureProject[] {
-  const byProject = new Map<string, ProjectDraft>();
-  const projectEntries: Array<{ serverId: string; project: ProjectDescriptor }> = [];
-  const keyCountsByServer = new Map<string, Map<string, number>>();
-  const viewKeyByServerProjectId = new Map<string, Map<string, string>>();
-
-  for (const session of input.sessions) {
-    for (const project of session.projects) {
-      projectEntries.push({ serverId: session.serverId, project });
-      const sharedKey = project.projectKey ?? null;
-      if (sharedKey) {
-        const counts = getOrCreate(keyCountsByServer, session.serverId, () => new Map());
-        counts.set(sharedKey, (counts.get(sharedKey) ?? 0) + 1);
-      }
+  const entries = input.sessions.flatMap((session) =>
+    Array.from(session.projects, (project) => toPlacementEntry(session.serverId, project)),
+  );
+  const groups = groupProjects(entries);
+  const groupKeyByPlacement = new Map<string, string>();
+  for (const group of groups) {
+    for (const member of group.members) {
+      groupKeyByPlacement.set(placementKey(member), group.key);
     }
   }
 
-  const allocatedViewKeys = new Set(
-    projectEntries.flatMap(({ project }) => (project.projectKey ? [project.projectKey] : [])),
-  );
-
-  for (const { serverId, project } of projectEntries) {
-    const viewKey = addProjectToView({
-      byProject,
-      keyCountsByServer,
-      allocatedViewKeys,
-      serverId,
-      project,
-    });
-    getOrCreate(viewKeyByServerProjectId, serverId, () => new Map()).set(
-      project.projectId,
-      viewKey,
-    );
-  }
-
+  const workspacesByGroup = new Map<string, WorkspaceSortItem[]>();
   for (const session of input.sessions) {
     for (const workspace of session.workspaces) {
-      const viewKey = viewKeyByServerProjectId.get(session.serverId)?.get(workspace.projectId);
-      if (!viewKey) continue;
-      byProject.get(viewKey)?.workspaces.push({
+      const groupKey = groupKeyByPlacement.get(
+        placementKey({ serverId: session.serverId, projectId: workspace.projectId }),
+      );
+      if (!groupKey) continue;
+      const items = workspacesByGroup.get(groupKey) ?? [];
+      items.push({
         sortTime: workspaceSortTime(workspace, input.workspaceSort),
         workspaceName: workspace.name,
         workspaceKey: `${session.serverId}:${workspace.id}`,
       });
+      workspacesByGroup.set(groupKey, items);
     }
   }
 
-  return Array.from(byProject.values())
-    .map((draft) => ({
-      viewKey: draft.viewKey,
-      projectKey: draft.projectKey,
-      projectName: draft.projectName,
-      projectKind: draft.projectKind,
-      iconWorkingDir: draft.iconWorkingDir,
-      hosts: Array.from(draft.hosts.values()),
-      workspaceKeys: draft.workspaces
-        .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
-        .map((workspace) => workspace.workspaceKey),
-    }))
+  return groups
+    .map((group) => buildGroupProject(group, workspacesByGroup.get(group.key) ?? [], input))
     .sort(
       (left, right) =>
         compareNames(left.projectName, right.projectName) ||
         compareText(left.viewKey, right.viewKey),
     );
+}
+
+function toPlacementEntry(serverId: string, project: ProjectDescriptor): PlacementEntry {
+  const key = project.projectRepoKey ?? null;
+  return {
+    serverId,
+    projectId: project.projectId,
+    isRepo: project.projectKind === "git",
+    rootCommit: project.projectRootCommit ?? null,
+    key,
+    remotes: projectRemotes({ key, remotes: project.projectRemotes }),
+    project,
+  };
+}
+
+/** A group keyed by its placement has no shared identity to report. */
+function hasSharedIdentity(
+  group: ProjectGroup<PlacementEntry>,
+  members: readonly PlacementEntry[],
+): boolean {
+  return group.rootCommit !== null || members.some((member) => member.key !== null);
+}
+
+function buildGroupProject(
+  group: ProjectGroup<PlacementEntry>,
+  workspaces: WorkspaceSortItem[],
+  input: { workspaceSort?: WorkspaceSort },
+): WorkspaceStructureProject {
+  const members = group.members;
+  const first = members[0];
+  const named = members.find((member) => member.project.projectCustomName);
+  const nameSource = named ?? first;
+  return {
+    viewKey: group.key,
+    projectKey: hasSharedIdentity(group, members) ? group.key : null,
+    projectName: nameSource
+      ? (nameSource.project.projectCustomName ??
+        nameSource.project.projectDisplayName ??
+        projectDisplayNameFromProjectId(nameSource.project.projectId))
+      : group.key,
+    projectKind: first?.project.projectKind ?? "directory",
+    iconWorkingDir: first?.project.projectRootPath ?? "",
+    hosts: members.map(({ serverId, project }) => ({
+      serverId,
+      projectId: project.projectId,
+      iconWorkingDir: project.projectRootPath,
+      worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
+      customIconRevision: project.projectCustomIconRevision,
+      iconRevision: project.projectIconRevision,
+    })),
+    workspaceKeys: workspaces
+      .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
+      .map((workspace) => workspace.workspaceKey),
+  };
 }
 
 export function createProjectViewKey(
@@ -128,80 +154,6 @@ export function createProjectViewKey(
   return identity.kind === "equivalence"
     ? identity.projectKey
     : JSON.stringify([identity.serverId, identity.projectId]);
-}
-
-function allocatePlacementViewKey(
-  allocatedViewKeys: Set<string>,
-  serverId: string,
-  projectId: string,
-): string {
-  const legacyKey = createProjectViewKey({ kind: "placement", serverId, projectId });
-  if (!allocatedViewKeys.has(legacyKey)) {
-    allocatedViewKeys.add(legacyKey);
-    return legacyKey;
-  }
-
-  for (let suffix = 0; ; suffix += 1) {
-    const collisionKey = JSON.stringify(["placement", serverId, projectId, suffix]);
-    if (allocatedViewKeys.has(collisionKey)) continue;
-    allocatedViewKeys.add(collisionKey);
-    return collisionKey;
-  }
-}
-
-function addProjectToView(input: {
-  byProject: Map<string, ProjectDraft>;
-  keyCountsByServer: Map<string, Map<string, number>>;
-  allocatedViewKeys: Set<string>;
-  serverId: string;
-  project: ProjectDescriptor;
-}): string {
-  const { byProject, keyCountsByServer, serverId, project } = input;
-  const sharedKey = project.projectKey ?? null;
-  const canUseSharedKey =
-    sharedKey !== null && keyCountsByServer.get(serverId)?.get(sharedKey) === 1;
-  const viewKey = canUseSharedKey
-    ? createProjectViewKey({ kind: "equivalence", projectKey: sharedKey })
-    : allocatePlacementViewKey(input.allocatedViewKeys, serverId, project.projectId);
-  const placement: WorkspaceStructureHostPlacement = {
-    serverId,
-    projectId: project.projectId,
-    iconWorkingDir: project.projectRootPath,
-    worktreeSupport: project.projectKind === "git" ? "supported" : "unsupported",
-    customIconRevision: project.projectCustomIconRevision,
-    iconRevision: project.projectIconRevision,
-  };
-  const draft = byProject.get(viewKey);
-  if (!draft) {
-    byProject.set(viewKey, {
-      viewKey,
-      projectKey: sharedKey,
-      projectName:
-        project.projectCustomName ??
-        project.projectDisplayName ??
-        projectDisplayNameFromProjectId(project.projectId),
-      hasCustomName: Boolean(project.projectCustomName),
-      projectKind: project.projectKind,
-      iconWorkingDir: project.projectRootPath,
-      hosts: new Map([[serverId, placement]]),
-      workspaces: [],
-    });
-  } else {
-    if (project.projectCustomName && !draft.hasCustomName) {
-      draft.projectName = project.projectCustomName;
-      draft.hasCustomName = true;
-    }
-    draft.hosts.set(serverId, placement);
-  }
-  return viewKey;
-}
-
-function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
-  const existing = map.get(key);
-  if (existing !== undefined) return existing;
-  const value = create();
-  map.set(key, value);
-  return value;
 }
 
 function compareWorkspaceStructureItems(left: WorkspaceSortItem, right: WorkspaceSortItem): number {

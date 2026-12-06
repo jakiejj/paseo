@@ -133,6 +133,9 @@ export function toProjectDescriptor(project: WireProject): ProjectDescriptor {
     projectRootPath: project.path,
     projectKind: isVcsProject(project) ? "git" : "directory",
     remote: project.remote ?? null,
+    projectRepoKey: project.key ?? null,
+    projectRootCommit: project.root_commit ?? null,
+    projectRemotes: project.remotes,
   };
 }
 

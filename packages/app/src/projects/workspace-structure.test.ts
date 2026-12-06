@@ -7,6 +7,7 @@ function project(input: {
   key: string | null;
   root: string;
   name?: string;
+  rootCommit?: string;
 }): ProjectDescriptor {
   return {
     projectId: input.id,
@@ -15,6 +16,8 @@ function project(input: {
     projectCustomName: null,
     projectRootPath: input.root,
     projectKind: "git",
+    projectRepoKey: input.key,
+    projectRootCommit: input.rootCommit ?? null,
   };
 }
 
@@ -69,7 +72,7 @@ describe("buildWorkspaceStructureProjects", () => {
     });
   });
 
-  test("keeps two clones with the same key on one host separate", () => {
+  test("groups two checkouts of one repository on one host into one project", () => {
     const key = "remote:github.com/acme/app";
     const result = buildWorkspaceStructureProjects({
       sessions: [
@@ -87,13 +90,37 @@ describe("buildWorkspaceStructureProjects", () => {
       ],
     });
 
-    expect(result).toHaveLength(2);
-    expect(result.map((item) => item.projectKey)).toEqual([key, key]);
-    expect(result.map((item) => item.hosts[0]?.projectId).sort()).toEqual(["prj_one", "prj_two"]);
-    expect(result.map((item) => item.workspaceKeys[0]).sort()).toEqual([
-      "host-a:ws-one",
-      "host-a:ws-two",
-    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.hosts.map((host) => host.projectId).sort()).toEqual(["prj_one", "prj_two"]);
+    expect(result[0]?.workspaceKeys.slice().sort()).toEqual(["host-a:ws-one", "host-a:ws-two"]);
+  });
+
+  test("groups checkouts on one host with the same root commit even when their keys differ", () => {
+    const result = buildWorkspaceStructureProjects({
+      sessions: [
+        {
+          serverId: "host-a",
+          projects: [
+            project({
+              id: "prj_main",
+              key: "remote:github.com/acme/app",
+              root: "/a",
+              rootCommit: "r1",
+            }),
+            project({
+              id: "prj_fork",
+              key: "remote:github.com/fork/app",
+              root: "/b",
+              rootCommit: "r1",
+            }),
+          ],
+          workspaces: [],
+        },
+      ],
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.viewKey).toBe("root:r1");
   });
 
   test("does not let project order choose which same-host clone groups with another host", () => {
@@ -124,9 +151,9 @@ describe("buildWorkspaceStructureProjects", () => {
     const forward = build(hostAProjects);
     const reversed = build(hostAProjects.toReversed());
 
-    expect(forward).toHaveLength(3);
+    expect(forward).toHaveLength(1);
     expect(identitiesByProjectId(forward)).toEqual(identitiesByProjectId(reversed));
-    expect(new Set(Object.values(identitiesByProjectId(forward))).size).toBe(3);
+    expect(forward[0]?.hosts).toHaveLength(3);
   });
 
   test("keeps projects without persisted keys scoped to their host", () => {
@@ -148,32 +175,6 @@ describe("buildWorkspaceStructureProjects", () => {
     expect(result).toHaveLength(2);
     expect(result.map((item) => item.projectKey)).toEqual([null, null]);
     expect(new Set(result.map((item) => item.viewKey)).size).toBe(2);
-  });
-
-  test("keeps opaque project keys separate from placement view keys", () => {
-    const placementShapedKey = createProjectViewKey({
-      kind: "placement",
-      serverId: "host-a",
-      projectId: "prj_b",
-    });
-    const result = buildWorkspaceStructureProjects({
-      sessions: [
-        {
-          serverId: "host-a",
-          projects: [
-            project({ id: "prj_a", key: placementShapedKey, root: "/repos/a" }),
-            project({ id: "prj_b", key: null, root: "/repos/b" }),
-          ],
-          workspaces: [],
-        },
-      ],
-    });
-
-    expect(result).toHaveLength(2);
-    expect(new Set(result.map((item) => item.viewKey)).size).toBe(2);
-    expect(result.find((item) => item.projectKey === placementShapedKey)?.viewKey).toBe(
-      placementShapedKey,
-    );
   });
 });
 

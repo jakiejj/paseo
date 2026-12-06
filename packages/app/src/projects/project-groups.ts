@@ -15,10 +15,10 @@ export interface ProjectGroupInput {
   remotes: readonly string[];
 }
 
-export interface ProjectGroup {
+export interface ProjectGroup<T extends ProjectGroupInput = ProjectGroupInput> {
   key: string;
   rootCommit: string | null;
-  members: readonly ProjectGroupInput[];
+  members: readonly T[];
 }
 
 /** The remotes a project matches on. Daemons before `remotes` send none, so their `key` stands in. */
@@ -34,10 +34,10 @@ export function placementKey(input: { serverId: string; projectId: string }): st
   return JSON.stringify([input.serverId, input.projectId]);
 }
 
-export function groupProjects(inputs: readonly ProjectGroupInput[]): ProjectGroup[] {
-  const rooted = new Map<string, ProjectGroupInput[]>();
-  const rootless: ProjectGroupInput[] = [];
-  const plain: ProjectGroupInput[] = [];
+export function groupProjects<T extends ProjectGroupInput>(inputs: readonly T[]): ProjectGroup<T>[] {
+  const rooted = new Map<string, T[]>();
+  const rootless: T[] = [];
+  const plain: T[] = [];
   for (const project of inputs) {
     if (!project.isRepo) {
       plain.push(project);
@@ -55,8 +55,8 @@ export function groupProjects(inputs: readonly ProjectGroupInput[]): ProjectGrou
     }
   }
 
-  const groupMembers = new Map<string, ProjectGroupInput[]>(rooted);
-  const standalone: ProjectGroupInput[][] = plain.map((project) => [project]);
+  const groupMembers = new Map<string, T[]>(rooted);
+  const standalone: T[][] = plain.map((project) => [project]);
   for (const component of rootlessComponents(rootless)) {
     const matchedRoot = soleMatchedRoot(component, rootsByRemote);
     if (matchedRoot) {
@@ -70,11 +70,11 @@ export function groupProjects(inputs: readonly ProjectGroupInput[]): ProjectGrou
   return [...rootGroups, ...standalone.map(rootlessGroup)];
 }
 
-function rootedGroup(root: string, members: readonly ProjectGroupInput[]): ProjectGroup {
+function rootedGroup<T extends ProjectGroupInput>(root: string, members: readonly T[]): ProjectGroup<T> {
   return { key: `root:${root}`, rootCommit: root, members: sortedMembers(members) };
 }
 
-function rootlessGroup(members: readonly ProjectGroupInput[]): ProjectGroup {
+function rootlessGroup<T extends ProjectGroupInput>(members: readonly T[]): ProjectGroup<T> {
   const keys = members.flatMap((member) => (member.key ? [member.key] : [])).sort();
   const sorted = sortedMembers(members);
   const key = keys[0] ?? placementKey(sorted[0]);
@@ -82,7 +82,7 @@ function rootlessGroup(members: readonly ProjectGroupInput[]): ProjectGroup {
 }
 
 /** Union-find over rootless projects, linked by any shared remote. */
-function rootlessComponents(rootless: readonly ProjectGroupInput[]): ProjectGroupInput[][] {
+function rootlessComponents<T extends ProjectGroupInput>(rootless: readonly T[]): T[][] {
   const parent = rootless.map((_, index) => index);
   const find = (index: number): number => {
     const up = parent[index] ?? index;
@@ -102,7 +102,7 @@ function rootlessComponents(rootless: readonly ProjectGroupInput[]): ProjectGrou
       }
     }
   });
-  const components = new Map<number, ProjectGroupInput[]>();
+  const components = new Map<number, T[]>();
   rootless.forEach((project, index) => addToList(components, find(index), project));
   return Array.from(components.values());
 }
@@ -122,7 +122,7 @@ function soleMatchedRoot(
   return Array.from(matched)[0] ?? null;
 }
 
-function sortedMembers(members: readonly ProjectGroupInput[]): ProjectGroupInput[] {
+function sortedMembers<T extends ProjectGroupInput>(members: readonly T[]): T[] {
   return [...members].sort((left, right) => placementKey(left).localeCompare(placementKey(right)));
 }
 

@@ -159,6 +159,12 @@ export interface ProjectDescriptor {
   projectKind: WorkspaceDescriptorPayload["projectKind"];
   /** Rust hosts: the normalized `host/owner/repo` of the project's remote. */
   remote?: string | null;
+  /** The repository's `remote:` key as the daemon publishes it; grouping's rootless identity. */
+  projectRepoKey?: string | null;
+  /** The repository's root commit; present once the daemon has learned it. */
+  projectRootCommit?: string | null;
+  /** Every remote in `remote:` key form (projectRemotes). Absent from daemons that predate it. */
+  projectRemotes?: readonly string[];
 }
 
 export function normalizeProjectDescriptor(
