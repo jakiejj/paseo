@@ -1478,6 +1478,39 @@ describe("HostRuntimeController", () => {
     await controller.stop();
   });
 
+  it("reports a host whose every probe fails as error after the first failed cycle, not connecting", async () => {
+    const host = makeHost({
+      serverId: "srv_routed",
+      connections: [
+        {
+          id: "via:origin",
+          type: "routed",
+          originServerId: "origin",
+        },
+      ],
+    });
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => {
+          throw new Error("should not create active client");
+        },
+        connectToDaemon: async () => {
+          throw new Error("origin is unavailable");
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+
+    expect(controller.getSnapshot().connectionStatus).toBe("error");
+    expect(controller.getSnapshot().probeByConnectionId.get("via:origin")).toEqual({
+      status: "unavailable",
+      latencyMs: null,
+    });
+  });
+
   it("rejects probes that resolve to a different server id", async () => {
     const host = makeHost({
       serverId: "srv_old",
@@ -1507,7 +1540,7 @@ describe("HostRuntimeController", () => {
 
     await controller.start({ autoProbe: false });
 
-    expect(controller.getSnapshot().connectionStatus).toBe("connecting");
+    expect(controller.getSnapshot().connectionStatus).toBe("error");
     expect(controller.getSnapshot().activeConnectionId).toBeNull();
     expect(controller.getSnapshot().probeByConnectionId.get("direct:localhost:6767")).toEqual({
       status: "unavailable",
@@ -4873,8 +4906,8 @@ describe("HostRuntimeStore", () => {
       snapshot = store.getSnapshot(host.serverId);
     }
 
-    expect(snapshot?.connectionStatus).toBe("connecting");
-    expect(snapshot?.lastError).toBeNull();
+    expect(snapshot?.connectionStatus).toBe("error");
+    expect(snapshot?.lastError).toBe("No connection to this host could be reached");
     expect(snapshot?.probeByConnectionId.get("direct:lan:6767")).toEqual({
       status: "unavailable",
       latencyMs: null,

@@ -615,6 +615,13 @@ function findConnectionById(host: HostProfile, connectionId: string | null): Hos
   return host.connections.find((connection) => connection.id === connectionId) ?? null;
 }
 
+function allUnavailable(
+  connections: readonly { id: string }[],
+  probes: ReadonlyMap<string, ConnectionProbeState>,
+): boolean {
+  return connections.every((connection) => probes.get(connection.id)?.status === "unavailable");
+}
+
 function probeIntervalForConnection(
   firstSeenAt: number,
   isActiveOnline: boolean,
@@ -1319,23 +1326,12 @@ export class HostRuntimeController {
         !this.snapshot.client ||
         !findConnectionById(this.host, currentActiveConnectionId)
       ) {
-        const nextConnectionId = selectBestConnection({
-          candidates: buildConnectionCandidates(this.host),
+        await this.activateOrReportFailure({
           probeByConnectionId,
+          probeHelloRejection,
+          connectionsToProbe,
+          requestVersion,
         });
-        if (nextConnectionId) {
-          await this.switchToConnection({
-            connectionId: nextConnectionId,
-            expectedProbeVersion: requestVersion,
-          });
-        } else if (probeHelloRejection) {
-          const message = createHelloRejectedError(probeHelloRejection).message;
-          this.applyConnectionEvent({ type: "connect_failed", message });
-          this.updateSnapshot({
-            ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
-            helloRejection: probeHelloRejection,
-          });
-        }
         return;
       }
 
@@ -1634,6 +1630,54 @@ export class HostRuntimeController {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  /**
+   * With no usable active connection, select the best probed one, or record why none could connect.
+   */
+  private async activateOrReportFailure(input: {
+    probeByConnectionId: Map<string, ConnectionProbeState>;
+    probeHelloRejection: DaemonHelloRejection | null;
+    connectionsToProbe: readonly { id: string }[];
+    requestVersion: number;
+  }): Promise<void> {
+    const { probeByConnectionId, probeHelloRejection, connectionsToProbe, requestVersion } = input;
+    const nextConnectionId = selectBestConnection({
+      candidates: buildConnectionCandidates(this.host),
+      probeByConnectionId,
+    });
+    if (nextConnectionId) {
+      await this.switchToConnection({
+        connectionId: nextConnectionId,
+        expectedProbeVersion: requestVersion,
+      });
+    } else if (probeHelloRejection) {
+      const message = createHelloRejectedError(probeHelloRejection).message;
+      this.applyConnectionEvent({ type: "connect_failed", message });
+      this.updateSnapshot({
+        ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
+        helloRejection: probeHelloRejection,
+      });
+    } else if (
+      this.isStillConnecting() &&
+      allUnavailable(connectionsToProbe, probeByConnectionId)
+    ) {
+      // Nothing reachable after a full cycle: say so, rather than stay "connecting" while
+      // the probes keep retrying. The next successful probe still selects a connection.
+      this.applyConnectionEvent({
+        type: "connect_failed",
+        message: "No connection to this host could be reached",
+      });
+      this.updateSnapshot(
+        toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
+      );
+    }
+  }
+
+  /** Booting or connecting with nothing established: no error or offline has been recorded yet. */
+  private isStillConnecting(): boolean {
+    const tag = this.connectionMachineState.tag;
+    return tag === "booting" || tag === "connecting";
   }
 
   private applyConnectionEvent(event: HostRuntimeConnectionMachineEvent): void {
