@@ -8,6 +8,7 @@ pub mod attention;
 pub mod auth;
 pub mod changes;
 pub mod client;
+pub mod clients;
 pub mod config;
 pub mod ctx;
 pub mod db;
