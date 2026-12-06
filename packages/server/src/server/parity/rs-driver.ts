@@ -125,6 +125,16 @@ export async function createRsDriver(): Promise<ParityDriver> {
     async cancel(id) {
       await call(rsBin, env, listen, token, "agent.cancel", { id });
     },
+    async timeline(id) {
+      const items = (await call(rsBin, env, listen, token, "agent.timeline.get", {
+        id,
+        limit: 1000,
+      })) as Array<{ kind: string; data: Record<string, unknown> }>;
+      return items.map((item) => ({
+        kind: item.kind === "turn_end" ? "turn_completed" : item.kind,
+        text: typeof item.data.text === "string" ? item.data.text : null,
+      }));
+    },
     async answerPermission(id, decision: PermissionDecision) {
       const list = (await call(rsBin, env, listen, token, "agent.permissions", {
         id,

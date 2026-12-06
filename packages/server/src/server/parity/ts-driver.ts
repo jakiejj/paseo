@@ -111,6 +111,13 @@ export async function createTsDriver(): Promise<ParityDriver> {
     async deleteSchedule(scheduleId: string) {
       await client.scheduleDelete({ id: scheduleId });
     },
+    async timeline(agentId: string) {
+      const payload = await client.fetchAgentTimeline(agentId, { direction: "tail" });
+      return payload.entries.map((entry) => ({
+        kind: entry.item.type,
+        text: "text" in entry.item && typeof entry.item.text === "string" ? entry.item.text : null,
+      }));
+    },
     async answerPermission(agentId: string, decision: PermissionDecision) {
       const result = await client.fetchAgent(agentId);
       const request = result?.agent.pendingPermissions?.[0];

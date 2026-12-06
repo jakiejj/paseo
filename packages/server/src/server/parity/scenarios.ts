@@ -164,4 +164,54 @@ export const SCENARIOS: Scenario[] = [
     pending: "No TS test pins the answer-after-cancel result. Add one before parity-checking it.",
     run: async () => {},
   },
+  {
+    name: "a turn's items arrive in order: the prompt is the first item",
+    mirrors:
+      "docs/timeline-sync.md Owned history: one ordered history per agent; no TS unit test pins item order",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+      const items = await d.timeline(id);
+      const kinds = items.map((item) => item.kind);
+      if (kinds[0] !== "user_message" || items[0]?.text !== "first hang") {
+        throw new Error(`the first item is not the prompt: ${JSON.stringify(items)}`);
+      }
+      // The release is a steer on RS (recorded as a user_message "finish"); only a repeat of the
+      // prompt text would mean the prompt was recorded twice.
+      if (
+        items.slice(1).some((item) => item.kind === "user_message" && item.text === "first hang")
+      ) {
+        throw new Error(`the prompt is recorded twice: ${JSON.stringify(items)}`);
+      }
+    },
+  },
+  {
+    name: "a timeline fetched after reconnect matches the one before it",
+    mirrors:
+      "owned-subscriptions.e2e.test.ts: timeline observers for the same agent survive an independent release",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+      const before = JSON.stringify(await d.timeline(id));
+      await d.reconnect();
+      const after = JSON.stringify(await d.timeline(id));
+      if (before !== after) {
+        throw new Error(`the timeline changed across a reconnect: ${before} vs ${after}`);
+      }
+    },
+  },
+  {
+    name: "paged catch-up returns the whole timeline across pages",
+    mirrors:
+      "owned-subscriptions-client.e2e.test.ts: a restored public SDK timeline leaves missed history to the consumer",
+    pending:
+      "The driver reads the timeline in one tail page. Needs a paged read (before cursor and limit) and a long enough timeline to span pages.",
+    run: async () => {},
+  },
 ];
