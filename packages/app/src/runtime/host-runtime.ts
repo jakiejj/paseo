@@ -138,6 +138,9 @@ import {
   etConnectionUrl,
 } from "@/rust-host/et/et-runtime";
 
+/** Calls a client keeps in flight on one connection: under the daemon's limit of 64. */
+const CLIENT_CALLS_IN_FLIGHT = 48;
+
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
 export type HostRegistryStatus = "loading" | "ready";
@@ -714,6 +717,8 @@ function createDefaultDeps(
       const webSocketConfig = { webSocketFactory: createAppWebSocketFactory() };
       const appIdentity = resolveAppClientIdentity();
       const base = {
+        // Under the daemon's per-connection limit: a burst on connect waits here, not in a refusal.
+        maxCallsInFlight: CLIENT_CALLS_IN_FLIGHT,
         suppressSendErrors: true,
         clientId,
         clientType: appIdentity.clientType,

@@ -641,6 +641,11 @@ export interface DaemonClientConfig {
   sessionPermissions?: import("@getpaseo/protocol/messages").DaemonPermission[];
   url: string;
   clientId: string;
+  /**
+   * Bounds the calls this client keeps in flight on its connection; the rest wait in the client.
+   * Unset, calls are sent at once. Set it below the daemon's per-connection limit.
+   */
+  maxCallsInFlight?: number;
   /** Create one cache for the confirmed daemon identity, retained for this client lifetime. */
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
