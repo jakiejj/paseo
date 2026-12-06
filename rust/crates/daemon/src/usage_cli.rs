@@ -22,21 +22,23 @@ pub async fn features(
     let since_days = since.as_deref().map(parse_days).transpose()?;
     let params = json!({ "since_days": since_days });
     let mut totals = Totals::new();
+    let mut registry = std::collections::BTreeSet::new();
     if all_hosts {
         for host in reachable_hosts(api).await? {
             let report = api
                 .client
                 .call("usage.features.report", params.clone(), Some(host))
                 .await?;
-            merge(&mut totals, &report);
+            merge(&mut totals, &mut registry, &report);
         }
     } else {
         let report = api.call("usage.features.report", params).await?;
-        merge(&mut totals, &report);
+        merge(&mut totals, &mut registry, &report);
     }
     if unused {
         let methods = api.call("rpc.list", Value::Null).await?;
-        let names = method_names(&methods);
+        let mut names = method_names(&methods);
+        names.extend(registry.iter().map(|id| format!("ui:{id}")));
         let zero = unused_methods(&names, &totals);
         let text = zero.iter().map(|m| format!("{m}\n")).collect::<String>();
         Ok(Output::Text(text, json!({ "unused": zero })))
@@ -70,7 +72,10 @@ pub fn parse_days(s: &str) -> anyhow::Result<u32> {
 }
 
 /// Add one host's report rows: counts sum, last use is the latest.
-fn merge(totals: &mut Totals, report: &Value) {
+fn merge(totals: &mut Totals, registry: &mut std::collections::BTreeSet<String>, report: &Value) {
+    if let Some(ids) = report.get("registry").and_then(Value::as_array) {
+        registry.extend(ids.iter().filter_map(Value::as_str).map(str::to_string));
+    }
     let Some(rows) = report.get("rows").and_then(Value::as_array) else {
         return;
     };
@@ -109,10 +114,16 @@ fn method_names(methods: &Value) -> Vec<String> {
 
 /// Methods with no `rpc:<kind>:<method>` key counted in the window.
 fn unused_methods(names: &[String], totals: &Totals) -> Vec<String> {
-    let used: std::collections::BTreeSet<&str> = totals
+    let used: std::collections::BTreeSet<String> = totals
         .iter()
         .filter(|(_, (count, _))| *count > 0)
-        .filter_map(|(key, _)| key.strip_prefix("rpc:")?.split_once(':').map(|(_, m)| m))
+        .filter_map(|(key, _)| match key.strip_prefix("ui:") {
+            Some(id) => Some(format!("ui:{id}")),
+            None => key
+                .strip_prefix("rpc:")?
+                .split_once(':')
+                .map(|(_, m)| m.to_string()),
+        })
         .collect();
     names
         .iter()
@@ -150,10 +161,12 @@ mod tests {
         let mut t = Totals::new();
         merge(
             &mut t,
+            &mut std::collections::BTreeSet::new(),
             &json!({"rows": [{"key": "rpc:client:a", "count": 2, "last_used_at": 10}]}),
         );
         merge(
             &mut t,
+            &mut std::collections::BTreeSet::new(),
             &json!({"rows": [{"key": "rpc:client:a", "count": 3, "last_used_at": 5}]}),
         );
         assert_eq!(t["rpc:client:a"], (5, Some(10)));
@@ -189,5 +202,21 @@ mod tests {
     fn usage_methods_are_not_candidates_for_unused() {
         let methods = json!([{"name": "usage.features.report"}, {"name": "host.ping"}]);
         assert_eq!(method_names(&methods), vec!["host.ping"]);
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn zero_use_ui_ids_are_unused() {
+        let mut t = Totals::new();
+        t.insert("ui:sidebar.sort".into(), (3, None));
+        let names = vec![
+            "ui:sidebar.sort".to_string(),
+            "ui:sidebar.foldAll".to_string(),
+        ];
+        assert_eq!(unused_methods(&names, &t), vec!["ui:sidebar.foldAll"]);
     }
 }

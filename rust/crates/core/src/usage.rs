@@ -26,6 +26,8 @@ const DAY_MS: i64 = 86_400_000;
 const MAX_N: u64 = 10_000;
 /// Most ids accepted in one record call.
 const MAX_IDS: usize = 500;
+/// Most ids in the app registry.
+const MAX_REGISTRY: usize = 2_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +43,9 @@ struct File {
     totals: BTreeMap<String, Total>,
     /// Day (`YYYY-MM-DD`, UTC) → key → count.
     daily: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Every UI feature id the app last sent, so the readout can list zero-use ids.
+    #[serde(default)]
+    registry: Vec<String>,
 }
 
 #[derive(Default)]
@@ -110,6 +115,24 @@ impl Usage {
             .entry(key.to_string())
             .or_default() += n;
         st.dirty = true;
+    }
+
+    /// Replace the stored app registry with the ids the app just sent.
+    pub fn set_registry(&self, ids: Vec<String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.file.registry != ids {
+            st.file.registry = ids;
+            st.dirty = true;
+        }
+    }
+
+    pub fn registry(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .file
+            .registry
+            .clone()
     }
 
     /// Rows for `window_days` (UTC days, including today), or all-time when `None`.
@@ -199,6 +222,9 @@ pub fn start(ctx: &Ctx) {
 #[derive(serde::Deserialize, JsonSchema)]
 struct RecordParams {
     counts: Vec<Count>,
+    /// The app's full registry, sent on the first call of a connection.
+    #[serde(default)]
+    registry: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize, JsonSchema)]
@@ -221,6 +247,7 @@ struct RecordResult {
 #[derive(serde::Serialize, JsonSchema)]
 struct ReportResult {
     rows: Vec<Row>,
+    registry: Vec<String>,
 }
 
 /// A UI feature id: lowerCamel segments joined by dots, e.g. `sidebar.foldAll`.
@@ -243,6 +270,11 @@ pub(crate) fn register(reg: &mut Registry) {
             if p.counts.len() > MAX_IDS {
                 return Err(ApiError::bad_request("too many feature ids in one call"));
             }
+            if let Some(ids) = &p.registry {
+                if ids.len() > MAX_REGISTRY || ids.iter().any(|id| !valid_feature_id(id)) {
+                    return Err(ApiError::bad_request("invalid registry"));
+                }
+            }
             let mut accepted = 0;
             for c in &p.counts {
                 if !valid_feature_id(&c.id) || c.n > MAX_N {
@@ -250,6 +282,9 @@ pub(crate) fn register(reg: &mut Registry) {
                 }
                 req.ctx.usage.bump(&format!("ui:{}", c.id), c.n);
                 accepted += 1;
+            }
+            if let Some(ids) = p.registry {
+                req.ctx.usage.set_registry(ids);
             }
             Ok(RecordResult { accepted })
         },
@@ -259,7 +294,10 @@ pub(crate) fn register(reg: &mut Registry) {
         MethodOpts::client("Feature and RPC use counts, all-time or for the last N days"),
         |req, p: ReportParams| async move {
             let rows = req.ctx.usage.report(p.since_days, now_ms());
-            Ok(ReportResult { rows })
+            Ok(ReportResult {
+                rows,
+                registry: req.ctx.usage.registry(),
+            })
         },
     );
 }
@@ -385,6 +423,16 @@ mod tests {
         let st = u.state.lock().expect("usage test");
         assert_eq!(st.file.daily.len(), 1);
         assert_eq!(st.file.totals["ui:sidebar.sort"].count, 2);
+    }
+
+    #[test]
+    fn registry_survives_reload() {
+        let dir = tmp();
+        let u = Usage::open(dir.path());
+        u.set_registry(vec!["sidebar.foldAll".into(), "sidebar.sort".into()]);
+        u.flush().expect("usage test");
+        let back = Usage::open(dir.path());
+        assert_eq!(back.registry(), vec!["sidebar.foldAll", "sidebar.sort"]);
     }
 
     #[test]
