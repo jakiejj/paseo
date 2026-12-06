@@ -48,6 +48,7 @@ import {
   type PluginSurfacePlaceholderStatus,
 } from "./surface-contribution";
 import { resolvePluginPlatform } from "./platform";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -210,7 +211,7 @@ export function PluginSurfaceScreenView({
     () => resolvePluginSurfaceContribution(plugin, identity),
     [identity, plugin],
   );
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   // The hosts this contribution is installed on; the filter shows when there is a choice.
   const filterHosts = useMemo(() => {
     if (!identity) return [];

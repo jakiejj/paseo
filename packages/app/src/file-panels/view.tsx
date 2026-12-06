@@ -7,7 +7,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
-import { useHosts } from "@/runtime/host-runtime";
+
 import { usePluginHostNavigation } from "@/plugins/host-navigation";
 import { resolvePluginPlatform } from "@/plugins/platform";
 import { toPluginTheme } from "@/plugins/theme";
@@ -16,6 +16,7 @@ import type { BuiltinFilePanelProps, FilePanel } from "./panels";
 import type { RenderingFilePanel, SourceFilePanel } from "./catalog";
 import { BuiltinFilePanelView } from "./builtin";
 import { PluginFilePanelHost } from "./plugin-host";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 type Props = Pick<PluginFilePanelProps, "file" | "params" | "revision"> & {
   panel: FilePanel;
@@ -42,8 +43,7 @@ function FilePanelHost({
 }: Props & { theme: PluginTheme }) {
   const { workspaceId, serverId } = usePaneContext();
   const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const label = useHostDisplayName(serverId);
   const host = useMemo(() => ({ id: serverId, label }), [serverId, label]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const stateSource = useMemo(() => createPluginClientStateSource(serverId), [serverId]);

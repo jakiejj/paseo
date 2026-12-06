@@ -10,10 +10,11 @@ import { useHasHydratedWorkspaces } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
 import { useSessionStore } from "@/stores/session-store";
-import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 export default function HostAgentReadyRoute() {
   return (
@@ -33,11 +34,10 @@ function HostAgentReadyRouteContent() {
   const handledNavigationRef = useRef<string | null>(null);
   const serverId = readStringParam(params.serverId);
   const agentId = readStringParam(params.agentId);
-  const hosts = useHosts();
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
   const client = runtimeSnapshot?.client ?? null;
   const connectionStatus = runtimeSnapshot?.connectionStatus ?? "connecting";
-  const hostName = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostName = useHostDisplayName(serverId);
   const agentWorkspaceId = useSessionStore((state) => {
     if (!serverId || !agentId) {
       return null;

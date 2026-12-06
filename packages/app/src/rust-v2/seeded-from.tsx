@@ -11,12 +11,12 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Notification } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { useFetchQuery } from "@/data/query";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostDisplayName } from "@/hosts/display-name";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { TopicSource } from "@/subscriptions/source";
 import type { NotificationItem, SeededFrom } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { useClusterHosts, useRustAgentRecord } from "./hooks";
+import { useRustAgentRecord } from "./hooks";
 import { itemsUpToRev, parseAgentRef } from "./model";
 import { callRust, useRustSource } from "./source";
 import { agentSchema, timelinePageSchema, type TimelineItem } from "./wire";
@@ -58,7 +58,8 @@ export function SeededFromNotice({ serverId, agentId, item, seededFrom }: Seeded
     staleTimeMs: 60_000,
   });
   const agent = record ?? fetched.data ?? null;
-  const hostLabel = useHostLabel(serverId, sourceHost, isOtherHost);
+  const sourceName = useHostDisplayName(sourceHost);
+  const hostLabel = isOtherHost ? sourceName : null;
 
   const name = agent?.title || ref.id || seededFrom.agent;
   const title = hostLabel
@@ -144,16 +145,6 @@ export function SeededFromNotice({ serverId, agentId, item, seededFrom }: Seeded
       <Notification level="info" message={message} footer={footer} />
     </View>
   );
-}
-
-/** The source host's label when it is not this host: the saved host, else the cluster's name. */
-function useHostLabel(serverId: string, sourceHost: string, isOtherHost: boolean): string | null {
-  const hosts = useHosts();
-  const saved = isOtherHost ? hosts.find((host) => host.serverId === sourceHost) : undefined;
-  const cluster = useClusterHosts(serverId, isOtherHost && !saved);
-  if (!isOtherHost) return null;
-  if (saved?.label) return saved.label;
-  return cluster.data?.find((host) => host.serverId === sourceHost)?.label ?? sourceHost;
 }
 
 interface SeededConversation {

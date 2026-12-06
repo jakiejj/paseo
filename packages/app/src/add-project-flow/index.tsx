@@ -50,6 +50,7 @@ import { defaultProjectLocation } from "./options";
 import type { AddProjectTabView } from "./tab-view";
 import { useAddProjectActions } from "./use-add-project-actions";
 import { useAddProjectHosts } from "./use-add-project-hosts";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 const SNAP_POINTS = ["90%"];
 // Tall enough for a search field, six result rows, and the location field, so switching tabs
@@ -390,7 +391,7 @@ function HostPill({
   const anchorRef = useRef<View>(null);
   const [open, setOpen] = useState(false);
   const openPicker = useCallback(() => setOpen(true), []);
-  const label = hosts.find((host) => host.serverId === hostId)?.label ?? hostId;
+  const label = useHostDisplayName(hostId);
   const renderIcon = useCallback(
     ({ backdrop }: FieldTriggerInteractionState) => (
       <HostStatusIcon serverId={hostId} size="sm" backdrop={backdrop} />

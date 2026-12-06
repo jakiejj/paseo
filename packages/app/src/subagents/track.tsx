@@ -1,5 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { useHosts } from "@/runtime/host-runtime";
+
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -27,6 +27,7 @@ import {
   buildSubagentRowPresentationData,
   countFinishedSubagents,
 } from "./track-presentation";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
@@ -209,7 +210,7 @@ function SubagentsTrackRow({
   const isCompact = useIsCompactFormFactor();
   const revealsWithoutHover = useRevealsWithoutHover();
   const rowServerId = row.kind === "paseo" ? row.address.serverId : serverId;
-  const hostLabel = useHosts().find((host) => host.serverId === rowServerId)?.label ?? rowServerId;
+  const hostLabel = useHostDisplayName(rowServerId);
   const presentation = useRowPresentation(row, rowServerId);
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;

@@ -35,7 +35,7 @@ import {
 import { composerPillStyles } from "@/composer/pill-styles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { pluginIconComponent } from "../icons";
@@ -50,6 +50,7 @@ import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
 import { resolvePluginPlatform } from "../platform";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 interface ButtonView {
   entry: RegisteredPluginButton;
@@ -451,9 +452,8 @@ function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): B
   const client = useHostRuntimeClient(entry.installation.serverId);
   const toast = useToast();
   const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
   const serverId = entry.installation.serverId;
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   return useMemo(
     () => createButtonView({ entry, client, toast, compact, hostLabel, theme }),
     [entry, client, toast, compact, hostLabel, theme],
@@ -575,8 +575,7 @@ export function PluginComposerPills({
   compact: boolean;
 }) {
   const entries = useButtons(serverId, workspaceId, agentId);
-  const hosts = useHosts();
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   return entries.map((entry) => (
     <ThemedPluginButton
       key={entry.key}
@@ -607,9 +606,8 @@ export function PluginHeaderButtons({
   const entries = useButtons(serverId, workspaceId, null);
   const compact = useIsCompactFormFactor();
   const { width } = useWindowDimensions();
-  const hosts = useHosts();
   const { t } = useTranslation();
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   const limit = compact || width < 1100 ? 1 : 3;
   const visible = entries.slice(0, limit);
   const overflow = entries.slice(limit);

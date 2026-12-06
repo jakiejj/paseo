@@ -15,7 +15,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
@@ -35,6 +35,7 @@ import {
   type ParsedPluginPanelParams,
 } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
@@ -175,8 +176,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   });
   const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);

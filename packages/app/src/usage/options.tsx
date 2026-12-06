@@ -21,7 +21,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { MenuSettingsRows, SettingsRow, SettingsSwitch } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Alert } from "@/components/ui/alert";
-import { useHosts } from "@/runtime/host-runtime";
+
 import { settingsStyles } from "@/styles/settings";
 import { useUsageSetting } from "./setting";
 import { useUsageDisplay, type UsageDisplay } from "./display";
@@ -30,6 +30,7 @@ import { hasHostChoice, type UsageHostSelection } from "./hosts";
 import type { UsageDisplayAs } from "./preferences";
 import { UsageSourceIcon } from "./source-icon";
 import type { UsageReportEntry } from "./types";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 const ThemedSettings = withUnistyles(Settings);
 
@@ -56,7 +57,7 @@ export function UsageOptions({
   onOpenChange?: (open: boolean) => void;
 }) {
   const setting = useUsageSetting(serverId);
-  const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId ?? "");
   const { t } = useTranslation();
   const displayAsOptions: SegmentedControlOption<UsageDisplayAs>[] = [
     { value: "used", label: t("providerUsage.displayUsed"), testID: "usage-display-used" },

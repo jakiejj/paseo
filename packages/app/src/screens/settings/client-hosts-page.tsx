@@ -23,6 +23,7 @@ import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
+import { useHostNames } from "@/hosts/display-name";
 import {
   describeActiveConnection,
   describeHostConnection,
@@ -64,18 +65,14 @@ function formatConnectionTitle(
   return t(`settings.host.connectionKinds.${described.kind}`);
 }
 
-function resolveHostLabel(serverId: string, hosts: readonly HostProfile[]): string {
-  return hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-}
-
 function formatConnectionEndpoint(
   connection: HostConnection,
   isLocalHost: boolean,
-  hosts: readonly HostProfile[],
+  nameOf: (serverId: string) => string,
 ): string | undefined {
   const described = describeHostConnection(connection, { isLocalHost });
   if (described.kind === "routed" && described.endpoint) {
-    return resolveHostLabel(described.endpoint, hosts);
+    return nameOf(described.endpoint);
   }
   return described.endpoint ?? undefined;
 }
@@ -83,15 +80,14 @@ function formatConnectionEndpoint(
 function ClientHostListRow({
   host,
   isLocalHost,
-  hosts,
   onSelectHost,
 }: {
   host: HostProfile;
   isLocalHost: boolean;
-  hosts: readonly HostProfile[];
   onSelectHost: (serverId: string) => void;
 }) {
   const { t } = useTranslation();
+  const nameOf = useHostNames();
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo);
   const detectedMachineKind = serverInfo?.machineKind ?? null;
@@ -129,9 +125,7 @@ function ClientHostListRow({
     const sources = describeHostConnectionSources(host.connections);
     const parts = sources.savedInApp ? [t("settings.clientHosts.savedInApp")] : [];
     for (const origin of sources.discoveredVia) {
-      parts.push(
-        t("settings.clientHosts.discoveredVia", { host: resolveHostLabel(origin, hosts) }),
-      );
+      parts.push(t("settings.clientHosts.discoveredVia", { host: nameOf(origin) }));
     }
     if (described && described.kind !== "routed") {
       parts.push(t(`settings.host.connectionKinds.${described.kind}`));
@@ -139,7 +133,7 @@ function ClientHostListRow({
     }
     if (latencyMs !== null) parts.push(formatLatency(latencyMs));
     return parts.join(" · ") || undefined;
-  }, [activeConnection, fallbackConnection, host.connections, hosts, isLocalHost, latencyMs, t]);
+  }, [activeConnection, fallbackConnection, host.connections, nameOf, isLocalHost, latencyMs, t]);
 
   let summary: string | undefined;
   if (status === "online") {
@@ -206,7 +200,6 @@ export function ClientHostsSection({
             key={host.serverId}
             host={host}
             isLocalHost={host.serverId === localServerId}
-            hosts={sortedHosts}
             onSelectHost={onSelectHost}
           />
         ))}
@@ -232,7 +225,6 @@ function ClientHostRouteRow({
   connection,
   isActive,
   isLocalHost,
-  hosts,
   latencyMs,
   latencyLoading,
   latencyError,
@@ -241,15 +233,15 @@ function ClientHostRouteRow({
   connection: HostConnection;
   isActive: boolean;
   isLocalHost: boolean;
-  hosts: readonly HostProfile[];
   latencyMs: number | null | undefined;
   latencyLoading: boolean;
   latencyError: boolean;
   onRemove: (connection: HostConnection) => void;
 }) {
   const { t } = useTranslation();
+  const nameOf = useHostNames();
   const title = formatConnectionTitle(connection, isLocalHost, t);
-  const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+  const endpoint = formatConnectionEndpoint(connection, isLocalHost, nameOf);
   const hint =
     connection.type === "routed"
       ? t("settings.clientHosts.discoveredVia", {
@@ -298,7 +290,7 @@ function ClientHostRoutesSection({
   onAddHost: () => void;
 }) {
   const { t } = useTranslation();
-  const hosts = useHosts();
+  const nameOf = useHostNames();
   const { removeConnection } = useHostMutations();
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const probeByConnectionId = snapshot?.probeByConnectionId ?? new Map();
@@ -317,13 +309,13 @@ function ClientHostRoutesSection({
   const handleRequestRemove = useCallback(
     (connection: HostConnection) => {
       const kindLabel = formatConnectionTitle(connection, isLocalHost, t);
-      const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+      const endpoint = formatConnectionEndpoint(connection, isLocalHost, nameOf);
       setPendingRemoveConnection({
         connectionId: connection.id,
         title: endpoint ? `${kindLabel} (${endpoint})` : kindLabel,
       });
     },
-    [hosts, isLocalHost, t],
+    [nameOf, isLocalHost, t],
   );
 
   const handleCloseConfirm = useCallback(() => {
@@ -380,7 +372,6 @@ function ClientHostRoutesSection({
               connection={conn}
               isActive={snapshot?.connectionStatus === "online" && activeConnectionId === conn.id}
               isLocalHost={isLocalHost}
-              hosts={hosts}
               latencyMs={probe?.status === "available" ? probe.latencyMs : undefined}
               latencyLoading={!probe || probe.status === "pending"}
               latencyError={probe?.status === "unavailable" && !snapshot?.helloRejection}

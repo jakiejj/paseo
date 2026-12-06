@@ -17,7 +17,8 @@ import { ExternalLink } from "@/components/ui/external-link";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHostDisplayName } from "@/hosts/display-name";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { listingAuthor, listingSource, listingText, listingVersion } from "./listing";
 import { dismissFailedOperation, installPlugin, usePluginOperation } from "./operations";
@@ -29,11 +30,6 @@ const SOURCE_SUBJECT = "source";
 export type InstallTarget =
   | { kind: "listing"; listing: PluginListing; detail?: PluginListingDetail }
   | { kind: "source" };
-
-export function useHostLabel(serverId: string): string {
-  const hosts = useHosts();
-  return hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-}
 
 /**
  * Every install is confirmed here: who made the plugin, where its code comes from, and that it runs
@@ -58,7 +54,7 @@ export function InstallPluginSheet({
   const toast = useToast();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
-  const hostLabel = useHostLabel(serverId);
+  const hostLabel = useHostDisplayName(serverId);
   const { config } = useDaemonConfig(serverId);
   const pluginsOff = config?.pluginsEnabled !== true;
   const [source, setSource] = useState("");

@@ -38,6 +38,7 @@ import {
   upsertReport,
 } from "./model";
 import type { UsageReportEntry, UsageView } from "./types";
+import { useHostDisplayName } from "@/hosts/display-name";
 
 // The daemon caches each report for five minutes, so re-reading it is cheap.
 // An explicit refresh passes `forceRefresh` to bypass that cache.
@@ -243,7 +244,7 @@ export function useHostUsage(serverId: string): { view: UsageView; refresh: () =
   const { mutate, variables } = mutation;
   const refresh = useCallback(() => mutate(serverId), [mutate, serverId]);
   const { t } = useTranslation();
-  const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHostDisplayName(serverId);
   const view = resolveUsageView(
     {
       hostLabel,
