@@ -937,6 +937,8 @@ struct ConnState {
     next_generation: u64,
     /// Done signal of the last ordered call; the next ordered call waits for it.
     ordered_tail: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// Calls refused for the in-flight limit since the last accepted call, by method.
+    refused: std::collections::BTreeMap<String, u64>,
 }
 
 impl ConnState {
@@ -1401,19 +1403,33 @@ fn handle(
         )));
     }
     if m.call.is_some() && st.calls.len() >= MAX_CALLS_IN_FLIGHT {
-        // The method says which calls made the burst; a refused routed call names its host too.
-        tracing::warn!(
-            caller = caller.name(),
-            id,
-            method = m.call.as_deref().unwrap_or(""),
-            "limit_exceeded: calls in flight"
-        );
+        // One summary line per burst (see below), not one line per refused call.
+        let method = m.call.clone().unwrap_or_default();
+        *st.refused.entry(method).or_default() += 1;
         return Some(Out::msg(ServerMsg::err(
             id,
             ApiError::limit_exceeded(format!(
                 "at most {MAX_CALLS_IN_FLIGHT} calls in flight per connection"
             )),
         )));
+    }
+    if m.call.is_some() && !st.refused.is_empty() {
+        let burst = std::mem::take(&mut st.refused);
+        let total: u64 = burst.values().sum();
+        let mut top: Vec<(String, u64)> = burst.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        top.truncate(5);
+        let top = top
+            .iter()
+            .map(|(method, count)| format!("{method}={count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::warn!(
+            caller = caller.name(),
+            refused = total,
+            top = %top,
+            "limit_exceeded: burst of refused calls ended"
+        );
     }
     if m.sub.is_some() && st.subs.len() >= MAX_SUBSCRIPTIONS {
         tracing::warn!(caller = caller.name(), id, "limit_exceeded: subscriptions");
