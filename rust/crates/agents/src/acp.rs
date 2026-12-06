@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -299,7 +299,8 @@ impl Conn {
         (end(a, client, linked), end(b, agent, None))
     }
 
-    /// Read messages until the other end closes.
+    /// Read messages until the other end closes, or until a line is too large to keep: that ends
+    /// this agent's stream and nothing else.
     fn read<R: AsyncRead + Send + Unpin + 'static>(
         self: Arc<Self>,
         reader: R,
@@ -307,11 +308,26 @@ impl Conn {
     ) {
         let reader_conn = self;
         tokio::spawn(async move {
-            let mut lines = BufReader::new(reader).lines();
+            let mut lines = BufReader::new(reader);
+            let mut failure: Option<String> = None;
             loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => reader_conn.dispatch(&line, &handler).await,
-                    Ok(None) => break,
+                match next_stdout_line(&mut lines, PROVIDER_LINE_BYTES).await {
+                    Ok(StdoutLine::Line(bytes)) => {
+                        reader_conn
+                            .dispatch(&String::from_utf8_lossy(&bytes), &handler)
+                            .await
+                    }
+                    Ok(StdoutLine::Oversized(head)) => {
+                        tracing::warn!(
+                            head = %head,
+                            "acp stdout line exceeds {PROVIDER_LINE_BYTES} bytes; ending this agent's stream"
+                        );
+                        failure = Some(format!(
+                            "Provider stdout line exceeds {PROVIDER_LINE_BYTES} bytes. Start a new thread or reduce the provider response size."
+                        ));
+                        break;
+                    }
+                    Ok(StdoutLine::End) => break,
                     Err(e) => {
                         tracing::warn!("acp read failed: {e}");
                         break;
@@ -321,7 +337,10 @@ impl Conn {
             reader_conn.mark_closed();
             // Give stderr a moment to drain so the error message has context.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let err = RpcError::closed(&reader_conn.stderr_tail());
+            let err = match failure {
+                Some(message) => RpcError::closed(&message),
+                None => RpcError::closed(&reader_conn.stderr_tail()),
+            };
             let pending: Vec<_> = paseo_core::lock(&reader_conn.pending).drain().collect();
             for (_, tx) in pending {
                 let _ = tx.send(Err(err.clone()));
@@ -640,6 +659,76 @@ pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
         .find(|c| c.is_file())
 }
 
+/// Longest stdout line a provider may write: the same bound as the TypeScript daemon's
+/// `JSONL_PROVIDER_LINE_BYTES`. Provider stdout only, not a wire limit.
+pub const PROVIDER_LINE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Bytes of an oversized line kept for the log (its JSON-RPC id is near the start).
+const OVERSIZED_HEAD_BYTES: usize = 256;
+
+enum StdoutLine {
+    /// One line's bytes, without its newline. Decoded by the caller, leniently.
+    Line(Vec<u8>),
+    /// The line passed the limit; its head is kept and the rest is skipped to the newline.
+    Oversized(String),
+    End,
+}
+
+/// Reads one newline-terminated line of at most `limit` bytes.
+async fn next_stdout_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<StdoutLine> {
+    let mut line = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if line.is_empty() {
+                StdoutLine::End
+            } else {
+                StdoutLine::Line(line)
+            });
+        }
+        let newline = chunk.iter().position(|b| *b == b'\n');
+        let take = newline.unwrap_or(chunk.len());
+        if line.len() + take > limit {
+            let mut head = line;
+            head.extend_from_slice(&chunk[..take.min(OVERSIZED_HEAD_BYTES)]);
+            head.truncate(OVERSIZED_HEAD_BYTES);
+            let head = String::from_utf8_lossy(&head).into_owned();
+            // Skip to the end of the line so the stream stays in step, then report it.
+            loop {
+                let rest = reader.fill_buf().await?;
+                if rest.is_empty() {
+                    break;
+                }
+                match rest.iter().position(|b| *b == b'\n') {
+                    Some(i) => {
+                        reader.consume(i + 1);
+                        break;
+                    }
+                    None => {
+                        let n = rest.len();
+                        reader.consume(n);
+                    }
+                }
+            }
+            return Ok(StdoutLine::Oversized(head));
+        }
+        line.extend_from_slice(&chunk[..take]);
+        match newline {
+            Some(i) => {
+                reader.consume(i + 1);
+                return Ok(StdoutLine::Line(line));
+            }
+            None => {
+                let n = chunk.len();
+                reader.consume(n);
+            }
+        }
+    }
+}
+
 /// The folder an agent runs in must exist when it is started, as the TypeScript daemon checks it.
 fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
     if !cwd.is_dir() {
@@ -651,6 +740,50 @@ fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads the stream line by line with a small limit, as the reader does with the real one.
+    async fn read_all(input: &[u8], limit: usize) -> Vec<String> {
+        let mut reader = BufReader::new(input);
+        let mut out = Vec::new();
+        loop {
+            match next_stdout_line(&mut reader, limit).await.unwrap() {
+                StdoutLine::Line(b) => out.push(format!("line:{}", String::from_utf8_lossy(&b))),
+                StdoutLine::Oversized(head) => out.push(format!("oversized:{head}")),
+                StdoutLine::End => break,
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn an_oversized_stdout_line_ends_the_stream_and_the_next_line_still_reads() {
+        let mut input = b"{\"id\":1}\n".to_vec();
+        input.extend(std::iter::repeat_n(b'x', 40));
+        input.extend_from_slice(b"\n{\"id\":2}\n");
+        let lines = read_all(&input, 16).await;
+        assert_eq!(lines[0], "line:{\"id\":1}");
+        assert!(lines[1].starts_with("oversized:xxx"), "{lines:?}");
+        assert_eq!(lines[2], "line:{\"id\":2}");
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_line_at_the_limit_is_kept_and_invalid_utf8_is_read_leniently() {
+        let mut input = b"abcdefghijklmnop\n".to_vec(); // exactly 16 bytes
+        input.extend_from_slice(&[0xff, b'o', b'k', b'\n']);
+        let lines = read_all(&input, 16).await;
+        assert_eq!(lines[0], "line:abcdefghijklmnop");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with("line:"));
+    }
+
+    #[tokio::test]
+    async fn a_final_line_without_a_newline_is_read() {
+        assert_eq!(
+            read_all(b"{\"a\":1}", 64).await,
+            vec!["line:{\"a\":1}".to_string()]
+        );
+    }
 
     #[test]
     fn a_missing_working_directory_is_named_not_reported_as_a_missing_binary() {
