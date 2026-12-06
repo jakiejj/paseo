@@ -18,6 +18,31 @@ DRY_RUN=0
 [[ "$XFER_DIR" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "invalid transfer directory" >&2; exit 2; }
 
 LOCK="$STATE/ios.lock"
+BUILD_COUNTER="$STATE/ios-last-build-number"
+# The last build number used before CI started allocating its own numbers.
+LEGACY_BUILD_NUMBER=19002999
+
+read_build_counter() {
+  local number=$LEGACY_BUILD_NUMBER
+  if [[ -e "$BUILD_COUNTER" ]]; then
+    number=$(cat "$BUILD_COUNTER") || return 1
+    if [[ ! "$number" =~ ^[1-9][0-9]{0,8}$ ]] || (( number < LEGACY_BUILD_NUMBER )); then
+      echo "invalid iOS build counter: $BUILD_COUNTER" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$number"
+}
+
+next_build_number() {
+  local last
+  last=$(read_build_counter) || return 1
+  if (( last >= 999999999 )); then
+    echo "iOS build counter exhausted: $BUILD_COUNTER" >&2
+    return 1
+  fi
+  printf '%s\n' "$((last + 1))"
+}
 tmp=""
 SIGN_TERMINAL_ID=""
 cleanup() {
@@ -58,7 +83,10 @@ TARGET=$("$JJ" -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
 [[ "$TARGET" =~ ^[A-Fa-f0-9]{9}$ ]] || { log "jj returned an invalid fork/main revision"; exit 1; }
 log "target is $TARGET"
 if [[ "$DRY_RUN" = 1 ]]; then
-  log "DRY RUN: build and publish slots A/B for $TARGET, then ask M2 to install the inactive slot on iFirst"
+  next=$(next_build_number)
+  (( next < 999999999 )) || { log "iOS build counter has room for only one slot"; exit 1; }
+  log "DRY RUN: if rebuilding $TARGET, slot A gets build $next and slot B gets build $((next + 1))"
+  log "DRY RUN: publish both slots, then ask M2 to install the inactive slot on iFirst"
   exit 0
 fi
 
@@ -68,11 +96,12 @@ for slot in A B; do
     "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta" 2>/dev/null || true)
   remote_slot=$(sed -n 's/^slot=//p' <<<"$remote_meta" | head -1)
   remote_revision=$(sed -n 's/^revision=//p' <<<"$remote_meta" | head -1)
+  remote_build=$(sed -n 's/^build_number=//p' <<<"$remote_meta" | head -1)
   remote_sha=$(sed -n 's/^sha256=//p' <<<"$remote_meta" | head -1)
   archive_sha=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
     "sha256sum \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)
   if [[ "$remote_slot" != "$slot" || "$remote_revision" != "$TARGET" || \
-    ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
+    ! "$remote_build" =~ ^[1-9][0-9]{0,8}$ || ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
     need_build=1
   fi
 done
@@ -151,10 +180,15 @@ if [[ "$need_build" = 1 ]]; then
 
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
   for slot in A B; do
+    build_number=$(next_build_number)
+    # Reserve under ios.lock before building so even a failed attempt never reuses a number.
+    printf '%s\n' "$build_number" > "$BUILD_COUNTER.tmp"
+    mv "$BUILD_COUNTER.tmp" "$BUILD_COUNTER"
+    log "building slot $slot revision $TARGET as build $build_number"
     (
       cd "$BUILD_REPO"
       ET_TUNNEL_SDK="$SDK_ROOT" PASEO_BUILD_REVISION="$TARGET" PASEO_RS_SLOT="$slot" \
-        IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
+        PASEO_RS_IOS_BUILD_NUMBER="$build_number" IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
     )
     products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
     [[ -d "$products/PaseoRS.app" ]] || { log "unsigned slot $slot PaseoRS.app was not built"; exit 1; }
@@ -162,6 +196,10 @@ if [[ "$need_build" = 1 ]]; then
     expected_slot=sh.paseo.rs
     [[ "$slot" != B ]] || expected_slot=sh.paseo.rs.b
     [[ "$built_slot" = "$expected_slot" ]] || { log "slot $slot built bundle ID $built_slot, expected $expected_slot"; exit 1; }
+    built_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$products/PaseoRS.app/Info.plist")
+    [[ "$built_number" = "$build_number" ]] || {
+      log "slot $slot built CFBundleVersion $built_number, expected $build_number"; exit 1;
+    }
     tmp=$(mktemp "${TMPDIR:-/tmp}/PaseoRS-$slot.app.XXXXXXXX")
     (cd "$products" && tar czf "$tmp" PaseoRS.app)
     local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
@@ -169,7 +207,7 @@ if [[ "$need_build" = 1 ]]; then
     scp -q "$tmp" "$BAKERY:$remote_part"
     ssh -o BatchMode=yes "$BAKERY" "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz"
     meta="$tmp.meta"
-    printf 'slot=%s\nrevision=%s\nsha256=%s\n' "$slot" "$TARGET" "$local_sha" > "$meta"
+    printf 'slot=%s\nrevision=%s\nbuild_number=%s\nsha256=%s\n' "$slot" "$TARGET" "$build_number" "$local_sha" > "$meta"
     scp -q "$meta" "$BAKERY:$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET"
     ssh -o BatchMode=yes "$BAKERY" \
       "mv \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta"

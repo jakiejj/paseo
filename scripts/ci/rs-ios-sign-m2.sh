@@ -31,7 +31,12 @@ log() { printf '%s [m2-ios] %s\n' "$(date '+%F %T')" "$*"; }
 is_slot() { [[ "$1" = A || "$1" = B ]]; }
 bundle_id() { [[ "$1" = B ]] && printf 'sh.paseo.rs.b' || printf 'sh.paseo.rs'; }
 slot_dir() { printf '%s/slot-%s' "$STORE" "$1"; }
-slot_revision() { sed -n 's/^revision=//p' "$(slot_dir "$1")/manifest" 2>/dev/null | head -1; }
+slot_field() {
+  local manifest
+  manifest="$(slot_dir "$1")/manifest"
+  [[ -f "$manifest" ]] || return 0
+  sed -n "s/^$2=//p" "$manifest" | head -1
+}
 known_good() { cat "$KNOWN_GOOD" 2>/dev/null || printf A; }
 inactive_slot() { [[ "$(known_good)" = A ]] && printf B || printf A; }
 
@@ -83,7 +88,7 @@ case "$COMMAND" in
     fi
     good=$(known_good)
     is_slot "$good" || { echo "known-good slot record is invalid: $good" >&2; exit 1; }
-    good_revision=$(slot_revision "$good")
+    good_revision=$(slot_field "$good" revision)
     if [[ "$good_revision" = "$REVISION" ]]; then
       log "revision $REVISION is already known-good in slot $good; no install needed"
       exit 0
@@ -95,17 +100,19 @@ case "$COMMAND" in
     }
     remote_slot=$(sed -n 's/^slot=//p' <<<"$meta" | head -1)
     remote_revision=$(sed -n 's/^revision=//p' <<<"$meta" | head -1)
+    expected_build=$(sed -n 's/^build_number=//p' <<<"$meta" | head -1)
     archive_sha=$(sed -n 's/^sha256=//p' <<<"$meta" | head -1)
     [[ "$remote_slot" = "$slot" && "$remote_revision" = "$REVISION" ]] || {
       echo "bakery slot $slot has revision $remote_revision (slot $remote_slot); expected $REVISION" >&2; exit 1;
     }
     [[ "$archive_sha" =~ ^[A-Fa-f0-9]{64}$ ]] || { echo "invalid archive checksum metadata" >&2; exit 1; }
-    if [[ "$(slot_revision "$slot")" = "$REVISION" ]]; then
+    [[ "$expected_build" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid archive build number metadata" >&2; exit 1; }
+    if [[ "$(slot_field "$slot" revision)" = "$REVISION" && "$(slot_field "$slot" build_number)" = "$expected_build" ]]; then
       log "slot $slot already contains revision $REVISION; it remains pending until marked good"
       exit 0
     fi
     if [[ "$DRY_RUN" = 1 ]]; then
-      log "DRY RUN: known-good slot $good (${good_revision:-unknown}); install revision $REVISION into slot $slot ($(bundle_id "$slot")) on iFirst only"
+      log "DRY RUN: known-good slot $good (${good_revision:-unknown}); install revision $REVISION (build $expected_build) into slot $slot ($(bundle_id "$slot")) on iFirst only"
       exit 0
     fi
     [[ -x "$SIGN_INSTALL" ]] || { echo "missing signer: $SIGN_INSTALL" >&2; exit 1; }
@@ -146,6 +153,9 @@ case "$COMMAND" in
     "$SIGN_INSTALL" "$profile_uuid" "$UDID_IFIRST" "$REVISION" "$archive_sha" "$slot" \
       --save-app "$staged_app" --stage-only
     build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged_app/Info.plist")
+    [[ "$build_number" = "$expected_build" ]] || {
+      echo "slot $slot archive has build $build_number, expected $expected_build" >&2; exit 1;
+    }
     xcrun devicectl device install app --device "$UDID_IFIRST" "$staged_app"
     rm -rf "$slot_app"
     mv "$staged_app" "$slot_app"
@@ -163,7 +173,7 @@ EOF
   mark-good)
     slot=${2:-}
     is_slot "$slot" || { echo "usage: $0 mark-good <A|B> [--dry-run]" >&2; exit 2; }
-    revision=$(slot_revision "$slot")
+    revision=$(slot_field "$slot" revision)
     [[ -n "$revision" ]] || { echo "slot $slot has no recorded installed build" >&2; exit 1; }
     if [[ "$DRY_RUN" = 1 ]]; then
       log "DRY RUN: mark slot $slot revision $revision as known-good"
@@ -178,8 +188,9 @@ EOF
     good=$(known_good)
     printf 'known-good: %s\n' "$good"
     for slot in A B; do
-      revision=$(slot_revision "$slot")
-      printf 'slot %s (%s): %s\n' "$slot" "$(bundle_id "$slot")" "${revision:-empty}"
+      revision=$(slot_field "$slot" revision)
+      build_number=$(slot_field "$slot" build_number)
+      printf 'slot %s (%s): %s (build %s)\n' "$slot" "$(bundle_id "$slot")" "${revision:-empty}" "${build_number:-unknown}"
     done
     ;;
   *) echo "usage: $0 [candidate] <revision> [--dry-run] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;

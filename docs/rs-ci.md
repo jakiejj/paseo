@@ -14,12 +14,12 @@ The M2 and bakery run in parallel. Neither waits for the other's verdict.
 
 The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
 
-1. On a new `fork/main` revision, the M1 builds both unsigned variants with the pinned ET SDK. Slot A uses `sh.paseo.rs` / “Paseo RS A”; slot B uses `sh.paseo.rs.b` / “Paseo RS B”. Bakery keeps a separate archive and revision/checksum manifest for each.
+1. On a new `fork/main` revision, the M1 builds both unsigned variants with the pinned ET SDK. Slot A uses `sh.paseo.rs` / “Paseo RS A”; slot B uses `sh.paseo.rs.b` / “Paseo RS B”. Bakery keeps a separate archive and manifest with the revision, build number and checksum for each.
 2. The M1 starts the M2 signer in a Paseo terminal on the M2 GUI session. The signer reads the known-good slot (initially A, the existing `sh.paseo.rs` app), signs the other slot, records its revision and build number, then installs it on iFirst only. The known-good app stays installed and untouched. SSH sessions cannot access the login keychain required by codesign.
 3. The M2 selects a development profile for the target slot's bundle ID and iFirst's UDID. The currently installed profile UUID `56709a32-0a92-4020-802d-d9a7281bfeff` has the exact application identifier `82HNL64J77.sh.paseo.rs`; it does not cover slot B. Before the first B install, register `sh.paseo.rs.b` as an App ID and create/install a development profile for it that includes iFirst. The signer refuses an install when the matching profile is missing or expires within 48 hours.
 4. The M1 daemon role still takes the M2's passed daemon bundle from bakery, checks its sha256 and `otool -L` (system libraries only), then runs `daemon upgrade`.
 
-The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when either bakery slot does not match the current `fork/main` revision. Once a slot has that revision installed, later timer ticks skip it. The M2 never installs to another phone. Each app bundle ID has its own iOS data container, preferences and host list; the app has no shared App Group entitlement. A first install of slot B starts fresh and needs pairing. To set it up, open a host's **Pair devices** panel in the working slot, copy its pairing link, switch to the new slot, and use **Paste pairing link** from Welcome. The M1 never holds the signing identity or provisioning profiles. The About version label appends `(A)` or `(B)` after the version and commit revision.
+The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when either bakery slot does not match the current `fork/main` revision. Once a slot has that revision and build number installed, later timer ticks skip it. The M2 never installs to another phone. Each app bundle ID has its own iOS data container, preferences and host list; the app has no shared App Group entitlement. A first install of slot B starts fresh and needs pairing. To set it up, open a host's **Pair devices** panel in the working slot, copy its pairing link, switch to the new slot, and use **Paste pairing link** from Welcome. The M1 never holds the signing identity or provisioning profiles. The About version label appends `(A)` or `(B)` after the version and commit revision.
 
 The M2 stores a `known-good` slot and one manifest plus signed `.app` per slot in `~/.ios-xfer/ab-slots/`. Each manifest records the slot, bundle ID, source revision, build number and signed app path. A new build installs into the other slot on iFirst only; the known-good app stays installed. Mark a slot known-good after you have checked it in the M2 GUI session:
 
@@ -28,7 +28,7 @@ paseo-rs-ios-sign-m2 status
 paseo-rs-ios-sign-m2 mark-good B       # after confirming Paseo RS B works on iFirst
 ```
 
-The next build then targets the slot opposite the recorded known-good one. Other phones are not in this flow; add them only when requested. Use `paseo-rs-ios-sign-m2 candidate <revision> --dry-run` to show the target slot without signing, changing slot state, or installing. Use `paseo-rs-ios-sign-m2 mark-good B --dry-run` to preview a known-good change. The M1 builder accepts `scripts/ci/rs-ios-m1.sh <repo> <state> <bakery> --dry-run` to print the two-slot handoff plan without building or uploading.
+The next build then targets the slot opposite the recorded known-good one. Other phones are not in this flow; add them only when requested. Use `paseo-rs-ios-sign-m2 candidate <revision> --dry-run` to show the target slot without signing, changing slot state, or installing. Use `paseo-rs-ios-sign-m2 mark-good B --dry-run` to preview a known-good change. The M1 builder accepts `scripts/ci/rs-ios-m1.sh <repo> <state> <bakery> --dry-run` to preview the next two build numbers without reserving them, building or uploading.
 
 ## The loop
 
@@ -42,6 +42,8 @@ The next build then targets the slot opposite the recorded known-good one. Other
 6. Records the verdict and sends one ntfy message per verdict.
 
 The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`. The daemon label is `0.1.0-<revision>`; the iOS app label is `<app version>-<revision> (A|B)`. Deploy verdicts and wrappers carry the same revision.
+
+Upstream iOS releases derive their build number from the package version and beta number, with a reserved stable value. The RS device CI uses a separate counter so multiple builds of the same app version are distinguishable on the phone. It reserves one number per slot build, starting above `19002999`. Keep `~/.paseo-rs/ci/ios-last-build-number` when migrating or cleaning the M1 CI state. If you lose it, restore the highest number previously reserved before resuming builds. Failed builds can leave gaps. `CFBundleShortVersionString` remains the app version, and the About label carries the revision and slot.
 
 Rules:
 

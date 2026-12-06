@@ -113,6 +113,11 @@ const variant = variants[appVariant] ?? variants.production;
 // FORK(rs-icon): the Rust build's icon directory. Upstream builds keep the black icon.
 const iconDir = appVariant === "rust" ? "./assets/images/rs" : "./assets/images";
 const nativeReleaseVersion = getNativeReleaseVersion(pkg.version);
+// FORK(rs-ios-build-number): device CI reserves a number for each unsigned slot build.
+const rsIosBuildNumber = appVariant === "rust" ? process.env.PASEO_RS_IOS_BUILD_NUMBER : undefined;
+if (rsIosBuildNumber !== undefined && !/^[1-9][0-9]{0,8}$/.test(rsIosBuildNumber)) {
+  throw new Error("PASEO_RS_IOS_BUILD_NUMBER must be a positive integer of at most nine digits");
+}
 
 export default {
   expo: {
@@ -138,7 +143,7 @@ export default {
       ...(variant.googleServiceInfoPlist
         ? { googleServicesFile: variant.googleServiceInfoPlist }
         : {}),
-      buildNumber: nativeReleaseVersion.iosBuildNumber,
+      buildNumber: rsIosBuildNumber ?? nativeReleaseVersion.iosBuildNumber,
     },
     android: {
       adaptiveIcon: {
