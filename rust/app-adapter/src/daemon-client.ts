@@ -881,6 +881,8 @@ class AdapterDaemonClient {
         connectedClients: true,
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
+        // usage.features.record; the app counts UI feature uses only when this is set (src/feature-usage).
+        ...(info.capabilities.includes("usageFeatures") ? { usageFeatures: true } : {}),
         // The app's Created and Last prompt sorts (projects/workspace-structure.ts) read each
         // workspace's times, which the app derives from the Rust workspace and agent records.
         workspaceSortTimes: true,
@@ -2375,6 +2377,17 @@ class AdapterDaemonClient {
       });
     }
     return this.getDaemonConfig(requestId);
+  }
+
+  /**
+   * `usage.features.record`: UI feature counts from the app (docs/feature-usage.md). The first
+   * call of a connection carries the app registry, so the host can report ids with no uses.
+   */
+  recordUsageFeatures(payload: {
+    counts: { id: string; n: number }[];
+    registry?: readonly string[];
+  }): Promise<unknown> {
+    return this.conn.call("usage.features.record", payload, { host: this.host });
   }
 
   /** Whether the host serves `usage.list`: it advertises the `usage` capability. */
