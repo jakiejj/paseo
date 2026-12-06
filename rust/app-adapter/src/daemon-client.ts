@@ -568,8 +568,6 @@ class AdapterDaemonClient {
   private readonly workFeeds = new Set<OwnedController<unknown>>();
   /** Agents the app listed while a feed was open, with the items last sent for each. */
   private readonly workAgents = new Map<string, string>();
-  /** When the adapter first saw each task, by `${agentId}\n${taskId}`: RS reports no start time. */
-  private readonly workSeen = new Map<string, string>();
   private workTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly workPollMs: number;
   /** See RustTopicSource.onCalled. */
@@ -1814,22 +1812,14 @@ class AdapterDaemonClient {
       if (isCode(error, "unsupported", "unknown_method")) return null;
       throw error;
     }
-    const prefix = `${agentId}\n`;
-    const live = new Set(tasks.map((task) => prefix + task.id));
-    for (const key of Array.from(this.workSeen.keys()))
-      if (key.startsWith(prefix) && !live.has(key)) this.workSeen.delete(key);
-    const now = new Date().toISOString();
     return tasks.map((task) => {
-      const key = prefix + task.id;
-      const startedAt = this.workSeen.get(key) ?? now;
-      this.workSeen.set(key, startedAt);
       const item: AgentBackgroundWorkItemPayload = {
         id: task.id,
         kind: task.kind,
-        description: null,
-        startedAt,
-        // Only agents with `background_tasks` list tasks, and each one takes `agent.task.stop`.
-        canStop: true,
+        description: task.description ?? null,
+        startedAt: new Date(task.started_at).toISOString(),
+        // As TS: Claude's shells and monitors stop; other work does not.
+        canStop: task.kind === "shell" || task.kind === "monitor",
         stopToken: task.id,
       };
       if (task.command) item.command = task.command;

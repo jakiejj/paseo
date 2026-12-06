@@ -1221,7 +1221,21 @@ describe("background work", () => {
   let tasks: Map<string, Json[]>;
 
   beforeEach(() => {
-    tasks = new Map([["codex", [{ id: "bg1", kind: "shell", command: "npm run dev", pid: 7 }]]]);
+    tasks = new Map([
+      [
+        "codex",
+        [
+          {
+            id: "bg1",
+            kind: "shell",
+            command: "npm run dev",
+            description: "Dev server",
+            pid: 7,
+            started_at: 1_796_400_481_123,
+          },
+        ],
+      ],
+    ]);
     agents.upsert({ ...agent("codex"), capabilities: ["background_tasks"] }, { skipSend: true });
     agents.upsert(agent("claude"), { skipSend: true });
     daemon.methods.set("agent.tasks", (p) => {
@@ -1253,19 +1267,41 @@ describe("background work", () => {
       {
         id: "bg1",
         kind: "shell",
-        description: null,
+        description: "Dev server",
         command: "npm run dev",
-        startedAt: expect.any(String),
+        startedAt: new Date(1_796_400_481_123).toISOString(),
         canStop: true,
         stopToken: "bg1",
       },
     ]);
-    // The start time is when the adapter first saw the task, so it holds across lists.
-    expect((await c.listAgentBackgroundWork("codex"))[0].startedAt).toBe(items[0].startedAt);
     expect(await c.listAgentBackgroundWork("claude")).toEqual([]);
     await c.stopAgentBackgroundWork("codex", items[0]);
     expect(calls("agent.task.stop")[0].params).toEqual({ id: "codex", task_id: "bg1" });
     expect(await c.listAgentBackgroundWork("codex")).toEqual([]);
+  });
+
+  it("offers Stop for shells and monitors only, as TS does", async () => {
+    tasks.set("codex", [
+      { id: "m1", kind: "monitor", command: "tail -f log", started_at: 1 },
+      { id: "o1", kind: "other", started_at: 2 },
+    ]);
+    const c = client();
+    await c.connect();
+    const items = await c.listAgentBackgroundWork("codex");
+    expect(items.map((i) => [i.id, i.canStop, i.description])).toEqual([
+      ["m1", true, null],
+      ["o1", false, null],
+    ]);
+  });
+
+  it("counts the agent's background tasks on its snapshot, except when archived", () => {
+    expect(toAgentSnapshot({ ...agent("a1"), background_tasks: 2 }).backgroundWork).toEqual({
+      count: 2,
+    });
+    expect(toAgentSnapshot(agent("a1")).backgroundWork).toBeUndefined();
+    expect(
+      toAgentSnapshot({ ...agent("a1"), background_tasks: 2, archived: true }).backgroundWork,
+    ).toBeUndefined();
   });
 
   it("polls listed agents while observed and sends their lists when they change", async () => {
@@ -1284,7 +1320,7 @@ describe("background work", () => {
     await c.listAgentBackgroundWork("codex");
     await c.listAgentBackgroundWork("claude");
 
-    tasks.get("codex")!.push({ id: "bg2", kind: "shell" });
+    tasks.get("codex")!.push({ id: "bg2", kind: "shell", started_at: 2 });
     await until(() => updates.length === 1);
     expect(updates[0].agentId).toBe("codex");
     expect(updates[0].items.map((i) => i.id)).toEqual(["bg1", "bg2"]);
@@ -1297,7 +1333,7 @@ describe("background work", () => {
 
     await sub.release();
     const polled = calls("agent.tasks").length;
-    tasks.get("codex")!.push({ id: "bg3", kind: "shell" });
+    tasks.get("codex")!.push({ id: "bg3", kind: "shell", started_at: 3 });
     await new Promise((r) => setTimeout(r, 80));
     expect(calls("agent.tasks")).toHaveLength(polled);
     expect(updates).toHaveLength(2);

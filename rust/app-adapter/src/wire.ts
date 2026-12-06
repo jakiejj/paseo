@@ -135,17 +135,24 @@ export interface Agent {
   archived: boolean;
   created_at: number;
   updated_at: number;
+  /** How many background tasks the live session runs; absent when none. */
+  background_tasks?: number;
 }
 
 /** One of `agent.tasks`' tasks: what an agent's session left running outside its turn. */
 export interface BackgroundTask {
   /** What `agent.task.stop` takes as `task_id`. */
   id: string;
-  /** `shell` for a Codex background terminal. */
+  /** `shell` (a command), `monitor`, or `other`. */
   kind: string;
+  /** What the agent said the task is for. */
+  description?: string;
   command?: string;
   cwd?: string;
   pid?: number;
+  /** When it started, ms since the epoch. */
+  started_at: number;
+  output_path?: string;
 }
 
 export interface TimelineItem {

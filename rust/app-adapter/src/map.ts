@@ -327,6 +327,10 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
     attentionReason: reason,
     attentionTimestamp: ctx.attention ? iso(ctx.attention.created_at) : null,
     archivedAt: agent.archived ? iso(agent.updated_at) : null,
+    // As TS: the live count, left out for archived agents.
+    ...(agent.background_tasks && !agent.archived
+      ? { backgroundWork: { count: agent.background_tasks } }
+      : {}),
   } as AgentSnapshotPayload;
 }
 
