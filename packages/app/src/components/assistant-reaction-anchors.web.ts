@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import type { View } from "react-native";
+import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
 import {
   ANCHOR_GAP,
   lastLine,
@@ -16,6 +17,8 @@ import type {
   AnchoredReactionGroup,
   AnchoredReactions,
 } from "./assistant-reaction-anchors";
+
+export const NATIVE_REACTION_GUTTER = 0;
 
 export type {
   AnchoredReactionGroup,
@@ -73,6 +76,10 @@ export function useAnchoredReactions(
   containerRef: RefObject<View | null>,
   reactions: readonly ReplyReaction[] | undefined,
   contentKey: string,
+  // Native only: the text view and the row size it is placed against.
+  _text: RefObject<EnrichedMarkdownTextInstance | null>,
+  _layoutKey: string,
+  _gutterLeft?: number,
 ): AnchoredReactions {
   const [layout, setLayout] = useState<AnchoredReactions | null>(null);
 

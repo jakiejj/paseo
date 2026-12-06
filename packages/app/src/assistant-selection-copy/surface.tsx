@@ -23,8 +23,7 @@ interface AssistantSelectionCopySurfaceProps {
 }
 
 /**
- * Native Quote opens a reply input in the message row the selection is in (`message.tsx`), where
- * native reaction chips also sit: the renderer exposes no line layout to place it beside the span.
+ * Native Quote opens a reply input below the message containing the selection.
  * One draft is open at a time; opening another replaces it.
  *
  * The draft closes on a touch that starts outside its input, and when the chat list starts to

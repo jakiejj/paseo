@@ -31,6 +31,7 @@
 #import "ENRMDynamicBlockProps.h"
 #import "ENRMSpoilerCapable.h"
 #import "ENRMSpoilerOverlayView.h"
+#import "ENRMSpanRects.h"
 #import "ENRMSpoilerTapUtils.h"
 #import "EnrichedMarkdownInternalText.h"
 #import "FontScaleObserver.h"
@@ -1474,6 +1475,48 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
   [super mouseDown:event];
 }
 #endif
+
+- (void)handleCommand:(const NSString *)commandName args:(const NSArray *)args
+{
+  RCTEnrichedMarkdownHandleCommand(self, commandName, args);
+}
+
+/// Look up the quote in the attributed text so generated list markers and paragraph
+/// separators cannot shift its range.
+- (void)requestSpanRects:(NSInteger)requestId quote:(NSString *)quote occurrence:(NSInteger)occurrence
+{
+  NSMutableArray<NSArray<NSNumber *> *> *rects = [NSMutableArray array];
+  NSMutableString *text = [NSMutableString string];
+  NSMutableArray<ENRMPlatformTextView *> *views = [NSMutableArray array];
+  NSMutableArray<NSValue *> *ranges = [NSMutableArray array];
+  for (RCTUIView *segment in _segmentViews) {
+    if (![segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
+      [views removeAllObjects];
+      break;
+    }
+    ENRMPlatformTextView *view = ((EnrichedMarkdownInternalText *)segment).textView;
+    if (views.count > 0)
+      [text appendString:@"\n"];
+    NSString *part = view.textStorage.string ?: @"";
+    [ranges addObject:[NSValue valueWithRange:NSMakeRange(text.length, part.length)]];
+    [views addObject:view];
+    [text appendString:part];
+  }
+  NSRange span = ENRMFindQuote(text, quote, occurrence);
+  if (span.location != NSNotFound) {
+    for (NSUInteger i = 0; i < views.count; i++) {
+      NSRange range = ranges[i].rangeValue;
+      NSRange hit = NSIntersectionRange(range, span);
+      if (hit.length > 0)
+        [rects addObjectsFromArray:ENRMSpanLineRects(views[i], NSMakeRange(hit.location - range.location, hit.length), self)];
+    }
+  }
+  auto emitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
+  if (emitter) {
+    NSString *json = ENRMSpanRectsJSON(rects);
+    emitter->onRequestSpanRectsResult({.requestId = static_cast<int>(requestId), .lines = std::string(json.UTF8String)});
+  }
+}
 
 - (void)emitLinkPress:(NSString *)url sourceType:(NSString *)sourceType
 {

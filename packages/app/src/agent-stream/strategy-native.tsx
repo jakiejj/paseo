@@ -33,6 +33,10 @@ import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import {
+  QuoteReplyVisibilityContext,
+  quoteReplyScrollTarget,
+} from "@/assistant-selection-copy/quote-reply-visibility";
 import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
@@ -175,6 +179,25 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
   const listRef = useRef<LegendListRef>(null);
+  const viewportViewRef = useRef<View>(null);
+  const revealQuoteReply = useStableEvent((row: View) => {
+    const viewport = viewportViewRef.current;
+    const scroll = listRef.current?.getNativeScrollRef() as ScrollView | undefined;
+    if (!viewport || !scroll || !isActive) return;
+    const viewportBounds = viewport.getBoundingClientRect();
+    const rowBounds = row.getBoundingClientRect();
+    if (viewportBounds.height <= 0 || rowBounds.height <= 0) return;
+    const metrics = streamViewportMetricsRef.current;
+    const target = quoteReplyScrollTarget({
+      rowBottom: rowBounds.bottom,
+      viewportBottom: viewportBounds.bottom,
+      offset: scrollOffsetYRef.current,
+      maxOffset: Math.max(0, metrics.contentHeight - metrics.viewportHeight),
+    });
+    if (target === undefined) return;
+    listRef.current?.cancelScroll();
+    scroll.scrollTo({ y: target, animated: false });
+  });
   // LegendList places the rows once, behind a hidden reveal, when the list mounts.
   const [isListPlaced, setIsListPlaced] = useState(false);
   const isListPlacedRef = useRef(isListPlaced);
@@ -773,48 +796,50 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isListPlaced &&
     historyStartPaginationState.visible;
   return (
-    <View style={viewportStyle}>
-      <LegendList<StreamItem>
-        ref={listRef}
-        data={rows}
-        renderItem={renderItem}
-        extraData={renderHistoryMountedRow}
-        keyExtractor={keyExtractor}
-        testID="agent-chat-scroll"
-        nativeID="agent-chat-scroll-native-virtualized"
-        ListHeaderComponent={historyStartContent}
-        ListFooterComponent={liveAuxiliaryContent ?? undefined}
-        contentContainerStyle={listContentContainerStyle}
-        automaticallyAdjustContentInsets={false}
-        automaticallyAdjustsScrollIndicatorInsets={false}
-        contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: historyStartPaginationState.visible ? 1 : 0 }]}
-        onLayout={handleListLayout}
-        onScroll={handleScroll}
-        onScrollBeginDrag={handleScrollBeginDrag}
-        onScrollEndDrag={handleScrollEndDrag}
-        onMomentumScrollBegin={handleMomentumScrollBegin}
-        onMomentumScrollEnd={handleMomentumScrollEnd}
-        scrollEventThrottle={16}
-        keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
-        keyboardShouldPersistTaps={scrollKeyboardDismiss.keyboardShouldPersistTaps}
-        onContentSizeChange={handleContentSizeChange}
-        onItemSizeChanged={handleItemSizeChanged}
-        onReady={handleListPlaced}
-        maintainVisibleContentPosition={maintainVisibleContentPosition}
-        renderScrollComponent={renderScrollComponent}
-        recycleItems={false}
-        alignItemsAtEnd
-        initialScrollAtEnd
-        drawDistance={drawDistance}
-        getEstimatedItemSize={getEstimatedItemSize}
-        scrollEnabled={scrollEnabled}
-        showsVerticalScrollIndicator
-      />
-      {canExpandDrawDistance ? (
-        <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
-      ) : null}
-    </View>
+    <QuoteReplyVisibilityContext.Provider value={revealQuoteReply}>
+      <View style={viewportStyle} ref={viewportViewRef} collapsable={false}>
+        <LegendList<StreamItem>
+          ref={listRef}
+          data={rows}
+          renderItem={renderItem}
+          extraData={renderHistoryMountedRow}
+          keyExtractor={keyExtractor}
+          testID="agent-chat-scroll"
+          nativeID="agent-chat-scroll-native-virtualized"
+          ListHeaderComponent={historyStartContent}
+          ListFooterComponent={liveAuxiliaryContent ?? undefined}
+          contentContainerStyle={listContentContainerStyle}
+          automaticallyAdjustContentInsets={false}
+          automaticallyAdjustsScrollIndicatorInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          style={[listStyle, { opacity: historyStartPaginationState.visible ? 1 : 0 }]}
+          onLayout={handleListLayout}
+          onScroll={handleScroll}
+          onScrollBeginDrag={handleScrollBeginDrag}
+          onScrollEndDrag={handleScrollEndDrag}
+          onMomentumScrollBegin={handleMomentumScrollBegin}
+          onMomentumScrollEnd={handleMomentumScrollEnd}
+          scrollEventThrottle={16}
+          keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
+          keyboardShouldPersistTaps={scrollKeyboardDismiss.keyboardShouldPersistTaps}
+          onContentSizeChange={handleContentSizeChange}
+          onItemSizeChanged={handleItemSizeChanged}
+          onReady={handleListPlaced}
+          maintainVisibleContentPosition={maintainVisibleContentPosition}
+          renderScrollComponent={renderScrollComponent}
+          recycleItems={false}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          drawDistance={drawDistance}
+          getEstimatedItemSize={getEstimatedItemSize}
+          scrollEnabled={scrollEnabled}
+          showsVerticalScrollIndicator
+        />
+        {canExpandDrawDistance ? (
+          <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
+        ) : null}
+      </View>
+    </QuoteReplyVisibilityContext.Provider>
   );
 }
 

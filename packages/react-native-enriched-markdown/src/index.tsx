@@ -24,7 +24,9 @@ export function registerKaTeXStyleLoader(
   _loader: () => Promise<void> | void
 ): void {}
 export type {
+  EnrichedMarkdownTextInstance,
   EnrichedMarkdownTextProps,
+  SpanLineRect,
   StreamingConfig,
   MarkdownStyle,
   Md4cFlags,

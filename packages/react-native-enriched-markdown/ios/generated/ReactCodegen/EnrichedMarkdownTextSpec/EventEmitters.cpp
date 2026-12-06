@@ -17,7 +17,7 @@ void EnrichedMarkdownEventEmitter::onLinkPress(OnLinkPress event) const {
   dispatchEvent("linkPress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
-    payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "sourceType", event.sourceType);
     return payload;
   });
 }
@@ -58,6 +58,16 @@ void EnrichedMarkdownEventEmitter::onCopyPress(OnCopyPress event) const {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "code", event.code);
 payload.setProperty(runtime, "language", event.language);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownEventEmitter::onRequestSpanRectsResult(OnRequestSpanRectsResult event) const {
+  dispatchEvent("requestSpanRectsResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "requestId", event.requestId);
+payload.setProperty(runtime, "lines", event.lines);
     return payload;
   });
 }
@@ -363,7 +373,7 @@ void EnrichedMarkdownTextEventEmitter::onLinkPress(OnLinkPress event) const {
   dispatchEvent("linkPress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
-    payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "sourceType", event.sourceType);
     return payload;
   });
 }
@@ -404,6 +414,16 @@ void EnrichedMarkdownTextEventEmitter::onCopyPress(OnCopyPress event) const {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "code", event.code);
 payload.setProperty(runtime, "language", event.language);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onRequestSpanRectsResult(OnRequestSpanRectsResult event) const {
+  dispatchEvent("requestSpanRectsResult", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "requestId", event.requestId);
+payload.setProperty(runtime, "lines", event.lines);
     return payload;
   });
 }

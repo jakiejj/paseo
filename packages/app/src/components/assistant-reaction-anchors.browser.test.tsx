@@ -22,7 +22,13 @@ const MARKDOWN =
 // the chips are rendered from the hook's groups and its unplaced row.
 function Reply({ reactions }: { reactions: ReplyReaction[] }) {
   const ref = useRef<HTMLDivElement>(null);
-  const anchored = useAnchoredReactions(ref as unknown as RefObject<View>, reactions, MARKDOWN);
+  const anchored = useAnchoredReactions(
+    ref as unknown as RefObject<View>,
+    reactions,
+    MARKDOWN,
+    { current: null },
+    "",
+  );
   return h(
     "div",
     {

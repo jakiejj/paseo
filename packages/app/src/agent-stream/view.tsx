@@ -1,3 +1,4 @@
+import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
@@ -326,13 +327,14 @@ function ScrollToBottomButton({
   bottomOffset: number;
   onPress: () => void;
 }) {
+  const quoteDraft = useAssistantQuoteDraftValue();
   const { t } = useTranslation();
   const isNearBottom = useIsNearBottom(nearBottom);
   const containerStyle = useMemo(
     () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }],
     [bottomOffset],
   );
-  if (isNearBottom && !isTimelineDetached) return null;
+  if (quoteDraft?.draft || (isNearBottom && !isTimelineDetached)) return null;
   return (
     <View style={containerStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
       <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>

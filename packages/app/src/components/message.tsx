@@ -21,8 +21,12 @@ import {
   useAssistantQuoteDraft,
   useAssistantSelectionMenu,
 } from "@/assistant-selection-copy/actions";
+import { NATIVE_CHIP_WIDTH } from "@/assistant-selection-copy/span-rects";
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
-import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
+import {
+  NATIVE_REACTION_GUTTER,
+  useAnchoredReactions,
+} from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -85,6 +89,7 @@ import {
   XCircle,
 } from "lucide-react-native";
 import type { ComponentType, ReactNode } from "react";
+import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
 import * as React from "react";
 import {
   createContext,
@@ -873,7 +878,6 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.sm,
   },
-  // The chips sit over the reply's text, so they carry the page colour behind their border.
   // Only the background takes the alpha: the emoji and border stay opaque.
   anchoredChips: (backgroundOpacity: number) => ({
     position: "absolute",
@@ -888,6 +892,15 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     gap: theme.spacing[1],
     marginTop: theme.spacing[1],
+  },
+  nativeReactionGutter: { marginRight: NATIVE_REACTION_GUTTER },
+  nativeAnchoredChip: {
+    width: NATIVE_CHIP_WIDTH,
+    height: 20,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 0,
+    paddingVertical: 0,
   },
   reactionChip: {
     paddingHorizontal: theme.spacing[2],
@@ -1172,7 +1185,22 @@ export const AssistantMessage = memo(function AssistantMessage({
   const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
   const quoteDraft = useAssistantQuoteDraft(messageId);
   const containerRef = useRef<View>(null);
-  const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
+  const replyTextRef = useRef<EnrichedMarkdownTextInstance>(null);
+  // The row's size: a change re-measures the spans placed against it (native).
+  const [rowSize, setRowSize] = useState({ width: 0, height: 0 });
+  const reserveGutter =
+    NATIVE_REACTION_GUTTER > 0 &&
+    rowSize.width >= 200 &&
+    (chips?.some((chip) => chip.anchor) ?? false);
+  const rowLayoutKey = `${rowSize.width}x${rowSize.height}:${reserveGutter}`;
+  const anchored = useAnchoredReactions(
+    containerRef,
+    chips,
+    revealedMessage,
+    replyTextRef,
+    rowLayoutKey,
+    reserveGutter ? rowSize.width - NATIVE_REACTION_GUTTER : undefined,
+  );
   const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
@@ -1199,25 +1227,33 @@ export const AssistantMessage = memo(function AssistantMessage({
   }, [messageId, occurrenceKey, revealedMessage.length]);
 
   const measureMessage = useStableEvent((event: import("react-native").LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
     setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
+    setRowSize((current) =>
+      current.width === width && current.height === height ? current : { width, height },
+    );
   });
   return (
     <View
       ref={containerRef}
+      collapsable={false}
       testID="assistant-message"
       dataSet={revealDataSet}
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <MarkdownRenderer
-        text={revealedMessage}
-        agentCommands
-        streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
-        client={client}
-        workspaceRoot={workspaceRoot}
-        serverId={serverId}
-        contextMenuItems={selectionMenu}
-      />
+      <View style={reserveGutter ? assistantMessageStylesheet.nativeReactionGutter : undefined}>
+        <MarkdownRenderer
+          text={revealedMessage}
+          agentCommands
+          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
+          client={client}
+          workspaceRoot={workspaceRoot}
+          serverId={serverId}
+          contextMenuItems={selectionMenu}
+          spanTextRef={replyTextRef}
+        />
+      </View>
       {quoteDraft ? (
         <QuoteReplyRow
           client={client ?? null}
@@ -1252,7 +1288,13 @@ export const AssistantMessage = memo(function AssistantMessage({
             ]}
           >
             {group.emojis.map((emoji) => (
-              <View key={emoji} style={assistantMessageStylesheet.reactionChip}>
+              <View
+                key={emoji}
+                style={[
+                  assistantMessageStylesheet.reactionChip,
+                  !isWeb && assistantMessageStylesheet.nativeAnchoredChip,
+                ]}
+              >
                 <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
               </View>
             ))}

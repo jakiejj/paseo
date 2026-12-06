@@ -1,4 +1,7 @@
+import { quoteReplyScrollTarget } from "./quote-reply-visibility";
 import { describe, expect, it } from "vitest";
+import type { AnchorRect } from "@/components/assistant-reaction-anchors";
+import { lastAnchorLine, placeReactions, relativeLineRects } from "./span-rects";
 import {
   occurrenceAtOffset,
   QUICK_EMOJIS,
@@ -249,5 +252,98 @@ describe("occurrenceAtOffset", () => {
   it("ignores block markers and inline syntax the native view does not show", () => {
     expect(occurrenceAtOffset("# Title\n\n> **bold** text", "bold text", 0)).toBe(0);
     expect(occurrenceAtOffset("# Title\n\n> **bold** text", "bold text", 8)).toBeUndefined();
+  });
+});
+
+describe("native span placement", () => {
+  it("turns native line boxes into positions relative to the row and drops empty boxes", () => {
+    const lines = [
+      { x: 110, y: 220, width: 200, height: 20 },
+      { x: 100, y: 240, width: 0, height: 20 },
+      { x: 100, y: 260, width: 90, height: 20 },
+    ];
+    expect(relativeLineRects(lines, { x: 100, y: 200 })).toEqual([
+      { left: 10, top: 20, width: 200, height: 20 },
+      { left: 0, top: 60, width: 90, height: 20 },
+    ]);
+  });
+
+  it("follows the lowest line, then the furthest right", () => {
+    const lines: AnchorRect[] = [
+      { left: 0, top: 0, width: 300, height: 20 },
+      { left: 0, top: 20, width: 40, height: 20 },
+      { left: 50, top: 20, width: 10, height: 20 },
+    ];
+    expect(lastAnchorLine(lines)).toEqual({ left: 50, top: 20, width: 10, height: 20 });
+    expect(lastAnchorLine([])).toBeUndefined();
+  });
+
+  it("keeps a reaction in the row when its span has no measured rects", () => {
+    const reactions = [
+      { emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } },
+      { emoji: "❓" },
+    ];
+    expect(placeReactions(reactions, {})).toEqual({ groups: [], unplaced: reactions });
+  });
+
+  it("uses the final span endpoint when iOS reports no text after it", () => {
+    const anchor = { quote: "selected words", occurrence: 0 };
+    const lines = [
+      { left: 100, top: 0, width: 100, height: 20, lineRight: 200 },
+      { left: 10, top: 20, width: 80, height: 20, lineRight: 90 },
+    ];
+    const rects = { ["0\u0000selected words"]: lines };
+    expect(placeReactions([{ emoji: "👍", anchor }], rects, 200).groups[0]).toMatchObject({
+      left: 94,
+      top: 20,
+    });
+    lines[1] = { ...lines[1]!, lineRight: 130 };
+    expect(placeReactions([{ emoji: "👍", anchor }], rects, 200).groups[0]).toMatchObject({
+      left: 204,
+      top: 20,
+    });
+  });
+
+  it("uses the gutter on the final line and keeps extra chips in the footer", () => {
+    const rects = {
+      [`0\u0000the cache`]: [
+        { left: 110, top: 0, width: 90, height: 20 },
+        { left: 10, top: 20, width: 80, height: 20 },
+      ],
+    };
+    const placed = placeReactions(
+      [
+        { emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } },
+        { emoji: "❓", anchor: { quote: "the cache", occurrence: 0 } },
+      ],
+      rects,
+      200,
+    );
+    expect(placed.unplaced).toEqual([
+      { emoji: "❓", anchor: { quote: "the cache", occurrence: 0 } },
+    ]);
+    expect(placed.groups).toEqual([
+      {
+        key: "0\u0000the cache",
+        left: 204,
+        top: 20,
+        emojis: ["👍"],
+        highlights: rects["0\u0000the cache"],
+      },
+    ]);
+  });
+});
+
+describe("quote reply visibility", () => {
+  it("leaves a fully visible quote row alone", () => {
+    expect(
+      quoteReplyScrollTarget({ rowBottom: 240, viewportBottom: 250, offset: 200, maxOffset: 500 }),
+    ).toBeUndefined();
+  });
+
+  it("scrolls just enough to clear the composer and respects the end of the list", () => {
+    const geometry = { rowBottom: 278, viewportBottom: 250, offset: 200, maxOffset: 500 };
+    expect(quoteReplyScrollTarget(geometry)).toBe(236);
+    expect(quoteReplyScrollTarget({ ...geometry, maxOffset: 225 })).toBe(225);
   });
 });
