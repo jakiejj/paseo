@@ -123,6 +123,23 @@ impl Env {
             .await
     }
 
+    /// Waits until the timeline of `id` holds `n` finished turns: the condition, not a fixed delay.
+    async fn until_turn_ends(&self, id: &str, n: usize) -> anyhow::Result<()> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let items = self
+                    .call("agent.timeline.get", json!({"id": id, "limit": 1000}))
+                    .await?;
+                if items.to_string().matches("\"turn_end\"").count() >= n {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("timeline of {id} never reached {n} turn ends"))?
+    }
+
     async fn items(&self, id: &str) -> anyhow::Result<Vec<TimelineItem>> {
         Ok(serde_json::from_value(
             self.call("agent.timeline.get", json!({"id": id, "limit": 1000}))
@@ -399,6 +416,8 @@ async fn seed_over_the_limit_keeps_the_newest_items() -> anyhow::Result<()> {
     let a = e.create("long").await?;
     e.wait(&a.id).await?;
     e.prompt(&a.id, "newest ask").await?;
+    // The seed reads the timeline, which is only settled once both turns have ended.
+    e.until_turn_ends(&a.id, 2).await?;
     let b = e
         .agent(
             "agent.create",
