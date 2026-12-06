@@ -9,6 +9,7 @@
 
 import { useCallback } from "react";
 import { create } from "zustand";
+import { recordFeatureUse } from "@/feature-usage";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import {
   isSectionProjectFolded,
@@ -108,10 +109,12 @@ export function setSidebarRowsFolded(
 }
 
 export function foldAllSidebarProjects(): void {
+  recordFeatureUse("sidebar.foldAll");
   setSidebarRowsFolded(ALL_SIDEBAR_FOLD_SECTIONS, true);
 }
 
 export function unfoldAllSidebarProjects(): void {
+  recordFeatureUse("sidebar.unfoldAll");
   setSidebarRowsFolded(ALL_SIDEBAR_FOLD_SECTIONS, false);
 }
 

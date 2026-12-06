@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TextContextMenuItem as ContextMenuItem } from "react-native-enriched-markdown";
@@ -71,6 +72,7 @@ export function buildSelectionMenu(
     });
   }
   if (onReact && messageId) {
+    recordFeatureUse("message.reaction");
     for (const emoji of QUICK_EMOJIS) {
       items.push({
         text: emoji,

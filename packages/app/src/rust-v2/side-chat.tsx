@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 // Side chats (`/btw`): forks of the agent's session the user asks questions in without touching
 // the agent's history. The daemon owns the conversations (`agent.btw.*`, rust/API.md); the app
 // keeps their cards (side-chat-state.ts) and closes one when the user does.
@@ -93,6 +94,7 @@ export function useRustSideChat(
       const key = agentKey(serverId, agentId);
       callRust(source, "agent.btw.open", { id: agentId, text: question }, sideChatSchema)
         .then((chat) => {
+          recordFeatureUse("sideChat.open");
           update(key, (state) => openedSideChat(state, chat.id));
           const workspaceKey = workspaceId
             ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })

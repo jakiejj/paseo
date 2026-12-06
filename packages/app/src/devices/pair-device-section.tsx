@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -94,12 +95,14 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
 
   const qrQuery = useFetchQuery({
     queryKey: ["daemon-pairing-offer-qr", pairingQuery.data?.url],
-    queryFn: () =>
-      QRCode.toString(pairingQuery.data?.url ?? "", {
+    queryFn: () => {
+      recordFeatureUse("pairing.qr");
+      return QRCode.toString(pairingQuery.data?.url ?? "", {
         type: "svg",
         errorCorrectionLevel: "M",
         margin: 1,
-      }),
+      });
+    },
     enabled: Boolean(pairingQuery.data?.url),
     dataShape: "value",
     staleTimeMs: 5 * 60 * 1000,

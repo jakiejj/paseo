@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 import { useCallback, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -25,7 +26,10 @@ interface QuoteReplyRowProps {
 export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
   const { t } = useTranslation();
   const [reply, setReply] = useState("");
-  const submit = useCallback(() => onSubmit(reply), [onSubmit, reply]);
+  const submit = useCallback(() => {
+    recordFeatureUse("composer.quoteReply");
+    onSubmit(reply);
+  }, [onSubmit, reply]);
 
   return (
     <View style={styles.row} onTouchStart={onTouchStart}>
