@@ -172,7 +172,12 @@ export interface PluginClientBundleStore {
  */
 export interface DaemonClientConfig extends Omit<
   OldDaemonClientConfig,
-  "transportFactory" | "webSocketFactory" | "logger" | "trace" | "createPluginClientBundleStore"
+  | "transportFactory"
+  | "webSocketFactory"
+  | "logger"
+  | "trace"
+  | "createPluginClientBundleStore"
+  | "frameCodecs"
 > {
   /** Frame codecs to offer; unset, a loopback or Unix-socket connection offers none. */
   frameCodecs?: string[];
