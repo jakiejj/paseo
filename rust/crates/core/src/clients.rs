@@ -1,7 +1,17 @@
 //! Connected clients as the Devices view shows them: who is connected, from where, and with
 //! which identity. Client-claimed strings are display text only, so they are cleaned here.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use paseo_protocol::Hello;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::ApiResult;
+use crate::registry::{Empty, MethodOpts, Registry};
 
 /// Cleans a client-claimed display string: control characters and bidi overrides are dropped,
 /// line and tab breaks become spaces, runs of spaces collapse, and the ends are trimmed.
@@ -45,6 +55,145 @@ pub fn observed_ip(peer: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
+/// One connected client, as `daemon.clients.list` lists it. Display strings are cleaned.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientSession {
+    /// This connection, for the life of the daemon.
+    pub session_id: String,
+    /// The principal the connection authenticated as (its token name).
+    pub principal_id: String,
+    /// `client:<principal>:<client id>` when the client sent an id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// `local` for the local socket, `direct` for a network connection.
+    pub transport: String,
+    /// The address the daemon observed the client from; absent on the local socket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip_source: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Live {
+    session: ClientSession,
+}
+
+/// The connections open now, by session id. A connection is registered once its hello is in and
+/// leaves when its [`ConnectionGuard`] drops.
+#[derive(Default)]
+pub struct ClientRegistry {
+    next: AtomicU64,
+    live: Mutex<BTreeMap<u64, Live>>,
+}
+
+/// Keeps one connection listed; dropping it removes the connection.
+pub struct ConnectionGuard {
+    registry: Arc<ClientRegistry>,
+    id: u64,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.registry.live.lock() {
+            live.remove(&self.id);
+        }
+    }
+}
+
+impl ClientRegistry {
+    /// List a connection that completed its hello. `peer` is the address the socket reports.
+    pub fn register(
+        self: &Arc<Self>,
+        principal: &str,
+        hello: &Hello,
+        peer: &str,
+    ) -> ConnectionGuard {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let info = hello.client_info.clone().unwrap_or_default();
+        let clean = |v: Option<&str>| v.map(sanitize_display).filter(|s| !s.is_empty());
+        let local = peer == "local socket";
+        let session = ClientSession {
+            session_id: id.to_string(),
+            principal_id: principal.to_string(),
+            device_key: hello
+                .client_id
+                .as_deref()
+                .map(|cid| format!("client:{principal}:{cid}")),
+            name: clean(info.name.as_deref()).or_else(|| clean(hello.client.as_deref())),
+            client_type: clean(hello.client_type.as_deref()),
+            app_kind: clean(info.app_kind.as_deref()),
+            platform: clean(info.platform.as_deref()),
+            os_name: clean(info.os_name.as_deref()),
+            os_version: clean(info.os_version.as_deref()),
+            device_model: clean(info.device_model.as_deref()),
+            browser_name: clean(info.browser_name.as_deref()),
+            app_version: clean(hello.app_version.as_deref()),
+            transport: if local { "local" } else { "direct" }.into(),
+            remote_ip: if local { None } else { observed_ip(peer) },
+            ip_source: (!local && observed_ip(peer).is_some()).then(|| "direct".into()),
+        };
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(id, Live { session });
+        }
+        ConnectionGuard {
+            registry: self.clone(),
+            id,
+        }
+    }
+
+    /// The connections open now, oldest first.
+    pub fn list(&self) -> Vec<ClientSession> {
+        self.live
+            .lock()
+            .map(|live| live.values().map(|l| l.session.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ClientsList {
+    pub sessions: Vec<ClientSession>,
+}
+
+/// `daemon.clients.list`: the connections the Devices view shows.
+pub fn register_list(reg: &mut Registry) {
+    reg.method(
+        "daemon.clients.list",
+        MethodOpts::client(
+            "Connected clients: identity, device, and the address each connected from",
+        ),
+        |req, _: Empty| async move {
+            let sessions = req
+                .ctx
+                .services
+                .get::<ClientRegistry>()
+                .map(|r| r.list())
+                .unwrap_or_default();
+            ApiResult::<ClientsList>::Ok(ClientsList { sessions })
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +222,57 @@ mod tests {
             Some("2001:db8::42")
         );
         assert_eq!(observed_ip("local socket"), None);
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use paseo_protocol::ClientInfo;
+
+    fn hello(client_id: &str, name: &str) -> Hello {
+        Hello {
+            protocol: 1,
+            client_id: Some(client_id.into()),
+            client_type: Some("mobile".into()),
+            app_version: Some("0.19.0\n".into()),
+            client_info: Some(ClientInfo {
+                name: Some(name.into()),
+                app_kind: Some("mobile".into()),
+                platform: Some("ios".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_connection_lists_with_its_identity_cleaned_and_its_address_normalized() {
+        let reg = Arc::new(ClientRegistry::default());
+        let _phone = reg.register(
+            "owner",
+            &hello("cid_phone", "Mo\u{7}'s iPhone"),
+            "[::ffff:100.84.12.9]:6767",
+        );
+        let sessions = reg.list();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.principal_id, "owner");
+        assert_eq!(s.device_key.as_deref(), Some("client:owner:cid_phone"));
+        assert_eq!(s.name.as_deref(), Some("Mo's iPhone"));
+        assert_eq!(s.app_version.as_deref(), Some("0.19.0"));
+        assert_eq!(s.transport, "direct");
+        assert_eq!(s.remote_ip.as_deref(), Some("100.84.12.9"));
+        assert_eq!(s.ip_source.as_deref(), Some("direct"));
+    }
+
+    #[test]
+    fn the_local_socket_has_no_address_and_a_dropped_connection_leaves() {
+        let reg = Arc::new(ClientRegistry::default());
+        let local = reg.register("owner", &hello("cid_cli", "cli"), "local socket");
+        assert_eq!(reg.list()[0].transport, "local");
+        assert_eq!(reg.list()[0].remote_ip, None);
+        drop(local);
+        assert!(reg.list().is_empty());
     }
 }

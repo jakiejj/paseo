@@ -21,7 +21,11 @@ async fn start() -> anyhow::Result<(Ctx, String)> {
 
 async fn start_with(config: Config) -> anyhow::Result<(Ctx, String)> {
     let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
-    let reg = ctx.new_registry();
+    let mut reg = ctx.new_registry();
+    paseo_core::clients::register_list(&mut reg);
+    ctx.services.put(std::sync::Arc::new(
+        paseo_core::clients::ClientRegistry::default(),
+    ));
     ctx.install_registry(reg);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}/ws", listener.local_addr()?);
@@ -43,6 +47,7 @@ async fn raw(url: &str, token: &str) -> anyhow::Result<Ws> {
             protocol: PROTOCOL_VERSION,
             codecs: vec![],
             client: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -479,6 +484,7 @@ async fn raw_with_codecs(
             protocol: PROTOCOL_VERSION,
             codecs: codecs.iter().map(|c| c.to_string()).collect(),
             client: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -561,6 +567,7 @@ async fn mobile_gets_zstd_and_web_keeps_deflate() -> anyhow::Result<()> {
                 protocol: PROTOCOL_VERSION,
                 codecs: offer.iter().map(|c| c.to_string()).collect(),
                 client: Some(client.into()),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -1038,6 +1045,7 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
             protocol: PROTOCOL_VERSION,
             codecs: vec![],
             client: Some("browser".into()),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1207,6 +1215,7 @@ async fn ws_token_sources_first_valid_wins() -> anyhow::Result<()> {
                 protocol: PROTOCOL_VERSION,
                 codecs: vec![],
                 client: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -1251,6 +1260,7 @@ async fn hello_with_another_protocol_is_refused() -> anyhow::Result<()> {
             protocol: PROTOCOL_VERSION + 1,
             codecs: vec![],
             client: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1522,11 +1532,15 @@ async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyho
     let idle = ctx.changes.listener_count();
     let mut ws = raw(&url, &token).await?;
     ws.send(Message::Text(
-        json!({"id": 1, "call": "slow.write", "params": {}}).to_string().into(),
+        json!({"id": 1, "call": "slow.write", "params": {}})
+            .to_string()
+            .into(),
     ))
     .await?;
     ws.send(Message::Text(
-        json!({"id": 2, "sub": "slow", "params": {}}).to_string().into(),
+        json!({"id": 2, "sub": "slow", "params": {}})
+            .to_string()
+            .into(),
     ))
     .await?;
     // Let the server take the call and the subscription, then drop the socket before either answers.
@@ -1547,5 +1561,61 @@ async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyho
     })
     .await
     .map_err(|_| anyhow::anyhow!("the subscription outlived its connection"))?;
+    Ok(())
+}
+
+/// `daemon.clients.list` shows a connected client's own identity, cleaned, with the address the
+/// daemon observed, and drops it when the connection closes.
+#[tokio::test]
+async fn clients_list_shows_each_connection_with_its_identity() -> anyhow::Result<()> {
+    let (ctx, url) = start().await?;
+    let (_, token) = ctx.auth.issue_client("owner").await?;
+    let mut req = url.as_str().into_client_request()?;
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await?;
+    let hello = ClientMsg {
+        hello: Some(Hello {
+            protocol: PROTOCOL_VERSION,
+            client_id: Some("cid_phone".into()),
+            client_type: Some("mobile".into()),
+            app_version: Some("0.19.0".into()),
+            client_info: Some(paseo_protocol::ClientInfo {
+                name: Some("Mo\u{7}'s iPhone".into()),
+                app_kind: Some("mobile".into()),
+                platform: Some("ios".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello)?.into()))
+        .await?;
+    assert!(next_msg(&mut ws).await?.welcome.is_some());
+
+    ws.send(Message::Text(
+        json!({"id": 7, "call": "daemon.clients.list", "params": {}})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    let reply = next_msg(&mut ws).await?;
+    let sessions = reply
+        .ok
+        .clone()
+        .unwrap_or_else(|| panic!("no list: {reply:?}"))["sessions"]
+        .clone();
+    let phone = sessions
+        .as_array()
+        .and_then(|list| list.iter().find(|s| s["name"] == "Mo's iPhone"))
+        .expect("the phone is listed")
+        .clone();
+    assert_eq!(phone["deviceKey"], "client:owner:cid_phone");
+    assert_eq!(phone["appVersion"], "0.19.0");
+    assert_eq!(phone["transport"], "direct");
+    assert_eq!(phone["remoteIp"], "127.0.0.1");
+
+    drop(ws);
     Ok(())
 }

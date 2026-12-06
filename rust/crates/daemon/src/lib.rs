@@ -152,6 +152,10 @@ pub async fn registry(ctx: &Ctx) -> anyhow::Result<Registry> {
 async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<Registry> {
     let mut reg = ctx.new_registry();
     status::register(&mut reg);
+    paseo_core::clients::register_list(&mut reg);
+    ctx.services.put(std::sync::Arc::new(
+        paseo_core::clients::ClientRegistry::default(),
+    ));
     update::init(ctx, &mut reg);
     upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;

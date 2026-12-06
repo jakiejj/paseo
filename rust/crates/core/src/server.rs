@@ -1003,7 +1003,15 @@ async fn connection(
         kind = caller.kind(),
         "connection opened"
     );
-    let reason = run_connection(ctx, caller.clone(), token_id.as_deref(), &progress, socket).await;
+    let reason = run_connection(
+        ctx,
+        caller.clone(),
+        token_id.as_deref(),
+        &peer,
+        &progress,
+        socket,
+    )
+    .await;
     tracing::info!(
         peer = %peer,
         caller = caller.name(),
@@ -1018,6 +1026,7 @@ async fn run_connection(
     ctx: Ctx,
     caller: Caller,
     token_id: Option<&str>,
+    peer: &str,
     progress: &Progress,
     socket: WebSocket,
 ) -> String {
@@ -1034,10 +1043,15 @@ async fn run_connection(
         None => tokio_util::sync::CancellationToken::new(),
     };
     let (mut sink, mut stream) = socket.split();
-    let codec = match handshake(&ctx, &caller, &mut sink, &mut stream).await {
-        Ok(c) => c,
+    let (codec, hello) = match handshake(&ctx, &caller, &mut sink, &mut stream).await {
+        Ok(done) => done,
         Err(reason) => return reason,
     };
+    // Listed in `daemon.clients.list` until this connection ends.
+    let _listed = ctx
+        .services
+        .get::<crate::clients::ClientRegistry>()
+        .map(|registry| registry.register(caller.name(), &hello, peer));
     let compressed = codec.is_some();
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
@@ -1144,7 +1158,7 @@ fn abort_all(subs: &mut HashMap<u64, (AbortHandle, Option<Lease>)>) {
     }
 }
 
-/// Read `hello` and answer `welcome`. `Ok(codec)` (`None`: uncompressed)
+/// Read `hello` and answer `welcome`. `Ok((codec, hello))`: `codec` is `None` when uncompressed
 /// when the connection may proceed; on failure the reply (or close frame) is already sent and the
 /// error says why.
 async fn handshake(
@@ -1152,7 +1166,7 @@ async fn handshake(
     caller: &Caller,
     sink: &mut Sink,
     stream: &mut Stream,
-) -> Result<Option<Codec>, String> {
+) -> Result<(Option<Codec>, paseo_protocol::Hello), String> {
     let timeout = ctx.config.server.hello_timeout();
     let deadline = tokio::time::Instant::now() + timeout;
     let hello = loop {
@@ -1204,7 +1218,7 @@ async fn handshake(
         .await
         .map_err(|e| format!("welcome not sent: {e}"))?;
     tracing::debug!(client = ?hello.client, caller = caller.name(), codec = codec.map(Codec::name), "handshake done");
-    Ok(codec)
+    Ok((codec, hello))
 }
 
 /// A pre-welcome error reply (always text).
@@ -1953,6 +1967,7 @@ mod tests {
                 protocol: paseo_protocol::PROTOCOL_VERSION,
                 codecs: vec![],
                 client: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
