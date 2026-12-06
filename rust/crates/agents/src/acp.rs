@@ -197,6 +197,9 @@ impl Conn {
         cwd: &Path,
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
+        // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
+        // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
+        ensure_working_dir(cwd)?;
         let mut cmd = Command::new(&launch.command);
         // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
         // the adapter's: an agent that runs `paseo` must not inherit them.
@@ -637,9 +640,28 @@ pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
         .find(|c| c.is_file())
 }
 
+/// The folder an agent runs in must exist when it is started, as the TypeScript daemon checks it.
+fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
+    if !cwd.is_dir() {
+        anyhow::bail!("Working directory does not exist: {}", cwd.display());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_working_directory_is_named_not_reported_as_a_missing_binary() {
+        let gone = std::env::temp_dir().join(format!("paseo-gone-{}", std::process::id()));
+        let err = ensure_working_dir(&gone).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            format!("Working directory does not exist: {}", gone.display())
+        );
+        assert!(ensure_working_dir(&std::env::temp_dir()).is_ok());
+    }
 
     /// The `initialize` result claude-agent-acp 0.113 sends (trimmed).
     const CLAUDE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,
