@@ -47,10 +47,5 @@ export function resolveSidebarRowTitle(input: {
   workspaceTitleSource: WorkspaceTitleSource;
   hostBadge?: Pick<HostBadgeModel, "label"> | null;
 }): string {
-  return resolveRowTitle({
-    primary: resolveSidebarWorkspacePrimaryLabel(input),
-    spansPlacements: input.workspace.spansPlacements ?? false,
-    hostLabel: input.hostBadge?.label ?? null,
-    directory: input.workspace.workspaceDirectory,
-  });
+  return resolveRowTitle({ primary: resolveSidebarWorkspacePrimaryLabel(input) });
 }

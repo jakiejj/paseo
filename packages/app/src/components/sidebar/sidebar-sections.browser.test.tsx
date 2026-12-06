@@ -522,9 +522,9 @@ describe("sidebar project group across placements", () => {
     vi.useRealTimers();
   });
 
-  it("labels each row with its host and folder when one project spans two hosts", () => {
-    expect(titleOf(LOCAL_ID, "ws-a")).toBe("Sections host · ws-a");
-    expect(titleOf(REMOTE_ID, "ws-b")).toBe("Remote host · ws-b");
+  it("titles each row by its workspace when one project spans two hosts; the host is the tag", () => {
+    expect(titleOf(LOCAL_ID, "ws-a")).toBe("ws-a");
+    expect(titleOf(REMOTE_ID, "ws-b")).toBe("ws-b");
   });
 
   it("offers a host and folder target per placement from the + of a spanning group", () => {

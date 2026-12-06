@@ -5,21 +5,15 @@ export function placementFolder(path: string, workspaceName?: string | null): st
   return parts[parts.length - 1] ?? path;
 }
 
-/** `host · folder`, shown on rows of a group that spans more than one placement. */
+/** `host · folder`: a placement's label in the `+` menu of a group that spans placements. */
 export function placementRowLabel(input: { serverName: string; folder: string }): string {
   return `${input.serverName} · ${input.folder}`;
 }
 
-/** The row title: the workspace's own title, or `host · folder` when its group spans placements. */
-export function resolveRowTitle(input: {
-  primary: string;
-  spansPlacements: boolean;
-  hostLabel: string | null;
-  directory: string;
-}): string {
-  if (!input.spansPlacements || !input.hostLabel) return input.primary;
-  return placementRowLabel({
-    serverName: input.hostLabel,
-    folder: placementFolder(input.directory),
-  });
+/**
+ * The row title: the workspace's own title. The host is the row's tag, so a spanning group's row
+ * does not repeat it here.
+ */
+export function resolveRowTitle(input: { primary: string }): string {
+  return input.primary;
 }
