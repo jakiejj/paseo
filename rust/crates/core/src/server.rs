@@ -1401,9 +1401,11 @@ fn handle(
         )));
     }
     if m.call.is_some() && st.calls.len() >= MAX_CALLS_IN_FLIGHT {
+        // The method says which calls made the burst; a refused routed call names its host too.
         tracing::warn!(
             caller = caller.name(),
             id,
+            method = m.call.as_deref().unwrap_or(""),
             "limit_exceeded: calls in flight"
         );
         return Some(Out::msg(ServerMsg::err(
