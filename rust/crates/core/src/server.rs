@@ -1107,7 +1107,7 @@ async fn run_connection(
         }
     };
 
-    // Tear down: end uploads, abort every running call and subscription.
+    // Tear down: end uploads and subscriptions. Calls in flight keep running (see below).
     conn.close_all();
     abort_all(&mut crate::lock(&state).subs);
     if was_revoked {
@@ -1120,9 +1120,9 @@ async fn run_connection(
             .send(Out::Close(CLOSE_TOKEN_REVOKED, "token revoked"))
             .await;
     }
-    for (_, h) in crate::lock(&state).calls.drain() {
-        h.abort();
-    }
+    // Calls keep running to completion: their replies have no socket to reach, but their effects
+    // still apply, as in the TypeScript daemon. Subscriptions end with the connection (above).
+    crate::lock(&state).calls.clear();
     drop(out_tx);
     let _ = writer.await;
     reason

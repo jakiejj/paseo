@@ -1481,3 +1481,71 @@ async fn local_socket_needs_no_token() -> anyhow::Result<()> {
     assert!(!path.exists());
     Ok(())
 }
+
+/// A call the client has stopped waiting for still runs to completion; only its reply is dropped.
+/// A dropped connection ends its subscriptions, as the TypeScript daemon does.
+#[tokio::test]
+async fn calls_outlive_a_dropped_connection_but_its_subscriptions_end() -> anyhow::Result<()> {
+    let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    reg.method(
+        "slow.write",
+        paseo_core::MethodOpts::client("writes after 300 ms"),
+        move |_req, _: Value| {
+            let flag = flag.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({}))
+            }
+        },
+    );
+    reg.topic::<paseo_core::Empty, _, _>(
+        "slow",
+        paseo_core::MethodOpts::client("snapshot after 300 ms"),
+        |req| async move {
+            let snap = Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Ok(json!([]))
+            });
+            req.ctx.changes.subscribe("slow", None, None, snap).await
+        },
+    );
+    ctx.install_registry(reg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let (_, token) = ctx.auth.issue_client("cli").await?;
+
+    let idle = ctx.changes.listener_count();
+    let mut ws = raw(&url, &token).await?;
+    ws.send(Message::Text(
+        json!({"id": 1, "call": "slow.write", "params": {}}).to_string().into(),
+    ))
+    .await?;
+    ws.send(Message::Text(
+        json!({"id": 2, "sub": "slow", "params": {}}).to_string().into(),
+    ))
+    .await?;
+    // Let the server take the call and the subscription, then drop the socket before either answers.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(ws);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the call was aborted with the connection"))?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ctx.changes.listener_count() > idle {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the subscription outlived its connection"))?;
+    Ok(())
+}
