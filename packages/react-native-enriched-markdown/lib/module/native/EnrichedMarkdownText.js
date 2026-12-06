@@ -1,14 +1,14 @@
-"use strict";
-
-import { useMemo, useCallback, useRef, useEffect } from 'react';
-import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
-import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
-import { isLinkRecognitionEqual, toNativeLinkRecognition } from "../utils/regexParser.js";
+import { forwardRef, useMemo, useCallback, useImperativeHandle, useRef, useEffect } from 'react';
+import { Platform } from 'react-native';
+import EnrichedMarkdownTextNativeComponent, { Commands as TextNativeCommands } from '../EnrichedMarkdownTextNativeComponent';
+import EnrichedMarkdownNativeComponent, { Commands as NativeCommands } from '../EnrichedMarkdownNativeComponent';
+import { parseSpanRects } from '../spanRects';
+import { isLinkRecognitionEqual, toNativeLinkRecognition } from '../utils/regexParser';
 import { normalizeMarkdownStyle } from '../normalizeMarkdownStyle';
-import { isLinkPillContentEqual, normalizeLinkPillContent } from "../linkVariantUtils.js";
-import { dispatchLinkContextMenuItem, isLinkContextMenuItemsEqual, normalizeLinkContextMenuItems } from "../linkContextMenuUtils.js";
-import { resolveAccessibilityLabels } from "../accessibilityLabelDefaults.js";
-import { normalizeMenuItem, normalizeLegacyBooleanMenuItem } from "../normalizeMenuItem.js";
+import { isLinkPillContentEqual, normalizeLinkPillContent } from '../linkVariantUtils';
+import { dispatchLinkContextMenuItem, isLinkContextMenuItemsEqual, normalizeLinkContextMenuItems } from '../linkContextMenuUtils';
+import { resolveAccessibilityLabels } from '../accessibilityLabelDefaults';
+import { normalizeMenuItem, normalizeLegacyBooleanMenuItem } from '../normalizeMenuItem';
 import { jsx as _jsx } from "react/jsx-runtime";
 // Default English labels for the built-in selection menu actions. Defaults are
 // resolved here (JS-side) so the native code always receives a concrete string.
@@ -69,7 +69,10 @@ const defaultMd4cFlags = {
   preserveBlankLines: false,
   admonitions: true
 };
-export const EnrichedMarkdownText = ({
+
+/** The imperative handle of `EnrichedMarkdownText` on iOS: layout queries over the rendered text. */
+
+const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdownTextView({
   markdown,
   markdownStyle = {},
   containerStyle,
@@ -108,7 +111,7 @@ export const EnrichedMarkdownText = ({
   ellipsizeMode,
   renderers: _renderers,
   ...rest
-}) => {
+}, ref) {
   // An equal config keeps the previous object, so an inline literal does not
   // re-send the prop on every render.
   const linkRecognitionRef = useRef(undefined);
@@ -301,7 +304,42 @@ export const EnrichedMarkdownText = ({
     };
   }, [selectionMenuConfig]);
   const resolvedAccessibilityLabels = useMemo(() => resolveAccessibilityLabels(accessibilityLabels), [accessibilityLabels]);
+  const textRef = useRef(null);
+  const githubRef = useRef(null);
+  const spanRequests = useRef(new Map());
+  const nextSpanRequestId = useRef(0);
+  const handleRequestSpanRectsResult = useCallback(event => {
+    const {
+      requestId,
+      lines
+    } = event.nativeEvent;
+    const request = spanRequests.current.get(requestId);
+    if (!request) return;
+    spanRequests.current.delete(requestId);
+    request.resolve(parseSpanRects(lines));
+  }, []);
+  useImperativeHandle(ref, () => ({
+    getSpanRects: (start, end) => {
+      // The commands and their result event exist on iOS only; elsewhere the range has no rects.
+      if (Platform.OS !== 'ios') return Promise.resolve([]);
+      const github = flavor === 'github' ? githubRef.current : null;
+      const text = flavor === 'github' ? null : textRef.current;
+      if (!github && !text) return Promise.resolve([]);
+      return new Promise(resolve => {
+        const requestId = nextSpanRequestId.current++;
+        spanRequests.current.set(requestId, {
+          resolve
+        });
+        if (github) {
+          NativeCommands.requestSpanRects(github, requestId, start, end);
+        } else if (text) {
+          TextNativeCommands.requestSpanRects(text, requestId, start, end);
+        }
+      });
+    }
+  }), [flavor]);
   const sharedProps = {
+    onRequestSpanRectsResult: handleRequestSpanRectsResult,
     markdown,
     linkRecognition: nativeLinkRecognition,
     markdownStyle: normalizedStyle,
@@ -346,12 +384,14 @@ export const EnrichedMarkdownText = ({
   };
   if (flavor === 'github') {
     return /*#__PURE__*/_jsx(EnrichedMarkdownNativeComponent, {
-      ...sharedProps
+      ...sharedProps,
+      ref: githubRef
     });
   }
   return /*#__PURE__*/_jsx(EnrichedMarkdownTextNativeComponent, {
-    ...sharedProps
+    ...sharedProps,
+    ref: textRef
   });
-};
+});
+export const EnrichedMarkdownText = EnrichedMarkdownTextView;
 export default EnrichedMarkdownText;
-//# sourceMappingURL=EnrichedMarkdownText.js.map

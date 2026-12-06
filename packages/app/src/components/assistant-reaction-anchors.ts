@@ -1,10 +1,17 @@
-// Places a reply's reaction chips on the span they answer. Only web can find that span in the
-// rendered reply (`assistant-reaction-anchors.web.ts`). Everywhere else, and for a reaction whose
-// span no longer occurs in the reply, the chip stays in the row under the reply. This file is that
-// fallback: native has no line layout for the markdown renderer's text.
+// Places a reply's reaction chips on the span they answer. Native asks the text view where the
+// span's line boxes are (`assistant-selection-copy/span-rects.ts`). Web finds the span in the
+// rendered reply (`assistant-reaction-anchors.web.ts`). A reaction whose span cannot be measured
+// (before layout, span not found, call failed) stays in the chip row under the reply.
 
-import type { RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import type { View } from "react-native";
+import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
+import {
+  anchorKey,
+  placeReactions,
+  useSpanRects,
+  type SpanAnchor,
+} from "@/assistant-selection-copy/span-rects";
 import type { ReplyReaction } from "@/types/stream";
 
 export interface AnchorRect {
@@ -30,10 +37,26 @@ export interface AnchoredReactions {
   unplaced: ReplyReaction[];
 }
 
+function spanAnchorsOf(reactions: readonly ReplyReaction[] | undefined): SpanAnchor[] {
+  const seen = new Map<string, SpanAnchor>();
+  for (const reaction of reactions ?? []) {
+    const anchor = reaction.anchor;
+    if (!anchor) continue;
+    const key = anchorKey(anchor.occurrence, anchor.quote);
+    if (!seen.has(key)) seen.set(key, { key, quote: anchor.quote, occurrence: anchor.occurrence });
+  }
+  return [...seen.values()];
+}
+
 export function useAnchoredReactions(
-  _container: RefObject<View | null>,
+  container: RefObject<View | null>,
   reactions: readonly ReplyReaction[] | undefined,
-  _contentKey: string,
+  contentKey: string,
+  text: RefObject<EnrichedMarkdownTextInstance | null>,
+  layoutKey: string,
 ): AnchoredReactions {
-  return { groups: [], unplaced: reactions ? [...reactions] : [] };
+  const anchors = useMemo(() => spanAnchorsOf(reactions), [reactions]);
+  const rects = useSpanRects(container, text, contentKey, anchors, layoutKey);
+
+  return useMemo(() => placeReactions(reactions, rects), [reactions, rects]);
 }

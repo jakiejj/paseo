@@ -22,6 +22,13 @@ import {
   useAssistantSelectionMenu,
 } from "@/assistant-selection-copy/actions";
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
+import {
+  lastAnchorLine,
+  placeAfterLine,
+  useSpanRects,
+  type SpanAnchor,
+} from "@/assistant-selection-copy/span-rects";
+import { QUOTE_REPLY_WIDTH } from "@/assistant-selection-copy/quote-reply-row";
 import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
@@ -85,6 +92,7 @@ import {
   XCircle,
 } from "lucide-react-native";
 import type { ComponentType, ReactNode } from "react";
+import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
 import * as React from "react";
 import {
   createContext,
@@ -1172,7 +1180,48 @@ export const AssistantMessage = memo(function AssistantMessage({
   const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
   const quoteDraft = useAssistantQuoteDraft(messageId);
   const containerRef = useRef<View>(null);
-  const anchored = useAnchoredReactions(containerRef, chips, revealedMessage);
+  const replyTextRef = useRef<EnrichedMarkdownTextInstance>(null);
+  // The row's size: a change re-measures the spans placed against it (native).
+  const [rowSize, setRowSize] = useState({ width: 0, height: 0 });
+  const rowLayoutKey = `${rowSize.width}x${rowSize.height}`;
+  const anchored = useAnchoredReactions(
+    containerRef,
+    chips,
+    revealedMessage,
+    replyTextRef,
+    rowLayoutKey,
+  );
+  const draftQuote = quoteDraft?.draft?.markdown;
+  const draftOccurrence = quoteDraft?.draft?.occurrence;
+  const draftAnchors = useMemo<SpanAnchor[]>(
+    () =>
+      draftQuote !== undefined && draftOccurrence !== undefined
+        ? [{ key: "draft", quote: draftQuote, occurrence: draftOccurrence }]
+        : [],
+    [draftQuote, draftOccurrence],
+  );
+  const draftRects = useSpanRects(
+    containerRef,
+    replyTextRef,
+    revealedMessage,
+    draftAnchors,
+    rowLayoutKey,
+  );
+  const draftLine = lastAnchorLine(draftRects.draft ?? []);
+  // The quote input sits after the span like a reaction's chips; without a measured span it stays
+  // under the reply.
+  const draftStyle = useMemo(
+    () =>
+      draftLine && rowSize.width > 0
+        ? {
+            position: "absolute" as const,
+            zIndex: 1,
+            marginTop: 0,
+            ...placeAfterLine(draftLine, rowSize.width, QUOTE_REPLY_WIDTH),
+          }
+        : undefined,
+    [draftLine, rowSize.width],
+  );
   const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
@@ -1199,7 +1248,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   }, [messageId, occurrenceKey, revealedMessage.length]);
 
   const measureMessage = useStableEvent((event: import("react-native").LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
     setAssistantMessageHeight({ markdown: revealedMessage, ...event.nativeEvent.layout });
+    setRowSize((current) =>
+      current.width === width && current.height === height ? current : { width, height },
+    );
   });
   return (
     <View
@@ -1217,9 +1270,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         workspaceRoot={workspaceRoot}
         serverId={serverId}
         contextMenuItems={selectionMenu}
+        spanTextRef={replyTextRef}
       />
       {quoteDraft ? (
         <QuoteReplyRow
+          style={draftStyle}
           onSubmit={quoteDraft.submit}
           onCancel={quoteDraft.cancel}
           onTouchStart={quoteDraft.markInside}

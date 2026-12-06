@@ -1,9 +1,12 @@
 import {
   codegenNativeComponent,
+  codegenNativeCommands,
   type ViewProps,
   type CodegenTypes,
   type ColorValue,
+  type HostComponent,
 } from 'react-native';
+import type React from 'react';
 
 // All block styles extend this interface
 interface BaseBlockStyleInternal {
@@ -294,6 +297,13 @@ export interface TaskListItemPressEvent {
   text: string;
 }
 
+/** Line boxes of a text range, in window coordinates: x, y, width, height per line. */
+export interface OnRequestSpanRectsResultEvent {
+  requestId: CodegenTypes.Int32;
+  /** JSON: an array of [x, y, width, height] per line box, window coordinates. */
+  lines: string;
+}
+
 export interface CopyPressEvent {
   code: string;
   language: string;
@@ -516,6 +526,8 @@ export interface NativeProps extends ViewProps {
    * action. Receives the copied code and its language.
    */
   onCopyPress?: CodegenTypes.BubblingEventHandler<CopyPressEvent>;
+  /** Answers `Commands.requestSpanRects`, matched to the request by `requestId`. */
+  onRequestSpanRectsResult?: CodegenTypes.DirectEventHandler<OnRequestSpanRectsResultEvent>;
   /** Fired when a fenced code block is tapped. Receives its code and language. */
   onCodeBlockPress?: CodegenTypes.BubblingEventHandler<CodeBlockPressEvent>;
   /**
@@ -686,6 +698,22 @@ export interface NativeProps extends ViewProps {
   ellipsizeMode?: CodegenTypes.WithDefault<string, 'tail'>;
 }
 
+type ComponentType = HostComponent<NativeProps>;
+
+interface NativeCommands {
+  requestSpanRects: (
+    viewRef: React.ElementRef<ComponentType>,
+    requestId: CodegenTypes.Int32,
+    start: CodegenTypes.Int32,
+    end: CodegenTypes.Int32
+  ) => void;
+}
+
+// Fabric commands return nothing; the offsets are answered by onRequestSpanRectsResult.
+export const Commands: NativeCommands = codegenNativeCommands<NativeCommands>({
+  supportedCommands: ['requestSpanRects'],
+});
+
 export default codegenNativeComponent<NativeProps>('EnrichedMarkdown', {
   interfaceOnly: true,
-});
+}) as ComponentType;

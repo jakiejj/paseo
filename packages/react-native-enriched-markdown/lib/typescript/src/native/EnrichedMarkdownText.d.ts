@@ -1,9 +1,19 @@
+import { type SpanLineRect } from '../spanRects';
 import type { MarkdownStyle, Md4cFlags } from '../types/MarkdownStyle';
 import type { EnrichedMarkdownTextProps, StreamingConfig, ContextMenuItem, SelectionMenuConfig, SelectionMenuPluralLabels } from '../types/MarkdownTextProps';
 import type { LinkPressEvent, LinkLongPressEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent } from '../types/events';
 export type { MarkdownStyle, Md4cFlags };
 export type { EnrichedMarkdownTextProps, StreamingConfig, ContextMenuItem, SelectionMenuConfig, SelectionMenuPluralLabels, };
 export type { LinkPressEvent, LinkLongPressEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent, };
-export declare const EnrichedMarkdownText: ({ markdown, markdownStyle, containerStyle, onLinkPress, onLinkLongPress, onImagePress, onTaskListItemPress, enableTaskListItemToggle, onCopyPress, onLatexError, onCodeBlockPress, enableBlockContextMenu, enableLinkPreview, selectable, md4cFlags, allowFontScaling, maxFontSizeMultiplier, allowTrailingMargin, flavor, streamingAnimation, streamingConfig, spoilerOverlay, contextMenuItems, linkContextMenuItems, imageRequestHeaders, linkPillContent, linkRecognition, selectionMenuConfig, accessibilityLabels, selectionColor, selectionHandleColor, textBreakStrategy, lineBreakStrategyIOS, writingDirection, numberOfLines, ellipsizeMode, renderers: _renderers, ...rest }: EnrichedMarkdownTextProps) => import("react/jsx-runtime").JSX.Element;
+/** The imperative handle of `EnrichedMarkdownText` on iOS: layout queries over the rendered text. */
+export type { SpanLineRect } from '../spanRects';
+export interface EnrichedMarkdownTextInstance {
+    /**
+     * Line boxes of the rendered text from `start` to `end` (UTF-16 offsets into the text as
+     * laid out, one line per source line), in window coordinates, one per line. Empty when the
+     * range has no text or the platform has no layout query.
+     */
+    getSpanRects: (start: number, end: number) => Promise<SpanLineRect[]>;
+}
+export declare const EnrichedMarkdownText: import("react").ForwardRefExoticComponent<EnrichedMarkdownTextProps & import("react").RefAttributes<EnrichedMarkdownTextInstance>>;
 export default EnrichedMarkdownText;
-//# sourceMappingURL=EnrichedMarkdownText.d.ts.map

@@ -19,7 +19,7 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
@@ -40,6 +40,11 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   struct OnCopyPress {
       std::string code;
     std::string language;
+    };
+
+  struct OnRequestSpanRectsResult {
+      int requestId;
+    std::string lines;
     };
 
   struct OnCodeBlockPress {
@@ -74,6 +79,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   void onTaskListItemPress(OnTaskListItemPress value) const;
 
   void onCopyPress(OnCopyPress value) const;
+
+  void onRequestSpanRectsResult(OnRequestSpanRectsResult value) const;
 
   void onCodeBlockPress(OnCodeBlockPress value) const;
 
@@ -299,7 +306,7 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
@@ -320,6 +327,11 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   struct OnCopyPress {
       std::string code;
     std::string language;
+    };
+
+  struct OnRequestSpanRectsResult {
+      int requestId;
+    std::string lines;
     };
 
   struct OnCodeBlockPress {
@@ -354,6 +366,8 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   void onTaskListItemPress(OnTaskListItemPress value) const;
 
   void onCopyPress(OnCopyPress value) const;
+
+  void onRequestSpanRectsResult(OnRequestSpanRectsResult value) const;
 
   void onCodeBlockPress(OnCodeBlockPress value) const;
 

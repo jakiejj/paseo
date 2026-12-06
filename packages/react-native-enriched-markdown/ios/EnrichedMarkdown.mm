@@ -31,6 +31,7 @@
 #import "ENRMDynamicBlockProps.h"
 #import "ENRMSpoilerCapable.h"
 #import "ENRMSpoilerOverlayView.h"
+#import "ENRMSpanRects.h"
 #import "ENRMSpoilerTapUtils.h"
 #import "EnrichedMarkdownInternalText.h"
 #import "FontScaleObserver.h"
@@ -1474,6 +1475,42 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
   [super mouseDown:event];
 }
 #endif
+
+- (void)handleCommand:(const NSString *)commandName args:(const NSArray *)args
+{
+  RCTEnrichedMarkdownHandleCommand(self, commandName, args);
+}
+
+/// Text segments are joined with "\n" in document order, the basis the JS side reads. A segment
+/// that is not text (code block, table, math, quote container) has no text in that basis, so
+/// the answer is empty and the caller falls back.
+- (void)requestSpanRects:(NSInteger)requestId start:(NSInteger)start end:(NSInteger)end
+{
+  NSMutableArray<NSValue *> *rects = [NSMutableArray array];
+  if (start >= 0 && end > start) {
+    NSUInteger offset = 0;
+    NSUInteger index = 0;
+    for (RCTUIView *segment in _segmentViews) {
+      if (![segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
+        [rects removeAllObjects];
+        break;
+      }
+      ENRMPlatformTextView *textView = ((EnrichedMarkdownInternalText *)segment).textView;
+      if (index++ > 0)
+        offset += 1;
+      NSUInteger length = textView.textStorage.length;
+      NSRange hit = NSIntersectionRange(NSMakeRange(offset, length), NSMakeRange(start, end - start));
+      if (hit.length > 0)
+        [rects addObjectsFromArray:ENRMSpanLineRects(textView, NSMakeRange(hit.location - offset, hit.length))];
+      offset += length;
+    }
+  }
+  auto emitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
+  if (emitter) {
+    NSString *json = ENRMSpanRectsJSON(rects);
+    emitter->onRequestSpanRectsResult({.requestId = static_cast<int>(requestId), .lines = std::string(json.UTF8String)});
+  }
+}
 
 - (void)emitLinkPress:(NSString *)url sourceType:(NSString *)sourceType
 {

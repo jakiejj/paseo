@@ -130,15 +130,21 @@ export function occurrenceAtOffset(
 export interface QuoteDraft {
   messageId: string;
   markdown: string;
+  /** Which match of `markdown` in the reply the quote was taken from; its input is placed after it. */
+  occurrence?: number;
 }
 
 /** The draft a quote of `markdown` in the message `messageId` opens; null for an empty selection. */
-export function openQuoteDraft(markdown: string, messageId: string): QuoteDraft | null {
-  return formatQuote(markdown) ? { messageId, markdown } : null;
+export function openQuoteDraft(
+  markdown: string,
+  messageId: string,
+  occurrence?: number,
+): QuoteDraft | null {
+  return formatQuote(markdown) ? { messageId, markdown, occurrence } : null;
 }
 
 export type QuoteDraftAction =
-  | { type: "open"; markdown: string; messageId: string }
+  | { type: "open"; markdown: string; messageId: string; occurrence?: number }
   /** A tap outside the draft's input, or the chat list starting to scroll. Appends nothing. */
   | { type: "close" };
 
@@ -147,6 +153,7 @@ export function reduceQuoteDraft(
   _draft: QuoteDraft | null,
   action: QuoteDraftAction,
 ): QuoteDraft | null {
-  if (action.type === "open") return openQuoteDraft(action.markdown, action.messageId);
+  if (action.type === "open")
+    return openQuoteDraft(action.markdown, action.messageId, action.occurrence);
   return null;
 }

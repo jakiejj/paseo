@@ -14,8 +14,54 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @protocol RCTEnrichedMarkdownViewProtocol <NSObject>
-
+- (void)requestSpanRects:(NSInteger)requestId start:(NSInteger)start end:(NSInteger)end;
 @end
+
+RCT_EXTERN inline void RCTEnrichedMarkdownHandleCommand(
+  id<RCTEnrichedMarkdownViewProtocol> componentView,
+  NSString const *commandName,
+  NSArray const *args)
+{
+  if ([commandName isEqualToString:@"requestSpanRects"]) {
+#if RCT_DEBUG
+  if ([args count] != 3) {
+    RCTLogError(@"%@ command %@ received %d arguments, expected %d.", @"EnrichedMarkdown", commandName, (int)[args count], 3);
+    return;
+  }
+#endif
+
+  NSObject *arg0 = args[0];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg0, [NSNumber class], @"number", @"EnrichedMarkdown", commandName, @"1st")) {
+    return;
+  }
+#endif
+  NSInteger requestId = [(NSNumber *)arg0 intValue];
+
+NSObject *arg1 = args[1];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg1, [NSNumber class], @"number", @"EnrichedMarkdown", commandName, @"2nd")) {
+    return;
+  }
+#endif
+  NSInteger start = [(NSNumber *)arg1 intValue];
+
+NSObject *arg2 = args[2];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg2, [NSNumber class], @"number", @"EnrichedMarkdown", commandName, @"3rd")) {
+    return;
+  }
+#endif
+  NSInteger end = [(NSNumber *)arg2 intValue];
+
+  [componentView requestSpanRects:requestId start:start end:end];
+  return;
+}
+
+#if RCT_DEBUG
+  RCTLogError(@"%@ received command %@, which is not a supported command.", @"EnrichedMarkdown", commandName);
+#endif
+}
 
 @protocol RCTEnrichedMarkdownTextInputViewProtocol <NSObject>
 - (void)focus;
@@ -460,7 +506,53 @@ if ([commandName isEqualToString:@"requestCaretRect"]) {
 }
 
 @protocol RCTEnrichedMarkdownTextViewProtocol <NSObject>
-
+- (void)requestSpanRects:(NSInteger)requestId start:(NSInteger)start end:(NSInteger)end;
 @end
+
+RCT_EXTERN inline void RCTEnrichedMarkdownTextHandleCommand(
+  id<RCTEnrichedMarkdownTextViewProtocol> componentView,
+  NSString const *commandName,
+  NSArray const *args)
+{
+  if ([commandName isEqualToString:@"requestSpanRects"]) {
+#if RCT_DEBUG
+  if ([args count] != 3) {
+    RCTLogError(@"%@ command %@ received %d arguments, expected %d.", @"EnrichedMarkdownText", commandName, (int)[args count], 3);
+    return;
+  }
+#endif
+
+  NSObject *arg0 = args[0];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg0, [NSNumber class], @"number", @"EnrichedMarkdownText", commandName, @"1st")) {
+    return;
+  }
+#endif
+  NSInteger requestId = [(NSNumber *)arg0 intValue];
+
+NSObject *arg1 = args[1];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg1, [NSNumber class], @"number", @"EnrichedMarkdownText", commandName, @"2nd")) {
+    return;
+  }
+#endif
+  NSInteger start = [(NSNumber *)arg1 intValue];
+
+NSObject *arg2 = args[2];
+#if RCT_DEBUG
+  if (!RCTValidateTypeOfViewCommandArgument(arg2, [NSNumber class], @"number", @"EnrichedMarkdownText", commandName, @"3rd")) {
+    return;
+  }
+#endif
+  NSInteger end = [(NSNumber *)arg2 intValue];
+
+  [componentView requestSpanRects:requestId start:start end:end];
+  return;
+}
+
+#if RCT_DEBUG
+  RCTLogError(@"%@ received command %@, which is not a supported command.", @"EnrichedMarkdownText", commandName);
+#endif
+}
 
 NS_ASSUME_NONNULL_END

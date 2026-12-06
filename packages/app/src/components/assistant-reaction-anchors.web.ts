@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import type { View } from "react-native";
+import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
 import {
   ANCHOR_GAP,
   lastLine,
@@ -73,6 +74,9 @@ export function useAnchoredReactions(
   containerRef: RefObject<View | null>,
   reactions: readonly ReplyReaction[] | undefined,
   contentKey: string,
+  // Native only: the text view and the row size it is placed against.
+  _text: RefObject<EnrichedMarkdownTextInstance | null>,
+  _layoutKey: string,
 ): AnchoredReactions {
   const [layout, setLayout] = useState<AnchoredReactions | null>(null);
 

@@ -12,6 +12,7 @@
 #import "ENRMMarkdownParser.h"
 #import "ENRMMarkdownTextView.h"
 #import "ENRMSpoilerOverlayManager.h"
+#import "ENRMSpanRects.h"
 #import "ENRMSpoilerTapUtils.h"
 #import "ENRMTailFadeInAnimator.h"
 #import "ENRMTextInteractionUtils.h"
@@ -907,6 +908,23 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
   }
 
   return [super touchEventEmitterAtPoint:point];
+}
+
+- (void)handleCommand:(const NSString *)commandName args:(const NSArray *)args
+{
+  RCTEnrichedMarkdownTextHandleCommand(self, commandName, args);
+}
+
+- (void)requestSpanRects:(NSInteger)requestId start:(NSInteger)start end:(NSInteger)end
+{
+  NSArray<NSValue *> *rects = @[];
+  if (start >= 0 && end > start)
+    rects = ENRMSpanLineRects(_textView, NSMakeRange(start, end - start));
+  auto emitter = std::static_pointer_cast<EnrichedMarkdownTextEventEmitter const>(_eventEmitter);
+  if (emitter) {
+    NSString *json = ENRMSpanRectsJSON(rects);
+    emitter->onRequestSpanRectsResult({.requestId = static_cast<int>(requestId), .lines = std::string(json.UTF8String)});
+  }
 }
 
 - (void)emitLinkPress:(NSString *)url sourceType:(NSString *)sourceType

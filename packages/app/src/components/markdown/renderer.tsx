@@ -1,7 +1,17 @@
-import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import {
+  forwardRef,
+  memo,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   EnrichedMarkdownText,
+  type EnrichedMarkdownTextInstance,
   type TextContextMenuItem,
   type LinkPressEvent,
 } from "react-native-enriched-markdown";
@@ -87,6 +97,11 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   softBreaks?: MarkdownSoftBreaks;
   /** Native only: extra items in the text selection menu. */
   contextMenuItems?: TextContextMenuItem[];
+  /**
+   * Native only: receives the text view of the whole reply, when the reply is one text view,
+   * so a caller can ask where a span of it sits. Unset while the reply is split into parts.
+   */
+  spanTextRef?: RefObject<EnrichedMarkdownTextInstance | null>;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -121,6 +136,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
             text={part.text}
             streaming={part.streaming}
             imageOccurrence={imageOccurrence}
+            spanTextRef={part.text === props.text ? props.spanTextRef : undefined}
           />
         );
       })}
@@ -156,10 +172,13 @@ type ReadMarkdownLink =
   | { kind: "inert" };
 
 /** The text view, with the long press its menu needs on native. */
-function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
+const MarkdownText = forwardRef<
+  EnrichedMarkdownTextInstance,
+  ComponentProps<typeof ThemedMarkdown> & { markdown: string }
+>(function MarkdownText(props, ref) {
   const longPress = useLinkMenuLongPress(props.markdown);
-  return <ThemedMarkdown {...props} {...longPress} />;
-}
+  return <ThemedMarkdown {...props} {...longPress} ref={ref} />;
+});
 
 function resolveHostImageContext(
   destinations: MarkdownDestinations,
@@ -196,6 +215,7 @@ const MarkdownPart = memo(function MarkdownPart({
   commandHints = null,
   imageOccurrence,
   contextMenuItems,
+  spanTextRef,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
@@ -287,6 +307,7 @@ const MarkdownPart = memo(function MarkdownPart({
             ) : (
               <MarkdownText
                 key={`${segment.kind}:${segment.id}`}
+                ref={spanTextRef && segments.length === 1 && !isWeb ? spanTextRef : undefined}
                 markdown={segment.source}
                 uniProps={pickMarkdownStyle(compact, muted)}
                 flavor="github"

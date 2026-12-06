@@ -1,7 +1,24 @@
-import { useMemo, useCallback, useRef, useEffect } from 'react';
-import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
-import type { MarkdownStyleInternal } from '../EnrichedMarkdownTextNativeComponent';
-import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
+import {
+  forwardRef,
+  useMemo,
+  useCallback,
+  useImperativeHandle,
+  useRef,
+  useEffect,
+  type ElementRef,
+} from 'react';
+import { Platform } from 'react-native';
+import EnrichedMarkdownTextNativeComponent, {
+  Commands as TextNativeCommands,
+} from '../EnrichedMarkdownTextNativeComponent';
+import type {
+  MarkdownStyleInternal,
+  OnRequestSpanRectsResultEvent,
+} from '../EnrichedMarkdownTextNativeComponent';
+import EnrichedMarkdownNativeComponent, {
+  Commands as NativeCommands,
+} from '../EnrichedMarkdownNativeComponent';
+import { parseSpanRects, type SpanLineRect } from '../spanRects';
 import {
   isLinkRecognitionEqual,
   toNativeLinkRecognition,
@@ -133,7 +150,27 @@ const defaultMd4cFlags: Md4cFlags = {
   admonitions: true,
 };
 
-export const EnrichedMarkdownText = ({
+/** The imperative handle of `EnrichedMarkdownText` on iOS: layout queries over the rendered text. */
+export type { SpanLineRect } from '../spanRects';
+
+export interface EnrichedMarkdownTextInstance {
+  /**
+   * Line boxes of the rendered text from `start` to `end` (UTF-16 offsets into the text as
+   * laid out, one line per source line), in window coordinates, one per line. Empty when the
+   * range has no text or the platform has no layout query.
+   */
+  getSpanRects: (start: number, end: number) => Promise<SpanLineRect[]>;
+}
+
+interface SpanRectsRequest {
+  resolve: (rects: SpanLineRect[]) => void;
+}
+
+const EnrichedMarkdownTextView = forwardRef<
+  EnrichedMarkdownTextInstance,
+  EnrichedMarkdownTextProps
+>(function EnrichedMarkdownTextView(
+{
   markdown,
   markdownStyle = {},
   containerStyle,
@@ -172,7 +209,9 @@ export const EnrichedMarkdownText = ({
   ellipsizeMode,
   renderers: _renderers,
   ...rest
-}: EnrichedMarkdownTextProps) => {
+}: EnrichedMarkdownTextProps,
+  ref
+) {
   // An equal config keeps the previous object, so an inline literal does not
   // re-send the prop on every render.
   const linkRecognitionRef = useRef<LinkRecognitionNative | undefined>(
@@ -414,7 +453,45 @@ export const EnrichedMarkdownText = ({
     [accessibilityLabels]
   );
 
+  const textRef = useRef<ElementRef<typeof EnrichedMarkdownTextNativeComponent> | null>(null);
+  const githubRef = useRef<ElementRef<typeof EnrichedMarkdownNativeComponent> | null>(null);
+  const spanRequests = useRef(new Map<number, SpanRectsRequest>());
+  const nextSpanRequestId = useRef(0);
+  const handleRequestSpanRectsResult = useCallback(
+    (event: NativeSyntheticEvent<OnRequestSpanRectsResultEvent>) => {
+      const { requestId, lines } = event.nativeEvent;
+      const request = spanRequests.current.get(requestId);
+      if (!request) return;
+      spanRequests.current.delete(requestId);
+      request.resolve(parseSpanRects(lines));
+    },
+    []
+  );
+  useImperativeHandle(
+    ref,
+    () => ({
+      getSpanRects: (start: number, end: number) => {
+        // The commands and their result event exist on iOS only; elsewhere the range has no rects.
+        if (Platform.OS !== 'ios') return Promise.resolve([]);
+        const github = flavor === 'github' ? githubRef.current : null;
+        const text = flavor === 'github' ? null : textRef.current;
+        if (!github && !text) return Promise.resolve([]);
+        return new Promise<SpanLineRect[]>((resolve) => {
+          const requestId = nextSpanRequestId.current++;
+          spanRequests.current.set(requestId, { resolve });
+          if (github) {
+            NativeCommands.requestSpanRects(github, requestId, start, end);
+          } else if (text) {
+            TextNativeCommands.requestSpanRects(text, requestId, start, end);
+          }
+        });
+      },
+    }),
+    [flavor]
+  );
+
   const sharedProps = {
+    onRequestSpanRectsResult: handleRequestSpanRectsResult,
     markdown,
     linkRecognition: nativeLinkRecognition,
     markdownStyle: normalizedStyle,
@@ -459,10 +536,22 @@ export const EnrichedMarkdownText = ({
   };
 
   if (flavor === 'github') {
-    return <EnrichedMarkdownNativeComponent {...sharedProps} />;
+    return (
+      <EnrichedMarkdownNativeComponent
+        {...sharedProps}
+        ref={githubRef}
+      />
+    );
   }
 
-  return <EnrichedMarkdownTextNativeComponent {...sharedProps} />;
-};
+  return (
+    <EnrichedMarkdownTextNativeComponent
+      {...sharedProps}
+      ref={textRef}
+    />
+  );
+});
+
+export const EnrichedMarkdownText = EnrichedMarkdownTextView;
 
 export default EnrichedMarkdownText;

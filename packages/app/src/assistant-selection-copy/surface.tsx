@@ -20,8 +20,9 @@ interface AssistantSelectionCopySurfaceProps {
 }
 
 /**
- * Native Quote opens a reply input in the message row the selection is in (`message.tsx`), where
- * native reaction chips also sit: the renderer exposes no line layout to place it beside the span.
+ * Native Quote opens a reply input in the message row the selection is in (`message.tsx`). The row
+ * places it after the quoted span once the text view reports the span's line boxes (`span-rects.ts`),
+ * and under the reply until then.
  * One draft is open at a time; opening another replaces it.
  *
  * The draft closes on a touch that starts outside its input, and when the chat list starts to
@@ -38,8 +39,8 @@ export function AssistantSelectionCopySurface({
   const [draft, dispatch] = useReducer(reduceQuoteDraft, null);
   const touchInsideDraftRef = useRef(false);
 
-  const openQuote = useCallback((markdown: string, messageId: string) => {
-    dispatch({ type: "open", markdown, messageId });
+  const openQuote = useCallback((markdown: string, messageId: string, occurrence?: number) => {
+    dispatch({ type: "open", markdown, messageId, occurrence });
   }, []);
   const actions = useMemo(
     () => ({ openQuote: onQuote ? openQuote : undefined, onReact }),

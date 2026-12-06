@@ -6,7 +6,7 @@ import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft } from "./quote";
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
 export interface AssistantSelectionActions {
   /** Open the reply input under the message the selection is in, quoting the selection. */
-  openQuote?: (markdown: string, messageId: string) => void;
+  openQuote?: (markdown: string, messageId: string, occurrence?: number) => void;
   /**
    * Reply to the message the selection is in with an emoji and the quoted text. `occurrence` is
    * which match of the quote the selection is, when the surface could tell.
@@ -65,8 +65,11 @@ export function buildSelectionMenu(
   if (openQuote && messageId) {
     items.push({
       text: labels.quote,
-      onPress: ({ text }) => {
-        if (text.trim()) openQuote(text, messageId);
+      onPress: ({ text, selection }) => {
+        if (!text.trim()) return;
+        const occurrence =
+          source === undefined ? undefined : occurrenceAtOffset(source, text, selection.start);
+        openQuote(text, messageId, occurrence);
       },
     });
   }

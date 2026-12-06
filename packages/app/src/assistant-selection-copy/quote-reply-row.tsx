@@ -1,8 +1,10 @@
 import { useCallback, useState } from "react";
-import { View } from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { FormTextInput } from "@/components/ui/form-field";
+
+export const QUOTE_REPLY_WIDTH = 320;
 
 const styles = StyleSheet.create((theme) => ({
   row: {
@@ -15,6 +17,8 @@ interface QuoteReplyRowProps {
   onCancel: () => void;
   /** Marks a touch on the row as inside the draft, so the surface does not close it. */
   onTouchStart: () => void;
+  /** Places the row, e.g. after a span (see `message.tsx`). Unset keeps it under the reply. */
+  style?: StyleProp<ViewStyle>;
 }
 
 /**
@@ -22,13 +26,13 @@ interface QuoteReplyRowProps {
  * quotes with the reply (`submitBehavior="submit"` keeps Return from adding a line). A tap outside
  * the row, or the chat list scrolling, cancels (see the surface); losing focus also cancels.
  */
-export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
+export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart, style }: QuoteReplyRowProps) {
   const { t } = useTranslation();
   const [reply, setReply] = useState("");
   const submit = useCallback(() => onSubmit(reply), [onSubmit, reply]);
 
   return (
-    <View style={styles.row} onTouchStart={onTouchStart}>
+    <View style={[styles.row, style]} onTouchStart={onTouchStart}>
       <FormTextInput
         multiline
         numberOfLines={1}
