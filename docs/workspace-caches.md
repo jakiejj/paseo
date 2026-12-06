@@ -1,0 +1,114 @@
+# Workspace caches
+
+`workspace.create` clones build caches (`target/`, `node_modules/`, `Pods/`, …) from the project's main checkout into the new workspace, copy-on-write. The new workspace starts built and shares disk blocks with the source. Which caches, and when, is data: rules in layers.
+
+Populate ([jj.md](jj.md#workspace-creation)) runs first. This doc owns the rules and the clone step after it.
+
+## What populate already does
+
+On a copy-on-write filesystem, populate clones every top-level entry of the source except `.jj` and `.git`, ignored files included. A normal create already has its caches, and this step finds nothing to do. It matters in two cases:
+
+- **Sparse creates** (`workspace.create {sparse}`) clone only the sparse paths.
+- **`[workspaces] populate_exclude`** leaves paths out on purpose.
+
+Without copy-on-write, populate and this step both skip. Caches are never byte-copied.
+
+## Rule format
+
+| Field     | Meaning |
+| --------- | ------- |
+| `name`    | Identity. Layers merge by name. |
+| `when`    | One glob or a list. Matched against each file's path in the main checkout. A bare name (`Cargo.lock`) matches at any depth. Each match is a trigger. |
+| `path`    | The cache folder, relative to the trigger's directory. |
+| `keys`    | Files, relative to the trigger's directory. The new workspace's copies must equal the main checkout's, byte for byte. |
+| `busy`    | A marker, relative to the trigger's directory, in the main checkout. Held by another process means busy. |
+| `enabled` | Default `true`. |
+
+Example: a trigger at `packages/app/ios/Podfile.lock` with `path = "Pods"` clones `packages/app/ios/Pods`.
+
+Built-in rules are in `rust/crates/workspaces/src/caches/default-rules.toml`: cargo, npm, bun, pnpm, CocoaPods, and two Gradle rules.
+
+## Layers
+
+Three layers, later wins, merged by `name`:
+
+1. **Built-in**: the shipped file above.
+2. **User**: `[workspace_caches]` in `$PASEO_RS_HOME/config.toml` (default `~/.paseo-rs`).
+3. **Project**: the `workspaceCaches` key in the repo's `paseo.json`.
+
+Both the user and project layers take the same shape:
+
+```json
+{
+  "workspaceCaches": {
+    "enabled": true,
+    "budgetMs": 5000,
+    "rules": [
+      { "name": "npm", "enabled": false }
+    ]
+  }
+}
+```
+
+A layer sets only the fields it names. A rule new to the merge needs `when` and `path`; one that fails validation is logged and dropped. `enabled` and `budgetMs` at the top are the whole feature's switch and time budget, and the last layer that sets them wins.
+
+The project layer uses `paseo.json` because a repo keeps one Paseo config file, and the TypeScript daemon already reads that file. RS reads only the `workspaceCaches` key and ignores the rest. The project layer runs no commands, so `project.trust` does not gate it. The user layer is TOML because `config.toml` is the daemon's config file.
+
+## Safety
+
+The clone step checks, per trigger, in this order. The first failure is the skip reason:
+
+1. **Present**: the cache already exists in the new workspace (populate cloned it). `already present`.
+2. **Source**: the main checkout has no such folder. `no source`.
+3. **Keys**: a key file is missing in either tree, or the bytes differ. `keys differ: <file>`.
+4. **Busy**: the main checkout's marker is locked by another process. `busy`. An existing but unlocked marker does not block: cargo leaves `.cargo-lock` behind after each build, so existence alone is not a lock.
+5. **Budget**: the step's time budget (`budgetMs`, default 5000) is spent. `time budget`. Checked before each clone, not during one.
+6. **Copy-on-write**: the platform's clone call is unavailable for this pair of filesystems. `no copy-on-write`.
+7. **Clone**: the populate cloner runs on the folder. On failure the partial folder is removed and the cache is skipped with the error.
+
+A skip never fails the create. Detection walks the main checkout once, without `.gitignore` filtering. It skips `.jj`, `.git`, and any directory named as a rule's cache, so a cache is never searched for triggers. It stops at depth 8 and 100,000 entries. Two rules that name the same folder clone it once, with the earlier rule winning.
+
+The main checkout is the only donor. A sibling workspace as donor is not used: its caches can be half-written, and the key check covers only key files.
+
+## Create result
+
+`workspace.create` returns `caches`, one entry per trigger the step looked at:
+
+```json
+{ "rule": "cargo", "path": "target", "status": "cloned", "ms": 41 }
+{ "rule": "npm", "path": "node_modules", "status": "skipped", "reason": "keys differ: package-lock.json", "ms": 0 }
+```
+
+`reason` is set only when skipped. The field is optional on the wire, so older clients ignore it. `workspace.list` does not return it: it's a create-time report, not stored state.
+
+## CLI
+
+```
+paseo-rs workspace cache-rules [--project <id>]
+```
+
+Prints each effective rule and the layer it came from. Without `--project` the project layer is left out. With it, the project's `paseo.json` is included. The RPC is `workspace.cache_rules {project_id?}`, which returns the same data as JSON.
+
+## Adding or disabling a rule
+
+Add a rule to the repo's `paseo.json`:
+
+```json
+{
+  "workspaceCaches": {
+    "rules": [
+      { "name": "turbo", "when": "turbo.json", "path": ".turbo", "enabled": true }
+    ]
+  }
+}
+```
+
+Turn a built-in off with `{ "name": "npm", "enabled": false }` in the same place, or turn them all off with `"enabled": false` at the top. Run `paseo-rs workspace cache-rules --project <id>` to check that the rule merged as you expect. Built-in rules changed for every repo belong in `default-rules.toml`, with a test that the file parses.
+
+## Files
+
+- `rust/crates/workspaces/src/caches.rs`: rule model, layers, detection, clone step.
+- `rust/crates/workspaces/src/caches/default-rules.toml`: built-in rules.
+- `rust/crates/workspaces/src/caches/tests.rs`: unit tests.
+- `rust/crates/workspaces/src/populate.rs`: the cloner this step reuses (`clone_into`).
+- `rust/crates/protocol/src/types.rs`: `WorkspaceCache`, `CacheStatus`.
