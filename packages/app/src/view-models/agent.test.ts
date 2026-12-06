@@ -128,6 +128,15 @@ describe("toAgent", () => {
     expect(agent.labels).toEqual({ "paseo.parent-agent-id": "a0" });
   });
 
+  it("resolves a host-qualified parent ref to the bare parent id", () => {
+    const agent = toAgent(wireAgent({ parent: "hst_host1/a0" }), {
+      serverId: "h1",
+      extras: { pendingPermissions: [] },
+    });
+    expect(agent.parentAgentId).toBe("a0");
+    expect(agent.labels).toEqual({ "paseo.parent-agent-id": "a0" });
+  });
+
   it("places an agent whose workspace is unknown under its workspace id", () => {
     const agent = toAgent(wireAgent(), { serverId: "h1", extras: { pendingPermissions: [] } });
     expect(agent.cwd).toBe("");

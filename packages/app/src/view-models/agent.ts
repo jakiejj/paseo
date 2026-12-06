@@ -259,8 +259,19 @@ function unknownPlacement(workspaceId: string): ProjectPlacementPayload {
   };
 }
 
+/**
+ * The wire `parent` is `host/agentId` when the parent may live on another host. The app keys
+ * agents by bare id within a server, so the parent is matched by its id part.
+ */
+function parentAgentIdFromRef(parent: string | undefined): string | null {
+  if (!parent) return null;
+  const id = parent.slice(parent.lastIndexOf("/") + 1).trim();
+  return id || null;
+}
+
 export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
+  const parentId = parentAgentIdFromRef(agent.parent);
   const { extras, attention } = ctx;
   const updatedAt = new Date(agent.updated_at);
   const lastUserMessageAt =
@@ -310,8 +321,8 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     attentionTimestamp: attention?.at ?? null,
     archivedAt: agent.archived ? updatedAt : null,
     background: false,
-    parentAgentId: agent.parent ?? null,
-    labels: agent.parent ? { [PARENT_LABEL]: agent.parent } : {},
+    parentAgentId: parentId,
+    labels: parentId ? { [PARENT_LABEL]: parentId } : {},
     projectPlacement: ctx.workspace
       ? workspacePlacement(ctx.workspace, ctx.project)
       : unknownPlacement(agent.workspace_id),
