@@ -101,3 +101,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderRadius: theme.borderRadius.sm,
   },
 }));
+
+/** The Workspaces header's fold menu. */
+export function SidebarWorkspacesFoldMenu() {
+  return <SidebarFoldMenu section="projects" testID="sidebar-projects-fold-menu" />;
+}
