@@ -118,9 +118,8 @@ import {
   type SidebarFoldTargets,
 } from "@/components/sidebar/sidebar-fold-all";
 import {
-  headerIndicator,
+  headerIndicatorsByKey,
   headerIndicatorShownWhen,
-  latestActiveWorkspace,
   type FoldedHeaderIndicator,
 } from "@/components/sidebar/folded-project-status";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
@@ -2654,24 +2653,49 @@ function ProjectModeList({
     [workspaceEntriesByKey],
   );
   const hostStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
-  // Every project header's indicator: its latest workspace's, over all of the project's workspaces.
-  // That workspace's host decides whether the header speaks for the workspace at all.
+  // A project header's indicator is per section: its latest workspace among the ones that section
+  // lists, so a running workspace in Recent does not show on the same project's header in Show more.
+  const entriesOf = useCallback(
+    (placements: readonly { workspaceKey: string }[]) =>
+      placements.flatMap((placement) => {
+        const entry = workspaceEntriesByKey.get(placement.workspaceKey);
+        return entry ? [entry] : [];
+      }),
+    [workspaceEntriesByKey],
+  );
+  const favoritesIndicatorByViewKey = useMemo(
+    () =>
+      headerIndicatorsByKey(
+        favorites.map((group) => ({
+          key: group.projectViewKey,
+          workspaces: entriesOf(group.workspaces),
+        })),
+        hostStatusByServerId,
+      ),
+    [favorites, entriesOf, hostStatusByServerId],
+  );
+  const recentIndicatorByViewKey = useMemo(
+    () =>
+      headerIndicatorsByKey(
+        recent.map((group) => ({
+          key: group.projectViewKey,
+          workspaces: entriesOf(group.workspaces),
+        })),
+        hostStatusByServerId,
+      ),
+    [recent, entriesOf, hostStatusByServerId],
+  );
+  // Show more lists the project's workspaces that Favorites and Recent do not, so its header reads those.
   const indicatorByViewKey = useMemo(
     () =>
-      new Map(
-        projects.map((project) => {
-          const entries = project.workspaces.flatMap((workspace) => {
-            const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
-            return entry ? [entry] : [];
-          });
-          const latest = latestActiveWorkspace(entries);
-          const hostStatus = latest
-            ? (hostStatusByServerId.get(latest.serverId) ?? "connecting")
-            : "online";
-          return [project.viewKey, headerIndicator(latest, hostStatus)] as const;
-        }),
+      headerIndicatorsByKey(
+        unpinnedProjects.map((project) => ({
+          key: project.viewKey,
+          workspaces: entriesOf(project.workspaces),
+        })),
+        hostStatusByServerId,
       ),
-    [projects, workspaceEntriesByKey, hostStatusByServerId],
+    [unpinnedProjects, entriesOf, hostStatusByServerId],
   );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
@@ -3108,7 +3132,7 @@ function ProjectModeList({
         onToggleProjectFold={toggleSectionProjectFold}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         projectByViewKey={projectByViewKey}
-        indicatorByViewKey={indicatorByViewKey}
+        indicatorByViewKey={favoritesIndicatorByViewKey}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         activeWorkspaceSelection={activeWorkspaceSelection}
         onWorkspacePress={onWorkspacePress}
@@ -3162,7 +3186,7 @@ function ProjectModeList({
         onToggleProjectFold={toggleSectionProjectFold}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         projectByViewKey={projectByViewKey}
-        indicatorByViewKey={indicatorByViewKey}
+        indicatorByViewKey={recentIndicatorByViewKey}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         activeWorkspaceSelection={activeWorkspaceSelection}
         onWorkspacePress={onWorkspacePress}

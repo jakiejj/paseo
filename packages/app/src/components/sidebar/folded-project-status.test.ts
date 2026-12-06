@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   headerIndicator,
   headerIndicatorShownWhen,
+  headerIndicatorsByKey,
   latestActiveWorkspace,
 } from "./folded-project-status";
 
@@ -108,5 +109,24 @@ describe("headerIndicatorShownWhen", () => {
 
   it("shows nothing for a project with no indicator", () => {
     expect(headerIndicatorShownWhen(undefined, true)).toBeNull();
+  });
+});
+
+describe("headerIndicatorsByKey", () => {
+  // The same project in two sections: each header reads only the workspaces its section lists.
+  const running = { statusBucket: "running" as const, statusEnteredAt: at(1), serverId: "h" };
+  const idle = { statusBucket: "done" as const, statusEnteredAt: at(120), serverId: "h" };
+  const hostsOnline = new Map([["h", "online" as const]]);
+
+  it("shows a project's running workspace only in the section that lists it", () => {
+    const inRecent = headerIndicatorsByKey([{ key: "alpha", workspaces: [running] }], hostsOnline);
+    const inShowMore = headerIndicatorsByKey([{ key: "alpha", workspaces: [idle] }], hostsOnline);
+    expect(inRecent.get("alpha")).toEqual({ kind: "badge", bucket: "running" });
+    expect(inShowMore.get("alpha")).toEqual({ kind: "idle", activityAt: idle.statusEnteredAt });
+  });
+
+  it("a group with no workspaces in this section shows the idle dot", () => {
+    const map = headerIndicatorsByKey([{ key: "alpha", workspaces: [] }], hostsOnline);
+    expect(map.get("alpha")).toEqual({ kind: "idle", activityAt: null });
   });
 });

@@ -484,6 +484,59 @@ describe("sidebar sections", () => {
     for (const row of ["busy", "touched"]) expect(layout()).toContain(row);
   });
 
+  it("a project's header shows each section's own status: running in Recent, idle in Show more", async () => {
+    // The fixture host has no connection snapshot; mark it online so the header shows the sections'
+    // statuses rather than the host's own dot.
+    const runtime = getHostRuntimeStore();
+    const realSnapshot = runtime.getSnapshot.bind(runtime);
+    const online = vi
+      .spyOn(runtime, "getSnapshot")
+      .mockImplementation(
+        (serverId: string) => ({ ...realSnapshot(serverId), connectionStatus: "online" }) as never,
+      );
+    // alpha's touched workspace is running and in Recent; its old-a workspace is idle and in Show more.
+    update([
+      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("touched", "alpha", {
+        status: "running",
+        statusEnteredAt: new Date(NOW - 2 * HOUR),
+      }),
+      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
+      workspace("old-a", "alpha"),
+      workspace("old-b", "beta"),
+    ]);
+    // Headers show their status only while folded; fold Recent and Show more to read them.
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("recent", []);
+      useCollapsedStore.getState().setSectionProjectExpanded("projects", []);
+    });
+    click("sidebar-projects-show-more");
+    // This fixture's view keys are the plain project ids, as the rendered test ids show.
+    const alpha = "alpha";
+    const idleIn = (scope: Element | null) =>
+      Array.from(
+        scope?.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-idle-"]') ?? [],
+      ).filter((el) => el.dataset.testid === `sidebar-project-idle-${alpha}`);
+    await vi.waitFor(() =>
+      expect(byTestId(`sidebar-recent-section-project-${alpha}`)).not.toBeNull(),
+    );
+    const recentHeader = byTestId(`sidebar-recent-section-project-${alpha}`);
+    expect(
+      recentHeader?.querySelector('[data-testid="project-status-indicator-running"]'),
+    ).not.toBeNull();
+    expect(idleIn(recentHeader)).toHaveLength(0);
+    const showMoreHeaders = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-idle-"]'),
+    ).filter(
+      (el) =>
+        el.dataset.testid === `sidebar-project-idle-${alpha}` &&
+        !el.closest('[data-testid^="sidebar-recent-section-"]') &&
+        !el.closest('[data-testid^="sidebar-favorites-section-"]'),
+    );
+    expect(showMoreHeaders).toHaveLength(1);
+    online.mockRestore();
+  });
+
   it("every section header carries the kebab, as Show more's headers do", () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-header-project-"]',

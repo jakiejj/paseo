@@ -82,3 +82,23 @@ export function headerIndicatorShownWhen(
   if (folded || indicator.kind === "host") return indicator;
   return null;
 }
+
+/**
+ * One indicator per section group, from only the workspaces that group lists. A project in two
+ * sections gets an indicator in each, so a running workspace in Recent does not light up its
+ * project's idle header in Show more.
+ */
+export function headerIndicatorsByKey<T extends FoldableWorkspaceStatus & { serverId: string }>(
+  groups: readonly { key: string; workspaces: readonly T[] }[],
+  hostStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus | undefined>,
+): Map<string, FoldedHeaderIndicator> {
+  return new Map(
+    groups.map((group) => {
+      const latest = latestActiveWorkspace(group.workspaces);
+      const hostStatus = latest
+        ? (hostStatusByServerId.get(latest.serverId) ?? "connecting")
+        : "online";
+      return [group.key, headerIndicator(latest, hostStatus)] as const;
+    }),
+  );
+}
