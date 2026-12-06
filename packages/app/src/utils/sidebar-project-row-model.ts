@@ -103,6 +103,27 @@ function resolveNewWorkspaceTarget(
   return fallbackTarget;
 }
 
+/** Every placement that can take a new workspace, the preferred host's first. */
+export function listNewWorkspaceTargets(
+  project: SidebarProjectEntry,
+  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,
+  preferredServerId: string | null | undefined,
+): SidebarProjectHostTarget[] {
+  const eligible = project.hosts.flatMap((host) => {
+    if (
+      host.worktreeSupport === "unsupported" &&
+      !supportsMultiplicityByServerId.get(host.serverId)
+    ) {
+      return [];
+    }
+    const target = hostTarget(host);
+    return target ? [target] : [];
+  });
+  const preferred = eligible.filter((target) => target.serverId === preferredServerId);
+  const others = eligible.filter((target) => target.serverId !== preferredServerId);
+  return [...preferred, ...others];
+}
+
 function projectTrailingAction(
   project: SidebarProjectEntry,
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,

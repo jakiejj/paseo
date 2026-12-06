@@ -5,6 +5,7 @@ import type {
 } from "@/hooks/use-sidebar-workspaces-list";
 import {
   buildSidebarProjectRowModel,
+  listNewWorkspaceTargets,
   resolveSidebarProjectIconTarget,
   resolveSidebarProjectIconTargets,
   resolveSidebarProjectLocalPath,
@@ -323,5 +324,47 @@ describe("buildSidebarProjectRowModel", () => {
         target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
       },
     });
+  });
+});
+
+describe("listNewWorkspaceTargets", () => {
+  it("lists every placement that can take a new workspace, the preferred host first", () => {
+    const targets = listNewWorkspaceTargets(
+      project({
+        hosts: [
+          {
+            serverId: "bakery",
+            iconWorkingDir: "/home/bakery/paseo",
+            worktreeSupport: "supported",
+          },
+          { serverId: "m2", iconWorkingDir: "/home/m2/paseo", worktreeSupport: "supported" },
+        ],
+      }),
+      new Map(),
+      "m2",
+    );
+    expect(targets.map((target) => [target.serverId, target.iconWorkingDir])).toEqual([
+      ["m2", "/home/m2/paseo"],
+      ["bakery", "/home/bakery/paseo"],
+    ]);
+  });
+
+  it("leaves out a placement whose host cannot create workspaces", () => {
+    const targets = listNewWorkspaceTargets(
+      project({
+        projectKind: "directory",
+        hosts: [
+          {
+            serverId: "bakery",
+            iconWorkingDir: "/home/bakery/notes",
+            worktreeSupport: "unsupported",
+          },
+          { serverId: "m2", iconWorkingDir: "/home/m2/notes", worktreeSupport: "unsupported" },
+        ],
+      }),
+      new Map([["m2", true]]),
+      null,
+    );
+    expect(targets.map((target) => target.serverId)).toEqual(["m2"]);
   });
 });
