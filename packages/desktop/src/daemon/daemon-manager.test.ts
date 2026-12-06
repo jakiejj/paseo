@@ -187,7 +187,7 @@ describe("daemon-manager commands", () => {
     expect(status.error).toBeTruthy();
   });
 
-  it("returns a local credential only for its live managed daemon listen", async () => {
+  it("returns a local credential for its live daemon listen, including an externally managed daemon", async () => {
     mkdirSync(mocks.paseoHome);
     const token = "a".repeat(43);
     writeFileSync(path.join(mocks.paseoHome, "local-credential"), `${token}\n`, { mode: 0o600 });
@@ -205,7 +205,8 @@ describe("daemon-manager commands", () => {
     expect(await handler({ listen: "localhost:6799" })).toBe(token);
     expect(await handler({ listen: "remote:6799" })).toBeNull();
     writeFileSync(lockPath, JSON.stringify({ ...lock, desktopManaged: false }));
-    expect(await handler({ listen: "localhost:6799" })).toBeNull();
+    expect(await handler({ listen: "localhost:6799" })).toBe(token);
+    expect(await handler({ listen: "localhost:6800" })).toBeNull();
   });
 
   it("delegates update checks to checkForAppUpdate even when desktop-settings.json cannot be read", async () => {

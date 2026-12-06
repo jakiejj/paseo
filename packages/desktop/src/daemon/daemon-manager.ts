@@ -130,11 +130,13 @@ function getPaseoHome(): string {
   return resolvePaseoHome(process.env);
 }
 
-/** The local credential, only when `listen` is the daemon this desktop app manages. */
+/** The local credential when `listen` matches this machine's live daemon PID lock. */
 export async function readDesktopManagedLocalCredential(listen: string): Promise<string | null> {
-  const instance = await readDaemonInstance(getPaseoHome());
-  if (!instance?.desktopManaged) return null;
-  return readLocalCredentialForTarget(getPaseoHome(), listen);
+  const home = getPaseoHome();
+  // The desktop can connect to a daemon started by launchd or another local supervisor. The
+  // matching PID-lock listen is the trust boundary; ownership by this app is not required.
+  if (!(await readDaemonInstance(home))) return null;
+  return readLocalCredentialForTarget(home, listen);
 }
 
 function logFilePath(): string {
