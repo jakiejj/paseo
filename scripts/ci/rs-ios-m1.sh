@@ -195,7 +195,10 @@ print(data.get("id") or data.get("terminalId") or "")
       if capture_lines=$(python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-print("\n".join(data.get("lines", [])))
+lines = data.get("lines")
+if lines is None:
+    lines = data.get("text", "").splitlines()
+print("\n".join(lines))
 ' <<<"$capture_json" 2>/dev/null); then
         exit_code=$(python3 -c '
 import re, sys
