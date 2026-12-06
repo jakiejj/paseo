@@ -26,6 +26,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
 import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { createProjectViewKey } from "@/projects/workspace-structure";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 
@@ -47,6 +48,15 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const SERVER_ID = "sections-host";
+const viewKeyOf = (projectId: string) =>
+  createProjectViewKey({ kind: "placement", serverId: SERVER_ID, projectId });
+function byTestId(id: string): HTMLElement | null {
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>("[data-testid]")).find(
+      (el) => el.dataset.testid === id,
+    ) ?? null
+  );
+}
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
 
@@ -181,9 +191,9 @@ describe("sidebar sections", () => {
     workspaces.clear();
     // Projects default to folded: expand them so the layout under test is the one the fixture describes.
     useCollapsedStore.setState({
-      expandedProjectKeys: new Set(["alpha", "beta"]),
-      expandedFavoriteProjectKeys: new Set(["alpha"]),
-      expandedRecentProjectKeys: new Set(["alpha", "beta"]),
+      expandedProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
+      expandedFavoriteProjectKeys: new Set([viewKeyOf("alpha")]),
+      expandedRecentProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
     });
     act(() => {
       setHosts([makeHost()]);
@@ -342,19 +352,32 @@ describe("sidebar sections", () => {
     );
     expect(groups.length).toBeGreaterThan(0);
     const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
-    const dotSelector = `[data-testid="sidebar-project-idle-${viewKey}"]`;
+    const dotId = `sidebar-project-idle-${viewKey}`;
     // Folded by default: the header still carries the indicator.
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
     });
-    await vi.waitFor(() => expect(document.querySelector(dotSelector)).not.toBeNull());
+    await vi.waitFor(() => expect(byTestId(dotId)).not.toBeNull());
     // The project's latest workspace is "touched", two hours ago: the label carries that time.
-    expect(document.querySelector(dotSelector)?.getAttribute("aria-label")).toMatch(/2h/);
-    // Expanded: the header keeps its indicator too.
+    expect(byTestId(dotId)?.getAttribute("aria-label")).toMatch(/2h/);
+    // Expanded: the workspaces show their own status, so the header drops its dot.
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
     });
-    await vi.waitFor(() => expect(document.querySelector(dotSelector)).not.toBeNull());
+    await vi.waitFor(() => expect(byTestId(dotId)).toBeNull());
+  });
+
+  it("enables Fold all and Unfold all once the menu opens over listed projects", async () => {
+    const menu = "sidebar-favorites-section-fold-menu";
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+    });
+    await act(async () => {
+      byTestId(menu)!.click();
+    });
+    await vi.waitFor(() => expect(byTestId(`${menu}-unfold`)).not.toBeNull());
+    expect(byTestId(`${menu}-unfold`)?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(byTestId(`${menu}-fold`)?.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("every section header carries the kebab, as Show more's headers do", () => {
@@ -366,9 +389,7 @@ describe("sidebar sections", () => {
       const viewKey = header.dataset.testid!.slice(
         "sidebar-favorites-section-header-project-".length,
       );
-      expect(
-        document.querySelector(`[data-testid="sidebar-project-kebab-${viewKey}"]`),
-      ).not.toBeNull();
+      expect(byTestId(`sidebar-project-kebab-${viewKey}`)).not.toBeNull();
     }
   });
 });
