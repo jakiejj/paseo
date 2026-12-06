@@ -216,7 +216,7 @@ enum WorkspaceCmd {
     },
     /// The workspace cache rules (docs/workspace-caches.md) and the layer each came from.
     CacheRules {
-        /// Include this project's `.paseo/config.toml` layer.
+        /// Include this project's `paseo.json` layer.
         #[arg(long)]
         project: Option<String>,
     },

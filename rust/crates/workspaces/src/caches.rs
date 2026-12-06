@@ -1,7 +1,7 @@
 //! Workspace caches (docs/workspace-caches.md): which build caches a new
 //! workspace clones from the main checkout, and the clone step itself.
 //!
-//! Rules come in layers (built-in, user config, project `.paseo/config.toml`),
+//! Rules come in layers (built-in, user config, project `paseo.json`),
 //! merged by name. The clone step runs after populate and reuses its
 //! copy-on-write cloner. A skipped cache never fails the create.
 
@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use paseo_core::config::Config;
-use paseo_core::project_config::PROJECT_CONFIG;
 use paseo_protocol::types::{CacheStatus, WorkspaceCache};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,8 +23,10 @@ use crate::populate::{self, Cloner};
 
 /// The shipped rules, the first layer.
 const BUILTIN: &str = include_str!("caches/default-rules.toml");
-/// The table name in the user config and in `.paseo/config.toml`.
+/// The table name in the user config (`[workspace_caches]`), and the key in `paseo.json`.
 pub const CONFIG_SECTION: &str = "workspace_caches";
+/// The `paseo.json` key for the project layer.
+pub const PROJECT_KEY: &str = "workspaceCaches";
 const DEFAULT_BUDGET_MS: u64 = 5_000;
 /// Detection stops at this depth and entry count. Deeper or bigger trees are not searched.
 const MAX_DEPTH: usize = 8;
@@ -63,6 +64,7 @@ impl OneOrMany {
 #[serde(deny_unknown_fields)]
 pub struct CachesFile {
     pub enabled: Option<bool>,
+    #[serde(alias = "budgetMs")]
     pub budget_ms: Option<u64>,
     #[serde(default)]
     pub rules: Vec<RuleFile>,
@@ -104,7 +106,7 @@ pub struct Effective {
 /// `workspace.cache_rules` params.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct RulesParams {
-    /// Include this project's `.paseo/config.toml` layer.
+    /// Include this project's `paseo.json` layer.
     #[serde(default)]
     pub project_id: Option<String>,
 }
@@ -134,10 +136,11 @@ pub fn user_layer(cfg: &Config) -> CachesFile {
         })
 }
 
-/// The project layer, from `[workspace_caches]` in `.paseo/config.toml`.
+/// The project layer: the `workspaceCaches` key of the repo's `paseo.json`.
 /// Not gated by `project.trust`: it runs no commands and only names folders.
+/// A missing file or key is no layer; an unreadable one is logged and ignored.
 pub fn project_layer(project: &Path) -> CachesFile {
-    let path = project.join(PROJECT_CONFIG);
+    let path = project.join("paseo.json");
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return CachesFile::default(),
@@ -149,8 +152,8 @@ pub fn project_layer(project: &Path) -> CachesFile {
             return CachesFile::default();
         }
     };
-    let table: toml::Table = match text.parse() {
-        Ok(t) => t,
+    let doc: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
         Err(e) => {
             tracing::warn!(
                 "workspace caches: {}: {e}; project layer ignored",
@@ -159,9 +162,9 @@ pub fn project_layer(project: &Path) -> CachesFile {
             return CachesFile::default();
         }
     };
-    match table.get(CONFIG_SECTION).cloned() {
+    match doc.get(PROJECT_KEY).cloned() {
         None => CachesFile::default(),
-        Some(v) => v.try_into().unwrap_or_else(|e| {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
             tracing::warn!(
                 "workspace caches: {}: {e}; project layer ignored",
                 path.display()

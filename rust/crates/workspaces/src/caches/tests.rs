@@ -296,3 +296,37 @@ fn a_clone_reports_its_path_and_rule() {
     assert_eq!(out[0].status, CacheStatus::Cloned);
     assert_eq!(out[0].reason, None);
 }
+
+#[test]
+fn project_layer_reads_workspace_caches_from_paseo_json() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    assert_eq!(
+        project_layer(p),
+        CachesFile::default(),
+        "no paseo.json is no layer"
+    );
+    fs::write(p.join("paseo.json"), r#"{"worktree":{"setup":["x"]}}"#).unwrap();
+    assert_eq!(
+        project_layer(p),
+        CachesFile::default(),
+        "no key is no layer"
+    );
+    fs::write(
+        p.join("paseo.json"),
+        r#"{"workspaceCaches":{"budgetMs":900,"rules":[{"name":"npm","enabled":false}]}}"#,
+    )
+    .unwrap();
+    let layer = project_layer(p);
+    assert_eq!(layer.budget_ms, Some(900));
+    let eff = merge(&[(Layer::Builtin, builtin()), (Layer::Project, layer)]);
+    let npm = eff.rules.iter().find(|r| r.name == "npm").unwrap();
+    assert!(!npm.enabled);
+    assert_eq!(npm.source, Layer::Project);
+    fs::write(p.join("paseo.json"), "{ not json").unwrap();
+    assert_eq!(
+        project_layer(p),
+        CachesFile::default(),
+        "broken JSON is ignored"
+    );
+}

@@ -1,5 +1,5 @@
 # Built-in workspace cache rules (docs/workspace-caches.md). The first layer:
-# user config and the project's .paseo/config.toml merge over these by name.
+# user config and the project's paseo.json merge over these by name.
 # `when` matches a file anywhere in the main checkout; `path`, `keys` and
 # `busy` are relative to the matched file's directory.
 
