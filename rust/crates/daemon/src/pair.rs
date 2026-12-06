@@ -33,18 +33,21 @@ pub fn split_address(address: &str) -> anyhow::Result<(String, u16)> {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
     let ok = match bare {
         Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
-        None => {
-            !host.is_empty()
-                && !host.contains(':')
-                && host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        }
+        None => valid_host(host),
     };
     if !ok {
         anyhow::bail!("address {a:?} has a bad host");
     }
     Ok((host.to_string(), port))
+}
+
+/// A DNS-style host name or IPv4 literal: no brackets, no port, no userinfo.
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.contains(':')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Percent-encode everything but RFC 3986 unreserved characters.
@@ -72,6 +75,141 @@ pub fn app_link(uri: &str) -> String {
     format!("{APP_BASE_URL}/#connect={}", encode(uri))
 }
 
+/// The `paseo-et` pairing payload, version 1. The QR holds this URI and the
+/// printed link is the same string, so either opens the app's Add host ET
+/// flow. `address` is an `et://user@host[:port]` address for the phone to dial;
+/// `host_key` is the server's SSH Ed25519 host public key, `ssh-ed25519 <base64>`,
+/// which the phone pins without asking. The payload holds no secret.
+///
+/// `paseo-et://pair?v=1&address=<encoded et://...>&host_key=<encoded line>`
+pub const ET_PREFIX: &str = "paseo-et://pair?";
+pub const ET_VERSION: &str = "1";
+/// The sshd host key that ET authenticates against (the daemon's own `etserver`
+/// is not an SSH server, so it has no key of its own).
+pub const SSHD_ED25519_PUB: &str = "/etc/ssh/ssh_host_ed25519_key.pub";
+
+/// A decoded `paseo-et` payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EtPairing {
+    pub address: String,
+    pub host_key: String,
+}
+
+/// `user@host[:port]` as an `et://` address. The user is required (a phone has
+/// no `$USER`), and the host must be a name: a raw IP is rejected because the
+/// SSH host key is pinned to the name the phone dials.
+pub fn et_address(user: &str, host_port: &str) -> anyhow::Result<String> {
+    let valid_user = !user.is_empty()
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !valid_user {
+        anyhow::bail!("user {user:?} is not a valid login name");
+    }
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) => {
+            let ok = p.parse::<u16>().is_ok_and(|p| p > 0);
+            if !ok {
+                anyhow::bail!("address {host_port:?} has a bad port");
+            }
+            (h, format!(":{p}"))
+        }
+        None => (host_port, String::new()),
+    };
+    if !valid_host(host) || host.parse::<std::net::IpAddr>().is_ok() {
+        anyhow::bail!(
+            "{host_port}: use the host's public name, not an IP address, so the SSH host key matches"
+        );
+    }
+    Ok(format!("et://{user}@{host}{port}"))
+}
+
+/// The SSH Ed25519 host public key from an OpenSSH `.pub` file (`ssh-ed25519
+/// <base64> [comment]`), as `ssh-ed25519 <base64>` with the comment dropped.
+pub fn read_host_key(path: &std::path::Path) -> anyhow::Result<String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?;
+    host_key_line(&text)
+}
+
+/// Validate and normalize one OpenSSH Ed25519 public key line.
+pub fn host_key_line(text: &str) -> anyhow::Result<String> {
+    use base64::Engine;
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    let [kind, body, ..] = fields.as_slice() else {
+        anyhow::bail!("host key is not an OpenSSH public key line");
+    };
+    if *kind != "ssh-ed25519" {
+        anyhow::bail!("host key is {kind}, not ssh-ed25519");
+    }
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(|_| anyhow::anyhow!("host key is not valid base64"))?;
+    // string "ssh-ed25519" (4 + 11) then string key (4 + 32).
+    let mut want = vec![0, 0, 0, 11];
+    want.extend_from_slice(b"ssh-ed25519");
+    want.extend_from_slice(&[0, 0, 0, 32]);
+    if blob.len() != want.len() + 32 || !blob.starts_with(&want) {
+        anyhow::bail!("host key blob is not an Ed25519 key");
+    }
+    Ok(format!("ssh-ed25519 {body}"))
+}
+
+/// The `paseo-et` URI for an `et://` address and a host key line.
+pub fn et_uri(address: &str, host_key: &str) -> anyhow::Result<String> {
+    let host_key = host_key_line(host_key)?;
+    Ok(format!(
+        "{ET_PREFIX}v={ET_VERSION}&address={}&host_key={}",
+        encode(address),
+        encode(&host_key)
+    ))
+}
+
+/// Strictly parse a `paseo-et` URI. Anything but version 1 with exactly the
+/// `address` and `host_key` parameters, each once, is rejected.
+pub fn parse_et_uri(text: &str) -> anyhow::Result<EtPairing> {
+    let query = text
+        .trim()
+        .strip_prefix(ET_PREFIX)
+        .ok_or_else(|| anyhow::anyhow!("not a paseo-et pairing link"))?;
+    let (mut version, mut address, mut host_key) = (None, None, None);
+    for kv in query.split('&') {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("malformed pairing parameter"))?;
+        let v = decode(v).ok_or_else(|| anyhow::anyhow!("bad encoding in {k}"))?;
+        let slot = match k {
+            "v" => &mut version,
+            "address" => &mut address,
+            "host_key" => &mut host_key,
+            other => anyhow::bail!("unknown pairing parameter {other:?}"),
+        };
+        if slot.replace(v).is_some() {
+            anyhow::bail!("pairing parameter {k:?} is repeated");
+        }
+    }
+    if version.as_deref() != Some(ET_VERSION) {
+        anyhow::bail!("unsupported paseo-et pairing version");
+    }
+    let address = address.ok_or_else(|| anyhow::anyhow!("pairing has no address"))?;
+    let host_key = host_key.ok_or_else(|| anyhow::anyhow!("pairing has no host key"))?;
+    let rest = address
+        .strip_prefix("et://")
+        .ok_or_else(|| anyhow::anyhow!("pairing address is not an et:// address"))?;
+    let (user, hostport) = rest
+        .split_once('@')
+        .ok_or_else(|| anyhow::anyhow!("pairing address has no user"))?;
+    et_address(user, hostport).map_err(|e| anyhow::anyhow!("pairing address: {e}"))?;
+    if host_key.split(' ').count() != 2 {
+        anyhow::bail!("pairing host key must be `ssh-ed25519 <base64>` with no comment");
+    }
+    let host_key = host_key_line(&host_key)?;
+    Ok(EtPairing {
+        address: format!("et://{rest}"),
+        host_key,
+    })
+}
+
 /// `text` as a QR code drawn with Unicode half blocks, two modules per line.
 pub fn qr(text: &str) -> anyhow::Result<String> {
     use qrcode::render::unicode::Dense1x2;
@@ -84,24 +222,24 @@ pub fn qr(text: &str) -> anyhow::Result<String> {
         .build())
 }
 
+/// `decodeURIComponent`.
+pub(crate) fn decode(s: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut it = s.bytes();
+    while let Some(b) = it.next() {
+        if b == b'%' {
+            let hex = [it.next()?, it.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `decodeURIComponent`.
-    fn decode(s: &str) -> Option<String> {
-        let mut bytes = Vec::new();
-        let mut it = s.bytes();
-        while let Some(b) = it.next() {
-            if b == b'%' {
-                let hex = [it.next()?, it.next()?];
-                bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-            } else {
-                bytes.push(b);
-            }
-        }
-        String::from_utf8(bytes).ok()
-    }
 
     /// The rules of the app's `parseDirectConnectionLink`: an optional
     /// `#connect=` fragment holding the encoded URI, then `parseConnectionUri`:
@@ -198,6 +336,114 @@ mod tests {
         let q = qr("tcp://h:1?password=psk_x")?;
         assert!(q.lines().count() > 10);
         assert!(q.contains('█') || q.contains('▀') || q.contains('▄'));
+        Ok(())
+    }
+    /// A well-formed `ssh-ed25519` public key line for a fixed test key.
+    fn ed25519_line(seed: u8) -> String {
+        use base64::Engine;
+        let mut blob = vec![0, 0, 0, 11];
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&[0, 0, 0, 32]);
+        blob.extend_from_slice(&[seed; 32]);
+        format!(
+            "ssh-ed25519 {}",
+            base64::engine::general_purpose::STANDARD.encode(blob)
+        )
+    }
+
+    #[test]
+    fn et_payload_round_trips() -> anyhow::Result<()> {
+        let addr = et_address("jakie", "bakery.entercontinuum.ai")?;
+        assert_eq!(addr, "et://jakie@bakery.entercontinuum.ai");
+        let key = ed25519_line(7);
+        let u = et_uri(&addr, &format!("{key} root@bakery"))?;
+        assert!(u.starts_with("paseo-et://pair?v=1&address="), "{u}");
+        assert_eq!(
+            parse_et_uri(&u)?,
+            EtPairing {
+                address: addr,
+                host_key: key,
+            }
+        );
+        let with_port = et_address("jakie", "bakery.entercontinuum.ai:2022")?;
+        assert_eq!(with_port, "et://jakie@bakery.entercontinuum.ai:2022");
+        Ok(())
+    }
+
+    #[test]
+    fn et_payload_is_strict() -> anyhow::Result<()> {
+        let key = ed25519_line(7);
+        let ok = format!(
+            "paseo-et://pair?v=1&address={}&host_key={}",
+            encode("et://jakie@bakery.entercontinuum.ai"),
+            encode(&key)
+        );
+        assert!(parse_et_uri(&ok).is_ok());
+        let bad = [
+            ok.replace("v=1", "v=2"),
+            ok.replace("v=1&", ""),
+            ok.replace("&host_key=", "&extra=1&host_key="),
+            format!("{ok}&address=x"),
+            ok.replace("paseo-et://pair?", "paseo://pair?"),
+            ok.split("&host_key=")
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            format!(
+                "paseo-et://pair?v=1&address={}",
+                encode("et://jakie@bakery.entercontinuum.ai")
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key=",
+                encode("et://jakie@bakery.entercontinuum.ai")
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://bakery.entercontinuum.ai"),
+                encode(&key)
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://jakie@203.0.113.9"),
+                encode(&key)
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://jakie@bakery.entercontinuum.ai"),
+                encode(&format!("{key} comment"))
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://jakie@bakery.entercontinuum.ai"),
+                encode("ssh-rsa AAAAB3NzaC1yc2E=")
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://jakie@bakery.entercontinuum.ai"),
+                encode("ssh-ed25519 !!!notbase64")
+            ),
+            format!(
+                "paseo-et://pair?v=1&address={}&host_key={}",
+                encode("et://jakie@bakery.entercontinuum.ai"),
+                encode("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==")
+            ),
+            "https://app.paseo.sh/#connect=x".to_string(),
+        ];
+        for text in bad {
+            assert!(parse_et_uri(&text).is_err(), "accepted {text}");
+        }
+        assert!(et_address("jakie", "203.0.113.9").is_err());
+        assert!(et_address("jakie", "[2001:db8::1]").is_err());
+        assert!(et_address("", "bakery.entercontinuum.ai").is_err());
+        assert!(et_address("jakie", "bakery:0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn host_key_file_drops_its_comment() -> anyhow::Result<()> {
+        let key = ed25519_line(3);
+        assert_eq!(host_key_line(&format!("{key} root@box\n"))?, key);
+        assert!(host_key_line("").is_err());
         Ok(())
     }
 }

@@ -122,8 +122,16 @@ enum Cmd {
         #[arg(long, default_value = "phone")]
         name: String,
         /// host:port the phone dials (default: the configured listen address).
+        /// With --et, the public host name (and optional ET port) to dial.
         #[arg(long)]
         address: Option<String>,
+        /// Pair over Eternal Terminal: print a QR that opens the app's ET flow with
+        /// this host's SSH host key pinned. No token is issued.
+        #[arg(long)]
+        et: bool,
+        /// Login user for --et (default: $USER).
+        #[arg(long, requires = "et")]
+        user: Option<String>,
     },
     /// Skills installed into agent CLIs.
     Skill {
@@ -973,7 +981,16 @@ async fn real_main() -> anyhow::Result<i32> {
             let token = issue_token(&cli, &config, name).await?;
             Some(Output::Text(token.clone(), json!({ "token": token })))
         }
-        Cmd::Pair { name, address } => Some(pair(&cli, &config, name, address.as_deref()).await?),
+        Cmd::Pair {
+            name,
+            address,
+            et,
+            user,
+        } => Some(if *et {
+            pair_et(address.as_deref(), user.as_deref())?
+        } else {
+            pair(&cli, &config, name, address.as_deref()).await?
+        }),
         Cmd::PtyHolder { socket, linger_ms } => {
             // stderr is `pty-holder.log` (the daemon opens it for us).
             let _ = tracing_subscriber::fmt()
@@ -1575,6 +1592,38 @@ async fn issue_token(cli: &Cli, config: &Config, name: &str) -> anyhow::Result<S
             paseo_daemon::issue_local_token(config, name).await
         }
     }
+}
+
+/// `pair --et`: a `paseo-et` QR and link for `et://<user>@<address>`, carrying
+/// the host's SSH Ed25519 public key. Nothing secret goes in the payload.
+fn pair_et(address: Option<&str>, user: Option<&str>) -> anyhow::Result<Output> {
+    use paseo_daemon::pair;
+    let address = address.ok_or_else(|| {
+        anyhow::anyhow!(
+            "--et needs --address <public host name>, the name the phone dials and whose SSH host key it pins"
+        )
+    })?;
+    let user = match user {
+        Some(u) => u.to_string(),
+        None => std::env::var("USER")
+            .map_err(|_| anyhow::anyhow!("no --user given and $USER is not set"))?,
+    };
+    let et_address = pair::et_address(&user, address)?;
+    let host_key = pair::read_host_key(std::path::Path::new(pair::SSHD_ED25519_PUB))?;
+    let uri = pair::et_uri(&et_address, &host_key)?;
+    let text = format!(
+        "{}\nScan the QR code with the Paseo app (Add host > Scan QR code), or open this \
+         link on the phone:\n  {uri}\n\
+         The app then shows a public key. Add it to ~/.ssh/authorized_keys on {address} \
+         yourself, then tap Connect.",
+        pair::qr(&uri)?
+    );
+    let json = json!({
+        "address": et_address,
+        "host_key": host_key,
+        "uri": uri,
+    });
+    Ok(Output::Text(text, json))
 }
 
 async fn pair(
