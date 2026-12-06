@@ -139,6 +139,26 @@ export async function createTsDriver(): Promise<ParityDriver> {
       const result = await client.fetchAgent(agentId);
       return result?.agent.status ?? "missing";
     },
+    async info(agentId: string) {
+      const agent = (await client.fetchAgent(agentId))?.agent;
+      return {
+        status: agent?.status ?? "missing",
+        title: agent?.title ?? null,
+        mode: agent?.currentModeId ?? null,
+        archived: Boolean(agent?.archivedAt),
+      };
+    },
+    async archive(agentId: string) {
+      await client.archiveAgent(agentId);
+    },
+    async rename(agentId: string, title: string) {
+      await client.updateAgent(agentId, { name: title });
+    },
+    async switchMode(agentId: string) {
+      // The fake's second mode; RS's is "plan" in rs-driver.ts.
+      await client.setAgentMode(agentId, "always-ask");
+      return "always-ask";
+    },
     async close() {
       await client.close();
       await daemon.close();

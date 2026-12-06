@@ -4,6 +4,12 @@
 
 export type SendBehavior = "queue" | "steer" | "interrupt";
 export type PermissionDecision = "allow" | "deny";
+export interface AgentInfo {
+  status: string;
+  title: string | null;
+  mode: string | null;
+  archived: boolean;
+}
 
 export interface ParityDriver {
   readonly daemon: "ts" | "rs";
@@ -38,5 +44,13 @@ export interface ParityDriver {
   cancel(agentId: string): Promise<void>;
   /** The agent's status as the daemon reports it, e.g. "idle" or "running". */
   status(agentId: string): Promise<string>;
+  /** The agent as the daemon reports it: status, title, current mode and whether it is archived. */
+  info(agentId: string): Promise<AgentInfo>;
+  /** Archives the agent: its processes stop and it leaves the active list. */
+  archive(agentId: string): Promise<void>;
+  /** Sets the agent's title. */
+  rename(agentId: string, title: string): Promise<void>;
+  /** Switches the agent to the adapter's second mode and returns that mode's id. */
+  switchMode(agentId: string): Promise<string>;
   close(): Promise<void>;
 }

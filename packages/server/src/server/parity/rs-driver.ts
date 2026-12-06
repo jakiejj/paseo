@@ -156,6 +156,36 @@ export async function createRsDriver(): Promise<ParityDriver> {
       };
       return agent.status;
     },
+    async info(id) {
+      const a = (await call(rsBin, env, listen, token, "agent.get", { id })) as {
+        status: string;
+        title?: string | null;
+        mode?: string | null;
+      };
+      // RS keeps the archived state in its store: an agent is archived when the archived list has it.
+      const archived = (await call(rsBin, env, listen, token, "agent.list", {
+        archived: true,
+      })) as Array<{
+        id: string;
+      }>;
+      return {
+        status: a.status,
+        title: a.title ?? null,
+        mode: a.mode ?? null,
+        archived: archived.some((item) => item.id === id),
+      };
+    },
+    async archive(id) {
+      await call(rsBin, env, listen, token, "agent.archive", { id });
+    },
+    async rename(id, title) {
+      await call(rsBin, env, listen, token, "agent.rename", { id, title });
+    },
+    async switchMode(id) {
+      // The fake's second mode; TS's is "always-ask" in ts-driver.ts.
+      await call(rsBin, env, listen, token, "agent.set_mode", { id, mode: "plan" });
+      return "plan";
+    },
     async scheduleFor(id, prompt) {
       // A cadence the tests fire through; RS has no run-now call.
       const schedule = (await call(rsBin, env, listen, token, "schedule.create", {

@@ -28,7 +28,7 @@ the fix belongs to RS.
 
 create agent, send with `queue | steer | interrupt`, started prompts, release the held turn,
 pending permissions, answer permission (`allow | deny`, the oldest pending), reconnect (TS drops and
-reopens its socket; RS opens a connection per call, so it is a no-op), timeline (ordered items as `kind` and `text`; RS `turn_end` is named `turn_completed`), cancel, status, close. Grow it only when a scenario needs more.
+reopens its socket; RS opens a connection per call, so it is a no-op), timeline (ordered items as `kind` and `text`; RS `turn_end` is named `turn_completed`), info (status, title, mode, archived), archive, rename, switch mode (each adapter's second mode: TS `always-ask`, RS `plan`), cancel, status, close. Grow it only when a scenario needs more.
 
 ## Run
 

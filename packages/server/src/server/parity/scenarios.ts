@@ -214,4 +214,42 @@ export const SCENARIOS: Scenario[] = [
       "The driver reads the timeline in one tail page. Needs a paged read (before cursor and limit) and a long enough timeline to span pages.",
     run: async () => {},
   },
+  {
+    name: "archiving a running agent stops it and marks it archived",
+    // agent-archive.test.ts pins the persisted record (busy becomes idle). The live status is
+    // "closed" on both daemons, so only the stop and the archived flag are asserted here.
+    mirrors:
+      "agent-archive.test.ts: archives busy stored agents (the persisted record, not the live status)",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.archive(id);
+      const info = await d.info(id);
+      if (info.status === "running") throw new Error("archiving left the agent running");
+      if (!info.archived) throw new Error("archived agent does not report archived");
+    },
+  },
+  {
+    name: "a rename is visible on the next read",
+    mirrors:
+      "agent-manager.test.ts: setTitle bumps updatedAt and persists title in the same snapshot write",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.rename(id, "parity renamed");
+      const info = await d.info(id);
+      if (info.title !== "parity renamed") throw new Error(`title after rename is ${info.title}`);
+    },
+  },
+  {
+    name: "a mode switch survives a reconnect",
+    mirrors: "agent-manager.test.ts: setAgentMode persists the selected mode across session reload",
+    run: async (d) => {
+      const id = await d.createAgent();
+      const mode = await d.switchMode(id);
+      await d.reconnect();
+      const info = await d.info(id);
+      if (info.mode !== mode) throw new Error(`mode after reconnect is ${info.mode}, not ${mode}`);
+    },
+  },
 ];
