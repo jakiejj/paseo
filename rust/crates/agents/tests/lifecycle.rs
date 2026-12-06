@@ -2133,8 +2133,7 @@ async fn paseo_env_is_stripped() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A model the adapter doesn't offer isn't sent; the agent says so and shows
-/// the model it runs with instead.
+/// A model the adapter doesn't offer fails before the agent can run on its default.
 #[tokio::test]
 async fn unknown_model_is_reported() -> anyhow::Result<()> {
     let e = env().await?;
@@ -2146,12 +2145,16 @@ async fn unknown_model_is_reported() -> anyhow::Result<()> {
         .await?,
     )?;
     let done = e.wait(&a.id).await?;
-    assert_eq!(done.model.as_deref(), Some("m1"));
+    assert_eq!(done.status, AgentStatus::Error);
+    assert_eq!(done.model.as_deref(), Some("m9"));
     assert!(!e.log().iter().any(|m| m["method"] == "session/set_model"));
     let items = e.items(&a.id).await?;
     assert!(
-        items.iter().any(|i| i.kind == TimelineKind::System
-            && i.data.to_string().contains("Model m9 is not offered")),
+        items.iter().any(|i| i.kind == TimelineKind::Error
+            && i.data
+                .to_string()
+                .contains("Model m9 is not offered by provider fake")
+            && i.data.to_string().contains("m1")),
         "{items:#?}"
     );
     Ok(())

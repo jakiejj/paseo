@@ -2160,12 +2160,15 @@ impl AgentRt {
             && !models.is_empty()
             && !models.iter().any(|m| m.id == want)
         {
-            // Below, the agent's model becomes the adapter's current one.
-            self.system(&format!(
-                "Model {want} is not offered by this provider; using {}.",
-                cur_model.as_deref().unwrap_or("its default")
-            ))
-            .await;
+            let offered = models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(ApiError::bad_request(format!(
+                "Model {want} is not offered by provider {}. Offered models: {offered}",
+                agent.provider
+            )));
         } else if let Some(want) = requested_model
             && cur_model.as_deref() != Some(want)
             && models.iter().any(|m| m.id == want)

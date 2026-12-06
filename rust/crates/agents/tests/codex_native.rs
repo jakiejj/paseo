@@ -307,6 +307,37 @@ async fn bare_codex_model_uses_default_effort_and_unknown_model_is_rejected() ->
 }
 
 #[tokio::test]
+async fn creating_with_an_unoffered_codex_model_does_not_run_the_prompt() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({
+                "workspace_id": WS,
+                "provider": "codex",
+                "model": "gpt-not-offered",
+                "prompt": "must not run"
+            }),
+        )
+        .await?,
+    )?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Error);
+    assert_eq!(done.model.as_deref(), Some("gpt-not-offered"));
+    assert!(e.log().iter().all(|m| m["method"] != "turn/start"));
+    let items = e.items(&a.id).await?;
+    assert!(
+        items.iter().any(|item| {
+            item.kind == TimelineKind::Error
+                && item.data.to_string().contains("gpt-not-offered")
+                && item.data.to_string().contains("gpt-6-luna")
+        }),
+        "{items:#?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_interrupts_the_turn() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("hang here").await?;
