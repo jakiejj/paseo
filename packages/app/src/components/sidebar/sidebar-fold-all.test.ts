@@ -1,19 +1,32 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import {
+  ALL_SIDEBAR_FOLD_SECTIONS,
   foldAllSidebarProjects,
-  foldSidebarSectionProjects,
-  hasExpandedSidebarProjects,
-  hasFoldedSidebarProjects,
-  registerSidebarFoldTargets,
+  publishSidebarFoldTargets,
+  setSidebarRowsFolded,
+  sidebarFoldAvailability,
   toggleFoldAllSidebarProjects,
   unfoldAllSidebarProjects,
+  type SidebarFoldTargets,
 } from "./sidebar-fold-all";
 
 const store = () => useSidebarCollapsedSectionsStore.getState();
 const keysOf = (set: ReadonlySet<string>) => Array.from(set).sort();
 
+const TARGETS: SidebarFoldTargets = {
+  favorites: [["alpha", "alpha-placement"]],
+  recent: [["alpha", "alpha-placement"], ["beta"]],
+  projects: [["gamma"]],
+};
+
+function availability(targets: SidebarFoldTargets, sections = ALL_SIDEBAR_FOLD_SECTIONS) {
+  return sidebarFoldAvailability(store(), targets, sections);
+}
+
 describe("fold all sidebar projects", () => {
+  let unpublish: (() => void) | null = null;
+
   beforeEach(() => {
     // Projects default to folded, so a fresh store has nothing expanded.
     useSidebarCollapsedSectionsStore.setState({
@@ -23,86 +36,61 @@ describe("fold all sidebar projects", () => {
     });
   });
 
-  it("starts every project folded, and reports folded projects on screen", () => {
-    const unregister = registerSidebarFoldTargets(() => ({
-      favorites: [["alpha"]],
-      recent: [["alpha"], ["beta"]],
-      projects: [["gamma"]],
-    }));
-    expect(hasFoldedSidebarProjects("favorites")).toBe(true);
-    expect(hasExpandedSidebarProjects("favorites")).toBe(false);
-    unregister();
+  afterEach(() => {
+    unpublish?.();
+    unpublish = null;
   });
 
-  it("unfolds every project a section shows, and leaves the other sections folded", () => {
-    const unregister = registerSidebarFoldTargets(() => ({
-      favorites: [["alpha"]],
-      recent: [["beta"]],
-      projects: [["gamma"]],
-    }));
-    unfoldAllSidebarProjects();
-    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha"]);
-    expect(keysOf(store().expandedRecentProjectKeys)).toEqual(["beta"]);
-    expect(keysOf(store().expandedProjectKeys)).toEqual(["gamma"]);
-    expect(hasFoldedSidebarProjects("projects")).toBe(false);
-    unregister();
+  it("starts every row folded: only Unfold all has something to do", () => {
+    expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
   });
 
-  it("folds one section without touching the others", () => {
-    const unregister = registerSidebarFoldTargets(() => ({
-      favorites: [["alpha"]],
-      recent: [["beta"]],
-      projects: [["gamma"]],
-    }));
-    unfoldAllSidebarProjects();
-    foldSidebarSectionProjects("recent");
-    expect(store().expandedRecentProjectKeys.size).toBe(0);
-    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha"]);
-    foldAllSidebarProjects();
-    expect(store().expandedFavoriteProjectKeys.size).toBe(0);
-    expect(store().expandedProjectKeys.size).toBe(0);
-    unregister();
+  it("has nothing to do over no rows", () => {
+    const none: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
+    expect(availability(none)).toEqual({ canFold: false, canUnfold: false });
   });
 
-  it("toggles: expands everything when anything is folded, folds everything otherwise", () => {
-    const unregister = registerSidebarFoldTargets(() => ({
-      favorites: [["alpha"]],
-      recent: [["alpha"]],
-      projects: [["gamma"]],
-    }));
-    toggleFoldAllSidebarProjects();
-    expect(hasFoldedSidebarProjects("favorites")).toBe(false);
-    expect(hasFoldedSidebarProjects("projects")).toBe(false);
-    toggleFoldAllSidebarProjects();
-    expect(hasExpandedSidebarProjects("favorites")).toBe(false);
-    expect(hasExpandedSidebarProjects("recent")).toBe(false);
-    expect(hasExpandedSidebarProjects("projects")).toBe(false);
-    unregister();
-  });
-
-  it("with no list mounted, a fold still clears expansions and an unfold expands nothing", () => {
-    useSidebarCollapsedSectionsStore.setState({ expandedRecentProjectKeys: new Set(["x"]) });
-    unfoldAllSidebarProjects();
-    expect(store().expandedRecentProjectKeys.size).toBe(0);
-    useSidebarCollapsedSectionsStore.setState({ expandedFavoriteProjectKeys: new Set(["y"]) });
-    foldSidebarSectionProjects("favorites");
-    expect(store().expandedFavoriteProjectKeys.size).toBe(0);
-  });
-
-  it("counts a project expanded under one of its aliases as expanded, as the rows do", () => {
-    // The store may hold the project by its placement key only; the project is still expanded.
+  it("reads a project expanded under any alias as expanded, per section", () => {
     useSidebarCollapsedSectionsStore.setState({
-      expandedFavoriteProjectKeys: new Set(["placement"]),
+      expandedFavoriteProjectKeys: new Set(["alpha-placement"]),
     });
-    const unregister = registerSidebarFoldTargets(() => ({
-      favorites: [["plain", "placement"]],
-      recent: [],
-      projects: [],
-    }));
-    expect(hasFoldedSidebarProjects("favorites")).toBe(false);
-    expect(hasExpandedSidebarProjects("favorites")).toBe(true);
+    expect(availability(TARGETS, ["favorites"])).toEqual({ canFold: true, canUnfold: false });
+    expect(availability(TARGETS, ["recent"])).toEqual({ canFold: false, canUnfold: true });
+  });
+
+  it("unfolds and folds only the published rows, under every alias", () => {
+    useSidebarCollapsedSectionsStore.setState({
+      expandedRecentProjectKeys: new Set(["off-screen"]),
+    });
+    unpublish = publishSidebarFoldTargets(TARGETS);
+    unfoldAllSidebarProjects();
+    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha", "alpha-placement"]);
+    expect(keysOf(store().expandedRecentProjectKeys)).toEqual([
+      "alpha",
+      "alpha-placement",
+      "beta",
+      "off-screen",
+    ]);
+    expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: false });
+    foldAllSidebarProjects();
+    expect(keysOf(store().expandedRecentProjectKeys)).toEqual(["off-screen"]);
+    expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
+  });
+
+  it("a section's fold leaves the other sections alone", () => {
+    unpublish = publishSidebarFoldTargets(TARGETS);
+    unfoldAllSidebarProjects();
+    setSidebarRowsFolded(["recent"], true);
+    expect(store().expandedRecentProjectKeys.size).toBe(0);
+    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha", "alpha-placement"]);
+  });
+
+  it("toggles: unfolds while any row is folded, folds once none is", () => {
+    unpublish = publishSidebarFoldTargets(TARGETS);
+    useSidebarCollapsedSectionsStore.setState({ expandedFavoriteProjectKeys: new Set(["alpha"]) });
     toggleFoldAllSidebarProjects();
-    expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual([]);
-    unregister();
+    expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: false });
+    toggleFoldAllSidebarProjects();
+    expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
   });
 });

@@ -54,7 +54,7 @@ import {
   type ToggleSidebarWorkspacePin,
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
-import { foldedKeysFor } from "@/stores/sidebar-collapsed-sections-store/state";
+import { isProjectFolded } from "@/stores/sidebar-collapsed-sections-store/state";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -114,7 +114,7 @@ import {
 import { useProjectRemoveAction } from "@/components/sidebar/use-project-remove-action";
 import { SidebarFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import {
-  registerSidebarFoldTargets,
+  publishSidebarFoldTargets,
   type SidebarFoldTargets,
 } from "@/components/sidebar/sidebar-fold-all";
 import {
@@ -2206,6 +2206,18 @@ function SidebarSectionProjectHeader({
 }
 
 // A project with no indicator yet (not in the list this render): an idle dot, never a blank header.
+/** The groups of a Favorites or Recent section that are folded, by project view key. */
+function foldedSectionGroupKeys(
+  expanded: ReadonlySet<string>,
+  groups: readonly SidebarSectionGroup[],
+): Set<string> {
+  return new Set(
+    groups
+      .filter((group) => isProjectFolded(expanded, group.projectAliases))
+      .map((group) => group.projectViewKey),
+  );
+}
+
 const NO_PROJECT_INDICATOR: FoldedHeaderIndicator = { kind: "idle", activityAt: null };
 
 // Section headers are not dragged; ProjectHeaderRow still takes a drag callback.
@@ -2559,14 +2571,16 @@ function ProjectModeList({
   const expandedRecentProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.expandedRecentProjectKeys,
   );
-  // Folded is the default: a section folds every project the user has not expanded.
+  const { favorites, recent, projects: unpinnedProjects } = sections;
+  // Folded is the default: a section folds every project the user has not expanded. Each group
+  // reads its own aliases, the same ones Fold all and Unfold all act on.
   const foldedFavoriteProjectKeys = useMemo(
-    () => foldedKeysFor(expandedFavoriteProjectKeys, projects),
-    [expandedFavoriteProjectKeys, projects],
+    () => foldedSectionGroupKeys(expandedFavoriteProjectKeys, favorites),
+    [expandedFavoriteProjectKeys, favorites],
   );
   const foldedRecentProjectKeys = useMemo(
-    () => foldedKeysFor(expandedRecentProjectKeys, projects),
-    [expandedRecentProjectKeys, projects],
+    () => foldedSectionGroupKeys(expandedRecentProjectKeys, recent),
+    [expandedRecentProjectKeys, recent],
   );
   const toggleSectionProjectFold = useSidebarCollapsedSectionsStore(
     (state) => state.toggleSectionProjectFold,
@@ -2605,7 +2619,6 @@ function ProjectModeList({
   const selectionEnabled = isWorkspaceRoute;
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const { pinnedChats } = pinnedGroups;
-  const { favorites, recent, projects: unpinnedProjects } = sections;
   const hiddenProjectWorkspaceCount = useMemo(
     () => unpinnedProjects.reduce((count, project) => count + project.workspaces.length, 0),
     [unpinnedProjects],
@@ -2697,13 +2710,18 @@ function ProjectModeList({
       ),
     [unpinnedProjects, entriesOf, hostStatusByServerId],
   );
-  const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
-  foldTargetsRef.current = {
-    favorites: favorites.map((group) => group.projectAliases),
-    recent: recent.map((group) => group.projectAliases),
-    projects: unpinnedProjects.map((project) => project.aliases),
-  };
-  useEffect(() => registerSidebarFoldTargets(() => foldTargetsRef.current), []);
+  // What Fold all and Unfold all act on: the project rows on screen. A collapsed section, Show
+  // more while closed, and the project list behind a filter's empty state draw none.
+  const showsProjectList = !projectsHidden && !sidebarFilterEmpty;
+  const foldTargets = useMemo<SidebarFoldTargets>(
+    () => ({
+      favorites: favoritesCollapsed ? [] : favorites.map((group) => group.projectAliases),
+      recent: recentCollapsed ? [] : recent.map((group) => group.projectAliases),
+      projects: showsProjectList ? unpinnedProjects.map((project) => project.aliases) : [],
+    }),
+    [favorites, favoritesCollapsed, recent, recentCollapsed, unpinnedProjects, showsProjectList],
+  );
+  useEffect(() => publishSidebarFoldTargets(foldTargets), [foldTargets]);
 
   const visibleOrderInput = {
     favorites,

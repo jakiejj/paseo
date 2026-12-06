@@ -80,6 +80,25 @@ const EXPANDED_FIELD = {
   projects: "expandedProjectKeys",
 } as const satisfies Record<SidebarFoldSection, keyof CollapsedProjectsState>;
 
+/** The projects a section has expanded; every other project in it is folded. */
+export function expandedKeysOf(
+  state: CollapsedProjectsState,
+  section: SidebarFoldSection,
+): ReadonlySet<string> {
+  return state[EXPANDED_FIELD[section]];
+}
+
+/**
+ * Whether a project row is folded: folded unless the user expanded it under any of its aliases.
+ * The one rule. The rows draw themselves with it and Fold all / Unfold all read it.
+ */
+export function isProjectFolded(
+  expanded: ReadonlySet<string>,
+  aliases: readonly string[],
+): boolean {
+  return !isGroupMarked(expanded, aliases);
+}
+
 /**
  * The folded projects among `projects`: every one none of whose aliases the user has expanded.
  * Screens derive their folded sets this way, so a project with no saved state is folded.
@@ -89,17 +108,17 @@ export function foldedKeysFor(
   projects: readonly { viewKey: string; aliases: readonly string[] }[],
 ): Set<string> {
   return new Set(
-    projects.filter((project) => !isGroupMarked(expanded, project.aliases)).map((p) => p.viewKey),
+    projects.filter((project) => isProjectFolded(expanded, project.aliases)).map((p) => p.viewKey),
   );
 }
 
-/** Whether one section's project is folded: folded unless the user expanded it under any alias. */
+/** Whether one section's project is folded. */
 export function isSectionProjectFolded(
   state: CollapsedProjectsState,
   section: SidebarFoldSection,
   aliases: readonly string[],
 ): boolean {
-  return !isGroupMarked(state[EXPANDED_FIELD[section]], aliases);
+  return isProjectFolded(expandedKeysOf(state, section), aliases);
 }
 
 /** Flip one section's project between folded and expanded, under every alias of its group. */
@@ -111,6 +130,17 @@ export function toggleSectionProjectFold(
   const field = EXPANDED_FIELD[section];
   const expanded = isGroupMarked(state[field], aliases);
   return { ...state, [field]: setGroupMarked(state[field], aliases, !expanded) };
+}
+
+/** Fold or expand each of `projects` in one section, under every alias; leave the others alone. */
+export function setSectionProjectsFolded(
+  state: CollapsedProjectsState,
+  section: SidebarFoldSection,
+  projects: readonly (readonly string[])[],
+  folded: boolean,
+): CollapsedProjectsState {
+  const field = EXPANDED_FIELD[section];
+  return { ...state, [field]: setGroupMarked(state[field], projects.flat(), !folded) };
 }
 
 /** Replace one section's expanded projects: every other project in it stays folded. */

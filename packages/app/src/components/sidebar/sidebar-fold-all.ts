@@ -1,80 +1,122 @@
-// Fold and unfold every project in the sidebar, from the section menus, the Command Center and the
-// keyboard. Projects default to folded, so the store keeps the expanded ones. The project list
-// registers what it is showing (`registerSidebarFoldTargets`): a fold clears a section's expansions,
-// and an unfold expands every project on screen.
+// Fold and unfold every project row in the sidebar, from the section menus, the Workspaces header
+// menu, the Command Center and the keyboard. Projects default to folded, so the store keeps the
+// expanded ones.
+//
+// The project list publishes the rows it is drawing (`publishSidebarFoldTargets`): per section, one
+// entry per project row, as that row's aliases. A collapsed section, Show more while closed, and a
+// section with nothing in it publish no rows, so they are outside every scope. Every question below
+// reads a row's folded state through `isSectionProjectFolded`, the function the rows draw with.
 
-import { isGroupMarked } from "@/projects/group-aliases";
+import { useCallback } from "react";
+import { create } from "zustand";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
-import type { SidebarFoldSection } from "@/stores/sidebar-collapsed-sections-store/state";
+import {
+  isSectionProjectFolded,
+  type CollapsedProjectsState,
+  type SidebarFoldSection,
+} from "@/stores/sidebar-collapsed-sections-store/state";
 
-/**
- * One project per entry, as its aliases: the store may hold the project under any of them, and a
- * project is expanded when one is (the same rule the rows read with).
- */
-export type SidebarFoldGroup = readonly string[];
-export type SidebarFoldTargets = Record<SidebarFoldSection, readonly SidebarFoldGroup[]>;
+/** One project row, as its aliases: the store may hold the project under any of them. */
+export type SidebarFoldRow = readonly string[];
+export type SidebarFoldTargets = Record<SidebarFoldSection, readonly SidebarFoldRow[]>;
+
+export const ALL_SIDEBAR_FOLD_SECTIONS: readonly SidebarFoldSection[] = [
+  "favorites",
+  "recent",
+  "projects",
+];
 
 const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
-const SECTIONS: readonly SidebarFoldSection[] = ["favorites", "recent", "projects"];
 
-let readTargets: (() => SidebarFoldTargets) | null = null;
+const useSidebarFoldTargetsStore = create<{ targets: SidebarFoldTargets }>(() => ({
+  targets: NO_TARGETS,
+}));
 
-/** The project list calls this while it is mounted; returns the unregister. */
-export function registerSidebarFoldTargets(read: () => SidebarFoldTargets): () => void {
-  readTargets = read;
+/** The project list calls this with the rows it draws; returns the unpublish. */
+export function publishSidebarFoldTargets(targets: SidebarFoldTargets): () => void {
+  useSidebarFoldTargetsStore.setState({ targets });
   return () => {
-    if (readTargets === read) readTargets = null;
+    if (useSidebarFoldTargetsStore.getState().targets === targets) {
+      useSidebarFoldTargetsStore.setState({ targets: NO_TARGETS });
+    }
   };
 }
 
-export function readSidebarFoldTargets(): SidebarFoldTargets {
-  return readTargets?.() ?? NO_TARGETS;
+export interface SidebarFoldAvailability {
+  /** A row in scope is expanded: Fold all has something to do. */
+  canFold: boolean;
+  /** A row in scope is folded: Unfold all has something to do. */
+  canUnfold: boolean;
 }
 
-function setExpanded(section: SidebarFoldSection, keys: readonly string[]): void {
-  useSidebarCollapsedSectionsStore.getState().setSectionProjectExpanded(section, keys);
+/** What Fold all and Unfold all would do over `sections`, from the rows and the store. */
+export function sidebarFoldAvailability(
+  state: CollapsedProjectsState,
+  targets: SidebarFoldTargets,
+  sections: readonly SidebarFoldSection[],
+): SidebarFoldAvailability {
+  let canFold = false;
+  let canUnfold = false;
+  for (const section of sections) {
+    for (const row of targets[section]) {
+      if (isSectionProjectFolded(state, section, row)) canUnfold = true;
+      else canFold = true;
+    }
+  }
+  return { canFold, canUnfold };
 }
 
-/** Fold every project in a section: none stays expanded. */
-export function foldSidebarSectionProjects(section: SidebarFoldSection): void {
-  setExpanded(section, []);
+/** Live availability for a menu: re-reads whenever the rows or the store change. */
+export function useSidebarFoldAvailability(
+  sections: readonly SidebarFoldSection[],
+): SidebarFoldAvailability {
+  const targets = useSidebarFoldTargetsStore((state) => state.targets);
+  const canFold = useSidebarCollapsedSectionsStore(
+    useCallback(
+      (state: CollapsedProjectsState) => sidebarFoldAvailability(state, targets, sections).canFold,
+      [targets, sections],
+    ),
+  );
+  const canUnfold = useSidebarCollapsedSectionsStore(
+    useCallback(
+      (state: CollapsedProjectsState) =>
+        sidebarFoldAvailability(state, targets, sections).canUnfold,
+      [targets, sections],
+    ),
+  );
+  return { canFold, canUnfold };
 }
 
-/** Expand every project the section shows. */
-export function unfoldSidebarSectionProjects(section: SidebarFoldSection): void {
-  setExpanded(section, readSidebarFoldTargets()[section].flat());
+function readAvailability(sections: readonly SidebarFoldSection[]): SidebarFoldAvailability {
+  return sidebarFoldAvailability(
+    useSidebarCollapsedSectionsStore.getState(),
+    useSidebarFoldTargetsStore.getState().targets,
+    sections,
+  );
+}
+
+/** Fold (or unfold) every row in `sections`. Rows outside them keep their state. */
+export function setSidebarRowsFolded(
+  sections: readonly SidebarFoldSection[],
+  folded: boolean,
+): void {
+  const { targets } = useSidebarFoldTargetsStore.getState();
+  const store = useSidebarCollapsedSectionsStore.getState();
+  for (const section of sections) {
+    store.setSectionProjectsFolded(section, targets[section], folded);
+  }
 }
 
 export function foldAllSidebarProjects(): void {
-  for (const section of SECTIONS) foldSidebarSectionProjects(section);
+  setSidebarRowsFolded(ALL_SIDEBAR_FOLD_SECTIONS, true);
 }
 
 export function unfoldAllSidebarProjects(): void {
-  for (const section of SECTIONS) unfoldSidebarSectionProjects(section);
+  setSidebarRowsFolded(ALL_SIDEBAR_FOLD_SECTIONS, false);
 }
 
-/** Whether one section shows a folded project (its "Unfold all" has something to do). */
-export function hasFoldedSidebarProjects(section: SidebarFoldSection): boolean {
-  const expanded = expandedIn(section);
-  return readSidebarFoldTargets()[section].some((group) => !isGroupMarked(expanded, group));
-}
-
-/** Whether a section shows an expanded project (its "Fold all" has something to do). */
-export function hasExpandedSidebarProjects(section: SidebarFoldSection): boolean {
-  const expanded = expandedIn(section);
-  return readSidebarFoldTargets()[section].some((group) => isGroupMarked(expanded, group));
-}
-
-/** Unfolds everything when anything is folded; otherwise folds everything on screen. */
+/** Unfolds every row when any is folded; otherwise folds them all. */
 export function toggleFoldAllSidebarProjects(): void {
-  if (SECTIONS.some((section) => hasFoldedSidebarProjects(section))) unfoldAllSidebarProjects();
-  else foldAllSidebarProjects();
-}
-
-function expandedIn(section: SidebarFoldSection): ReadonlySet<string> {
-  const state = useSidebarCollapsedSectionsStore.getState();
-  if (section === "projects") return state.expandedProjectKeys;
-  return section === "favorites"
-    ? state.expandedFavoriteProjectKeys
-    : state.expandedRecentProjectKeys;
+  const { canUnfold } = readAvailability(ALL_SIDEBAR_FOLD_SECTIONS);
+  setSidebarRowsFolded(ALL_SIDEBAR_FOLD_SECTIONS, !canUnfold);
 }

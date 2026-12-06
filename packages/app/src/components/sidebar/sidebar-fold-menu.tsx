@@ -1,5 +1,5 @@
-// A section header's menu for folding its projects. Fold acts on the projects this section shows;
-// Unfold restores every project in it. The Command Center and the keyboard act on every section.
+// The fold menus: a section header's covers that section's project rows, the Workspaces header's
+// covers every section. Each item is enabled while it has a row to change (sidebar-fold-all.ts).
 
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,37 +11,49 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  useDropdownMenuOpen,
 } from "@/components/ui/dropdown-menu";
 import { densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
-import type { CollapsedProjectsState } from "@/stores/sidebar-collapsed-sections-store/state";
 import type { SidebarFoldSection } from "@/stores/sidebar-collapsed-sections-store/state";
 import {
-  foldSidebarSectionProjects,
-  hasExpandedSidebarProjects,
-  hasFoldedSidebarProjects,
-  unfoldSidebarSectionProjects,
+  ALL_SIDEBAR_FOLD_SECTIONS,
+  setSidebarRowsFolded,
+  useSidebarFoldAvailability,
 } from "./sidebar-fold-all";
 
-function expandedSetOf(state: CollapsedProjectsState, section: SidebarFoldSection) {
-  if (section === "projects") return state.expandedProjectKeys;
-  return section === "favorites"
-    ? state.expandedFavoriteProjectKeys
-    : state.expandedRecentProjectKeys;
-}
+// One stable array per scope, so the menus' store selectors keep their identity.
+const SECTION_SCOPE: Record<SidebarFoldSection, readonly SidebarFoldSection[]> = {
+  favorites: ["favorites"],
+  recent: ["recent"],
+  projects: ["projects"],
+};
 
 const ThemedChevronsDownUp = withUnistyles(ChevronsDownUp);
 const triggerIconProps = densityIconProps("sm", (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 
+/** A section header's fold menu. */
 export function SidebarFoldMenu({
   section,
   testID,
 }: {
   section: SidebarFoldSection;
+  testID: string;
+}) {
+  return <FoldMenu sections={SECTION_SCOPE[section]} testID={testID} />;
+}
+
+/** The Workspaces header's fold menu, over every section. */
+export function SidebarWorkspacesFoldMenu() {
+  return <FoldMenu sections={ALL_SIDEBAR_FOLD_SECTIONS} testID="sidebar-projects-fold-menu" />;
+}
+
+function FoldMenu({
+  sections,
+  testID,
+}: {
+  sections: readonly SidebarFoldSection[];
   testID: string;
 }) {
   const { t } = useTranslation();
@@ -57,35 +69,30 @@ export function SidebarFoldMenu({
       >
         <ThemedChevronsDownUp size={14} uniProps={triggerIconProps} />
       </DropdownMenuTrigger>
-      <SidebarFoldMenuItems section={section} testID={testID} />
+      <FoldMenuItems sections={sections} testID={testID} />
     </DropdownMenu>
   );
 }
 
-// Inside the menu so the enabled states are read when it opens. The project list registers its
-// fold targets after the header first renders, so a read at trigger render sees no projects and
-// greys out both items until an expansion changes.
-function SidebarFoldMenuItems({
-  section,
+// Inside the menu, so the enabled states are read from live state while it is open.
+function FoldMenuItems({
+  sections,
   testID,
 }: {
-  section: SidebarFoldSection;
+  sections: readonly SidebarFoldSection[];
   testID: string;
 }) {
   const { t } = useTranslation();
-  useDropdownMenuOpen();
-  useSidebarCollapsedSectionsStore((state) => expandedSetOf(state, section));
-  const anyFolded = hasFoldedSidebarProjects(section);
-  const canFold = hasExpandedSidebarProjects(section);
-  const onFold = useCallback(() => foldSidebarSectionProjects(section), [section]);
-  const onUnfold = useCallback(() => unfoldSidebarSectionProjects(section), [section]);
+  const { canFold, canUnfold } = useSidebarFoldAvailability(sections);
+  const onFold = useCallback(() => setSidebarRowsFolded(sections, true), [sections]);
+  const onUnfold = useCallback(() => setSidebarRowsFolded(sections, false), [sections]);
 
   return (
     <DropdownMenuContent align="end" width={220}>
       <DropdownMenuItem disabled={!canFold} onSelect={onFold} testID={`${testID}-fold`}>
         {t("rustV2.workspaceList.foldAllProjects")}
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={!anyFolded} onSelect={onUnfold} testID={`${testID}-unfold`}>
+      <DropdownMenuItem disabled={!canUnfold} onSelect={onUnfold} testID={`${testID}-unfold`}>
         {t("rustV2.workspaceList.unfoldAllProjects")}
       </DropdownMenuItem>
     </DropdownMenuContent>
@@ -101,8 +108,3 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderRadius: theme.borderRadius.sm,
   },
 }));
-
-/** The Workspaces header's fold menu. */
-export function SidebarWorkspacesFoldMenu() {
-  return <SidebarFoldMenu section="projects" testID="sidebar-projects-fold-menu" />;
-}

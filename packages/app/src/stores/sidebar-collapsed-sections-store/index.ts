@@ -13,6 +13,7 @@ import {
   toggleProjectCollapsed,
   toggleSectionCollapsed,
   setSectionProjectExpanded,
+  setSectionProjectsFolded,
   toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
@@ -30,6 +31,12 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   setSectionProjectExpanded: (
     section: SidebarFoldSection,
     projectViewKeys: readonly string[],
+  ) => void;
+  /** Fold (or expand) one section's given projects, each by its aliases. */
+  setSectionProjectsFolded: (
+    section: SidebarFoldSection,
+    projects: readonly (readonly string[])[],
+    folded: boolean,
   ) => void;
 }
 
@@ -55,6 +62,8 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
         set((state) => toggleSectionProjectFold(state, section, aliases)),
       setSectionProjectExpanded: (section, projectViewKeys) =>
         set((state) => setSectionProjectExpanded(state, section, projectViewKeys)),
+      setSectionProjectsFolded: (section, projects, folded) =>
+        set((state) => setSectionProjectsFolded(state, section, projects, folded)),
     }),
     {
       name: "sidebar-collapsed-sections",
