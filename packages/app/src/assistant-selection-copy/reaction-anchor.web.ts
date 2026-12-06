@@ -3,6 +3,9 @@
 
 import { findQuoteSpans, locateQuoteSpan } from "./quote";
 
+// Room between a span's last character and what is placed after it: a reaction's chips or a quote's input.
+export const ANCHOR_GAP = 4;
+
 const MESSAGE_ROOT_SELECTOR = "[data-assistant-message-id]";
 // Text in different blocks is separated by a space, so a quote matches across paragraphs.
 const BLOCK_SELECTOR = "p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,table,thead,tbody,tr,td,th,ul,ol,div";
@@ -33,6 +36,25 @@ function replyText(root: HTMLElement): { raw: string; pieces: TextPiece[] } {
     raw += node.data;
   }
   return { raw, pieces };
+}
+
+export function lineBoxes(range: Range): DOMRect[] {
+  return Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+}
+
+/** The line box a chip, or a quote's input, follows: the lowest, then the furthest right. */
+export function lastLine(lines: readonly DOMRect[]): DOMRect | undefined {
+  let last: DOMRect | undefined;
+  for (const line of lines) {
+    if (
+      !last ||
+      line.bottom > last.bottom ||
+      (line.bottom === last.bottom && line.right > last.right)
+    ) {
+      last = line;
+    }
+  }
+  return last;
 }
 
 /** The text-node point at `index` of the reply's text; `end` points just after the last character. */

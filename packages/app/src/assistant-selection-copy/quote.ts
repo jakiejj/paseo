@@ -20,6 +20,17 @@ export function appendQuote(prompt: string, markdown: string): string {
   return `${head ? `${head}\n\n` : ""}${quote}\n\n`;
 }
 
+/**
+ * `appendQuote` with the reply typed under the quote. Empty reply text is the bare quote, which is
+ * what Quote alone appends; the reply's inner line breaks are kept.
+ */
+export function appendQuoteReply(prompt: string, markdown: string, reply: string): string {
+  const quoted = appendQuote(prompt, markdown);
+  if (!formatQuote(markdown)) return quoted;
+  const text = reply.trim();
+  return text ? `${quoted}${text}` : quoted;
+}
+
 /** The quick replies offered next to Quote when text of an agent's reply is selected. */
 export const QUICK_EMOJIS: readonly string[] = ["👍", "👎", "❓", "🤔", "✋"];
 

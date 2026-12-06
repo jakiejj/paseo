@@ -3,6 +3,7 @@ import {
   occurrenceAtOffset,
   QUICK_EMOJIS,
   appendQuote,
+  appendQuoteReply,
   findQuoteSpans,
   formatQuote,
   formatReactionReply,
@@ -35,6 +36,30 @@ describe("appendQuote", () => {
 
   it("leaves the prompt alone for an empty selection", () => {
     expect(appendQuote("draft", "  ")).toBe("draft");
+  });
+});
+
+describe("appendQuoteReply", () => {
+  it("puts the typed reply under the quote", () => {
+    expect(appendQuoteReply("", "Hello", "why?")).toBe("> Hello\n\nwhy?");
+  });
+
+  it("keeps line breaks the reply was typed with", () => {
+    expect(appendQuoteReply("", "Hello", "one\ntwo")).toBe("> Hello\n\none\ntwo");
+  });
+
+  it("appends a bare quote for an empty reply, as Quote does", () => {
+    expect(appendQuoteReply("draft", "Hello", "  ")).toBe(appendQuote("draft", "Hello"));
+  });
+
+  it("stacks quotes in the order they were taken, each with its own reply", () => {
+    const first = appendQuoteReply("", "one", "first reply");
+    const second = appendQuoteReply(first, "two", "second reply");
+    expect(second).toBe("> one\n\nfirst reply\n\n> two\n\nsecond reply");
+  });
+
+  it("leaves the prompt alone for an empty selection", () => {
+    expect(appendQuoteReply("draft", "  ", "reply")).toBe("draft");
   });
 });
 

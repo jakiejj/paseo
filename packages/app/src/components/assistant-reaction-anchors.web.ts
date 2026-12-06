@@ -4,7 +4,12 @@
 
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import type { View } from "react-native";
-import { locateQuoteRange } from "@/assistant-selection-copy/reaction-anchor.web";
+import {
+  ANCHOR_GAP,
+  lastLine,
+  lineBoxes,
+  locateQuoteRange,
+} from "@/assistant-selection-copy/reaction-anchor.web";
 import type { ReplyReaction } from "@/types/stream";
 import type {
   AnchorRect,
@@ -17,28 +22,6 @@ export type {
   AnchoredReactions,
   AnchorRect,
 } from "./assistant-reaction-anchors";
-
-// Room between the span's last character and its first chip.
-const CHIP_GAP = 4;
-
-function lineBoxes(range: Range): DOMRect[] {
-  return Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
-}
-
-/** The line box a chip follows: the lowest, then the furthest right. */
-function lastLine(lines: readonly DOMRect[]): DOMRect | undefined {
-  let last: DOMRect | undefined;
-  for (const line of lines) {
-    if (
-      !last ||
-      line.bottom > last.bottom ||
-      (line.bottom === last.bottom && line.right > last.right)
-    ) {
-      last = line;
-    }
-  }
-  return last;
-}
 
 function measure(el: HTMLElement, reactions: readonly ReplyReaction[]): AnchoredReactions {
   const base = el.getBoundingClientRect();
@@ -74,7 +57,7 @@ function measure(el: HTMLElement, reactions: readonly ReplyReaction[]): Anchored
       }));
       group = {
         key,
-        left: last.right - base.left + CHIP_GAP,
+        left: last.right - base.left + ANCHOR_GAP,
         top: last.top - base.top,
         emojis: [],
         highlights,

@@ -392,6 +392,7 @@ export const zhCN: TranslationResources = {
     actions: {
       copyQuote: "复制引用",
       quote: "引用",
+      quoteReplyPlaceholder: "回复引用",
       copyCode: "复制代码",
       copyTurn: "复制回合",
       copyMessage: "复制消息",

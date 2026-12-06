@@ -9,13 +9,33 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { TextQuote } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
 import { createAssistantSelectionClipboardContent } from "./content.web";
-import { occurrenceOfSelection } from "./reaction-anchor.web";
+import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import { QUICK_EMOJIS } from "./quote";
+
+// Where a quote's reply input sits: after the span's last line, as a reaction's chips do.
+const QUOTE_REPLY_WIDTH = 320;
+let nextQuoteHighlightId = 0;
+
+const styles = StyleSheet.create((theme) => ({
+  quoteReply: {
+    position: "absolute",
+    zIndex: 10,
+    width: QUOTE_REPLY_WIDTH,
+    maxWidth: "100%",
+  },
+  // Lighter than a find match: the span stays readable while its reply is typed.
+  quoteSpan: {
+    backgroundColor: theme.colors.surface2,
+    color: theme.colors.foreground,
+  },
+}));
 
 const barStyle = { flexDirection: "row", alignItems: "center", gap: 4 } as const;
 
@@ -31,8 +51,11 @@ function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: strin
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
-  /** Quote the selected reply text; given the selection's Markdown. Without it no Quote action shows. */
-  onQuote?: (markdown: string) => void;
+  /**
+   * Quote the selected reply text; given the selection's Markdown and the reply typed under the
+   * quote (empty for a bare quote). Without it no Quote action shows.
+   */
+  onQuote?: (markdown: string, reply?: string) => void;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
   onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
@@ -55,6 +78,84 @@ const QUOTE_BUTTON_HALF_WIDTH = 44;
 const REACT_BAR_HALF_WIDTH = 150;
 const MESSAGE_ID_SELECTOR = "[data-assistant-message-id]";
 
+/** A quote whose reply is being typed: the span it quotes stays live, and the input sits at its end. */
+interface QuoteDraft {
+  markdown: string;
+  range: Range;
+  highlight: string;
+  left: number;
+  top: number;
+}
+
+/** Where the reply input goes for `range`, relative to `host`; null when the span has no line boxes. */
+function draftPlacement(range: Range, host: HTMLElement): Pick<QuoteDraft, "left" | "top"> | null {
+  const last = lastLine(lineBoxes(range));
+  if (!last) return null;
+  const box = host.getBoundingClientRect();
+  return {
+    left: Math.max(0, Math.min(last.right - box.left + ANCHOR_GAP, box.width - QUOTE_REPLY_WIDTH)),
+    top: last.top - box.top,
+  };
+}
+
+interface QuoteReplyInputProps {
+  left: number;
+  top: number;
+  onSubmit: (reply: string) => void;
+  onCancel: () => void;
+}
+
+/** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
+function QuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps) {
+  const { t } = useTranslation();
+  const [reply, setReply] = useState("");
+  const wrapRef = useRef<View>(null);
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      const el = wrapRef.current as unknown as HTMLElement | null;
+      if (el && event.target instanceof Node && !el.contains(event.target)) onCancel();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [onCancel]);
+
+  const handleKeyPress = useCallback(
+    (event: TextInputKeyPressEvent) => {
+      const native = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
+        shiftKey?: boolean;
+        isComposing?: boolean;
+      };
+      if (native.isComposing) return;
+      if (native.key === "Escape") {
+        event.preventDefault();
+        onCancel();
+        return;
+      }
+      if (native.key !== "Enter" || native.shiftKey) return;
+      event.preventDefault();
+      onSubmit(reply);
+    },
+    [onCancel, onSubmit, reply],
+  );
+
+  return (
+    <View ref={wrapRef} style={[styles.quoteReply, { left, top }]}>
+      <FormTextInput
+        multiline
+        numberOfLines={1}
+        initialValue=""
+        autoFocus
+        onChangeText={setReply}
+        onKeyPress={handleKeyPress}
+        placeholder={t("message.actions.quoteReplyPlaceholder")}
+        accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
+        testID="assistant-quote-reply-input"
+      />
+    </View>
+  );
+}
+
 /** The reply the whole selection sits in, or null when it spans replies. */
 function selectedMessageId(range: Range): string | null {
   const node = range.commonAncestorContainer;
@@ -71,6 +172,8 @@ export function AssistantSelectionCopySurface({
   const { t } = useTranslation();
   const hostRef = useRef<View>(null);
   const [anchor, setAnchor] = useState<QuoteAnchor | null>(null);
+  const [draft, setDraft] = useState<QuoteDraft | null>(null);
+  const [highlightName] = useState(() => `paseo-quote-span-${++nextQuoteHighlightId}`);
 
   const handleCopy = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
     const content = createAssistantSelectionClipboardContent(window.getSelection());
@@ -156,12 +259,64 @@ export function AssistantSelectionCopySurface({
     event.preventDefault();
   }, []);
 
+  // Quote opens the reply input at the span. The span is kept as a live range, so the highlight and
+  // the input follow it; the native selection is dropped in favour of that highlight.
   const handleQuote = useCallback(() => {
     if (!anchor || !onQuote) return;
-    onQuote(anchor.markdown);
-    window.getSelection()?.removeAllRanges();
+    const host = hostRef.current as unknown as HTMLElement | null;
+    const selection = window.getSelection();
+    const range =
+      selection && selection.rangeCount === 1 ? selection.getRangeAt(0).cloneRange() : null;
+    const placement = host && range ? draftPlacement(range, host) : null;
+    selection?.removeAllRanges();
     setAnchor(null);
-  }, [anchor, onQuote]);
+    if (!range || !placement) {
+      onQuote(anchor.markdown);
+      return;
+    }
+    setDraft({ markdown: anchor.markdown, range, highlight: highlightName, ...placement });
+  }, [anchor, onQuote, highlightName]);
+
+  const draftRange = draft?.range;
+  const draftHighlight = draft?.highlight;
+
+  // Mark the quoted span while its reply is typed, and keep the input at the span when the list
+  // scrolls or the window resizes. A span that no longer lays out takes the draft with it.
+  useEffect(() => {
+    if (!draftRange || !draftHighlight || !("highlights" in CSS)) return;
+    CSS.highlights.set(draftHighlight, new Highlight(draftRange));
+    return () => {
+      CSS.highlights.delete(draftHighlight);
+    };
+  }, [draftRange, draftHighlight]);
+
+  useEffect(() => {
+    const host = hostRef.current as unknown as HTMLElement | null;
+    if (!draftRange || !host) return;
+    const relayout = () => {
+      const placement = draftPlacement(draftRange, host);
+      setDraft((current) => {
+        if (!current || current.range !== draftRange) return current;
+        return placement ? { ...current, ...placement } : null;
+      });
+    };
+    host.addEventListener("scroll", relayout, true);
+    window.addEventListener("resize", relayout);
+    return () => {
+      host.removeEventListener("scroll", relayout, true);
+      window.removeEventListener("resize", relayout);
+    };
+  }, [draftRange]);
+
+  const cancelDraft = useCallback(() => setDraft(null), []);
+  const submitDraft = useCallback(
+    (reply: string) => {
+      if (!draft || !onQuote) return;
+      onQuote(draft.markdown, reply);
+      setDraft(null);
+    },
+    [draft, onQuote],
+  );
 
   const handleReact = useCallback(
     (emoji: string) => {
@@ -182,6 +337,17 @@ export function AssistantSelectionCopySurface({
     >
       <View ref={hostRef} style={style}>
         {children}
+        {draft ? (
+          <>
+            <style>{`::highlight(${draft.highlight}) { background-color: ${styles.quoteSpan.backgroundColor}; color: ${styles.quoteSpan.color}; }`}</style>
+            <QuoteReplyInput
+              left={draft.left}
+              top={draft.top}
+              onSubmit={submitDraft}
+              onCancel={cancelDraft}
+            />
+          </>
+        ) : null}
         {anchor ? (
           <div onMouseDown={keepSelection} style={anchorStyle}>
             <View style={barStyle}>

@@ -391,6 +391,7 @@ export const en = {
     actions: {
       copyQuote: "Copy quote",
       quote: "Quote",
+      quoteReplyPlaceholder: "Reply to the quote",
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",
