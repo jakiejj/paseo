@@ -1657,3 +1657,43 @@ async fn clients_topic_sends_the_list_then_each_change() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// The welcome names the connection's own entry in `daemon.clients`, so a client can mark it.
+#[tokio::test]
+async fn welcome_names_the_connections_own_entry_in_clients() -> anyhow::Result<()> {
+    let (ctx, url) = start().await?;
+    let (_, token) = ctx.auth.issue_client("owner").await?;
+    let mut req = url.as_str().into_client_request()?;
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await?;
+    let hello = ClientMsg {
+        hello: Some(Hello {
+            protocol: PROTOCOL_VERSION,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello)?.into()))
+        .await?;
+    let welcome = next_msg(&mut ws).await?.welcome.expect("a welcome");
+    let session_id = welcome
+        .session_id
+        .clone()
+        .expect("the welcome names its session");
+
+    ws.send(Message::Text(
+        json!({"id": 9, "call": "daemon.clients.list", "params": {}})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    let sessions = next_msg(&mut ws).await?.ok.expect("a list")["sessions"].clone();
+    assert!(
+        sessions
+            .as_array()
+            .is_some_and(|list| list.iter().any(|s| s["sessionId"] == session_id.as_str())),
+        "the welcome's session is listed"
+    );
+    Ok(())
+}

@@ -1043,15 +1043,16 @@ async fn run_connection(
         None => tokio_util::sync::CancellationToken::new(),
     };
     let (mut sink, mut stream) = socket.split();
-    let (codec, hello) = match handshake(&ctx, &caller, &mut sink, &mut stream).await {
+    let registry = ctx.services.get::<crate::clients::ClientRegistry>();
+    let session = registry.as_ref().map(|r| r.allocate());
+    let (codec, hello) = match handshake(&ctx, &caller, session, &mut sink, &mut stream).await {
         Ok(done) => done,
         Err(reason) => return reason,
     };
-    // Listed in `daemon.clients.list` until this connection ends.
-    let _listed = ctx
-        .services
-        .get::<crate::clients::ClientRegistry>()
-        .map(|registry| registry.register(caller.name(), &hello, peer));
+    // Listed in `daemon.clients` until this connection ends, under the id the welcome named.
+    let _listed = registry
+        .zip(session)
+        .map(|(registry, id)| registry.register_as(id, caller.name(), &hello, peer));
     let compressed = codec.is_some();
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
@@ -1164,6 +1165,7 @@ fn abort_all(subs: &mut HashMap<u64, (AbortHandle, Option<Lease>)>) {
 async fn handshake(
     ctx: &Ctx,
     caller: &Caller,
+    session: Option<u64>,
     sink: &mut Sink,
     stream: &mut Stream,
 ) -> Result<(Option<Codec>, paseo_protocol::Hello), String> {
@@ -1209,6 +1211,7 @@ async fn handshake(
         cluster: ctx.router().and_then(|r| r.cluster_id()),
         capabilities: ctx.capabilities().await,
         caller: caller.name().to_string(),
+        session_id: session.map(|id| id.to_string()),
     };
     let msg = ServerMsg {
         welcome: Some(welcome),

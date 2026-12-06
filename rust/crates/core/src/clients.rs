@@ -145,13 +145,29 @@ impl Drop for ConnectionGuard {
 
 impl ClientRegistry {
     /// List a connection that completed its hello. `peer` is the address the socket reports.
+    /// A session id for a connection about to say hello; the welcome names it.
+    pub fn allocate(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// List a connection that completed its hello. `peer` is the address the socket reports.
     pub fn register(
         self: &Arc<Self>,
         principal: &str,
         hello: &Hello,
         peer: &str,
     ) -> ConnectionGuard {
-        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        self.register_as(self.allocate(), principal, hello, peer)
+    }
+
+    /// List a connection under the id it was allocated (see [`Self::allocate`]).
+    pub fn register_as(
+        self: &Arc<Self>,
+        id: u64,
+        principal: &str,
+        hello: &Hello,
+        peer: &str,
+    ) -> ConnectionGuard {
         let info = hello.client_info.clone().unwrap_or_default();
         let clean = |v: Option<&str>| v.map(sanitize_display).filter(|s| !s.is_empty());
         let local = peer == "local socket";

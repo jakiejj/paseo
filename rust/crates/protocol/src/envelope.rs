@@ -50,6 +50,24 @@ pub struct ClientInfo {
 }
 
 #[cfg(test)]
+mod welcome_session_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_welcome_has_no_session_and_a_new_one_names_its_connection() {
+        let old: Welcome =
+            serde_json::from_str(r#"{"protocol":1,"version":"0.1.0","host":"h","caller":"c"}"#)
+                .unwrap();
+        assert_eq!(old.session_id, None);
+        let new: Welcome = serde_json::from_str(
+            r#"{"protocol":1,"version":"0.1.0","host":"h","caller":"c","session_id":"7"}"#,
+        )
+        .unwrap();
+        assert_eq!(new.session_id.as_deref(), Some("7"));
+    }
+}
+
+#[cfg(test)]
 mod hello_identity_tests {
     use super::*;
 
@@ -97,6 +115,10 @@ pub struct Welcome {
     /// Name of the authenticated caller (token name).
     #[serde(default)]
     pub caller: String,
+    /// This connection's id in `daemon.clients`, so a client can tell its own entry. Absent from
+    /// older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Every client → daemon message after `hello`.
