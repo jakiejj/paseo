@@ -55,6 +55,13 @@ pub fn observed_ip(peer: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// One connected client, as `daemon.clients.list` lists it. Display strings are cleaned.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +91,8 @@ pub struct ClientSession {
     pub browser_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// When the connection completed its hello, unix milliseconds.
+    pub connected_at_ms: i64,
     /// `local` for the local socket, `direct` for a network connection.
     pub transport: String,
     /// The address the daemon observed the client from; absent on the local socket.
@@ -162,6 +171,7 @@ impl ClientRegistry {
             device_model: clean(info.device_model.as_deref()),
             browser_name: clean(info.browser_name.as_deref()),
             app_version: clean(hello.app_version.as_deref()),
+            connected_at_ms: now_ms(),
             transport: if local { "local" } else { "direct" }.into(),
             remote_ip: if local { None } else { observed_ip(peer) },
             ip_source: (!local && observed_ip(peer).is_some()).then(|| "direct".into()),
