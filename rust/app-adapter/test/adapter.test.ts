@@ -152,7 +152,8 @@ describe("connection", () => {
       encode: (b: Uint8Array) => b,
       decode: (b: Uint8Array) => b,
     };
-    const c = client({ frameCodecs: [nativeCodec] as unknown as string[] });
+    // @ts-expect-error The adapter accepts wire codec names, not TypeScript codec objects.
+    const c = client({ frameCodecs: [nativeCodec] });
     await c.connect();
     const hello = daemon.received.find((m) => m.hello) as {
       hello: { codecs: unknown[] };

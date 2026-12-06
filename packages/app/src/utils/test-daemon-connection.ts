@@ -14,7 +14,7 @@ import {
   type RemoteHostConnection,
   type RemoteEtHostConnection,
 } from "@/types/host-connection";
-import { createAppFrameCodecs } from "@/runtime/frame-codecs";
+import { appFrameCodecConfig } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
 import { createNativeEtTransportFactory, NATIVE_ET_WEBSOCKET_URL } from "@/hosts/native-et";
@@ -225,7 +225,7 @@ export async function buildClientConfig(
     appVersion: deps.resolveAppVersion() ?? undefined,
     suppressSendErrors: true,
     webSocketFactory: createAppWebSocketFactory(),
-    frameCodecs: createAppFrameCodecs(),
+    ...appFrameCodecConfig(),
     reconnect: { enabled: false },
     ...resolveConnectionCredentials(connection, options),
     ...optionalClientConfig(options),

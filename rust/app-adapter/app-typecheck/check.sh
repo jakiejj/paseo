@@ -17,6 +17,7 @@ if [[ "${1:-}" == "--rebaseline" || ! -f .baseline.txt ]]; then
       -e 's#"\.\./src/transport-types\.ts"#"../../../packages/client/src/daemon-client-transport-types.ts"#' \
       -e 's#"\.\./src/websocket-transport\.ts"#"../../../packages/client/src/daemon-client-websocket-transport.ts"#' \
       -e 's#"\.\./src/hosts\.ts"#"../../../packages/client/src/hosts.ts"#' \
+      -e 's#src/runtime/frame-codecs\.rust\.ts#src/runtime/frame-codecs.ts#' \
       tsconfig.json > tsconfig.baseline.json
   ($TSC -p tsconfig.baseline.json || true) | filter > .baseline.txt
   rm -f tsconfig.baseline.json

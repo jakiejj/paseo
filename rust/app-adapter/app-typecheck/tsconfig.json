@@ -18,6 +18,7 @@
     "allowJs": false,
     "baseUrl": ".",
     "paths": {
+      "@/runtime/frame-codecs": ["../../../packages/app/src/runtime/frame-codecs.rust.ts"],
       "@/*": ["../../../packages/app/src/*"],
       "@getpaseo/client": ["../src/index.ts"],
       "@getpaseo/client/internal/daemon-client": ["../src/daemon-client.ts"],

@@ -125,7 +125,7 @@ import type { StoreTimelineOwner } from "@/timeline/store-timeline-owner-contrac
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
-import { createAppFrameCodecs } from "./frame-codecs";
+import { appFrameCodecConfig } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
 import {
   createNativeEtTransportFactory,
@@ -695,7 +695,7 @@ export async function buildRoutedProbeClientConfig(params: {
     clientId,
     clientType: appIdentity.clientType,
     clientInfo: appIdentity.clientInfo,
-    frameCodecs: createAppFrameCodecs(),
+    ...appFrameCodecConfig(),
     transportFactory: createHostChannelTransport(
       params.origin,
       params.serverId,
@@ -734,7 +734,7 @@ function createDefaultDeps(
         appVersion: resolveAppVersion() ?? undefined,
         runtimeGeneration,
         capabilities: appCapabilities,
-        frameCodecs: createAppFrameCodecs(),
+        ...appFrameCodecConfig(),
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
         logger: createHostLogger(() => host.serverId),
         providerSnapshots: "wire",
