@@ -23,7 +23,10 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use paseo_core::{ApiError, ApiResult, Ctx, lock};
 use paseo_plugin::UsageSource;
-use paseo_plugin::usage::{ScopeKind, UsageAccount, UsageReport, UsageScope, UsageSourceMeta};
+use paseo_plugin::usage::{
+    ProfileTarget, ProfileUsage, ProfileUsageReport, ScopeKind, UsageAccount, UsageReport,
+    UsageScope, UsageSourceMeta, UsageWindow,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -311,6 +314,28 @@ impl UsageEngine {
             return Ok(self.fetch_all(all, opts.force, Some(&hints), sink).await);
         }
         self.list_all(ctx, opts.force, sink).await
+    }
+
+    /// The reports of each profile target's session scope, in target order. Nothing is remembered:
+    /// a profile is not an agent, so its logins stay out of `known` and the agent scopes.
+    pub async fn reports_for_targets(
+        self: &Arc<Self>,
+        targets: &[ProfileTarget],
+    ) -> Vec<Vec<ReportEntry>> {
+        let sources = self.sources.usage_sources().await;
+        let mut out = Vec::with_capacity(targets.len());
+        for target in targets {
+            let scope = self.session_scope(&target.provider, target.model.clone());
+            let found = futures::future::join_all(
+                sources
+                    .iter()
+                    .map(|s| self.discover(s.clone(), scope.clone(), None)),
+            )
+            .await;
+            let all: Reports = found.into_iter().flatten().collect();
+            out.push(self.fetch_all(all, false, None, None).await);
+        }
+        out
     }
 
     async fn list_all(
@@ -813,5 +838,136 @@ mod tests {
         assert!(valid_key("a.B_c-1"));
         assert!(!valid_key("a b"));
         assert!(!valid_key(""));
+    }
+}
+
+/// The compact view of one report that profile listings carry (TypeScript's
+/// `projectCompactUsageReport`): the available reading, or the last successful one, with the
+/// window and balance fields clients do not show left out.
+pub fn compact_report(entry: &ReportEntry) -> Value {
+    let available = match &entry.report {
+        UsageReport::Available(a) => Some(a),
+        _ => entry
+            .last_successful
+            .as_ref()
+            .and_then(|l| match &l.report {
+                UsageReport::Available(a) => Some(a),
+                _ => None,
+            }),
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("sourceId".into(), json!(entry.source_id));
+    out.insert("sourceLabel".into(), json!(entry.source_label));
+    if let Some(label) = &entry.account.label {
+        out.insert("account".into(), json!(label));
+    }
+    let status = match &entry.report {
+        UsageReport::Available(_) => "available",
+        UsageReport::Unavailable { .. } => "unavailable",
+        UsageReport::Error { .. } => "error",
+    };
+    out.insert("status".into(), json!(status));
+    if let UsageReport::Error { error } = &entry.report {
+        out.insert("error".into(), json!(error));
+    }
+    if let UsageReport::Unavailable { problem } = &entry.report {
+        out.insert("problem".into(), json!(problem));
+    }
+    out.insert("fetchedAt".into(), json!(entry.fetched_at));
+    if let Some(at) = &entry.successful_at {
+        out.insert("successfulAt".into(), json!(at));
+    }
+    if let Some(last) = &entry.last_successful {
+        out.insert("lastSuccessfulAt".into(), json!(last.fetched_at));
+    }
+    if let Some(a) = available {
+        if let Some(plan) = &a.plan_label {
+            out.insert("planLabel".into(), json!(plan));
+        }
+        if let Some(at) = &a.observed_at {
+            out.insert("observedAt".into(), json!(at));
+        }
+        if !a.windows.is_empty() {
+            out.insert("windows".into(), compact_windows(&a.windows));
+        }
+        if !a.balances.is_empty() {
+            out.insert("balances".into(), without_key(json!(a.balances), "tone"));
+        }
+        if !a.details.is_empty() {
+            out.insert("details".into(), without_key(json!(a.details), "tone"));
+        }
+    }
+    Value::Object(out)
+}
+
+fn compact_windows(windows: &[UsageWindow]) -> Value {
+    let mut value = json!(windows);
+    for window in value.as_array_mut().into_iter().flatten() {
+        for key in ["shortLabel", "summary", "durationSeconds", "tone"] {
+            window.as_object_mut().map(|o| o.remove(key));
+        }
+    }
+    value
+}
+
+fn without_key(mut value: Value, key: &str) -> Value {
+    for item in value.as_array_mut().into_iter().flatten() {
+        item.as_object_mut().map(|o| o.remove(key));
+    }
+    value
+}
+
+/// The engine as the profile usage resolver the agents service reads.
+pub struct EngineProfileUsage(pub Arc<UsageEngine>);
+
+#[async_trait::async_trait]
+impl ProfileUsage for EngineProfileUsage {
+    async fn profile_usage(&self, targets: &[ProfileTarget]) -> Vec<Vec<ProfileUsageReport>> {
+        self.0
+            .reports_for_targets(targets)
+            .await
+            .iter()
+            .map(|reports| {
+                reports
+                    .iter()
+                    .map(|entry| ProfileUsageReport {
+                        id: entry.id.clone(),
+                        compact: compact_report(entry),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[test]
+    fn compact_report_keeps_the_fields_clients_show() {
+        let entry = ReportEntry {
+            id: "claude-usage:work".into(),
+            source_id: "claude-usage".into(),
+            source_label: "Claude".into(),
+            icon: None,
+            account: AccountLabel {
+                label: Some("work".into()),
+            },
+            fetched_at: "2026-12-06T00:00:00.000Z".into(),
+            successful_at: Some("2026-12-06T00:00:01.000Z".into()),
+            default_enabled: None,
+            report: UsageReport::Error {
+                error: "rate limited".into(),
+            },
+            last_successful: None,
+            login_errors: vec![],
+        };
+        let c = compact_report(&entry);
+        assert_eq!(c["status"], "error");
+        assert_eq!(c["error"], "rate limited");
+        assert_eq!(c["account"], "work");
+        assert_eq!(c["successfulAt"], "2026-12-06T00:00:01.000Z");
+        assert!(c.get("windows").is_none(), "no reading, no windows");
     }
 }

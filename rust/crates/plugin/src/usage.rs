@@ -358,3 +358,24 @@ mod wrapper_launch_tests {
         ));
     }
 }
+
+/// One provider (and model) a profile targets: the session scope its usage is read in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileTarget {
+    pub provider: String,
+    pub model: Option<String>,
+}
+
+/// A profile target's usage: each report as its id and the compact view clients show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileUsageReport {
+    pub id: String,
+    pub compact: Value,
+}
+
+/// Resolves the usage of profile targets, per target in order. The plugins crate implements it;
+/// `profiles.list` reads it through the agents service, which the daemon injects.
+#[async_trait::async_trait]
+pub trait ProfileUsage: Send + Sync {
+    async fn profile_usage(&self, targets: &[ProfileTarget]) -> Vec<Vec<ProfileUsageReport>>;
+}

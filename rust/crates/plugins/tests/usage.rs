@@ -474,3 +474,42 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
     ctx.cancel.cancel();
     Ok(())
 }
+
+/// A profile's usage is the reports of its provider's session scope, one list per target.
+#[tokio::test]
+async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result<()> {
+    let _ctx = ctx()?;
+    let source = TestSource::new("claude-usage", Duration::ZERO, vec![]);
+    source
+        .accounts
+        .lock()
+        .unwrap()
+        .insert("claude".into(), vec!["work@example"]);
+    let eng = engine(vec![source.clone()], Timing::default());
+    let targets = [
+        paseo_plugin::usage::ProfileTarget {
+            provider: "claude".into(),
+            model: Some("opus".into()),
+        },
+        paseo_plugin::usage::ProfileTarget {
+            provider: "codex".into(),
+            model: None,
+        },
+    ];
+    let reports = eng.reports_for_targets(&targets).await;
+    assert_eq!(reports.len(), 2, "one list per target, in target order");
+    assert_eq!(
+        reports[0].len(),
+        1,
+        "claude's login is listed for the claude target"
+    );
+    assert_eq!(
+        reports[0][0].report,
+        UsageReport::Available(AvailableReport {
+            plan_label: Some("work@example".into()),
+            ..Default::default()
+        })
+    );
+    assert!(reports[1].is_empty(), "codex has no login here");
+    Ok(())
+}
