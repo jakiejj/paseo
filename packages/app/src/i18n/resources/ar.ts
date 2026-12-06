@@ -2360,6 +2360,7 @@ export const ar: TranslationResources = {
         loading: "جارٍ تحميل المفتاح...",
         missing: "لا يوجد مفتاح SSH بعد. أنشئ مفتاحًا أو استورد مفتاح OpenSSH خاصًا.",
         authorizedKeysHint: "أضف هذا السطر إلى ~/.ssh/authorized_keys على المضيف.",
+        authorizedKeysCommand: "أضف السطر التالي على المضيف لإضافة المفتاح:",
         fields: {
           privateKey: "مفتاح OpenSSH الخاص",
           passphrase: "عبارة المرور",
@@ -2396,6 +2397,7 @@ export const ar: TranslationResources = {
         invalidAddress: "أدخل عنوانًا مثل et://user@host",
         userRequired: "أضف مستخدم SSH: et://user@host",
         keyRequired: "أنشئ مفتاح SSH أو استورده أولًا",
+        hostKeyMismatch: "تعذّر تطابق مفتاح مضيف SSH مع رمز الإقران. أنشئ رمزاً جديداً على المضيف.",
         failedToConnect: "تعذر الاتصال عبر ET. {{detail}}",
       },
     },

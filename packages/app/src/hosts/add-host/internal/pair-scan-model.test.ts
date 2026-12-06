@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { DaemonHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
+import { base64Encode } from "@/rust-host/et/bytes";
+import type { EtPairing } from "./et-pairing";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
 const LINK = "https://app.paseo.sh/#offer=abc";
@@ -10,6 +12,7 @@ const PAIRING: LinkPairing = { submit: async () => ({ status: "cancelled" }) };
 function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
   const imports: string[] = [];
   const connected: string[] = [];
+  const etPairings: EtPairing[] = [];
   const scan = openPairScan({
     importConnectionLink: async (link) => {
       imports.push(link);
@@ -19,8 +22,9 @@ function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
       return outcome;
     },
     onConnected: (serverId) => connected.push(serverId),
+    onEtPairing: (pairing) => etPairings.push(pairing),
   });
-  return { scan, imports, connected };
+  return { scan, imports, connected, etPairings };
 }
 
 async function settled(scan: PairScanModel): Promise<void> {
@@ -173,6 +177,7 @@ describe("openPairScan", () => {
           finish = resolve;
         }),
       onConnected: (serverId) => connected.push(serverId),
+      onEtPairing: () => {},
     });
 
     scan.scan(LINK);
@@ -181,5 +186,38 @@ describe("openPairScan", () => {
     await Promise.resolve();
 
     expect(connected).toEqual([]);
+  });
+});
+
+describe("openPairScan with a paseo-et code", () => {
+  it("hands a valid code to the ET flow without importing it as a daemon link", () => {
+    const body = base64Encode(
+      new Uint8Array([
+        0,
+        0,
+        0,
+        11,
+        ...new TextEncoder().encode("ssh-ed25519"),
+        0,
+        0,
+        0,
+        32,
+        ...Array.from({ length: 32 }, () => 7),
+      ]),
+    );
+    const { scan, imports, etPairings } = createScanner([]);
+    scan.scan(
+      `paseo-et://pair?v=1&address=${encodeURIComponent("et://jakie@bakery.entercontinuum.ai")}&host_key=${encodeURIComponent(`ssh-ed25519 ${body}`)}`,
+    );
+    expect(imports).toEqual([]);
+    expect(etPairings.map((p) => p.address)).toEqual(["et://jakie@bakery.entercontinuum.ai"]);
+  });
+
+  it("reports a malformed paseo-et code and keeps scanning closed", () => {
+    const { scan, imports, etPairings } = createScanner([]);
+    scan.scan("paseo-et://pair?v=9&address=x&host_key=y");
+    expect(imports).toEqual([]);
+    expect(etPairings).toHaveLength(0);
+    expect(scan.getState()).toEqual({ status: "stopped", error: expect.any(String) });
   });
 });

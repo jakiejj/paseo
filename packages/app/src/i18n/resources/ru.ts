@@ -2401,6 +2401,7 @@ export const ru: TranslationResources = {
         loading: "Загрузка ключа...",
         missing: "SSH-ключа пока нет. Создайте его или импортируйте закрытый ключ OpenSSH.",
         authorizedKeysHint: "Добавьте эту строку в ~/.ssh/authorized_keys на хосте.",
+        authorizedKeysCommand: "Выполните это на хосте, чтобы добавить ключ:",
         fields: {
           privateKey: "Закрытый ключ OpenSSH",
           passphrase: "Парольная фраза",
@@ -2438,6 +2439,8 @@ export const ru: TranslationResources = {
         invalidAddress: "Укажите адрес вида et://user@host",
         userRequired: "Добавьте пользователя SSH: et://user@host",
         keyRequired: "Сначала создайте или импортируйте SSH-ключ",
+        hostKeyMismatch:
+          "SSH-ключ хоста сервера не совпадает с ключом из кода сопряжения. Создайте новый код на хосте.",
         failedToConnect: "Не удалось подключиться по ET. {{detail}}",
       },
     },

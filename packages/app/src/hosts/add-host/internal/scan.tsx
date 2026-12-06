@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { EtPairing } from "./et-pairing";
 import { openPairScan, type PairScanState } from "./pair-scan-model";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
@@ -120,9 +121,11 @@ const styles = StyleSheet.create((theme) => ({
 
 export function PairScanContent({
   onConnected,
+  onEtPairing,
   onClose,
 }: {
   onConnected: (serverId: string) => void;
+  onEtPairing: (pairing: EtPairing) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -133,6 +136,7 @@ export function PairScanContent({
     openPairScan({
       importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link, "hostRoot"),
       onConnected,
+      onEtPairing,
     }),
   );
   const scanState = useSyncExternalStore(scan.subscribe, scan.getState, scan.getState);

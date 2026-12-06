@@ -2385,6 +2385,7 @@ export const ja: TranslationResources = {
         loading: "キーを読み込み中...",
         missing: "SSH キーはまだありません。生成するか、OpenSSH 秘密鍵をインポートしてください。",
         authorizedKeysHint: "この行をホストの ~/.ssh/authorized_keys に追加してください。",
+        authorizedKeysCommand: "ホストで次のコマンドを実行して鍵を追加します:",
         fields: {
           privateKey: "OpenSSH 秘密鍵",
           passphrase: "パスフレーズ",
@@ -2422,6 +2423,8 @@ export const ja: TranslationResources = {
         invalidAddress: "et://user@host の形式でアドレスを入力してください",
         userRequired: "SSH ユーザーを追加してください: et://user@host",
         keyRequired: "先に SSH キーを生成またはインポートしてください",
+        hostKeyMismatch:
+          "サーバーの SSH ホストキーがペアリングコードのものと一致しません。ホストで新しいコードを作成してください。",
         failedToConnect: "ET で接続できません。{{detail}}",
       },
     },

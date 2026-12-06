@@ -2,6 +2,7 @@ import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-clie
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
 import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { type EtPairing, isEtPairingLink, parseEtPairingLink } from "./et-pairing";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
 /**
@@ -38,6 +39,8 @@ export interface PairScanModel {
 export interface PairScanDependencies {
   importConnectionLink: (link: string) => Promise<ConnectionLinkImport>;
   onConnected: (serverId: string) => void;
+  /** A `paseo-et` code: the caller opens the Add host ET flow with it. The scan ends there. */
+  onEtPairing: (pairing: EtPairing) => void;
 }
 
 export function openPairScan(deps: PairScanDependencies): PairScanModel {
@@ -55,6 +58,15 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
   async function pair(link: string): Promise<void> {
     publish({ status: "pairing" });
+    if (isEtPairingLink(link)) {
+      const parsed = parseEtPairingLink(link);
+      if (!parsed.ok) {
+        publish({ status: "stopped", error: parsed.error });
+        return;
+      }
+      deps.onEtPairing(parsed.pairing);
+      return;
+    }
     try {
       const outcome = await deps.importConnectionLink(link);
       if (closed) return;
@@ -112,6 +124,7 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
   if (
+    isEtPairingLink(raw) ||
     raw.includes("#offer=") ||
     isAppConnectLink(raw) ||
     raw.startsWith("relay://") ||

@@ -2376,6 +2376,7 @@ export const ko: TranslationResources = {
         loading: "키를 불러오는 중...",
         missing: "아직 SSH 키가 없습니다. 키를 생성하거나 OpenSSH 개인 키를 가져오세요.",
         authorizedKeysHint: "이 줄을 호스트의 ~/.ssh/authorized_keys에 추가하세요.",
+        authorizedKeysCommand: "호스트에서 이 명령을 실행해 키를 추가하세요:",
         fields: {
           privateKey: "OpenSSH 개인 키",
           passphrase: "암호",
@@ -2412,6 +2413,8 @@ export const ko: TranslationResources = {
         invalidAddress: "et://user@host 형식의 주소를 입력하세요",
         userRequired: "SSH 사용자를 추가하세요: et://user@host",
         keyRequired: "먼저 SSH 키를 생성하거나 가져오세요",
+        hostKeyMismatch:
+          "서버의 SSH 호스트 키가 페어링 코드의 키와 일치하지 않습니다. 호스트에서 새 코드를 만드세요.",
         failedToConnect: "ET로 연결할 수 없습니다. {{detail}}",
       },
     },

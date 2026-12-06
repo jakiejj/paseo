@@ -16,6 +16,7 @@ import {
   trustEtHostKey,
 } from "@/rust-host/et/et-host-setup";
 import { useHostMutations } from "@/runtime/host-runtime";
+import type { EtPairing } from "./et-pairing";
 import {
   type AddEtHostDeps,
   type AddEtHostError,
@@ -76,6 +77,8 @@ export interface AddEtHostModalProps {
   onCancel?: () => void;
   onSaved?: (result: { serverId: string }) => void;
   initialAddress?: string;
+  /** From a `paseo-et` QR code: prefills the address and pins the host key. */
+  pairing?: EtPairing;
 }
 
 /** Mounts a fresh form per open (docs/forms.md). */
@@ -87,6 +90,7 @@ export function AddEtHostModal(props: AddEtHostModalProps) {
 function useAddEtHostForm(
   onSaved: (result: { serverId: string }) => void,
   initialAddress: string | undefined,
+  pairing: EtPairing | undefined,
 ): AddEtHostForm {
   const { probeAndUpsertEtConnection } = useHostMutations();
   const [form] = useState(() => {
@@ -98,13 +102,19 @@ function useAddEtHostForm(
       trustHostKey: trustEtHostKey,
       connect: (address) => probeAndUpsertEtConnection({ address }),
     };
-    return openAddEtHostForm(deps, onSaved, initialAddress);
+    return openAddEtHostForm(deps, onSaved, initialAddress, pairing);
   });
   useEffect(() => () => form.close(), [form]);
   return form;
 }
 
-function AddEtHostSheet({ onClose, onCancel, onSaved, initialAddress }: AddEtHostModalProps) {
+function AddEtHostSheet({
+  onClose,
+  onCancel,
+  onSaved,
+  initialAddress,
+  pairing,
+}: AddEtHostModalProps) {
   const { t } = useTranslation();
   const handleSaved = useCallback(
     (result: { serverId: string }) => {
@@ -113,7 +123,7 @@ function AddEtHostSheet({ onClose, onCancel, onSaved, initialAddress }: AddEtHos
     },
     [onClose, onSaved],
   );
-  const form = useAddEtHostForm(handleSaved, initialAddress);
+  const form = useAddEtHostForm(handleSaved, initialAddress, pairing);
   const state = useSyncExternalStore(form.subscribe, form.getState);
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.et.title") }), [t]);
 
@@ -154,6 +164,11 @@ function AddEtHostSheet({ onClose, onCancel, onSaved, initialAddress }: AddEtHos
             />
           </Field>
           <ClientKeySection form={form} state={state} />
+          {state.error?.kind === "hostKeyMismatch" ? (
+            <Text style={styles.error} testID="et-host-key-mismatch">
+              {t("pairing.et.errors.hostKeyMismatch")}
+            </Text>
+          ) : null}
           {state.error?.kind === "connectFailed" ? (
             <Text style={styles.error} testID="et-connect-error">
               {t("pairing.et.errors.failedToConnect", { detail: state.error.detail })}
@@ -188,6 +203,11 @@ function AddEtHostSheet({ onClose, onCancel, onSaved, initialAddress }: AddEtHos
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
+/** One line that appends the phone's key to the host's authorized keys, with its permissions. */
+function authorizedKeysCommand(publicKeyLine: string): string {
+  return `mkdir -p ~/.ssh && echo '${publicKeyLine}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+}
+
 function addressError(t: Translate, error: AddEtHostError | null): string | null {
   switch (error?.kind) {
     case "addressRequired":
@@ -198,6 +218,8 @@ function addressError(t: Translate, error: AddEtHostError | null): string | null
       return t("pairing.et.errors.userRequired");
     case "keyRequired":
       return t("pairing.et.errors.keyRequired");
+    case "hostKeyMismatch":
+      return t("pairing.et.errors.hostKeyMismatch");
     default:
       return null;
   }
@@ -299,6 +321,10 @@ function ClientKeySection({ form, state }: { form: AddEtHostForm; state: AddEtHo
             {publicKeyLine}
           </Text>
           <Text style={styles.helper}>{t("pairing.et.key.authorizedKeysHint")}</Text>
+          <Text style={styles.helper}>{t("pairing.et.key.authorizedKeysCommand")}</Text>
+          <Text style={styles.mono} selectable testID="et-authorized-keys-command">
+            {authorizedKeysCommand(publicKeyLine)}
+          </Text>
         </View>
       ) : null}
       {state.key.status === "missing" ? (

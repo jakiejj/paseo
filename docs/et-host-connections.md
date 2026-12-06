@@ -23,6 +23,10 @@ et://deploy@build-box:2022?sshPort=2222&daemonPort=6767
 
 Use the same credential handling as Remote SSH. The desktop form has a separate **Paseo password** field. CLI and daemon-owned target parsing accept `password` in the query where URI credentials are supported. Keep that value separate from the launch target, preserve password whitespace, and omit credentials from descriptions and errors. The saved connection stores a distinct `remoteEt` kind, keyed by the normalized destination and port settings. An omitted SSH port delegates to SSH config and is distinct from an explicit `22`.
 
+### Pairing QR
+
+`paseo pair --et --address <public host name>` prints a `paseo-et://pair?v=1&address=…&host_key=…` code. The address is `et://<user>@<host>`, and `host_key` is the server's `/etc/ssh/ssh_host_ed25519_key.pub` line. The app's QR scan opens the ET step with the address filled in and pins that host key without a prompt. It also generates the device key and shows the line to add to `~/.ssh/authorized_keys`. The code holds no secret, and a key on the wire that differs from the code's is refused. Parser: `parse_et_uri` in [the daemon pair module](../rust/crates/daemon/src/pair.rs).
+
 ## Transport and recovery
 
 ET's `-W` carries the daemon WebSocket byte stream over ET stdin and stdout. Reuse the one-connection loopback proxy and child lifecycle used by SSH. Electron main owns the desktop process and keeps using its existing IPC transport. The Node connector owns CLI and daemon-to-daemon attempts. The WebSocket upgrade, Paseo authentication, and `server_info` remain the connection readiness criteria. The destination daemon receives its usual protocol and needs no new RPC or feature bit. [ET stdio forwarding](https://github.com/MisterTea/EternalTerminal/pull/849)

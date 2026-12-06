@@ -4,6 +4,7 @@
 
 import { type EtAddress, parseEtAddress } from "@/rust-host/et/et-address";
 import type { EtClientKey, ImportKeyError } from "@/rust-host/et/et-credentials";
+import type { EtPairing } from "./et-pairing";
 
 export interface EtHostKeyInfo {
   blob: Uint8Array;
@@ -36,6 +37,7 @@ export type AddEtHostError =
   | { kind: "invalidAddress"; detail: string }
   | { kind: "userRequired" }
   | { kind: "keyRequired" }
+  | { kind: "hostKeyMismatch" }
   | { kind: "connectFailed"; detail: string };
 
 export type AddEtHostPhase =
@@ -73,6 +75,10 @@ export interface AddEtHostForm {
   close(): void;
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
 function errorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -82,8 +88,13 @@ export function openAddEtHostForm(
   onSaved: (result: { serverId: string }) => void,
   /** An address another form handed over (Add cluster given an et:// address). */
   initialAddress = "",
+  /**
+   * A pairing from a `paseo-et` QR code. Its address fills the form, a client key is generated
+   * when the device has none, and the host key it carries is pinned without a prompt.
+   */
+  pairing?: EtPairing,
 ): AddEtHostForm {
-  let address = initialAddress;
+  let address = pairing?.address ?? initialAddress;
   let importText = "";
   let importPassphrase = "";
   let pending: { address: EtAddress; text: string; blob: Uint8Array } | null = null;
@@ -114,7 +125,13 @@ export function openAddEtHostForm(
     return key ? { status: "ready", publicKeyLine: key.publicKeyLine } : { status: "missing" };
   }
 
-  void deps.loadKey().then(
+  async function loadOrGenerateKey(): Promise<EtClientKey | null> {
+    const key = await deps.loadKey();
+    if (key || !pairing) return key;
+    return deps.generateKey();
+  }
+
+  void loadOrGenerateKey().then(
     (key) => publish({ key: keyState(key) }),
     (error) => publish({ key: { status: "error", detail: errorDetail(error) } }),
   );
@@ -218,6 +235,26 @@ export function openAddEtHostForm(
           phase: { kind: "edit" },
           error: { kind: "connectFailed", detail: errorDetail(error) },
         });
+        return;
+      }
+      if (pairing) {
+        // The QR's key is the verified one. A different key on the wire is refused, not offered.
+        if (!sameBytes(probe.blob, pairing.hostKeyBlob)) {
+          publish({ phase: { kind: "edit" }, error: { kind: "hostKeyMismatch" } });
+          return;
+        }
+        if (probe.pin !== "match") {
+          try {
+            await deps.trustHostKey(parsed.address, probe.blob);
+          } catch (error) {
+            publish({
+              phase: { kind: "edit" },
+              error: { kind: "connectFailed", detail: errorDetail(error) },
+            });
+            return;
+          }
+        }
+        await connect(text);
         return;
       }
       if (probe.pin === "match") {

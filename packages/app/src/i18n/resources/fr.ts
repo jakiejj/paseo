@@ -2417,6 +2417,7 @@ export const fr: TranslationResources = {
         missing:
           "Aucune clé SSH pour l’instant. Générez-en une ou importez une clé privée OpenSSH.",
         authorizedKeysHint: "Ajoutez cette ligne à ~/.ssh/authorized_keys sur l’hôte.",
+        authorizedKeysCommand: "Exécutez ceci sur l’hôte pour ajouter la clé :",
         fields: {
           privateKey: "Clé privée OpenSSH",
           passphrase: "Phrase secrète",
@@ -2454,6 +2455,8 @@ export const fr: TranslationResources = {
         invalidAddress: "Saisissez une adresse comme et://user@host",
         userRequired: "Ajoutez l’utilisateur SSH : et://user@host",
         keyRequired: "Générez ou importez d’abord une clé SSH",
+        hostKeyMismatch:
+          "La clé d’hôte SSH du serveur ne correspond pas à celle du code d’appairage. Créez un nouveau code sur l’hôte.",
         failedToConnect: "Impossible de se connecter via ET. {{detail}}",
       },
     },

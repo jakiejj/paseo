@@ -1,4 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { EtPairing } from "./et-pairing";
 import { parseEtTransportUri } from "@getpaseo/protocol/et-transport";
 import { parseSshTransportUri } from "@getpaseo/protocol/ssh-transport";
 import { normalizeNativeEtIdentity } from "@/types/host-connection";
@@ -184,10 +185,13 @@ export interface AddHostOptions {
 export interface AddHostSession {
   id: number;
   etAddress: string | null;
+  /** A `paseo-et` QR code, once scanned: the ET step prefills from it and pins its host key. */
+  etPairing: EtPairing | null;
   step: StoreApi<{ method: AddHostMethod | null }>;
   choose(method: AddHostMethod | null): void;
   close(): void;
   complete(result: { serverId: string }): void;
+  pairEt(pairing: EtPairing): void;
 }
 
 export function createAddHostFlow() {
@@ -200,9 +204,15 @@ export function createAddHostFlow() {
     const session = {
       id: ++nextId,
       etAddress: options.etAddress ?? null,
+      etPairing: null as EtPairing | null,
       step,
       choose(method: AddHostMethod | null) {
         step.setState({ method });
+      },
+      pairEt(pairing: EtPairing) {
+        session.etPairing = pairing;
+        session.etAddress = pairing.address;
+        step.setState({ method: "etTunnel" });
       },
       close() {
         if (store.getState().session === session) store.setState({ session: null });

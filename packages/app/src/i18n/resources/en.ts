@@ -2392,6 +2392,7 @@ export const en = {
         loading: "Loading key...",
         missing: "No SSH key yet. Generate one or import an OpenSSH private key.",
         authorizedKeysHint: "Add this line to ~/.ssh/authorized_keys on the host.",
+        authorizedKeysCommand: "Run this on the host to add the key:",
         fields: {
           privateKey: "OpenSSH private key",
           passphrase: "Passphrase",
@@ -2429,6 +2430,8 @@ export const en = {
         invalidAddress: "Enter an address like et://user@host",
         userRequired: "Add the SSH user: et://user@host",
         keyRequired: "Generate or import an SSH key first",
+        hostKeyMismatch:
+          "The server's SSH host key does not match the one in the pairing code. Make a new code on the host.",
         failedToConnect: "Unable to connect over ET. {{detail}}",
       },
     },

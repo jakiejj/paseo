@@ -148,3 +148,64 @@ describe("add et host form", () => {
     });
   });
 });
+
+describe("add et host form from a paseo-et pairing", () => {
+  const pairing = {
+    address: "et://jakie@bakery.entercontinuum.ai",
+    hostKeyBlob: new Uint8Array([7, 7]),
+    hostKeyLine: "ssh-ed25519 AAAA",
+  };
+
+  it("prefills the address, generates a key when none exists, and pins the QR key without a prompt", async () => {
+    const generateKey = vi.fn(async () => KEY);
+    const trustHostKey = vi.fn(async () => {});
+    const connect = vi.fn(async () => ({ serverId: "srv_9" }));
+    const onSaved = vi.fn();
+    const form = openAddEtHostForm(
+      deps({
+        loadKey: async () => null,
+        generateKey,
+        probeHostKey: async () => probe("unpinned"),
+        trustHostKey,
+        connect,
+      }),
+      onSaved,
+      "",
+      pairing,
+    );
+    await flush();
+    expect(form.inputs().address).toBe(pairing.address);
+    expect(generateKey).toHaveBeenCalledTimes(1);
+    expect(form.getState().key).toEqual({ status: "ready", publicKeyLine: KEY.publicKeyLine });
+
+    await form.submit();
+    expect(trustHostKey).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "bakery.entercontinuum.ai" }),
+      probe("unpinned").blob,
+    );
+    expect(connect).toHaveBeenCalledWith(pairing.address);
+    expect(form.getState().phase).toEqual({ kind: "edit" });
+    expect(onSaved).toHaveBeenCalledWith({ serverId: "srv_9" });
+  });
+
+  it("refuses a host key that differs from the QR code, and connects nothing", async () => {
+    const connect = vi.fn(async () => ({ serverId: "srv_x" }));
+    const trustHostKey = vi.fn(async () => {});
+    const form = openAddEtHostForm(
+      deps({
+        probeHostKey: async () => ({ ...probe("unpinned"), blob: new Uint8Array([9, 9]) }),
+        trustHostKey,
+        connect,
+      }),
+      () => {},
+      "",
+      pairing,
+    );
+    await flush();
+    await form.submit();
+    expect(form.getState().error).toEqual({ kind: "hostKeyMismatch" });
+    expect(form.getState().phase).toEqual({ kind: "edit" });
+    expect(trustHostKey).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  });
+});

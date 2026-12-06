@@ -2336,6 +2336,7 @@ export const zhCN: TranslationResources = {
         loading: "正在加载密钥...",
         missing: "还没有 SSH 密钥。请生成一个，或导入 OpenSSH 私钥。",
         authorizedKeysHint: "将这一行添加到主机上的 ~/.ssh/authorized_keys。",
+        authorizedKeysCommand: "在主机上运行此命令以添加密钥：",
         fields: {
           privateKey: "OpenSSH 私钥",
           passphrase: "密码短语",
@@ -2372,6 +2373,7 @@ export const zhCN: TranslationResources = {
         invalidAddress: "请输入类似 et://user@host 的地址",
         userRequired: "请添加 SSH 用户：et://user@host",
         keyRequired: "请先生成或导入 SSH 密钥",
+        hostKeyMismatch: "服务器的 SSH 主机密钥与配对码中的不一致。请在主机上重新生成配对码。",
         failedToConnect: "无法通过 ET 连接。{{detail}}",
       },
     },

@@ -2402,6 +2402,7 @@ export const ptBR: TranslationResources = {
         loading: "Carregando chave...",
         missing: "Ainda não há chave SSH. Gere uma ou importe uma chave privada OpenSSH.",
         authorizedKeysHint: "Adicione esta linha a ~/.ssh/authorized_keys no host.",
+        authorizedKeysCommand: "Execute isto no host para adicionar a chave:",
         fields: {
           privateKey: "Chave privada OpenSSH",
           passphrase: "Frase secreta",
@@ -2439,6 +2440,8 @@ export const ptBR: TranslationResources = {
         invalidAddress: "Insira um endereço como et://user@host",
         userRequired: "Adicione o usuário SSH: et://user@host",
         keyRequired: "Gere ou importe uma chave SSH primeiro",
+        hostKeyMismatch:
+          "A chave de host SSH do servidor não corresponde à do código de pareamento. Gere um código novo no host.",
         failedToConnect: "Não foi possível conectar por ET. {{detail}}",
       },
     },

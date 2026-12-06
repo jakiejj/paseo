@@ -2419,6 +2419,7 @@ export const es: TranslationResources = {
         loading: "Cargando clave...",
         missing: "Todavía no hay clave SSH. Genera una o importa una clave privada OpenSSH.",
         authorizedKeysHint: "Añade esta línea a ~/.ssh/authorized_keys en el host.",
+        authorizedKeysCommand: "Ejecuta esto en el host para añadir la clave:",
         fields: {
           privateKey: "Clave privada OpenSSH",
           passphrase: "Frase de contraseña",
@@ -2456,6 +2457,8 @@ export const es: TranslationResources = {
         invalidAddress: "Introduce una dirección como et://user@host",
         userRequired: "Añade el usuario SSH: et://user@host",
         keyRequired: "Primero genera o importa una clave SSH",
+        hostKeyMismatch:
+          "La clave de host SSH del servidor no coincide con la del código de emparejamiento. Crea un código nuevo en el host.",
         failedToConnect: "No se pudo conectar por ET. {{detail}}",
       },
     },

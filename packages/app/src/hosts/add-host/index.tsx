@@ -86,6 +86,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
       <AddEtHostModal
         visible={method === "etTunnel"}
         initialAddress={session.etAddress ?? undefined}
+        pairing={session.etPairing ?? undefined}
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}
@@ -105,7 +106,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent onConnected={scanned} onClose={back} />
+          <PairScanContent onConnected={scanned} onEtPairing={session.pairEt} onClose={back} />
         </AdaptiveModalSheet>
       ) : null}
     </>
