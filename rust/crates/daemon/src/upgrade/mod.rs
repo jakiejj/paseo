@@ -66,7 +66,7 @@ impl Default for UpgradeConfig {
     fn default() -> Self {
         Self {
             trial_secs: 60,
-            drain_secs: 600,
+            drain_secs: 60,
             canary: true,
             canary_provider: "claude".into(),
             canary_model: None,

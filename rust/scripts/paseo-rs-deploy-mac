@@ -69,8 +69,20 @@ else
   fi
   git -C "$SRC" checkout -q --detach "$C"
   log "building $C in $SRC"
-  (cd "$SRC" && unset CARGO_TARGET_DIR && npm ci --no-audit --no-fund && npm run build:app-deps:clean \
-    && PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir) >>"$LOG" 2>&1
+  # npm ci and the app deps run only when their inputs changed in this tree (git tree hashes).
+  hash_of() { shasum -a 256 | cut -c1-40; }
+  DEPS_KEY=$(git -C "$SRC" rev-parse "$C:package-lock.json" "$C:package.json" | hash_of)
+  APPDEPS_KEY=$(git -C "$SRC" rev-parse "$C:packages/protocol" "$C:packages/client" | hash_of)$DEPS_KEY
+  T0=$SECONDS
+  (cd "$SRC" && unset CARGO_TARGET_DIR
+    if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" != "$DEPS_KEY" ]; then
+      npm ci --no-audit --no-fund && echo "$DEPS_KEY" > node_modules/.paseo-deps-key || exit 1
+    fi
+    if [ "$(cat .paseo-appdeps-key 2>/dev/null)" != "$APPDEPS_KEY" ]; then
+      npm run build:app-deps:clean && echo "$APPDEPS_KEY" > .paseo-appdeps-key || exit 1
+    fi
+    PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir) >>"$LOG" 2>&1
+  log "timing: build $((SECONDS-T0))s (deps and desktop packaging; cargo is in it)"
   BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
   STAGE="$WORK/stage-$C/Paseo RS.app"
   rm -rf "$(dirname "$STAGE")"; mkdir -p "$(dirname "$STAGE")"

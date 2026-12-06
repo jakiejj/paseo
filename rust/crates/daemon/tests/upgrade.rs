@@ -45,6 +45,7 @@ fn main() -> ExitCode {
         ("upgrade_passes_and_installs", 0),
         ("upgrade_fails_and_hands_back", 1),
         ("a_stop_during_the_drain_stops", 2),
+        ("interrupted_turn_resumes_on_the_next_daemon", 3),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -53,7 +54,8 @@ fn main() -> ExitCode {
             match f {
                 0 => passes().await,
                 1 => fails().await,
-                _ => stop_while_draining().await,
+                2 => stop_while_draining().await,
+                _ => interrupted_turn_resumes_on_the_next_daemon().await,
             }
         });
         match &r {
@@ -96,6 +98,11 @@ fn free_port() -> anyhow::Result<u16> {
 }
 
 async fn start(lie: bool) -> anyhow::Result<Host> {
+    start_with(lie, 30).await
+}
+
+/// `drain_secs` is the drain cap (see `[upgrade] drain_secs`).
+async fn start_with(lie: bool, drain_secs: u64) -> anyhow::Result<Host> {
     let dir = tempfile::Builder::new().prefix("pu").tempdir_in("/tmp")?;
     let home = dir.path().join("h");
     std::fs::create_dir_all(&home)?;
@@ -110,9 +117,9 @@ async fn start(lie: bool) -> anyhow::Result<Host> {
         format!(
             "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
              [terminals]\nagent_hooks = false\n\n\
-             [agents]\nprobe = false\n\n\
+             [agents]\nprobe = false\nresume_on_startup = true\n\n\
              [agents.providers.fake]\ncommand = {:?}\nname = \"Fake\"\nenv = {{ {FAKE_ENV} = \"1\"{lie_env} }}\n\n\
-             [upgrade]\ntrial_secs = 4\nhealth_every_secs = 1\ndrain_secs = 30\n\
+             [upgrade]\ntrial_secs = 4\nhealth_every_secs = 1\ndrain_secs = {drain_secs}\n\
              canary_provider = \"fake\"\ncanary_timeout_secs = 30\n",
             std::env::current_exe()?.to_string_lossy(),
         ),
@@ -225,7 +232,12 @@ impl Host {
         let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
         let bad: Vec<&str> = log
             .lines()
-            .filter(|l| paseo_daemon::upgrade::preflight::is_error_line(l))
+            // An interrupted turn's adapter closes under its pending call; that warning
+            // is expected, not a fault.
+            .filter(|l| {
+                paseo_daemon::upgrade::preflight::is_error_line(l)
+                    && !l.contains("agent process exited")
+            })
             .collect();
         if !bad.is_empty() {
             bail!("errors in the daemon log: {bad:?}");
@@ -525,4 +537,49 @@ async fn stop_while_draining() -> anyhow::Result<()> {
         bail!("a stopped upgrade touched the installed binary");
     }
     Ok(())
+}
+
+/// A turn still running when the drain cap passes is interrupted by the old daemon and resumed by
+/// the next one: its timeline shows the interruption, then the resumed turn's own end.
+async fn interrupted_turn_resumes_on_the_next_daemon() -> anyhow::Result<()> {
+    let h = start_with(false, 2).await?;
+    let c = h.client().await?;
+    let ws = workspace(&c, &h.home.join("..").join("work")).await?;
+    // "hang" only ends when cancelled, so the drain cap must interrupt it.
+    let id = agent(&c, &ws, Some("hang")).await?;
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({
+                "candidate": env!("CARGO_BIN_EXE_paseo"),
+                "install": h.bin,
+                "skip_preflight": true,
+                "force": true,
+            }),
+            None,
+        )
+        .await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    let rec = h.outcome(&attempt, Duration::from_secs(120)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
+        bail!("upgrade did not pass: {rec:?}");
+    }
+    let c = h.client().await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let ends = turn_ends(&c, &id).await?;
+        let resumed = ends
+            .iter()
+            .position(|r| r == "interrupted")
+            .is_some_and(|i| ends[i + 1..].iter().any(|r| r == "end_turn"));
+        if resumed {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!("the interrupted turn did not resume to an end on the next daemon: {ends:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    c.shutdown().await;
+    h.stop().await
 }

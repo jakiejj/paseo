@@ -50,13 +50,43 @@ cd "$SRC"
 git fetch -q "$REPO" "$C" 2>/dev/null || git fetch -q fork
 git checkout -q --detach "$C"
 export PATH=$HOME/.cargo/bin:$PATH
+# Content hashes of git trees: equal hash, equal inputs. Nothing is rebuilt for an unchanged input.
+hash_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-40; }
+T0=$SECONDS
 (cd rust && CARGO_TARGET_DIR=$TARGET nice cargo build --profile deploy -j2 -p paseo-daemon)
-npm ci --no-audit --no-fund
-npm run build:app-deps:clean
+log "timing: cargo $((SECONDS-T0))s"
+T0=$SECONDS
+# Dependencies: npm ci only when the lockfile or manifest changed since the last install in this tree.
+DEPS_KEY=$(git rev-parse "$C:package-lock.json" "$C:package.json" | hash_of)
+if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" != "$DEPS_KEY" ]; then
+  npm ci --no-audit --no-fund
+  echo "$DEPS_KEY" > node_modules/.paseo-deps-key
+  log "timing: npm ci $((SECONDS-T0))s"
+fi
+# App deps (protocol, client): rebuilt only when their sources or the dependencies changed.
+APPDEPS_KEY=$(git rev-parse "$C:packages/protocol" "$C:packages/client" | hash_of)$DEPS_KEY
+if [ "$(cat .paseo-appdeps-key 2>/dev/null)" != "$APPDEPS_KEY" ]; then
+  npm run build:app-deps:clean && echo "$APPDEPS_KEY" > .paseo-appdeps-key
+  log "timing: app deps $((SECONDS-T0))s"
+fi
+# Web bundle: reused when the app and the app deps are the same as the bundle it was built from.
+WEB_KEY=$(git rev-parse "$C:packages/app" | hash_of)$APPDEPS_KEY
+WEB_CACHE=$H/upgrade/web-cache/$WEB_KEY
 WEB=$H/upgrade/web-$C
-rm -rf "$WEB"
-(cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
-  npx expo export --platform web --output-dir "$WEB")
+T0=$SECONDS
+if [ -f "$WEB_CACHE/index.html" ]; then
+  log "web: reusing the bundle built from the same inputs ($WEB_KEY)"
+else
+  mkdir -p "$H/upgrade/web-cache"
+  rm -rf "$WEB_CACHE.tmp"
+  (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
+    npx expo export --platform web --output-dir "$WEB_CACHE.tmp")
+  mv "$WEB_CACHE.tmp" "$WEB_CACHE"
+  log "timing: web export $((SECONDS-T0))s"
+fi
+rm -rf "$WEB"; cp -R "$WEB_CACHE" "$WEB"
+# Keep the three newest bundles.
+(cd "$H/upgrade/web-cache" && ls -1t | tail -n +4 | xargs rm -rf 2>/dev/null) || true
 
 # Bootstrap: a daemon from before `daemon upgrade` goes through the old script once.
 if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/dev/null)"; then
