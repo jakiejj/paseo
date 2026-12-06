@@ -6,7 +6,8 @@ set -euo pipefail
 REPO=${1:?repository path required}
 STATE=${2:?CI state path required}
 BAKERY=${3:?bakery ssh target required}
-M2=${RS_CI_M2_HOST:-macusers-MacBook-Pro-2.local}
+M2_PASEO_HOST=${RS_CI_M2_PASEO_HOST:-hst_c68851c209d1acc6}
+PASEO_CLI=${RS_CI_PASEO_CLI:-}
 SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
 SDK_SOURCE=${RS_CI_ET_SDK_SOURCE:-$HOME/github/et-tunnel-sdk}
 SDK_ROOT=${ET_TUNNEL_SDK:-$HOME/.cache/paseo-rs/et-sdk-$SDK_REVISION}
@@ -25,15 +26,27 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ > "$LOCK/pid"
 tmp=""
+SIGN_TERMINAL_ID=""
 cleanup() {
   [[ -z "$tmp" ]] || rm -f "$tmp" "$tmp.meta"
+  if [[ -n "$SIGN_TERMINAL_ID" && -n "$PASEO_CLI" ]]; then
+    "$PASEO_CLI" --host "$M2_PASEO_HOST" terminal rm "$SIGN_TERMINAL_ID" >/dev/null 2>&1 || true
+  fi
   rm -rf "$LOCK"
 }
 trap cleanup EXIT
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/python@3.11/libexec/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
 
+if [[ -z "$PASEO_CLI" ]]; then
+  PASEO_CLI=$(command -v paseo-rs || true)
+fi
+if [[ -z "$PASEO_CLI" ]]; then
+  PASEO_CLI="/Applications/Paseo RS.app/Contents/Resources/bin/paseo"
+fi
+
 log() { printf '%s [m1-ios] %s\n' "$(date '+%F %T')" "$*"; }
+[[ -x "$PASEO_CLI" ]] || { log "Paseo CLI not found: $PASEO_CLI"; exit 1; }
 
 jj -R "$REPO" git fetch --remote fork
 TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
@@ -148,8 +161,68 @@ else
   log "bakery already has the unsigned app for $TARGET"
 fi
 
-ssh -o BatchMode=yes -o ConnectTimeout=15 "$M2" \
-  "RS_CI_BAKERY=$BAKERY \$HOME/.local/bin/paseo-rs-ios-sign-m2 $TARGET" || {
-    log "M2 signing/install failed; will retry on the next CI run"; exit 1;
-  }
+run_m2_signer() {
+  local remote_command create_output deadline capture_json capture_lines exit_code terminal_id
+  [[ -x "$PASEO_CLI" ]] || { log "Paseo CLI not found: $PASEO_CLI"; return 1; }
+
+  # codesign needs the M2 login keychain, which is available in its GUI session but not over SSH.
+  remote_command="RS_CI_BAKERY='$BAKERY' ~/.local/bin/paseo-rs-ios-sign-m2 '$TARGET'; rc=\$?; echo EXIT=\$rc; exit 0"
+  if ! create_output=$("$PASEO_CLI" --host "$M2_PASEO_HOST" terminal create --json \
+    --cwd /Users/macuser --title "iOS sign $TARGET" -- /bin/zsh -lc "$remote_command"); then
+    log "could not start the M2 signer through Paseo; will retry on the next CI run"
+    return 1
+  fi
+  terminal_id=$(python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if isinstance(data, list):
+    data = data[0] if data else {}
+if isinstance(data, dict) and isinstance(data.get("data"), dict):
+    data = data["data"]
+print(data.get("id") or data.get("terminalId") or "")
+' <<<"$create_output")
+  if [[ -z "$terminal_id" ]]; then
+    log "Paseo did not return an M2 terminal ID; will retry on the next CI run"
+    return 1
+  fi
+  SIGN_TERMINAL_ID=$terminal_id
+
+  deadline=$((SECONDS + ${RS_CI_M2_TERMINAL_TIMEOUT:-1800}))
+  exit_code=""
+  capture_lines=""
+  while (( SECONDS < deadline )); do
+    if capture_json=$("$PASEO_CLI" --host "$M2_PASEO_HOST" terminal capture "$terminal_id" --json 2>/dev/null); then
+      if capture_lines=$(python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+print("\n".join(data.get("lines", [])))
+' <<<"$capture_json" 2>/dev/null); then
+        exit_code=$(python3 -c '
+import re, sys
+matches = re.findall(r"(?m)^EXIT=(\d+)\s*$", sys.stdin.read())
+print(matches[-1] if matches else "")
+' <<<"$capture_lines")
+        [[ -n "$exit_code" ]] && break
+      fi
+    fi
+    sleep 3
+  done
+
+  if [[ -z "$exit_code" ]]; then
+    log "timed out waiting for M2 signer terminal $terminal_id; will retry on the next CI run"
+    return 1
+  fi
+  while IFS= read -r line; do log "M2 signer: $line"; done <<<"$(tail -40 <<<"$capture_lines")"
+  if ! "$PASEO_CLI" --host "$M2_PASEO_HOST" terminal rm "$terminal_id" >/dev/null 2>&1; then
+    log "could not remove M2 signer terminal $terminal_id"
+    return 1
+  fi
+  SIGN_TERMINAL_ID=""
+  [[ "$exit_code" = 0 ]] || { log "M2 signer exited $exit_code; will retry on the next CI run"; return 1; }
+  return 0
+}
+
+if ! run_m2_signer; then
+  exit 1
+fi
 log "M2 signed and installed $TARGET on both phones"

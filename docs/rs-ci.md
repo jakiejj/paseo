@@ -15,7 +15,7 @@ The M2 and bakery run in parallel. Neither waits for the other's verdict.
 The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
 
 1. On a new `fork/main` revision, the M1 builds `PaseoRS.app` unsigned with the pinned ET SDK and uploads `PaseoRS.app.tgz` plus a revision/checksum manifest to bakery's `~/.ios-xfer/`.
-2. The M1 asks the M2 signer to install that revision on the XS Max and iPhone 13. The signer validates the bakery manifest and app bundle revision before installing.
+2. The M1 starts the M2 signer in a Paseo terminal on the M2 GUI session, then installs that revision on the XS Max and iPhone 13. The signer validates the bakery manifest and app bundle revision before installing. SSH sessions cannot access the login keychain required by codesign.
 3. The M2 finds the provisioning profile by its `ProvisionedDevices`. When fewer than 48 hours remain, the signer refreshes it with Xcode 16.2 and confirms the regenerated profile includes both phones.
 4. The M1 daemon role still takes the M2's passed daemon bundle from bakery, checks its sha256 and `otool -L` (system libraries only), then runs `daemon upgrade`.
 
@@ -28,7 +28,7 @@ The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-r
 1. Takes a lock. A run that finds a build or trial still going exits.
 2. Fetches `fork/main`. If it has not moved since the last run, it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest.
-4. On M1, after checking for a daemon bundle, the loop starts the iOS role in the background. It checks or uploads the unsigned app, then asks the M2 signer to renew provisioning if needed and install both phones; daemon deployment does not wait for it.
+4. On M1, after checking for a daemon bundle, the loop starts the iOS role in the background. It checks or uploads the unsigned app, then starts the M2 signer through Paseo and waits for it to finish; daemon deployment does not wait for the iOS role.
 5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
 6. Records the verdict and sends one ntfy message per verdict.
 
