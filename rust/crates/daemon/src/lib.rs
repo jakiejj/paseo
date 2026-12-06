@@ -100,6 +100,7 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         paseo_cluster::start(&ctx).await?;
     }
     ctx.changes.spawn_pruner(ctx.cancel.clone());
+    paseo_core::usage::start(&ctx);
     Ok(ctx)
 }
 

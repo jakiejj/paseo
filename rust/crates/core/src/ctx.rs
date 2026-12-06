@@ -98,6 +98,7 @@ pub struct CtxInner {
     /// `version` plus the build revision: the one string shown to people ([`protocol::version_label`]).
     pub version_label: String,
     pub cancel: CancellationToken,
+    pub usage: crate::usage::Usage,
     registry: OnceLock<Arc<Registry>>,
     router: OnceLock<Arc<dyn Router>>,
     presence: Mutex<HashMap<String, usize>>,
@@ -133,6 +134,7 @@ impl Ctx {
         let version = config.reported_version();
         let version_label =
             crate::protocol::version_label(&version, crate::protocol::BUILD_REVISION);
+        let usage = crate::usage::Usage::open(&config.home);
         let ctx = Ctx(Arc::new(CtxInner {
             config,
             db,
@@ -146,6 +148,7 @@ impl Ctx {
             version,
             version_label,
             cancel: CancellationToken::new(),
+            usage,
             registry: OnceLock::new(),
             router: OnceLock::new(),
             presence: Mutex::new(HashMap::new()),
@@ -159,6 +162,7 @@ impl Ctx {
     pub fn new_registry(&self) -> Registry {
         let mut reg = Registry::default();
         crate::attention::register(&mut reg);
+        crate::usage::register(&mut reg);
         crate::project_config::register(&mut reg);
         crate::server::register_core(&mut reg);
         reg
@@ -251,6 +255,10 @@ impl Ctx {
                 "{} may not call {method}",
                 caller.name()
             )));
+        }
+        if !method.starts_with("usage.") {
+            self.usage
+                .bump(&format!("rpc:{}:{method}", caller.kind()), 1);
         }
         (m.handler)(
             Req {

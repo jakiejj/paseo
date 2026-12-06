@@ -23,6 +23,7 @@ pub mod scope;
 pub mod secrets;
 pub mod server;
 pub mod services;
+pub mod usage;
 
 pub use changes::{broadcast_events, channel_events};
 pub use ctx::{Ctx, Router};

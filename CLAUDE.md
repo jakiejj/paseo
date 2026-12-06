@@ -81,6 +81,7 @@ At the start of non-trivial work, list `docs/` and skim anything relevant to the
 | [docs/rs-ci.md](docs/rs-ci.md)                                       | Continuous build and deploy of Paseo RS: per-host timers, the M1/iOS pipeline, rollback, ntfy and status                                                   |
 | [docs/terminal-worker.md](docs/terminal-worker.md)                   | Terminal worker process model, socket/record/secret, protocol-bump rule and draining, the worker's file copy, Windows desktop                              |
 | [docs/terminal-activity.md](docs/terminal-activity.md)               | Terminal activity indicators — source-agnostic tracker, agent hook reporting, adding a new hook provider                                                   |
+| [docs/feature-usage.md](docs/feature-usage.md)                       | Local feature and RPC usage counts — registry, daily buckets, client batching, the `paseo usage features` readout                                    |
 | [SECURITY.md](SECURITY.md)                                           | Relay threat model, E2E encryption, DNS rebinding, agent auth                                                                                              |
 | [public-docs/hub/security.md](public-docs/hub/security.md)           | Public Hub guide — trust boundaries, untrusted triggers, provider controls, and output authority                                                           |
 
