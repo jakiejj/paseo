@@ -1,10 +1,11 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { startDaemon, stopDaemon, sweepStaleDaemons } from "./daemon-process.js";
 import type { ParityDriver, PermissionDecision, SendBehavior } from "./driver.js";
 
 const run = promisify(execFile);
@@ -15,6 +16,8 @@ export async function createRsDriver(): Promise<ParityDriver> {
   const fakeAcp = process.env.PASEO_PARITY_FAKE_ACP;
   if (!fakeAcp) throw new Error("PASEO_PARITY_FAKE_ACP must name the scripted fake ACP binary");
 
+  // Daemons a killed earlier run left behind would hold ports and homes this run may reuse.
+  await sweepStaleDaemons();
   const root = await mkdtemp(path.join(tmpdir(), "parity-rs-"));
   const home = path.join(root, "home");
   const repo = path.join(root, "repo");
@@ -55,13 +58,18 @@ export async function createRsDriver(): Promise<ParityDriver> {
 
   const env = { ...process.env, PASEO_RS_HOME: home };
   const daemonLog = createWriteStream(path.join(root, "daemon.log"));
-  const daemon: ChildProcess = spawn(rsBin, ["daemon", "run", "--listen", listen], {
+  const daemon: ChildProcess = await startDaemon(
+    rsBin,
+    ["daemon", "run", "--listen", listen],
     env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  daemon.stdout?.pipe(daemonLog);
-  daemon.stderr?.pipe(daemonLog);
+    home,
+    { out: daemonLog },
+  );
   await waitForPort(port);
+  if (daemon.exitCode !== null) {
+    const log = await readFile(path.join(root, "daemon.log"), "utf8").catch(() => "");
+    throw new Error(`RS daemon exited at startup (code ${daemon.exitCode}): ${log.slice(-800)}`);
+  }
   const token = (await cli(rsBin, env, listen, ["token", "issue", "--name", "parity", "--json"]))
     .token as string;
 
@@ -212,9 +220,8 @@ export async function createRsDriver(): Promise<ParityDriver> {
         );
       }
       // Wait for the daemon to exit before removing its files, or the removal races its writes.
-      const exited = new Promise<void>((resolve) => daemon.once("exit", () => resolve()));
-      daemon.kill("SIGTERM");
-      await exited;
+      await stopDaemon(daemon, home);
+      daemonLog.end();
       await rm(root, { recursive: true, force: true, maxRetries: 5 });
     },
   };
