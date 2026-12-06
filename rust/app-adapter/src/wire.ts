@@ -23,6 +23,28 @@ export interface Welcome {
   cluster?: string;
   capabilities: string[];
   caller: string;
+  /** This connection's entry in `daemon.clients`. */
+  session_id?: string;
+}
+
+/** One connection as the daemon's `daemon.clients` topic lists it (`ClientSession` in core). */
+export interface RsClientSession {
+  sessionId: string;
+  deviceKey?: string;
+  principalId: string;
+  name?: string;
+  clientType?: string;
+  appKind?: string;
+  platform?: string;
+  osName?: string;
+  osVersion?: string;
+  deviceModel?: string;
+  browserName?: string;
+  appVersion?: string;
+  connectedAtMs: number;
+  transport: string;
+  remoteIp?: string;
+  ipSource?: string;
 }
 
 export interface ServerMsg {

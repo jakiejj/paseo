@@ -1,6 +1,7 @@
 import { isLocalDaemonUrl } from "../src/inflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DaemonAuthenticationError, DaemonClient } from "../src/daemon-client";
+import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
 import { Connection } from "../src/connection";
 import { DaemonRpcError } from "../src/errors";
 import {
@@ -426,6 +427,93 @@ describe("calls", () => {
     if (sub) await expect(sub.ready).rejects.toThrow(/not supported/);
     const api = createPaseoApi(client());
     await expect((api.agents.list as () => Promise<unknown>)()).rejects.toThrow(/not supported/);
+  });
+});
+
+describe("connected clients", () => {
+  const session = (sessionId: string, over: Json = {}) => ({
+    sessionId,
+    principalId: `principal-${sessionId}`,
+    name: "Phone",
+    clientType: "mobile",
+    platform: "ios",
+    appVersion: "1.2.3",
+    connectedAtMs: 1_700_000_000_000,
+    transport: "direct",
+    ...over,
+  });
+
+  it("advertises connectedClients in server_info", async () => {
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()!.features).toMatchObject({ connectedClients: true });
+  });
+
+  it("marks only the caller's own connection as current and maps the entries", async () => {
+    daemon.sessionId = "s-me";
+    daemon.topics.set("daemon.clients", {
+      snapshot: () => ({
+        sessions: [session("s-me"), session("s-other", { clientType: "cli", transport: "local" })],
+      }),
+    });
+    const c = client();
+    await c.connect();
+    const snapshots: DaemonClientsSnapshot[] = [];
+    const sub = c.observeConnectedClients();
+    sub.subscribe({ snapshot: (value) => snapshots.push(value), update: () => {} });
+    await until(() => snapshots.length === 1);
+    const [me, other] = snapshots[0].sessions;
+    expect(me).toMatchObject({
+      sessionId: "s-me",
+      isCurrentSession: true,
+      clientType: "mobile",
+      transport: "direct",
+      permissions: [],
+      socketCount: 1,
+      connectedAt: new Date(1_700_000_000_000).toISOString(),
+    });
+    expect(other).toMatchObject({
+      sessionId: "s-other",
+      isCurrentSession: false,
+      clientType: "cli",
+      transport: "local",
+    });
+    await sub.release();
+  });
+
+  it("marks nothing current when the welcome carries no session id", async () => {
+    daemon.topics.set("daemon.clients", { snapshot: () => ({ sessions: [session("s-1")] }) });
+    const c = client();
+    await c.connect();
+    const snapshots: DaemonClientsSnapshot[] = [];
+    const sub = c.observeConnectedClients();
+    sub.subscribe({ snapshot: (value) => snapshots.push(value), update: () => {} });
+    await until(() => snapshots.length === 1);
+    expect(snapshots[0].sessions[0].isCurrentSession).toBe(false);
+    await sub.release();
+  });
+
+  it("sends a daemon.clients.changed update with the new list on each change", async () => {
+    daemon.topics.set("daemon.clients", { snapshot: () => ({ sessions: [session("s-1")] }) });
+    const c = client();
+    await c.connect();
+    const updates: Json[] = [];
+    let snapshots = 0;
+    const sub = c.observeConnectedClients();
+    sub.subscribe({
+      snapshot: () => snapshots++,
+      update: (m) => updates.push(m as Json),
+    });
+    await until(() => snapshots === 1);
+    daemon.publish("daemon.clients", {}, { sessions: [session("s-1"), session("s-2")] });
+    await until(() => updates.length === 1);
+    expect(updates[0]).toMatchObject({
+      type: "daemon.clients.changed",
+      payload: { subscriptionId: "daemon.clients" },
+    });
+    expect((updates[0].payload as { sessions: unknown[] }).sessions).toHaveLength(2);
+    await sub.release();
   });
 });
 

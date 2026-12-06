@@ -13,6 +13,12 @@ import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/ag
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  WSClientType,
+} from "@getpaseo/protocol/daemon-clients";
+import type {
   AgentBackgroundWorkItemPayload,
   AgentConfigApply,
   AgentProfile,
@@ -46,7 +52,6 @@ import {
   notSupported,
 } from "./errors";
 import {
-  iso,
   toAgentSnapshot,
   toDaemonConfig,
   agentModelId,
@@ -61,6 +66,7 @@ import {
   questionAnswers,
   toProjectDescriptor,
   toUsageReportEntry,
+  iso,
   toWorkspaceDescriptor,
 } from "./map";
 import { createOwned, type OwnedController, type OwnedSubscription } from "./owned";
@@ -110,6 +116,7 @@ import type {
   JjBookmark,
   Welcome,
   Workspace,
+  RsClientSession,
 } from "./wire";
 
 export {
@@ -870,6 +877,8 @@ class AdapterDaemonClient {
         // (panels/use-workspace-setup-snapshot.rust.ts).
         workspaceSetupObservation: true,
         workspaceSetupRun: true,
+        // daemon.clients: the Devices view's connected clients, observed live.
+        connectedClients: true,
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
         // The app's Created and Last prompt sorts (projects/workspace-structure.ts) read each
@@ -1852,6 +1861,36 @@ class AdapterDaemonClient {
     await this.call("agent.task.stop", { id: agentId, task_id: item.stopToken }, 30_000);
     // Drop the stopped row now rather than at the next poll.
     if (this.workAgents.has(agentId)) await this.refreshBackgroundWork(agentId);
+  }
+
+  /**
+   * The connected clients, live: the daemon's `daemon.clients` topic, mapped to the session shape
+   * the Devices view reads. The entry for this connection is `isCurrentSession`, matched on the
+   * session id the welcome named.
+   */
+  observeConnectedClients(): OwnedSubscription<DaemonClientsSnapshot> {
+    let handle: { close(): void } | undefined;
+    const ctl = this.own<DaemonClientsSnapshot>(() => handle?.close());
+    const mine = this.conn.welcome?.session_id;
+    const toSnapshot = (value: unknown): DaemonClientsSnapshot => {
+      const list = Array.isArray(value) ? value : (value as { sessions?: unknown }).sessions;
+      const sessions = (Array.isArray(list) ? list : []) as RsClientSession[];
+      return { sessions: sessions.map((s) => toDaemonSessionSummary(s, mine)) };
+    };
+    handle = this.conn.subscribe(
+      "daemon.clients",
+      {},
+      {
+        snapshot: (value) => ctl.snapshot(toSnapshot(value)),
+        delta: (value) =>
+          ctl.update({
+            type: "daemon.clients.changed",
+            payload: { subscriptionId: "daemon.clients", ...toSnapshot(value) },
+          }),
+        closed: (error) => ctl.fail(error),
+      },
+    );
+    return ctl.subscription;
   }
 
   /**
@@ -2838,5 +2877,45 @@ function creationProgress(
       error: null,
       ...fields,
     });
+  };
+}
+
+const CLIENT_TYPES: readonly WSClientType[] = ["mobile", "browser", "cli", "mcp", "hub"];
+
+/** The client type the daemon recorded, in the protocol's set. Anything else reads as "cli". */
+function clientTypeOf(value: string | undefined): WSClientType {
+  return CLIENT_TYPES.find((t) => t === value) ?? "cli";
+}
+
+/** The transport the daemon recorded. RS names only local and direct connections. */
+function transportOf(value: string): DaemonSessionTransport {
+  return value === "local" ? "local" : "direct";
+}
+
+/** One RS connection in the session shape the app's Devices view reads. */
+function toDaemonSessionSummary(
+  s: RsClientSession,
+  mySession: string | undefined,
+): DaemonSessionSummary {
+  return {
+    sessionId: s.sessionId,
+    ...(s.deviceKey ? { deviceKey: s.deviceKey } : {}),
+    principalId: s.principalId,
+    isCurrentSession: mySession !== undefined && s.sessionId === mySession,
+    name: s.name ?? null,
+    platform: s.platform ?? null,
+    clientType: clientTypeOf(s.clientType),
+    appKind: s.appKind ?? null,
+    osName: s.osName ?? null,
+    osVersion: s.osVersion ?? null,
+    deviceModel: s.deviceModel ?? null,
+    browserName: s.browserName ?? null,
+    appVersion: s.appVersion ?? null,
+    transport: transportOf(s.transport),
+    remoteIp: s.remoteIp ?? null,
+    ipSource: s.ipSource === "direct" ? "direct" : null,
+    permissions: [],
+    connectedAt: iso(s.connectedAtMs),
+    socketCount: 1,
   };
 }
