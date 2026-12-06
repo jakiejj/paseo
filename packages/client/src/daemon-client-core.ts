@@ -1,3 +1,4 @@
+import { CallSlots, CALL_LIMIT_RETRY_ATTEMPTS } from "./call-slots.js";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -2740,6 +2741,35 @@ export class DaemonClientCore {
     select: (msg: SessionOutboundMessage) => T | null;
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
+    transmit?: () => Promise<void>;
+  }): Promise<T> {
+    const limit = this.config.maxCallsInFlight;
+    if (!limit) return this.sendRequestWithSlot(params);
+    // Waits here, not in the daemon's refusal, when the connection already has its share in flight.
+    // A call the daemon still refuses for its limit is sent again after a back-off.
+    this.callSlots ??= new CallSlots(limit);
+    for (let attempt = 0; ; attempt += 1) {
+      const release = await this.callSlots.acquire();
+      try {
+        return await this.sendRequestWithSlot(params);
+      } catch (error) {
+        const refused = error instanceof DaemonRpcError && error.code === "limit_exceeded";
+        if (!refused || attempt + 1 >= CALL_LIMIT_RETRY_ATTEMPTS) throw error;
+        await new Promise((done) => setTimeout(done, Math.min(500 * 2 ** attempt, 15_000)));
+      } finally {
+        release();
+      }
+    }
+  }
+
+  private callSlots: CallSlots | null = null;
+
+  private async sendRequestWithSlot<T>(params: {
+    requestId: string;
+    message: SessionInboundMessage;
+    timeout?: number;
+    select: (msg: SessionOutboundMessage) => T | null;
+    options?: { skipQueue?: boolean };
     transmit?: () => Promise<void>;
   }): Promise<T> {
     const wire = this.owned.prepareRequest(params.message);
