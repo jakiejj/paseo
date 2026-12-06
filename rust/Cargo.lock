@@ -2358,6 +2358,7 @@ dependencies = [
  "bytes",
  "dirs",
  "futures",
+ "globset",
  "ignore",
  "mime_guess",
  "notify",

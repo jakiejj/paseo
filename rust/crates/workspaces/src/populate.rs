@@ -175,21 +175,21 @@ pub(crate) struct Cloner {
 }
 
 #[cfg(target_os = "macos")]
-const PLATFORM: Option<Cloner> = Some(Cloner {
+pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Clonefile,
     file: reflink,
     tree: Some(reflink),
 });
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const PLATFORM: Option<Cloner> = Some(Cloner {
+pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Ficlone,
     file: reflink,
     tree: None,
 });
 
 #[cfg(windows)]
-const PLATFORM: Option<Cloner> = Some(Cloner {
+pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Refs,
     file: reflink,
     tree: None,
@@ -201,7 +201,7 @@ const PLATFORM: Option<Cloner> = Some(Cloner {
     target_os = "android",
     windows
 )))]
-const PLATFORM: Option<Cloner> = None;
+pub(crate) const PLATFORM: Option<Cloner> = None;
 
 /// One copy-on-write clone, never a byte copy: `clonefile(2)` on macOS
 /// (files, or a whole directory tree in one call; modes and timestamps
@@ -387,6 +387,29 @@ fn clear(dest: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Clone `rel` (a file or folder under `source`) into `dest` with the
+/// platform's copy-on-write call, for the workspace caches step. `Ok(None)`
+/// when this pair has no copy-on-write: the caller skips, it never byte-copies.
+/// `dest/rel` must not exist yet.
+pub(crate) fn clone_into(
+    platform: Option<Cloner>,
+    source: &Path,
+    dest: &Path,
+    rel: &Path,
+) -> io::Result<Option<PopulateMethod>> {
+    let Some(cloner) = platform.and_then(|c| detect(c, source, dest)) else {
+        return Ok(None);
+    };
+    fill(
+        &cloner,
+        source,
+        dest,
+        Some(&[rel.to_path_buf()]),
+        &Gitignore::empty(),
+    )?;
+    Ok(Some(cloner.method))
 }
 
 #[cfg(test)]

@@ -44,6 +44,7 @@ impl WorkspaceService for FakeWorkspaces {
             jj: None,
             bookmark: None,
             populate: None,
+            caches: Vec::new(),
             archived,
             created_by_daemon: false,
             created_at: 0,

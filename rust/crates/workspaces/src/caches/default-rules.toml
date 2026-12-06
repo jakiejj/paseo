@@ -1,0 +1,42 @@
+# Built-in workspace cache rules (docs/workspace-caches.md). The first layer:
+# user config and the project's .paseo/config.toml merge over these by name.
+# `when` matches a file anywhere in the main checkout; `path`, `keys` and
+# `busy` are relative to the matched file's directory.
+
+[[rules]]
+name = "cargo"
+when = "Cargo.lock"
+path = "target"
+busy = "target/debug/.cargo-lock"
+
+[[rules]]
+name = "npm"
+when = "package-lock.json"
+path = "node_modules"
+keys = ["package-lock.json"]
+
+[[rules]]
+name = "bun"
+when = ["bun.lock", "bun.lockb"]
+path = "node_modules"
+
+[[rules]]
+name = "pnpm"
+when = "pnpm-lock.yaml"
+path = "node_modules"
+
+[[rules]]
+name = "cocoapods"
+when = "Podfile.lock"
+path = "Pods"
+keys = ["Podfile.lock"]
+
+[[rules]]
+name = "gradle-cache"
+when = ["settings.gradle", "settings.gradle.kts"]
+path = ".gradle"
+
+[[rules]]
+name = "gradle-build"
+when = ["settings.gradle", "settings.gradle.kts"]
+path = "build"

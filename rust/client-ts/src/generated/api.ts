@@ -850,6 +850,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
+  /** The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from */
+  "workspace.cache_rules": {
+    params: T.RulesParams;
+    result: T.Effective;
+  };
   /** Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status) */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
@@ -1212,6 +1217,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
   "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed" },
+  "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },

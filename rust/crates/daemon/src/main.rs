@@ -214,6 +214,12 @@ enum WorkspaceCmd {
         #[arg(long)]
         title: Option<String>,
     },
+    /// The workspace cache rules (docs/workspace-caches.md) and the layer each came from.
+    CacheRules {
+        /// Include this project's `.paseo/config.toml` layer.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Archive a workspace: its agents and terminals stop; a daemon-made one is
     /// forgotten by jj (its changes stay) and its directory removed.
     Archive { id: String },
@@ -1341,6 +1347,11 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             } => {
                 let p = json!({ "project_id": project, "on": on, "bookmark": bookmark, "title": title });
                 api.show(View::Workspace, "workspace.create", p).await?
+            }
+            WorkspaceCmd::CacheRules { project } => {
+                let p = json!({ "project_id": project });
+                api.show(View::CacheRules, "workspace.cache_rules", p)
+                    .await?
             }
             WorkspaceCmd::Archive { id } => {
                 api.show(View::Workspace, "workspace.archive", json!({ "id": id }))

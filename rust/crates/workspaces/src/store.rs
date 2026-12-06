@@ -183,6 +183,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
             })
             .transpose()?,
         populate: populate.and_then(|p| serde_json::from_str::<Populate>(&p).ok()),
+        caches: Vec::new(),
         auto_archive_on_merge: r.get(12)?,
         favorite: r.get(13)?,
         last_opened_at: r.get(14)?,
@@ -308,6 +309,7 @@ pub async fn insert_project(
         jj: main_jj,
         bookmark: None,
         populate: None,
+        caches: Vec::new(),
         archived: false,
         created_by_daemon: false,
         created_at: now,

@@ -20,6 +20,8 @@ pub enum View {
     Projects,
     Workspaces,
     Workspace,
+    /// `workspace cache-rules`: the effective rules, with their layer.
+    CacheRules,
     /// `agent logs`: one line per timeline item.
     Timeline,
     /// `agent.options.list`.
@@ -252,6 +254,25 @@ pub fn render(view: View, v: &Value) -> String {
             }
             out
         }
+        View::CacheRules => table(
+            &["NAME", "FROM", "ENABLED", "WHEN", "PATH", "KEYS", "BUSY"],
+            &rows(&v["rules"], |r| {
+                vec![
+                    s(&r["name"]),
+                    s(&r["source"]),
+                    if r["enabled"] == Value::Bool(true) {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                    .into(),
+                    ids(&r["when"], |w| s(w)),
+                    s(&r["path"]),
+                    ids(&r["keys"], |k| s(k)),
+                    s(&r["busy"]),
+                ]
+            }),
+        ),
         View::Methods => fields(v, &["name", "kind", "perm", "doc"]),
         View::Skills => fields(&v["skills"], &["name", "state", "selected", "description"]),
         View::Timeline => v

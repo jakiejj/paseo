@@ -25,6 +25,8 @@ tokio.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 ignore = "0.4"
+globset = "0.4"
+toml.workspace = true
 mime_guess = "2"
 reflink-copy = "0.1"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
@@ -35,7 +37,6 @@ rustix = { version = "1", features = ["fs"] }
 [dev-dependencies]
 paseo-cluster.workspace = true
 tempfile.workspace = true
-toml.workspace = true
 reqwest.workspace = true
 
 [lints]

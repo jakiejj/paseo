@@ -98,6 +98,10 @@ pub struct Workspace {
     /// Set on workspaces `workspace.create` made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub populate: Option<Populate>,
+    /// The build caches `workspace.create` looked at (docs/workspace-caches.md). Set only on
+    /// the create result; `workspace.list` does not return it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caches: Vec<WorkspaceCache>,
     pub archived: bool,
     /// True when the daemon created this workspace; archive deletes only those.
     pub created_by_daemon: bool,
@@ -361,4 +365,25 @@ pub struct HostInfo {
     /// Hops from this host; 0 is this host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hops: Option<u32>,
+}
+
+/// One build cache a workspace create looked at (docs/workspace-caches.md).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct WorkspaceCache {
+    /// The rule that named the cache.
+    pub rule: String,
+    /// The cache folder, relative to the workspace root.
+    pub path: String,
+    pub status: CacheStatus,
+    /// Why it was skipped. Absent when cloned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheStatus {
+    Cloned,
+    Skipped,
 }

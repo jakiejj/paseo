@@ -109,6 +109,7 @@ async fn add_workspace(
         }),
         bookmark: None,
         populate: None,
+        caches: Vec::new(),
         archived: false,
         created_by_daemon: true,
         created_at: paseo_core::ids::now_ms(),

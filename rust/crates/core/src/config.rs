@@ -23,6 +23,7 @@ pub const REPORT_VERSION_ENV: &str = "PASEO_RS_REPORT_VERSION";
 pub const SECTIONS: &[&str] = &[
     "agents",
     "cluster",
+    "workspace_caches",
     "dictation",
     "forge",
     "llm",

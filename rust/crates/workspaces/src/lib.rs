@@ -1,5 +1,6 @@
 //! Projects, workspaces, jj, diffs and files (spec §3, docs/jj.md). Method names: API.md.
 
+mod caches;
 mod clone;
 mod download;
 mod entries;
@@ -365,6 +366,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         jj: Some(jj),
         bookmark: None,
         populate: None,
+        caches: Vec::new(),
         archived: false,
         created_by_daemon: false,
         created_at: now_ms(),
@@ -715,6 +717,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
             return Err(e);
         }
     };
+    let caches = clone_caches(&ctx, &main, &path).await;
     if let Some((b, remote)) = tracked {
         // A tracked remote bookmark becomes a local one; jj warns, not fails,
         // when it already is.
@@ -746,6 +749,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         }),
         bookmark: Some(bookmark),
         populate: Some(populate),
+        caches,
         archived: false,
         created_by_daemon: true,
         created_at: now_ms(),
@@ -765,6 +769,41 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
     tracing::info!(project_id = %project.id, workspace_id = %w.id, bookmark = ?w.bookmark, path = %w.path, ms = populate.ms, "workspace created");
     setup::run_for_new(&ctx, &project.path, &w).await;
     Ok(w)
+}
+
+/// The build-caches step of a create (docs/workspace-caches.md). Never fails
+/// the create: a layer or cache that can't load is logged and skipped.
+async fn clone_caches(
+    ctx: &Ctx,
+    donor: &Path,
+    dest: &Path,
+) -> Vec<paseo_protocol::types::WorkspaceCache> {
+    let eff = caches::resolve(&ctx.config, Some(donor));
+    if !eff.enabled {
+        return Vec::new();
+    }
+    let budget = std::time::Duration::from_millis(eff.budget_ms);
+    let (donor, dest) = (donor.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        caches::run(&donor, &dest, &eff.rules, budget, populate::PLATFORM)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("workspace caches: {e}");
+        Vec::new()
+    })
+}
+
+/// `workspace.cache_rules`: the effective rules, with `project_id`'s layer.
+async fn cache_rules(ctx: &Ctx, p: caches::RulesParams) -> ApiResult<caches::Effective> {
+    let project = match p.project_id.as_deref() {
+        Some(id) => Some(store::project(ctx, id).await?.path),
+        None => None,
+    };
+    Ok(caches::resolve(
+        &ctx.config,
+        project.as_deref().map(Path::new),
+    ))
 }
 
 /// Sparse paths: relative, inside the workspace, at least one.
@@ -1289,6 +1328,13 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             let c = c.clone();
             async move { create_workspace(&req.ctx, &c, &req.caller, p).await }
         },
+    );
+    reg.method(
+        "workspace.cache_rules",
+        MethodOpts::client(
+            "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from",
+        ),
+        |req, p: caches::RulesParams| async move { cache_rules(&req.ctx, p).await },
     );
     reg.method(
         "workspace.archive",

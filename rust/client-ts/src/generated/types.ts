@@ -49,6 +49,11 @@ export interface Agent {
    * mode switches, favorites). Null until the agent has run a turn.
    */
   last_turn_at?: number;
+  /**
+   * When the user last sent a prompt, unix ms; null until one is sent. Unlike `last_turn_at`, a
+   * turn that runs without a prompt never sets it. The "last prompt" sort reads it.
+   */
+  last_user_message_at?: number;
   mode?: string;
   model?: string;
   /**
@@ -338,6 +343,8 @@ export interface BtwSendParams {
   side_id: string;
   text: string;
 }
+
+export type CacheStatus = "cloned" | "skipped";
 
 export type Cadence =
   | {
@@ -805,6 +812,13 @@ export interface EditParams {
   workspace_id: string;
 }
 
+/** The merged settings for one create (or for `workspace.cache_rules`). */
+export interface Effective {
+  budget_ms: number;
+  enabled: boolean;
+  rules: Rule[];
+}
+
 /**
  * Params for methods that take none: accepts `{}` and `null`, ignores extra
  * fields. Also the result `{}` where a method documents one.
@@ -1263,6 +1277,9 @@ export interface LastSuccessful {
   fetched_at: string;
   report: unknown;
 }
+
+/** Where a rule's setting came from. Later layers win. */
+export type Layer = "builtin" | "user" | "project";
 
 export interface LeaveParams {
   /** Reset even when no member could be told that this host is leaving. */
@@ -2158,6 +2175,24 @@ export interface RewindUndone {
   agent: Agent;
   /** Child agents the rewind archived, now back in the listing. */
   restored_agents: string[];
+}
+
+/** A merged rule, ready to detect and clone. */
+export interface Rule {
+  busy: string | null;
+  enabled: boolean;
+  keys: string[];
+  name: string;
+  path: string;
+  /** The last layer that set any field of this rule. */
+  source: Layer;
+  when: string[];
+}
+
+/** `workspace.cache_rules` params. */
+export interface RulesParams {
+  /** Include this project's `.paseo/config.toml` layer. */
+  project_id?: string | null;
 }
 
 export interface Run {
@@ -3057,6 +3092,11 @@ export interface Workspace {
    * bookmark on the first push.
    */
   bookmark?: string;
+  /**
+   * The build caches `workspace.create` looked at (docs/workspace-caches.md). Set only on
+   * the create result; `workspace.list` does not return it.
+   */
+  caches?: WorkspaceCache[];
   created_at: number;
   /** True when the daemon created this workspace; archive deletes only those. */
   created_by_daemon: boolean;
@@ -3079,6 +3119,18 @@ export interface Workspace {
   populate?: Populate;
   project_id: string;
   title: string;
+}
+
+/** One build cache a workspace create looked at (docs/workspace-caches.md). */
+export interface WorkspaceCache {
+  ms: number;
+  /** The cache folder, relative to the workspace root. */
+  path: string;
+  /** Why it was skipped. Absent when cloned. */
+  reason?: string;
+  /** The rule that named the cache. */
+  rule: string;
+  status: CacheStatus;
 }
 
 /**
