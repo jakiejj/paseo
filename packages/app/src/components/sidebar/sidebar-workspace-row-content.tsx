@@ -197,6 +197,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         projectViewKey={workspace.projectViewKey}
         statusBucket={workspace.statusBucket}
         hostDot={hostDot}
+        hostName={hostNameOf(hostBadge)}
         backdrop={backdrop}
         loading={isLoading}
         testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
@@ -206,6 +207,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     leadingVisual = (
       <WorkspaceStatusIndicator
         hostDot={hostDot}
+        hostName={hostNameOf(hostBadge)}
         bucket={workspace.statusBucket}
         workspaceKind={workspace.workspaceKind}
         loading={isLoading}
@@ -272,18 +274,24 @@ function WorkspaceSelectionCheckbox({
   );
 }
 
+function hostNameOf(badge: Pick<HostBadgeModel, "label"> | null | undefined): string | null {
+  return badge?.label ?? null;
+}
+
 function useWorkspaceHostDot(serverId: string): HostDotStatus | null {
   return hostDotStatus(useHostRuntimeConnectionStatus(serverId));
 }
 
 function WorkspaceStatusIndicator({
   hostDot,
+  hostName,
   bucket,
   workspaceKind,
   loading = false,
   reserveIdleSpace = true,
 }: {
   hostDot: HostDotStatus | null;
+  hostName: string | null;
   bucket: SidebarWorkspaceEntry["statusBucket"];
   workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
   loading?: boolean;
@@ -296,7 +304,7 @@ function WorkspaceStatusIndicator({
   if (hostDot) {
     return (
       <View style={styles.workspaceStatusDot} testID={`workspace-status-indicator-host-${hostDot}`}>
-        <HostConnectionDot status={hostDot} />
+        <HostConnectionDot status={hostDot} hostName={hostName} />
       </View>
     );
   }

@@ -132,6 +132,7 @@ export function ProjectStatusIndicator({
   projectViewKey,
   statusBucket,
   hostDot = null,
+  hostName = null,
   backdrop,
   loading = false,
   testID,
@@ -142,6 +143,7 @@ export function ProjectStatusIndicator({
   statusBucket: SidebarStateBucket | null;
   /** The workspace's host is not online: its dot replaces the status badge. */
   hostDot?: HostDotStatus | null;
+  hostName?: string | null;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
@@ -178,7 +180,7 @@ export function ProjectStatusIndicator({
           projectViewKey={projectViewKey}
         />
         {badgeKind === "host" && hostDot ? (
-          <ProjectHostBadge hostDot={hostDot} backdrop={backdrop} />
+          <ProjectHostBadge hostDot={hostDot} hostName={hostName} backdrop={backdrop} />
         ) : (
           bucketBadge
         )}
@@ -189,20 +191,19 @@ export function ProjectStatusIndicator({
 
 function ProjectHostBadge({
   hostDot,
+  hostName,
   backdrop,
 }: {
   hostDot: HostDotStatus;
+  hostName: string | null;
   backdrop: SidebarSurfaceBackdrop;
 }) {
-  const { t } = useTranslation();
   return (
     <View
-      role="status"
-      accessibilityLabel={t(`common.connectionStatus.${hostDot}`)}
       style={[styles.statusBadge, getStatusBadgeBackdropStyle(backdrop)]}
       testID="project-host-badge"
     >
-      <HostConnectionDot status={hostDot} />
+      <HostConnectionDot status={hostDot} hostName={hostName} />
     </View>
   );
 }
