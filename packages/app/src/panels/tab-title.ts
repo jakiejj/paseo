@@ -41,6 +41,8 @@ export function readTabTitle({ serverId, workspaceId, target }: TabTitleInput): 
       return readDraftTitle(serverId, target.draftId);
     case "agent":
       return readAgentTitle(serverId, target.agentId);
+    case "side_chat":
+      return i18n.t("rustV2.sideChat.title");
     case "provider_subagent":
       return providerSubagentTabLabel(
         useProviderSubagentStore

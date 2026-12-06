@@ -47,6 +47,11 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
       const agentId = trimNonEmpty(value.agentId);
       return agentId ? { kind: "agent", agentId } : null;
     }
+    case "side_chat": {
+      const serverId = trimNonEmpty(value.serverId);
+      const agentId = trimNonEmpty(value.agentId);
+      return serverId && agentId ? { kind: "side_chat", serverId, agentId } : null;
+    }
     case "terminal": {
       const terminalId = trimNonEmpty(value.terminalId);
       return terminalId ? { kind: "terminal", terminalId } : null;
@@ -112,6 +117,9 @@ export function workspaceTabTargetsEqual(
   }
   if (left.kind === "agent" && right.kind === "agent") {
     return left.agentId === right.agentId;
+  }
+  if (left.kind === "side_chat" && right.kind === "side_chat") {
+    return left.serverId === right.serverId && left.agentId === right.agentId;
   }
   if (left.kind === "provider_subagent" && right.kind === "provider_subagent") {
     return left.parentAgentId === right.parentAgentId && left.subagentId === right.subagentId;
@@ -217,6 +225,9 @@ export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): st
   }
   if (target.kind === "agent") {
     return `agent_${target.agentId}`;
+  }
+  if (target.kind === "side_chat") {
+    return `side_chat_${target.serverId}_${target.agentId}`;
   }
   if (target.kind === "provider_subagent") {
     return `provider_subagent_${target.parentAgentId.length}_${target.parentAgentId}_${target.subagentId.length}_${target.subagentId}`;

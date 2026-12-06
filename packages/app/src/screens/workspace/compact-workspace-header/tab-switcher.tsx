@@ -122,6 +122,7 @@ function getFallbackTabOptionDescription(
   if (tab.target.kind === "plugin") {
     return tab.target.panelId;
   }
+  if (tab.target.kind === "side_chat") return tab.target.agentId;
   return tab.target.path;
 }
 

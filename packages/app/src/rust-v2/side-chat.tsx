@@ -20,6 +20,9 @@ import { useToast } from "@/contexts/toast-context";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE } from "@/styles/theme";
 import type { TopicSource } from "@/subscriptions/source";
+import { sideChatTarget } from "@/panels/side-chat-panel";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { openWorkspaceTargetBeside } from "@/workspace-tabs/open-beside";
 import { useRustAgentRecord } from "./hooks";
 import {
   answeredSideChat,
@@ -69,8 +72,15 @@ export interface SideChatControls {
   ask: (question: string) => void;
 }
 
-/** What the composer needs to route `/btw <question>`. */
-export function useRustSideChat(serverId: string, agentId: string | null): SideChatControls {
+/**
+ * What the composer needs to route `/btw <question>`. The answer's side chat opens on the side of
+ * the workspace's conversation, in the agent's side chat panel.
+ */
+export function useRustSideChat(
+  serverId: string,
+  agentId: string | null,
+  workspaceId?: string | null,
+): SideChatControls {
   const { t } = useTranslation();
   const toast = useToast();
   const source = useRustSource(serverId);
@@ -82,12 +92,22 @@ export function useRustSideChat(serverId: string, agentId: string | null): SideC
       if (!source || !agentId) return;
       const key = agentKey(serverId, agentId);
       callRust(source, "agent.btw.open", { id: agentId, text: question }, sideChatSchema)
-        .then((chat) => update(key, (state) => openedSideChat(state, chat.id)))
+        .then((chat) => {
+          update(key, (state) => openedSideChat(state, chat.id));
+          const workspaceKey = workspaceId
+            ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
+            : null;
+          openWorkspaceTargetBeside({
+            workspaceKey,
+            target: sideChatTarget(serverId, agentId),
+          });
+          return chat;
+        })
         .catch((error: unknown) => {
           toast.error(t("rustV2.sideChat.failed", { message: toRustCallError(error).message }));
         });
     },
-    [agentId, serverId, source, t, toast, update],
+    [agentId, serverId, source, t, toast, update, workspaceId],
   );
   return useMemo(() => ({ available, ask }), [available, ask]);
 }

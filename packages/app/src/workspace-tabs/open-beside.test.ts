@@ -160,6 +160,18 @@ describe("opening beside", () => {
     expect(paneIdHolding(tabId)).toBe(sidePaneId);
   });
 
+  it("opens an agent's side chat in the side pane, and a second open reuses its tab", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("split-panes");
+    const target = { kind: "side_chat" as const, serverId: "host-a", agentId: "agent-1" };
+
+    const tabId = openWorkspaceTargetBeside({ workspaceKey: WORKSPACE_KEY, target });
+    const sidePaneId = useWorkspaceLayoutStore.getState().sidePaneIdByWorkspace[WORKSPACE_KEY];
+    expect(paneIdHolding(tabId)).toBe(sidePaneId);
+
+    const again = openWorkspaceTargetBeside({ workspaceKey: WORKSPACE_KEY, target });
+    expect(again).toBe(tabId);
+  });
+
   it("keeps a single-pane workspace in one pane despite the side preference", () => {
     useWorkspaceLayoutStore.getState().setLayoutMode("single-pane");
 

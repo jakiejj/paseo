@@ -147,6 +147,17 @@ const manifests = {
       toParams: ({ agentId }) => ({ agentId }),
     }),
   },
+  side_chat: {
+    kind: "side_chat",
+    supportedHosts: ["main", "explorer"],
+    showCloseButton: true,
+    singleton: true,
+    // One panel per agent: it holds every side chat that agent has open.
+    oneTabPerInstance: true,
+    compactSheet: { openAsTab: true },
+    resourceKey: (target) => `${target.serverId}:${target.agentId}`,
+    public: null,
+  },
   provider_subagent: {
     kind: "provider_subagent",
     supportedHosts: ["main", "explorer"],

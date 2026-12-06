@@ -106,4 +106,15 @@ describe("panel manifest", () => {
       }),
     );
   });
+
+  it("keeps one side chat panel per agent, on main or Explorer, opening as a sheet on compact layouts", () => {
+    const manifest = getPanelManifest("side_chat");
+    expect(manifest.supportedHosts).toEqual(["main", "explorer"]);
+    expect(manifest.singleton).toBe(true);
+    expect(manifest.oneTabPerInstance).toBe(true);
+    expect(manifest.compactSheet).toEqual({ openAsTab: true });
+    expect(
+      manifest.resourceKey({ kind: "side_chat", serverId: "host-a", agentId: "agent-1" }),
+    ).toBe("host-a:agent-1");
+  });
 });

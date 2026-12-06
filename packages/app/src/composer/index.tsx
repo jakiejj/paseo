@@ -1,5 +1,5 @@
 import { RustDaemonQueueTrack } from "@/rust-v2/queue-track";
-import { RustDaemonSideChat, useRustSideChat } from "@/rust-v2/side-chat";
+import { useRustSideChat } from "@/rust-v2/side-chat";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -1625,7 +1625,7 @@ function ComposerContentImpl({
     ],
   );
 
-  const sideChat = useRustSideChat(serverId, agentId);
+  const sideChat = useRustSideChat(serverId, agentId, workspaceId);
   const extraClientSlashCommands = useMemo(
     () => (sideChat.available ? [SIDE_CHAT_SLASH_COMMAND] : NO_EXTRA_CLIENT_COMMANDS),
     [sideChat.available],
@@ -2813,7 +2813,7 @@ function ComposerContentImpl({
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
             {isFullscreen ? null : <RustDaemonQueueTrack serverId={serverId} agentId={agentId} />}
-            {isFullscreen ? null : <RustDaemonSideChat serverId={serverId} agentId={agentId} />}
+            {/* Side chats open beside the conversation (`side-chat-panel.tsx`), not in the composer. */}
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>
