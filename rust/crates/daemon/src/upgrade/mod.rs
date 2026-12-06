@@ -259,10 +259,10 @@ impl Process {
 #[derive(Debug, Clone)]
 pub enum Install {
     /// A binary: the candidate is copied to `<dest>.candidate` and renamed
-    /// over `dest`; `dest` is hard-linked to `<dest>.previous` first.
+    /// over `dest`; the old binary is retained as `<dest>.previous`.
     File { dest: PathBuf },
-    /// A macOS app bundle: `dest` moves to `<dest>.previous` and the staged
-    /// bundle moves to `dest`.
+    /// A macOS app bundle: exchange the installed and staged bundles, then
+    /// retain the displaced build as `<dest>.previous`.
     Bundle { staged: PathBuf, dest: PathBuf },
 }
 
@@ -289,30 +289,76 @@ impl Install {
         }
     }
 
-    /// Put the candidate at the stable path. The old binary stays as
-    /// `<dest>.previous`.
-    pub fn apply(&self) -> std::io::Result<()> {
-        let previous = sibling(self.dest(), ".previous");
+    /// Install and verify the candidate before replacing the previous build.
+    pub fn apply(&self, expected_sha: &str) -> anyhow::Result<()> {
+        let candidate = self.candidate_exe();
+        verify_sha(&candidate, expected_sha)?;
+        let dest = self.dest();
+        let previous = sibling(dest, ".previous");
         match self {
-            Self::File { dest } => {
-                let _ = std::fs::remove_file(&previous);
-                if std::fs::hard_link(dest, &previous).is_err() {
-                    std::fs::copy(dest, &previous)?;
+            Self::File { .. } => {
+                // Keep both the existing rollback copy and a way to undo the rename.
+                let backup = tempfile::tempdir_in(parent_dir(dest))?;
+                let old = backup.path().join("old");
+                if std::fs::hard_link(dest, &old).is_err() {
+                    std::fs::copy(dest, &old)?;
                 }
-                std::fs::rename(sibling(dest, ".candidate"), dest)
+                std::fs::rename(&candidate, dest)?;
+                let result = verify_sha(dest, expected_sha)
+                    .and_then(|()| Ok(std::fs::rename(&old, &previous)?));
+                if let Err(error) = result {
+                    if let Err(restore) = std::fs::rename(&old, dest) {
+                        let saved = backup.keep();
+                        anyhow::bail!(
+                            "{error:#}; restoring {dest:?}: {restore}; backup in {saved:?}"
+                        );
+                    }
+                    return Err(error);
+                }
             }
-            Self::Bundle { staged, dest } => {
-                if previous.exists() {
-                    std::fs::remove_dir_all(&previous)?;
+            Self::Bundle { staged, .. } => {
+                // Rollback uses .previous itself as the staged bundle. Exchanging
+                // the directories keeps both builds and the stable path in place.
+                anyhow::ensure!(
+                    staged.is_dir()
+                        && dest.is_dir()
+                        && !staged.is_symlink()
+                        && !dest.is_symlink()
+                        && staged.canonicalize()? != dest.canonicalize()?,
+                    "staged and installed bundles must be distinct directories"
+                );
+                let has_previous = previous.try_exists()?;
+                anyhow::ensure!(
+                    !previous.is_symlink() && (!has_previous || previous.is_dir()),
+                    "previous bundle must be a directory"
+                );
+                let rollback = has_previous && staged.canonicalize()? == previous.canonicalize()?;
+                exchange_bundles(staged, dest)?;
+                let result = verify_sha(&self.installed_exe(), expected_sha).and_then(|()| {
+                    if rollback {
+                        return Ok(());
+                    }
+                    if has_previous {
+                        exchange_bundles(staged, &previous)?;
+                        if let Err(e) = std::fs::remove_dir_all(staged) {
+                            tracing::warn!("upgrade: removing retired bundle {staged:?}: {e}");
+                        }
+                    } else {
+                        std::fs::rename(staged, &previous)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    if let Err(restore) = exchange_bundles(staged, dest) {
+                        anyhow::bail!(
+                            "{error:#}; restoring {dest:?}: {restore}; backup at {staged:?}"
+                        );
+                    }
+                    return Err(error);
                 }
-                std::fs::rename(dest, &previous)?;
-                if let Err(e) = std::fs::rename(staged, dest) {
-                    let _ = std::fs::rename(&previous, dest);
-                    return Err(e);
-                }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// After a failed or abandoned attempt.
@@ -321,6 +367,32 @@ impl Install {
             let _ = std::fs::remove_file(sibling(dest, ".candidate"));
         }
     }
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn verify_sha(path: &Path, expected: &str) -> anyhow::Result<()> {
+    let actual = sha256_file(path)?;
+    anyhow::ensure!(
+        actual == expected,
+        "{path:?}: expected sha256 {expected}, found {actual}"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn exchange_bundles(a: &Path, b: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?)
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+fn exchange_bundles(_a: &Path, _b: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -385,21 +457,22 @@ impl Upgrader {
         if !self.stop_requested.load(Ordering::SeqCst) {
             return plan;
         }
-        if let Some(p) = plan.or(active)
-            && history(home)
+        if let Some(p) = plan.or(active) {
+            p.install.discard();
+            if history(home)
                 .iter()
                 .rev()
                 .find(|r| r.attempt == p.record.attempt)
                 .is_some_and(|r| !r.outcome.finished())
-        {
-            append(
-                home,
-                &p.record.with(
-                    UpgradeOutcome::Aborted,
-                    Some("the daemon was stopped during the upgrade".into()),
-                ),
-            );
-            p.install.discard();
+            {
+                append(
+                    home,
+                    &p.record.with(
+                        UpgradeOutcome::Aborted,
+                        Some("the daemon was stopped during the upgrade".into()),
+                    ),
+                );
+            }
         }
         None
     }
@@ -600,16 +673,20 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         let staged = install.candidate_exe();
         let (src, dst) = (source.clone(), staged.clone());
         let copied = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            std::fs::copy(&src, &dst)?;
+            let copy = tempfile::NamedTempFile::new_in(parent_dir(&dst))?;
+            std::fs::copy(&src, copy.path())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))?;
+                copy.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o755))?;
             }
+            copy.persist(dst)?;
             Ok(())
         })
         .await
-        .map_err(internal)?;
+        .map_err(std::io::Error::other)
+        .and_then(|result| result);
         if let Err(e) = copied {
             up.busy.store(false, Ordering::SeqCst);
             return Err(ApiError::bad_request(format!(
@@ -660,25 +737,29 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
 async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result<(), String> {
     let home = ctx.config.home.clone();
     *lock(&up.active) = Some(plan.clone());
-    if !skip && let Err(e) = preflight::run(ctx, &plan.install.candidate_exe()).await {
+    let exe = plan.install.candidate_exe();
+    let preflight = async move {
+        tokio::time::timeout(Duration::from_secs(900), preflight::run(ctx, &exe)).await?
+    };
+    if !skip && let Err(e) = preflight.await {
         let reason = format!("preflight: {e:#}");
+        plan.install.discard();
         append(
             &home,
             &plan
                 .record
                 .with(UpgradeOutcome::PreflightFailed, Some(reason.clone())),
         );
-        plan.install.discard();
         return Err(reason);
     }
     if ctx.cancel.is_cancelled() {
+        plan.install.discard();
         append(
             &home,
             &plan
                 .record
                 .with(UpgradeOutcome::Aborted, Some("the daemon stopped".into())),
         );
-        plan.install.discard();
         return Err("the daemon stopped".into());
     }
     // Turns stop starting before the history says so.
@@ -689,19 +770,30 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     append(&home, &plan.record);
     *lock(&up.active) = Some(plan.clone());
     drain(ctx, Duration::from_secs(plan.drain_secs)).await;
-    plan.peers = reachable_peers(ctx).await;
-    if ctx.cancel.is_cancelled() {
-        // Stopped while draining: no handover.
+    let peers = tokio::time::timeout(Duration::from_secs(30), reachable_peers(ctx)).await;
+    let reason = if ctx.cancel.is_cancelled() {
+        Some("the daemon was stopped during the upgrade")
+    } else if peers.is_err() {
+        Some("timed out checking reachable peers before handover")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        plan.install.discard();
         append(
             &home,
-            &plan.record.with(
-                UpgradeOutcome::Aborted,
-                Some("the daemon was stopped during the upgrade".into()),
-            ),
+            &plan
+                .record
+                .with(UpgradeOutcome::Aborted, Some(reason.into())),
         );
-        plan.install.discard();
-        return Err("the daemon stopped".into());
+        if !ctx.cancel.is_cancelled()
+            && let Some(d) = ctx.services.get::<paseo_agents::Drain>()
+        {
+            d.set(false);
+        }
+        return Err(reason.into());
     }
+    plan.peers = peers.unwrap_or_default();
     *lock(&up.plan) = Some(plan);
     ctx.cancel.cancel();
     Ok(())
@@ -760,7 +852,13 @@ pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
         ),
         move |req, p: UpgradeParams| {
             let up = up.clone();
-            async move { start(&req.ctx, &up, p).await }
+            // The RPC observes the result. Disconnecting must not cancel staging
+            // after the daemon has claimed the upgrade slot.
+            async move {
+                tokio::spawn(async move { start(&req.ctx, &up, p).await })
+                    .await
+                    .map_err(internal)?
+            }
         },
     );
 }
@@ -812,13 +910,14 @@ mod tests {
         std::fs::write(&dest, b"old")?;
         let install = Install::File { dest: dest.clone() };
         std::fs::write(install.candidate_exe(), b"new")?;
-        install.apply()?;
+        install.apply(&sha256_file(&install.candidate_exe())?)?;
         assert_eq!(std::fs::read(&dest)?, b"new");
         assert_eq!(std::fs::read(sibling(&dest, ".previous"))?, b"old");
         assert!(!install.candidate_exe().exists());
         Ok(())
     }
 
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn bundle_install_moves_the_bundles() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -835,13 +934,68 @@ mod tests {
             dest: dest.clone(),
         };
         assert_eq!(install.candidate_exe(), staged.join(BUNDLE_BIN));
-        install.apply()?;
+        install.apply(&sha256_file(&install.candidate_exe())?)?;
         assert_eq!(std::fs::read(dest.join(BUNDLE_BIN))?, b"new");
         assert_eq!(
             std::fs::read(sibling(&dest, ".previous").join(BUNDLE_BIN))?,
             b"old"
         );
         assert!(!staged.exists());
+        Ok(())
+    }
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn bundle_rollback_swaps_distinct_builds() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("Paseo RS.app");
+        let previous = sibling(&dest, ".previous");
+        for (bundle, body) in [(&dest, "bad"), (&previous, "good")] {
+            let exe = bundle.join(BUNDLE_BIN);
+            std::fs::create_dir_all(exe.parent().expect("bundle binary parent"))?;
+            std::fs::write(exe, body)?;
+        }
+        let install = Install::Bundle {
+            staged: previous.clone(),
+            dest: dest.clone(),
+        };
+        let expected = sha256_file(&install.candidate_exe())?;
+        assert!(install.apply("wrong sha").is_err());
+        assert_eq!(std::fs::read(dest.join(BUNDLE_BIN))?, b"bad");
+        assert_eq!(std::fs::read(previous.join(BUNDLE_BIN))?, b"good");
+
+        install.apply(&expected)?;
+        assert_eq!(sha256_file(&install.installed_exe())?, expected);
+        assert_eq!(std::fs::read(previous.join(BUNDLE_BIN))?, b"bad");
+        Ok(())
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn bundle_install_restores_both_builds_if_stable_path_fails_verification() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("Paseo RS.app");
+        let previous = sibling(&dest, ".previous");
+        let staged = dir.path().join("stage/Paseo RS.app");
+        for bundle in [&dest, &previous, &staged] {
+            std::fs::create_dir_all(
+                bundle
+                    .join(BUNDLE_BIN)
+                    .parent()
+                    .expect("bundle binary parent"),
+            )?;
+        }
+        std::fs::write(dest.join(BUNDLE_BIN), b"stable")?;
+        std::fs::write(previous.join(BUNDLE_BIN), b"rollback")?;
+        std::fs::write(dir.path().join("stage/binary"), b"candidate")?;
+        // This resolves at the staging path, but breaks at the stable path.
+        std::os::unix::fs::symlink("../../../../binary", staged.join(BUNDLE_BIN))?;
+        let install = Install::Bundle { staged, dest };
+        let expected = sha256_file(&install.candidate_exe())?;
+        assert!(install.apply(&expected).is_err());
+        assert_eq!(std::fs::read(install.installed_exe())?, b"stable");
+        assert_eq!(std::fs::read(previous.join(BUNDLE_BIN))?, b"rollback");
+        assert_eq!(sha256_file(&install.candidate_exe())?, expected);
         Ok(())
     }
 }

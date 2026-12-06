@@ -16,19 +16,19 @@ The wrappers build the commit (default `fork/main`), start the upgrade and retur
 
 Do not wait for the verdict from inside an agent's turn. The drain waits for running turns, so a turn blocked on `daemon upgrade --wait` holds the upgrade until the drain cap. The wrappers return right after the start for this reason.
 
-Follow an attempt with `paseo daemon upgrades [--wait <attempt>]` or `paseo daemon status`. `daemon.status` reports `build`, `previous_build` and `last_upgrade` for the app.
+Once the daemon accepts an upgrade, it owns the attempt. You can close the CLI or stop waiting while the trial continues. Follow an attempt with `paseo daemon upgrades [--wait <attempt>]` or `paseo daemon status`. `daemon.status` reports `build`, `previous_build` and `last_upgrade` for the app.
 
 The first deploy of a build that has `daemon upgrade` has to go through the old path, because the running daemon does not know the method. The Linux wrapper falls back to `paseo-rs-deploy.legacy` by itself.
 
 ## How an upgrade runs
 
-| Step      | What happens                                                                                                                                                          | A failure                                    |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Preflight | The candidate runs `daemon run --sandbox` on an empty home, then on a copy of the database, and must answer the app's list calls and run a terminal with a clean log. | `preflight_failed`. Nothing changed.         |
-| Drain     | No turn starts. Prompts queue, persisted. Running turns finish, up to `drain_secs` (60 s), after which they are interrupted and the next daemon resumes them.          | None; the drain always ends.                 |
-| Handover  | The old daemon stops serving as on SIGTERM but keeps its process and sockets. It snapshots `paseo.db`, starts the candidate and passes it the listening sockets.      | `fail` if the candidate does not start.      |
-| Trial     | The candidate owns the home and serves for `trial_secs` (60 s) while it checks itself. A verdict waits for the canary to answer, so it can come later than 60 s (up to `canary_timeout_secs`). The old process stands by and kills it if no verdict comes in time.           | `fail`; the candidate drains and hands back. |
-| Pass      | The standby installs the candidate at the stable path and goes away.                                                                                                  |                                              |
+| Step      | What happens                                                                                                                                                                                                                                                       | A failure                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| Preflight | The candidate runs `daemon run --sandbox` on an empty home, then on a copy of the database, and must answer the app's list calls and run a terminal with a clean log.                                                                                              | `preflight_failed`. Nothing changed.         |
+| Drain     | No turn starts. Prompts queue, persisted. Running turns finish, up to `drain_secs` (60 s), after which they are interrupted and the next daemon resumes them.                                                                                                      | None; the drain always ends.                 |
+| Handover  | The old daemon stops serving as on SIGTERM but keeps its process and sockets. It snapshots `paseo.db`, starts the candidate and passes it the listening sockets.                                                                                                   | `fail` if the candidate does not start.      |
+| Trial     | The candidate owns the home and serves for `trial_secs` (60 s) while it checks itself. A verdict waits for the canary to answer, so it can come later than 60 s (up to `canary_timeout_secs`). The old process stands by and kills it if no verdict comes in time. | `fail`; the candidate drains and hands back. |
+| Pass      | The standby installs the candidate at the stable path and goes away.                                                                                                                                                                                               |                                              |
 
 The trial fails at the first of:
 
@@ -56,7 +56,7 @@ systemd and launchd watch the pid they started. The candidate is a child of the 
 
 The unit and the plist keep pointing at the stable path, which only a pass replaces. A reboot or crash during the trial therefore starts the old binary. At a normal start, a daemon that finds an unfinished attempt in the history restores the snapshot if needed and marks the attempt `aborted` (`recover_interrupted`).
 
-**Install.** For a binary, the candidate is copied to `<path>.candidate` next to the stable path at the start, so the pass is a rename on one filesystem. The old binary stays as `<path>.previous`. For a macOS bundle, the staged `.app` runs in place during the trial. On a pass the installed bundle moves to `<app>.previous` and the staged one moves into its place, so stage it on the same volume as `/Applications`. Renaming a running Electron app's bundle leaves the app on the old code until it restarts, which is why the macOS follower restarts it.
+**Install.** Stage macOS bundles on the same volume as `/Applications` so the standby can atomically exchange the staged and installed directories. A bundle rollback exchanges the stable and `.previous` paths directly, retaining both builds. The standby verifies the SHA-256 of the binary at the stable path before recording a pass. Renaming a running Electron app's bundle leaves the app on the old code until it restarts, which is why the macOS follower restarts it.
 
 ## The sandbox
 

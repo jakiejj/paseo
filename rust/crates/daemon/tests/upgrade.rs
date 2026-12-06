@@ -46,6 +46,7 @@ fn main() -> ExitCode {
         ("upgrade_fails_and_hands_back", 1),
         ("a_stop_during_the_drain_stops", 2),
         ("interrupted_turn_resumes_on_the_next_daemon", 3),
+        ("rollback_finishes_after_the_cli_is_killed", 4),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -55,7 +56,8 @@ fn main() -> ExitCode {
                 0 => passes().await,
                 1 => fails().await,
                 2 => stop_while_draining().await,
-                _ => interrupted_turn_resumes_on_the_next_daemon().await,
+                3 => interrupted_turn_resumes_on_the_next_daemon().await,
+                _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });
         match &r {
@@ -103,12 +105,15 @@ async fn start(lie: bool) -> anyhow::Result<Host> {
 
 /// `drain_secs` is the drain cap (see `[upgrade] drain_secs`).
 async fn start_with(lie: bool, drain_secs: u64) -> anyhow::Result<Host> {
+    start_at(lie, drain_secs, Path::new("bin/paseo")).await
+}
+
+async fn start_at(lie: bool, drain_secs: u64, exe: &Path) -> anyhow::Result<Host> {
     let dir = tempfile::Builder::new().prefix("pu").tempdir_in("/tmp")?;
     let home = dir.path().join("h");
     std::fs::create_dir_all(&home)?;
-    let bin_dir = dir.path().join("bin");
-    std::fs::create_dir_all(&bin_dir)?;
-    let bin = bin_dir.join("paseo");
+    let bin = dir.path().join(exe);
+    std::fs::create_dir_all(bin.parent().context("binary parent")?)?;
     std::fs::copy(env!("CARGO_BIN_EXE_paseo"), &bin)?;
     let port = free_port()?;
     let lie_env = if lie { ", FAKE_ACP_LIE = \"1\"" } else { "" };
@@ -531,11 +536,14 @@ async fn stop_while_draining() -> anyhow::Result<()> {
     if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Aborted {
         bail!("expected aborted: {rec:?}");
     }
-    if paseo_daemon::upgrade::sha256_file(&h.bin)? != original
-        || PathBuf::from(format!("{}.candidate", h.bin.display())).exists()
-    {
-        bail!("a stopped upgrade touched the installed binary");
-    }
+    anyhow::ensure!(
+        paseo_daemon::upgrade::sha256_file(&h.bin)? == original,
+        "a stopped upgrade replaced the installed binary"
+    );
+    anyhow::ensure!(
+        !paseo_daemon::upgrade::sibling(&h.bin, ".candidate").exists(),
+        "a stopped upgrade left its staged binary behind"
+    );
     Ok(())
 }
 
@@ -581,5 +589,69 @@ async fn interrupted_turn_resumes_on_the_next_daemon() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     c.shutdown().await;
+    h.stop().await
+}
+
+async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
+    use paseo_daemon::upgrade::{BUNDLE_BIN, UpgradeOutcome, history, sha256_file, sibling};
+    let bundle = Path::new("Paseo RS.app");
+    let h = start_at(false, 30, &bundle.join(BUNDLE_BIN)).await?;
+    let install = h._dir.path().join(bundle);
+    let previous = sibling(&install, ".previous").join(BUNDLE_BIN);
+    std::fs::create_dir_all(previous.parent().context("previous binary parent")?)?;
+    std::fs::copy(&h.bin, &previous)?;
+    // A distinct, executable target on ELF. Appending bytes invalidates a signed Mach-O.
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&previous)?
+            .write_all(b"rollback build")?;
+    }
+    let expected = sha256_file(&previous)?;
+    let old = sha256_file(&h.bin)?;
+    let mut cli = tokio::process::Command::new(&h.bin)
+        .args(["daemon", "upgrade", "--rollback", "--install"])
+        .arg(&install)
+        .args(["--skip-preflight", "--trial-secs", "10", "--wait"])
+        .env("PASEO_RS_HOME", &h.home)
+        .kill_on_drop(true)
+        .spawn()?;
+    let attempt = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(record) = history(&h.home).pop()
+                && record.outcome == UpgradeOutcome::Trial
+            {
+                break record.attempt;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("rollback did not reach trial")?;
+    cli.kill().await?;
+    anyhow::ensure!(
+        sha256_file(&previous)? == expected,
+        "rollback source changed during trial"
+    );
+    let record = h.outcome(&attempt, Duration::from_secs(60)).await?;
+    anyhow::ensure!(record.outcome == UpgradeOutcome::Pass, "{record:?}");
+    anyhow::ensure!(sha256_file(&h.bin)? == expected, "wrong installed build");
+    anyhow::ensure!(sha256_file(&previous)? == old, "wrong previous build");
+
+    // Start another rollback to exercise the in-progress guard on the new owner.
+    let next = h
+        .client()
+        .await?
+        .call(
+            "daemon.upgrade.start",
+            json!({ "rollback": true, "install": install, "skip_preflight": true }),
+            None,
+        )
+        .await?;
+    let attempt = next["attempt"].as_str().context("retry attempt")?;
+    let record = h.outcome(attempt, Duration::from_secs(60)).await?;
+    anyhow::ensure!(record.outcome == UpgradeOutcome::Pass, "{record:?}");
     h.stop().await
 }

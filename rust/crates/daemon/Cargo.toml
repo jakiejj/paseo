@@ -49,6 +49,7 @@ reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
 ring.workspace = true
+tempfile.workspace = true
 
 # Global allocator: returns freed memory to the OS (glibc malloc keeps it in arenas). macOS uses
 # the system allocator; see main.rs.
@@ -57,12 +58,11 @@ mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers: raw mode and window size for `terminal attach`, SIGTERM for `daemon stop`.
-rustix = { version = "1", features = ["termios", "process", "stdio", "net"] }
+rustix = { version = "1", features = ["termios", "process", "stdio", "net", "fs"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 axum.workspace = true
-tempfile.workspace = true
 reqwest.workspace = true
 
 # The binary doubles as the fake ACP agent (see the file), so it needs its own main.

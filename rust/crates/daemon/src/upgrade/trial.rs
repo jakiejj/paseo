@@ -31,21 +31,42 @@ pub async fn run(ctx: Ctx, link: Arc<Link>) {
     let verdict = tokio::select! {
         v = judge(&ctx, &link, &cfg) => v,
         _ = ctx.cancel.cancelled() => return,
+        _ = link.recv() => {
+            finish_without_standby(&ctx.config.home, &link.attempt);
+            return;
+        }
     };
     match verdict {
         Ok(()) => {
             tracing::info!(attempt = %link.attempt, "upgrade trial passed");
-            if link.send(&Msg::Pass).await.is_err() {
-                tracing::warn!("upgrade: the standby is gone; serving on");
-                return;
+            if let Err(e) = link.send(&Msg::Pass).await {
+                tracing::warn!("upgrade: could not send the trial verdict: {e}");
             }
-            match tokio::time::timeout(Duration::from_secs(60), link.recv()).await {
-                Ok(Some(Msg::Installed)) => tracing::info!("upgrade: installed"),
-                Ok(Some(Msg::InstallFailed { reason })) => hand_back(&ctx, &link, reason).await,
-                _ => tracing::warn!("upgrade: no word from the standby after the pass; serving on"),
+            match link.recv().await {
+                Some(Msg::Installed) => tracing::info!("upgrade: installed"),
+                Some(Msg::InstallFailed { reason }) => hand_back(&ctx, &link, reason).await,
+                _ => finish_without_standby(&ctx.config.home, &link.attempt),
             }
         }
         Err(reason) => hand_back(&ctx, &link, reason).await,
+    }
+}
+
+/// The control connection closed while this daemon owns the home. The
+/// standby can no longer finalize this trial. Keep serving without claiming
+/// that the candidate was installed.
+fn finish_without_standby(home: &std::path::Path, attempt: &str) {
+    if let Some(record) = super::history(home).pop()
+        && record.attempt == attempt
+        && !record.outcome.finished()
+    {
+        super::append(
+            home,
+            &record.with(
+                super::UpgradeOutcome::Aborted,
+                Some("the standby disconnected before recording the outcome".into()),
+            ),
+        );
     }
 }
 

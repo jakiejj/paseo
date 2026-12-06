@@ -208,11 +208,11 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
         }
     };
     match outcome {
-        Ok(()) => match plan.install.apply() {
+        Ok(()) => match plan.install.apply(&rec.to.sha256) {
             Ok(()) => {
+                append(home, &rec.with(UpgradeOutcome::Pass, None));
                 let _ = write.write_all(&encode(&Msg::Installed)).await;
                 let _ = std::fs::remove_file(&snap);
-                append(home, &rec.with(UpgradeOutcome::Pass, None));
                 Verdict::Pass
             }
             Err(e) => {
@@ -222,11 +222,15 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                         reason: reason.clone(),
                     }))
                     .await;
-                wait_exit(
+                if wait_exit(
                     &mut child,
                     Duration::from_secs(plan.drain_secs) + EXIT_SLACK,
                 )
-                .await;
+                .await
+                    == "still running"
+                {
+                    kill(&mut child).await;
+                }
                 let restored = hand_back_db(home, &rec.attempt, &snap).unwrap_or(false);
                 finish_fail(home, &plan, &rec, reason, restored)
             }
@@ -500,21 +504,19 @@ fn recv_hello(sock: &std::os::unix::net::UnixStream) -> anyhow::Result<(Vec<u8>,
     }
 }
 
-/// At a normal start (not a handover): an attempt the history leaves
-/// unfinished was cut off (a reboot, a crash, a kill of the whole service).
-/// The service runs the stable path, which only a pass replaces, so this is
-/// the binary the attempt started from: when the candidate had migrated the
-/// database past what it reads, restore the pre-handover snapshot. Then mark
-/// the attempt aborted.
+/// A normal start recovers an interrupted upgrade before opening the database.
+/// If the candidate recorded an abort after losing the standby, the snapshot
+/// can still be needed by the binary launched from the stable path.
 pub fn recover_interrupted(home: &Path) {
     let Some(last) = super::history(home).pop() else {
         return;
     };
-    if last.outcome.finished() {
+    let snap = dir(home).join(format!("{}.db", last.attempt));
+    let orphaned = last.outcome == UpgradeOutcome::Aborted && snap.exists();
+    if last.outcome.finished() && !orphaned {
         return;
     }
-    let snap = dir(home).join(format!("{}.db", last.attempt));
-    let restored = if last.outcome == UpgradeOutcome::Trial {
+    let restored = if last.outcome == UpgradeOutcome::Trial || orphaned {
         hand_back_db(home, &last.attempt, &snap).unwrap_or_else(|e| {
             tracing::warn!("upgrade recovery: database: {e:#}");
             false
@@ -522,12 +524,18 @@ pub fn recover_interrupted(home: &Path) {
     } else {
         false
     };
-    let mut r = last.with(
-        UpgradeOutcome::Aborted,
-        Some(format!("the daemon restarted during the {:?} step", last.outcome).to_lowercase()),
-    );
-    r.db_restored = restored;
-    append(home, &r);
+    if !last.outcome.finished() {
+        let mut r = last.with(
+            UpgradeOutcome::Aborted,
+            Some(format!("the daemon restarted during the {:?} step", last.outcome).to_lowercase()),
+        );
+        r.db_restored = restored;
+        append(home, &r);
+    } else if restored {
+        let mut r = last.clone();
+        r.db_restored = true;
+        append(home, &r);
+    }
     let _ = std::fs::remove_file(super::sibling(Path::new(&last.install), ".candidate"));
 }
 
@@ -642,6 +650,15 @@ mod tests {
 
     #[test]
     fn a_start_after_a_cut_off_trial_restores_the_database() -> anyhow::Result<()> {
+        assert_database_recovered(UpgradeOutcome::Trial)
+    }
+
+    #[test]
+    fn a_start_after_an_orphaned_trial_restores_the_database() -> anyhow::Result<()> {
+        assert_database_recovered(UpgradeOutcome::Aborted)
+    }
+
+    fn assert_database_recovered(outcome: UpgradeOutcome) -> anyhow::Result<()> {
         let dir_ = tempfile::tempdir()?;
         let home = dir_.path();
         std::fs::create_dir_all(dir(home))?;
@@ -650,7 +667,7 @@ mod tests {
         drop(db);
         let rec = UpgradeRecord {
             attempt: "upg_c".into(),
-            outcome: UpgradeOutcome::Trial,
+            outcome,
             started_at: 1,
             ended_at: None,
             reason: None,
