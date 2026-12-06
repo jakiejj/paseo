@@ -32,7 +32,7 @@ pending permissions, cancel, status, close. Grow it only when a scenario needs m
 ## Run
 
 ```bash
-npm run test:integration --workspace=@getpaseo/server   # TS always; RS when PASEO_PARITY_FAKE_ACP is set
+npm run test:parity --workspace=@getpaseo/server   # TS always; RS when PASEO_PARITY_FAKE_ACP is set
 ```
 
 Set `PASEO_PARITY_FAKE_ACP` to the built fake ACP binary, the e2e test executable from
@@ -52,9 +52,11 @@ Without the fake, RS scenarios skip.
 
 ## CI
 
-The server job (`server-tests-ubuntu`) builds the RS daemon (`paseo`) and the fake ACP binary (the
-`e2e` test target), then sets `PASEO_PARITY_RS_BIN` and `PASEO_PARITY_FAKE_ACP` before the integration
-run. The job's changes filter is `server`, so a Rust-only change does not run the RS scenarios.
+- The `rust` job runs the full suite after `cargo test`. It reuses the RS daemon (`paseo`) and the
+  fake ACP agent (the `e2e` test target) that `cargo test` built, and sets `PASEO_PARITY_RS_BIN`
+  and `PASEO_PARITY_FAKE_ACP`. It runs on every Rust change.
+- The server job (`server-tests-ubuntu`) runs the TS half through `test:integration`. The RS
+  scenarios skip there because the RS env vars are unset.
 
 ## Known gap
 
