@@ -1,3 +1,4 @@
+import { i18n } from "@/i18n/i18next";
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
@@ -3677,7 +3678,7 @@ export class HostRuntimeStore {
     const storeOwner = this.storeTimelineOwner(serverId);
     if (storeOwner) return storeOwner.listPrompts(agentId);
     const client = this.getClient(serverId);
-    if (!client) throw new Error("Host is not connected");
+    if (!client) throw new Error(i18n.t("common.errors.hostNotConnected"));
     return client.listAgentTimelinePrompts(agentId);
   }
 
@@ -3689,7 +3690,7 @@ export class HostRuntimeStore {
     const storeOwner = this.storeTimelineOwner(serverId);
     if (storeOwner) return storeOwner.searchTimeline(options.agentId, options.query);
     const client = this.getClient(serverId);
-    if (!client) throw new Error("Host is not connected");
+    if (!client) throw new Error(i18n.t("common.errors.hostNotConnected"));
     return client.searchAgentTimeline(options);
   }
 

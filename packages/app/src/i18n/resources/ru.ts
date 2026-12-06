@@ -67,6 +67,7 @@ export const ru: TranslationResources = {
       downloadFailed: "Загрузка не удалась",
     },
     errors: {
+      hostNotConnected: "Хост не подключён",
       error: "Ошибка",
       unableToSave: "Не удалось сохранить",
       unableToCopy: "Не удалось скопировать",

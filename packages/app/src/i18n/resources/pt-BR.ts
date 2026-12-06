@@ -67,6 +67,7 @@ export const ptBR: TranslationResources = {
       downloadFailed: "Falha no download",
     },
     errors: {
+      hostNotConnected: "O host não está conectado",
       error: "Erro",
       unableToSave: "Não foi possível salvar",
       unableToCopy: "Não foi possível copiar",

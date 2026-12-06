@@ -66,6 +66,7 @@ export const zhCN: TranslationResources = {
       downloadFailed: "下载失败",
     },
     errors: {
+      hostNotConnected: "主机未连接",
       error: "错误",
       unableToSave: "无法保存",
       unableToCopy: "无法复制",

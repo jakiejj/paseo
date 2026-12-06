@@ -67,6 +67,7 @@ export const es: TranslationResources = {
       downloadFailed: "Descarga fallida",
     },
     errors: {
+      hostNotConnected: "El host no está conectado",
       error: "Error",
       unableToSave: "No se puede guardar",
       unableToCopy: "No se pudo copiar",

@@ -66,6 +66,7 @@ export const ar: TranslationResources = {
       downloadFailed: "فشل التنزيل",
     },
     errors: {
+      hostNotConnected: "المضيف غير متصل",
       error: "خطأ",
       unableToSave: "غير قادر على الحفظ",
       unableToCopy: "تعذر النسخ",

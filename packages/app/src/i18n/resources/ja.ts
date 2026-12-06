@@ -67,6 +67,7 @@ export const ja: TranslationResources = {
       downloadFailed: "ダウンロード失敗",
     },
     errors: {
+      hostNotConnected: "ホストに接続されていません",
       error: "エラー",
       unableToSave: "保存できません",
       unableToCopy: "コピーできません",

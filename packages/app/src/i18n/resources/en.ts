@@ -64,6 +64,7 @@ export const en = {
       downloadFailed: "Download failed",
     },
     errors: {
+      hostNotConnected: "Host is not connected",
       error: "Error",
       unableToSave: "Unable to save",
       unableToCopy: "Unable to copy",

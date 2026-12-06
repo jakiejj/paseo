@@ -66,6 +66,7 @@ export const ko: TranslationResources = {
       downloadFailed: "다운로드 실패",
     },
     errors: {
+      hostNotConnected: "호스트에 연결되어 있지 않습니다",
       error: "오류",
       unableToSave: "저장할 수 없습니다",
       unableToCopy: "복사할 수 없습니다",
