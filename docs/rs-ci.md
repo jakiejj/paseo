@@ -4,22 +4,34 @@ Timers on M2 and bakery build the newest `fork/main` commit and deploy it with `
 
 ## Hosts
 
-| Host   | Builds                                                               | Deploys                                                              | State    |
-| ------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- | -------- |
-| M2     | Mac daemon and Paseo RS.app (arm64, `PASEO_RS_CARGO_PROFILE=deploy`) | `daemon upgrade` with the bundle; the app is relaunched after a pass | enabled  |
-| bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled  |
-| M1 Pro | Unsigned Paseo RS iOS app for each new `fork/main`                   | Publishes to bakery; asks M2 to sign and install on both iPhones     | enabled  |
+| Host   | Builds                                                               | Deploys                                                              | State   |
+| ------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- | ------- |
+| M2     | Mac daemon and Paseo RS.app (arm64, `PASEO_RS_CARGO_PROFILE=deploy`) | `daemon upgrade` with the bundle; the app is relaunched after a pass | enabled |
+| bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled |
+| M1 Pro | Unsigned Paseo RS iOS app for each new `fork/main`                   | Publishes to bakery; asks M2 to sign a candidate for iFirst          | enabled |
 
 The M2 and bakery run in parallel. Neither waits for the other's verdict.
 
 The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
 
 1. On a new `fork/main` revision, the M1 builds `PaseoRS.app` unsigned with the pinned ET SDK and uploads `PaseoRS.app.tgz` plus a revision/checksum manifest to bakery's `~/.ios-xfer/`.
-2. The M1 starts the M2 signer in a Paseo terminal on the M2 GUI session, then installs that revision on the XS Max and iPhone 13. The signer validates the bakery manifest and app bundle revision before installing. SSH sessions cannot access the login keychain required by codesign.
+2. The M1 starts the M2 signer in a Paseo terminal on the M2 GUI session. The signer validates the bakery manifest and app bundle revision, signs the app once, records its revision/build number/signed `.app` path as the candidate, and installs it on iFirst (iPhone 13) only. SSH sessions cannot access the login keychain required by codesign.
 3. The M2 finds the provisioning profile by its `ProvisionedDevices`. When fewer than 48 hours remain, the signer refreshes it with Xcode 16.2 and confirms the regenerated profile includes both phones.
 4. The M1 daemon role still takes the M2's passed daemon bundle from bakery, checks its sha256 and `otool -L` (system libraries only), then runs `daemon upgrade`.
 
-The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when bakery does not hold the current `fork/main` revision, so a failed or unavailable phone is retried without rebuilding the app. The M1 never holds the signing identity or provisioning profile.
+The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when bakery does not hold the current `fork/main` revision, so a failed or unavailable phone is retried without rebuilding the app. A candidate is never promoted automatically: other phones stay on their current builds until you run the promote command below after checking iFirst. The M1 never holds the signing identity or provisioning profile.
+
+The M2 keeps signed apps and per-phone install history in `~/.ios-xfer/signed-builds`. Each phone retains its current signed app and the two most recent builds that preceded it. A rollback consumes the newest prior entry, so another rollback moves farther back. The candidate manifest at `candidate/manifest` records the candidate revision, `CFBundleVersion`, archive checksum, provisioning profile UUID and signed app path. History starts with the first install managed by this signer; an older app that was never saved as a signed `.app` cannot be restored by this workflow.
+
+Run these commands in the M2 GUI login session, where the signing identity and `devicectl` are available:
+
+```sh
+paseo-rs-ios-sign-m2 promote           # install the recorded candidate on JYVJ (XS Max)
+paseo-rs-ios-sign-m2 rollback iFirst   # restore iFirst's most recent retained prior build
+paseo-rs-ios-sign-m2 rollback JYVJ     # restore JYVJ's most recent retained prior build
+```
+
+`rollback` also accepts a configured device UDID. Use `--dry-run` on `candidate`, `promote`, or `rollback` to print the selected build and device without signing, changing install history, or installing. The M1 builder accepts `scripts/ci/rs-ios-m1.sh <repo> <state> <bakery> --dry-run` to print the handoff plan without building or uploading.
 
 ## The loop
 
@@ -53,18 +65,18 @@ Rules:
 
 ## Files
 
-| File                                        | What                                                                 |
-| ------------------------------------------- | -------------------------------------------------------------------- |
-| `scripts/rs-ci.sh`                          | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`) |
-| `scripts/ci/rs-ios-m1.sh`                   | unsigned M1 app build, bakery upload and M2 handoff                  |
-| `scripts/ci/rs-ios-sign-m2.sh`              | M2 profile renewal and two-device install coordinator                |
-| `scripts/ci/sign-install.sh`                | re-sign one archive and install it on one iPhone                     |
-| `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices          |
-| `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                               |
-| `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                   |
-| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 daemon CI timer, disabled by default                              |
-| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`    | M1 iOS build/sign/install worker timer                               |
-| `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                          |
-| `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                      |
+| File                                        | What                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `scripts/rs-ci.sh`                          | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`)                 |
+| `scripts/ci/rs-ios-m1.sh`                   | unsigned M1 app build, bakery upload and M2 handoff                                  |
+| `scripts/ci/rs-ios-sign-m2.sh`              | M2 candidate signing, iFirst install, explicit promotion and per-phone rollback      |
+| `scripts/ci/sign-install.sh`                | validate and re-sign one archive, then stage or install its signed app on one iPhone |
+| `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices                          |
+| `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                               |
+| `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                                   |
+| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 daemon CI timer, disabled by default                                              |
+| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`    | M1 iOS build/sign/install worker timer                                               |
+| `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                                          |
+| `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                                      |
 
 Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install both agents and enable their timers; each plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.

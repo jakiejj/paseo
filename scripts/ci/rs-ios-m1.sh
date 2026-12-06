@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the newest fork/main Paseo RS iOS app unsigned on the M1, publish it to bakery,
-# then ask the M2 to refresh provisioning as needed and install it on both phones.
+# then ask the M2 to refresh provisioning as needed and install the candidate on iFirst.
 set -euo pipefail
 
 REPO=${1:?repository path required}
@@ -12,19 +12,13 @@ SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
 SDK_SOURCE=${RS_CI_ET_SDK_SOURCE:-$HOME/github/et-tunnel-sdk}
 SDK_ROOT=${ET_TUNNEL_SDK:-$HOME/.cache/paseo-rs/et-sdk-$SDK_REVISION}
 XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
+DRY_RUN=0
+[[ "${4:-}" = "--dry-run" ]] && DRY_RUN=1
 [[ "$SDK_REVISION" =~ ^[A-Fa-f0-9]{7,40}$ ]] || { echo "invalid ET SDK revision" >&2; exit 2; }
 [[ "$BAKERY" =~ ^[A-Za-z0-9._@:-]+$ ]] || { echo "invalid bakery SSH target" >&2; exit 2; }
 [[ "$XFER_DIR" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "invalid transfer directory" >&2; exit 2; }
 
-mkdir -p "$STATE"
 LOCK="$STATE/ios.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  owner=$(cat "$LOCK/pid" 2>/dev/null || true)
-  if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then exit 0; fi
-  rm -rf "$LOCK"
-  mkdir "$LOCK"
-fi
-echo $$ > "$LOCK/pid"
 tmp=""
 SIGN_TERMINAL_ID=""
 cleanup() {
@@ -34,7 +28,17 @@ cleanup() {
   fi
   rm -rf "$LOCK"
 }
-trap cleanup EXIT
+if [[ "$DRY_RUN" != 1 ]]; then
+  mkdir -p "$STATE"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then exit 0; fi
+    rm -rf "$LOCK"
+    mkdir "$LOCK"
+  fi
+  echo $$ > "$LOCK/pid"
+  trap cleanup EXIT
+fi
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/python@3.11/libexec/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
 
@@ -44,14 +48,20 @@ fi
 if [[ -z "$PASEO_CLI" ]]; then
   PASEO_CLI="/Applications/Paseo RS.app/Contents/Resources/bin/paseo"
 fi
+JJ=${RS_CI_JJ:-$(command -v jj || true)}
 
 log() { printf '%s [m1-ios] %s\n' "$(date '+%F %T')" "$*"; }
 [[ -x "$PASEO_CLI" ]] || { log "Paseo CLI not found: $PASEO_CLI"; exit 1; }
+[[ -x "$JJ" ]] || { log "jj not found: $JJ"; exit 1; }
 
-jj -R "$REPO" git fetch --remote fork
-TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
+"$JJ" -R "$REPO" git fetch --remote fork
+TARGET=$("$JJ" -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
 [[ "$TARGET" =~ ^[A-Fa-f0-9]{9}$ ]] || { log "jj returned an invalid fork/main revision"; exit 1; }
 log "target is $TARGET"
+if [[ "$DRY_RUN" = 1 ]]; then
+  log "DRY RUN: build unsigned revision $TARGET, publish it to bakery, and request an iFirst-only candidate install"
+  exit 0
+fi
 
 remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
   "cat \$HOME/$XFER_DIR/PaseoRS.app.meta" 2>/dev/null || true)
@@ -228,4 +238,4 @@ print(matches[-1] if matches else "")
 if ! run_m2_signer; then
   exit 1
 fi
-log "M2 signed and installed $TARGET on both phones"
+log "M2 signed and installed candidate $TARGET on iFirst only"
