@@ -27,7 +27,7 @@ The first deploy of a build that has `daemon upgrade` has to go through the old 
 | Preflight | The candidate runs `daemon run --sandbox` on an empty home, then on a copy of the database, and must answer the app's list calls and run a terminal with a clean log.                                                                                              | `preflight_failed`. Nothing changed.         |
 | Drain     | No turn starts. Prompts queue, persisted. Running turns finish, up to `drain_secs` (60 s), after which they are interrupted and the next daemon resumes them.                                                                                                      | None; the drain always ends.                 |
 | Handover  | The old daemon stops serving as on SIGTERM but keeps its process and sockets. It snapshots `paseo.db`, starts the candidate and passes it the listening sockets.                                                                                                   | `fail` if the candidate does not start.      |
-| Trial     | The candidate owns the home and serves for `trial_secs` (60 s) while it checks itself. A verdict waits for the canary to answer, so it can come later than 60 s (up to `canary_timeout_secs`). The old process stands by and kills it if no verdict comes in time. | `fail`; the candidate drains and hands back. |
+| Trial     | The candidate owns the home and serves for `trial_secs` (60 s) while it checks itself. The standby records peer reachability before handover; only those peers must be reachable at trial end. Previously unreachable peers are logged and recorded as skipped. A verdict waits for the canary to answer, so it can come later than 60 s (up to `canary_timeout_secs`). The old process stands by and kills it if no verdict comes in time. | `fail`; the candidate drains and hands back. |
 | Pass      | The standby installs the candidate at the stable path and goes away.                                                                                                                                                                                               |                                              |
 
 The trial fails at the first of:
@@ -36,7 +36,7 @@ The trial fails at the first of:
 - an `agent.error` event, which covers a turn ending in an error and a session that does not resume;
 - an ERROR event or a panic anywhere in the candidate's log;
 - the canary: a new agent (`canary_provider`, Haiku by default) is told to run a `printf` of a product and reply with the output. Its answer must match. The command's output is not in the prompt, so an agent that echoes fails. The trial allows any permission the canary asks for;
-- a cluster host reachable before the handover that is not reachable again at the end.
+- a cluster host that was reachable before the handover and is not reachable again at the end. Hosts already unreachable before the switch are skipped with reason `not_reachable_before_switch` and do not fail the trial.
 
 A failed candidate's sha256 is skipped from then on. `--force` (`force` in the RPC) tries it again.
 

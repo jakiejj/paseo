@@ -11,7 +11,8 @@
 //!   default) is told to run a shell command and reply with its output, and
 //!   must reply with exactly what the command prints;
 //! - at the end, a cluster host reachable before the handover that is not
-//!   reachable now.
+//!   reachable now. Peers already unreachable before handover are logged and
+//!   recorded as skipped, and do not affect the verdict.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -136,12 +137,28 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
             Err(e) => return Err(format!("canary: {e}")),
         }
     }
+    for peer in &link.skipped_peers {
+        tracing::info!(
+            attempt = %link.attempt,
+            peer = %peer.id,
+            reason = %peer.reason,
+            "upgrade trial skipped cluster peer"
+        );
+    }
     let now = super::reachable_peers(ctx).await;
-    let missing: Vec<&String> = link.peers.iter().filter(|p| !now.contains(p)).collect();
+    let missing = missing_peers(&link.peers, &now);
     if !missing.is_empty() {
         return Err(format!("cluster hosts not reachable again: {missing:?}"));
     }
     Ok(())
+}
+
+fn missing_peers(reachable_before: &[String], reachable_after: &[String]) -> Vec<String> {
+    reachable_before
+        .iter()
+        .filter(|peer| !reachable_after.contains(peer))
+        .cloned()
+        .collect()
 }
 
 /// The ways clients reach this daemon.
@@ -337,6 +354,32 @@ fn truncate(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_unreachable_before_and_after_does_not_fail_the_trial() {
+        let (reachable_before, skipped) = super::super::split_peer_statuses(
+            [
+                ("hst_reachable".into(), true),
+                ("hst_sleeping".into(), false),
+            ],
+            "hst_local",
+        );
+        let reachable_after = vec!["hst_reachable".to_string()];
+        assert!(missing_peers(&reachable_before, &reachable_after).is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].id, "hst_sleeping");
+        assert_eq!(skipped[0].reason, "not_reachable_before_switch");
+    }
+
+    #[test]
+    fn a_peer_reachable_before_but_missing_after_fails_the_trial() {
+        let reachable_before = vec!["hst_online".to_string()];
+        let reachable_after = Vec::new();
+        assert_eq!(
+            missing_peers(&reachable_before, &reachable_after),
+            vec!["hst_online"]
+        );
+    }
 
     #[test]
     fn the_canary_needs_the_command_run() {

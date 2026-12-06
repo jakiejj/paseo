@@ -151,6 +151,19 @@ pub struct UpgradeRecord {
     /// writes made during the trial are in `upgrade/<attempt>.failed.db`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub db_restored: bool,
+    /// Peers reachable immediately before the handover, which must recover by trial end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers_reachable_before: Vec<String>,
+    /// Peers already offline before the handover; ignored by the trial check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers_skipped: Vec<SkippedPeer>,
+}
+
+/// A peer excluded from the trial's before/after reachability comparison.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct SkippedPeer {
+    pub id: String,
+    pub reason: String,
 }
 
 impl UpgradeRecord {
@@ -411,6 +424,8 @@ pub struct Plan {
     /// Cluster hosts reachable right before the handover; the candidate
     /// must reach them again.
     pub peers: Vec<String>,
+    /// Hosts already unreachable before handover, recorded and ignored.
+    pub skipped_peers: Vec<SkippedPeer>,
 }
 
 /// The upgrade state of one daemon process, a service on the [`Ctx`].
@@ -713,6 +728,8 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         install: install.dest().display().to_string(),
         trial_ends_at: None,
         db_restored: false,
+        peers_reachable_before: Vec::new(),
+        peers_skipped: Vec::new(),
     };
     append(&home, &record);
     let plan = Plan {
@@ -721,6 +738,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         trial_secs: p.trial_secs.unwrap_or(cfg.trial_secs),
         drain_secs: cfg.drain_secs,
         peers: Vec::new(),
+        skipped_peers: Vec::new(),
     };
     let (ctx2, up2) = (ctx.clone(), up.clone());
     let skip_preflight = p.skip_preflight;
@@ -770,30 +788,46 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     append(&home, &plan.record);
     *lock(&up.active) = Some(plan.clone());
     drain(ctx, Duration::from_secs(plan.drain_secs)).await;
-    let peers = tokio::time::timeout(Duration::from_secs(30), reachable_peers(ctx)).await;
-    let reason = if ctx.cancel.is_cancelled() {
-        Some("the daemon was stopped during the upgrade")
-    } else if peers.is_err() {
-        Some("timed out checking reachable peers before handover")
+    let peer_snapshot =
+        match tokio::time::timeout(Duration::from_secs(30), peer_statuses(ctx)).await {
+            Ok(Ok(snapshot)) => Ok(snapshot),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("timed out checking peer reachability before handover".into()),
+        };
+    let peer_snapshot = if ctx.cancel.is_cancelled() {
+        Err("the daemon was stopped during the upgrade".to_string())
     } else {
-        None
+        peer_snapshot
     };
-    if let Some(reason) = reason {
-        plan.install.discard();
-        append(
-            &home,
-            &plan
-                .record
-                .with(UpgradeOutcome::Aborted, Some(reason.into())),
-        );
-        if !ctx.cancel.is_cancelled()
-            && let Some(d) = ctx.services.get::<paseo_agents::Drain>()
-        {
-            d.set(false);
+    let (reachable, skipped) = match peer_snapshot {
+        Ok(snapshot) => snapshot,
+        Err(reason) => {
+            plan.install.discard();
+            append(
+                &home,
+                &plan
+                    .record
+                    .with(UpgradeOutcome::Aborted, Some(reason.clone())),
+            );
+            if !ctx.cancel.is_cancelled()
+                && let Some(d) = ctx.services.get::<paseo_agents::Drain>()
+            {
+                d.set(false);
+            }
+            return Err(reason);
         }
-        return Err(reason.into());
-    }
-    plan.peers = peers.unwrap_or_default();
+    };
+    plan.peers = reachable;
+    plan.record.peers_reachable_before = plan.peers.clone();
+    plan.skipped_peers = skipped.clone();
+    plan.record.peers_skipped = skipped.clone();
+    tracing::info!(
+        attempt = %plan.record.attempt,
+        reachable = ?plan.peers,
+        skipped = ?plan.skipped_peers,
+        "upgrade peer baseline recorded"
+    );
+    append(&home, &plan.record);
     *lock(&up.plan) = Some(plan);
     ctx.cancel.cancel();
     Ok(())
@@ -827,18 +861,49 @@ pub async fn drain(ctx: &Ctx, cap: Duration) {
 
 /// Other cluster hosts reachable from here now.
 pub async fn reachable_peers(ctx: &Ctx) -> Vec<String> {
+    peer_statuses(ctx)
+        .await
+        .map(|(reachable, _)| reachable)
+        .unwrap_or_default()
+}
+
+/// Snapshot every non-local peer's reachability for the upgrade baseline.
+async fn peer_statuses(ctx: &Ctx) -> Result<(Vec<String>, Vec<SkippedPeer>), String> {
     let Ok(list) = ctx
         .call_local(Caller::Internal, "host.list", json!({}), None, None)
         .await
     else {
-        return Vec::new();
+        return Err("host.list failed while checking cluster peers".into());
     };
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter(|h| h["reachable"] == json!(true) && h["id"].as_str() != Some(&ctx.host_id))
-        .filter_map(|h| h["id"].as_str().map(String::from))
-        .collect()
+    let peers = list.as_array().into_iter().flatten().filter_map(|host| {
+        Some((
+            host["id"].as_str()?.to_string(),
+            host["reachable"] == json!(true),
+        ))
+    });
+    Ok(split_peer_statuses(peers, &ctx.host_id))
+}
+
+fn split_peer_statuses(
+    peers: impl IntoIterator<Item = (String, bool)>,
+    local_id: &str,
+) -> (Vec<String>, Vec<SkippedPeer>) {
+    let mut reachable = Vec::new();
+    let mut skipped = Vec::new();
+    for (id, is_reachable) in peers {
+        if id == local_id {
+            continue;
+        }
+        if is_reachable {
+            reachable.push(id);
+        } else {
+            skipped.push(SkippedPeer {
+                id,
+                reason: "not_reachable_before_switch".into(),
+            });
+        }
+    }
+    (reachable, skipped)
 }
 
 pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
@@ -887,6 +952,11 @@ mod tests {
             install: "/x/paseo".into(),
             trial_ends_at: None,
             db_restored: false,
+            peers_reachable_before: vec!["hst_online".into()],
+            peers_skipped: vec![SkippedPeer {
+                id: "hst_sleeping".into(),
+                reason: "not_reachable_before_switch".into(),
+            }],
         };
         append(dir.path(), &rec);
         assert_eq!(skipped(dir.path(), "bb"), None);
@@ -898,6 +968,9 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(h[1].outcome, UpgradeOutcome::Fail);
         assert!(h[1].ended_at.is_some());
+        assert_eq!(h[1].peers_reachable_before, vec!["hst_online"]);
+        assert_eq!(h[1].peers_skipped[0].id, "hst_sleeping");
+        assert_eq!(h[1].peers_skipped[0].reason, "not_reachable_before_switch");
         assert_eq!(skipped(dir.path(), "bb").as_deref(), Some("upg_1: canary"));
         assert_eq!(skipped(dir.path(), "aa"), None);
         Ok(())

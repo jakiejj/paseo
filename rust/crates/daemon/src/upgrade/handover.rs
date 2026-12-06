@@ -27,7 +27,7 @@ use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Plan, UpgradeOutcome, UpgradeRecord, append, dir};
+use super::{Plan, SkippedPeer, UpgradeOutcome, UpgradeRecord, append, dir};
 use crate::listeners::{Listeners, Received};
 
 /// Written by a daemon that stopped cleanly: its pid.
@@ -52,6 +52,8 @@ pub enum Msg {
         tcp: Vec<String>,
         unix: bool,
         peers: Vec<String>,
+        #[serde(default)]
+        skipped_peers: Vec<SkippedPeer>,
     },
     /// Candidate: it owns the home and serves.
     Ready,
@@ -299,6 +301,7 @@ fn spawn(
         tcp,
         unix,
         peers: plan.peers.clone(),
+        skipped_peers: plan.skipped_peers.clone(),
     };
     send_with_fds(&ours, &encode(&hello), &fds)?;
     ours.set_nonblocking(true)?;
@@ -391,6 +394,7 @@ pub struct Link {
     pub trial_secs: u64,
     pub drain_secs: u64,
     pub peers: Vec<String>,
+    pub skipped_peers: Vec<SkippedPeer>,
     /// A verdict (or stop) went out; later signals are ordinary stops.
     decided: AtomicBool,
     /// The trial failed and the run ended to hand back.
@@ -412,6 +416,7 @@ impl Link {
             tcp,
             unix,
             peers,
+            skipped_peers,
         } = serde_json::from_slice(&line).context("handover hello")?
         else {
             bail!("the standby did not start with a hello");
@@ -438,6 +443,7 @@ impl Link {
                 trial_secs,
                 drain_secs,
                 peers,
+                skipped_peers,
                 decided: AtomicBool::new(false),
                 handed_back: AtomicBool::new(false),
             }),
@@ -624,6 +630,7 @@ mod tests {
             tcp: vec![addr.to_string()],
             unix: false,
             peers: vec!["hst_1".into()],
+            skipped_peers: vec![],
         };
         send_with_fds(&a, &encode(&hello), &[l1.as_fd()])?;
         // Something after the hello stays unread by it.
@@ -682,6 +689,8 @@ mod tests {
             install: home.join("paseo").display().to_string(),
             trial_ends_at: Some(2),
             db_restored: false,
+            peers_reachable_before: Vec::new(),
+            peers_skipped: Vec::new(),
         };
         snapshot(home, "upg_c")?;
         append(home, &rec);
