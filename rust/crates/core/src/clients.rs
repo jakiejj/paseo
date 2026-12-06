@@ -10,24 +10,36 @@ pub fn sanitize_display(raw: &str) -> String {
     for c in raw.chars() {
         match c {
             '\t' | '\n' | '\r' => out.push(' '),
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}' => {}
+            '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}' => {}
             c if c.is_control() => {}
             c => out.push(c),
         }
     }
-    out.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    out.split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The address a client was observed from, as text. IPv4-mapped IPv6 (`::ffff:a.b.c.d`) reads
 /// as the IPv4 address it carries. `None` when the peer address is not an IP address.
 pub fn observed_ip(peer: &str) -> Option<String> {
     let host = match peer.rsplit_once(':') {
-        Some((host, port)) if port.parse::<u16>().is_ok() => host.trim_start_matches('[').trim_end_matches(']'),
+        Some((host, port)) if port.parse::<u16>().is_ok() => {
+            host.trim_start_matches('[').trim_end_matches(']')
+        }
         _ => peer,
     };
     let ip: IpAddr = host.parse().ok()?;
     let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
         v4 => v4,
     };
     Some(ip.to_string())
@@ -52,8 +64,14 @@ mod tests {
     #[test]
     fn observed_addresses_are_normalized() {
         assert_eq!(observed_ip("127.0.0.1:57696").as_deref(), Some("127.0.0.1"));
-        assert_eq!(observed_ip("[::ffff:100.84.12.9]:6767").as_deref(), Some("100.84.12.9"));
-        assert_eq!(observed_ip("[2001:db8::42]:6767").as_deref(), Some("2001:db8::42"));
+        assert_eq!(
+            observed_ip("[::ffff:100.84.12.9]:6767").as_deref(),
+            Some("100.84.12.9")
+        );
+        assert_eq!(
+            observed_ip("[2001:db8::42]:6767").as_deref(),
+            Some("2001:db8::42")
+        );
         assert_eq!(observed_ip("local socket"), None);
     }
 }

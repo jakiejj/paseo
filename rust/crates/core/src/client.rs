@@ -266,6 +266,7 @@ impl Client {
                 protocol: PROTOCOL_VERSION,
                 codecs: vec![ZSTD.into()],
                 client: Some("rust".into()),
+                ..Default::default()
             }),
             ..Default::default()
         };

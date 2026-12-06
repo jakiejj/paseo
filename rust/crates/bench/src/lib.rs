@@ -382,6 +382,7 @@ impl RawConn {
                 protocol: PROTOCOL_VERSION,
                 codecs: if zstd { vec!["zstd".into()] } else { vec![] },
                 client: Some("bench".into()),
+                ..Default::default()
             }),
             ..Default::default()
         };

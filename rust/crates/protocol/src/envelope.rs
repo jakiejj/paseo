@@ -14,6 +14,65 @@ pub struct Hello {
     /// Free-form client name for logs (`"app-ios"`, `"cli"`).
     #[serde(default)]
     pub client: Option<String>,
+    /// The client's stable id for this install. Optional: older clients send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// `"mobile"`, `"browser"` or `"cli"`, as the client identifies itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_type: Option<String>,
+    /// The client app's version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// What the client says about its device and OS, shown in the Devices view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_info: Option<ClientInfo>,
+}
+
+/// A client's own description of its device. Display text only: the daemon cleans it before showing.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `"mobile"`, `"desktop"` or `"web"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_name: Option<String>,
+}
+
+#[cfg(test)]
+mod hello_identity_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_hello_still_parses_without_identity() {
+        let h: Hello = serde_json::from_str(r#"{"protocol":1,"client":"app-ios"}"#).unwrap();
+        assert_eq!(h.client_id, None);
+        assert_eq!(h.client_info, None);
+    }
+
+    #[test]
+    fn a_hello_carries_the_client_identity() {
+        let h: Hello = serde_json::from_str(
+            r#"{"protocol":1,"client_id":"cid_1","client_type":"mobile","app_version":"0.19.0",
+                "client_info":{"appKind":"mobile","name":"Mo's iPhone","platform":"ios","osName":"iOS","osVersion":"18.3","deviceModel":"iPhone"}}"#,
+        )
+        .unwrap();
+        assert_eq!(h.client_id.as_deref(), Some("cid_1"));
+        assert_eq!(
+            h.client_info.unwrap().device_model.as_deref(),
+            Some("iPhone")
+        );
+    }
 }
 
 /// Daemon's answer to `hello`.
