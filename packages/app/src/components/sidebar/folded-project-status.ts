@@ -78,9 +78,7 @@ export function headerIndicatorShownWhen(
   indicator: FoldedHeaderIndicator | null | undefined,
   folded: boolean,
 ): FoldedHeaderIndicator | null {
-  if (!indicator) return null;
-  if (folded || indicator.kind === "host") return indicator;
-  return null;
+  return folded ? (indicator ?? null) : null;
 }
 
 /**

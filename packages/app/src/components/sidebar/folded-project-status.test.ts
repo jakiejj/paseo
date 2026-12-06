@@ -102,9 +102,10 @@ describe("headerIndicatorShownWhen", () => {
     expect(headerIndicatorShownWhen(idle, false)).toBeNull();
   });
 
-  it("shows an offline host on an expanded header too", () => {
-    expect(headerIndicatorShownWhen(host, false)).toEqual(host);
-    expect(headerIndicatorShownWhen(host, true)).toEqual(host);
+  it("shows no header status on an expanded header, offline host included", () => {
+    expect(headerIndicatorShownWhen(host, false)).toBeNull();
+    expect(headerIndicatorShownWhen(idle, false)).toBeNull();
+    expect(headerIndicatorShownWhen({ kind: "badge", bucket: "running" }, false)).toBeNull();
   });
 
   it("shows nothing for a project with no indicator", () => {

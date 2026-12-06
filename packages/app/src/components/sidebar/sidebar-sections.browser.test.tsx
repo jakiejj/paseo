@@ -544,6 +544,58 @@ describe("sidebar sections", () => {
     online.mockRestore();
   });
 
+  it("a project header shows its status dot only while folded, in every section", async () => {
+    // Every section lists alpha with activity: starred (Favorites), touched (Recent), old-a (Show more).
+    update([
+      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
+      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
+      workspace("old-a", "alpha", { statusEnteredAt: new Date(NOW - HOUR) }),
+      workspace("old-b", "beta"),
+    ]);
+    click("sidebar-projects-show-more");
+    const alpha = "alpha";
+    // Each section's header for alpha, scoped by its own container.
+    const containers = {
+      favorites: `sidebar-favorites-section-project-${alpha}`,
+      recent: `sidebar-recent-section-project-${alpha}`,
+    };
+    const dotsIn = (scope: HTMLElement) =>
+      Array.from(scope.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-"]')).filter(
+        (el) => /sidebar-project-(idle|badge|host)-/.test(el.dataset.testid ?? ""),
+      );
+    const setFolded = async (section: "favorites" | "recent" | "projects", folded: boolean) => {
+      await act(async () => {
+        useCollapsedStore.getState().setSectionProjectExpanded(section, folded ? [] : [alpha]);
+      });
+    };
+    for (const [section, sectionContainer] of [
+      ["favorites", containers.favorites],
+      ["recent", containers.recent],
+    ] as const) {
+      await setFolded(section, true);
+      await vi.waitFor(() => expect(byTestId(sectionContainer)).not.toBeNull());
+      await vi.waitFor(() => expect(dotsIn(byTestId(sectionContainer)!).length).toBeGreaterThan(0));
+      await setFolded(section, false);
+      await vi.waitFor(() => expect(dotsIn(byTestId(sectionContainer)!)).toHaveLength(0));
+      await setFolded(section, true);
+      await vi.waitFor(() => expect(dotsIn(byTestId(sectionContainer)!).length).toBeGreaterThan(0));
+    }
+    // Show more: alpha's block in the list behind the toggle, scoped by its list entry.
+    const showMore = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-"]'))
+        .filter(
+          (el) =>
+            !el.closest('[data-testid^="sidebar-recent-section-"]') &&
+            !el.closest('[data-testid^="sidebar-favorites-section-"]'),
+        )
+        .filter((el) => /sidebar-project-(idle|badge|host)-alpha$/.test(el.dataset.testid ?? ""));
+    await setFolded("projects", true);
+    await vi.waitFor(() => expect(showMore().length).toBeGreaterThan(0));
+    await setFolded("projects", false);
+    await vi.waitFor(() => expect(showMore()).toHaveLength(0));
+  });
+
   it("every section header carries the kebab, as Show more's headers do", () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-header-project-"]',
