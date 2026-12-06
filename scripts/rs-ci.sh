@@ -158,7 +158,16 @@ echo $$ > "$STATE/lock/pid"
 trap 'rm -rf "$STATE/lock"' EXIT
 if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); building only"; PAUSED=1; else PAUSED=0; fi
 if [ "$ROLE" = m1 ]; then
+  IOS_CI="$REPO/scripts/ci/rs-ios-m1.sh"
   out=$(pull_bundle); rc=$?
+  # Start iOS work only after the daemon bundle check, and let daemon deployment proceed without
+  # waiting for the slower app build. The helper has its own lock and its own process/trap.
+  if [ -x "$IOS_CI" ]; then
+    "$IOS_CI" "$REPO" "$STATE" "$BAKERY" >>"$LOG" 2>&1 </dev/null &
+    log "started iOS build/sign/install in background (pid $!)"
+  else
+    log "M1 iOS CI helper is missing: $IOS_CI"
+  fi
   if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
   c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")

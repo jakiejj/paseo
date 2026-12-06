@@ -1,6 +1,6 @@
 # Continuous build and deploy of Paseo RS
 
-A timer on each host builds the newest `fork/main` commit and deploys it with `paseo daemon upgrade`. The upgrade mechanics (drain, handover, trial, anchor) are in [rs-deploy.md](rs-deploy.md); this page covers the loop around them.
+Timers on M2 and bakery build the newest `fork/main` commit and deploy it with `paseo daemon upgrade`. The M1 also builds the RS iOS app and coordinates signing and installation. The upgrade mechanics (drain, handover, trial, anchor) are in [rs-deploy.md](rs-deploy.md); this page covers the loop around them.
 
 ## Hosts
 
@@ -8,15 +8,18 @@ A timer on each host builds the newest `fork/main` commit and deploys it with `p
 | ------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- | -------- |
 | M2     | Mac daemon and Paseo RS.app (arm64, `PASEO_RS_CARGO_PROFILE=deploy`) | `daemon upgrade` with the bundle; the app is relaunched after a pass | enabled  |
 | bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled  |
-| M1 Pro | nothing: takes the M2's bundle                                       | `daemon upgrade` with the bundle                                     | disabled |
+| M1 Pro | Unsigned Paseo RS iOS app for each new `fork/main`                   | Publishes to bakery; asks M2 to sign and install on both iPhones     | disabled |
 
 The M2 and bakery run in parallel. Neither waits for the other's verdict.
 
-The M1 Pro is not in the RS cluster yet. Its unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Enabling it means:
+The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
 
-1. Replace `__HOME__` and load the plist with `launchctl bootstrap`, after removing `Disabled`.
-2. Its daemon takes the bundle only after the M2's trial passes for the same commit. The M1 pulls it from the M2 over the LAN host `macusers-MacBook-Pro-2.local`, checks the sha256 and `otool -L` (system libraries only), then runs `daemon upgrade`.
-3. The iOS app is built and installed to the phone from the same commit, and only when that commit passed on bakery. The phone talks to bakery. Its pass is the app launching and connecting to bakery over ET within two minutes. A personal-team profile expires after seven days, so the install repeats at least every six days even without new commits. A locked or unreachable phone is retried later, and the newest passed commit wins.
+1. On a new `fork/main` revision, the M1 builds `PaseoRS.app` unsigned with the pinned ET SDK and uploads `PaseoRS.app.tgz` plus a revision/checksum manifest to bakery's `~/.ios-xfer/`.
+2. The M1 asks the M2 signer to install that revision on the XS Max and iPhone 13. The signer validates the bakery manifest and app bundle revision before installing.
+3. The M2 finds the provisioning profile by its `ProvisionedDevices`. When fewer than 48 hours remain, the signer refreshes it with Xcode 16.2 and confirms the regenerated profile includes both phones.
+4. The M1 daemon role still takes the M2's passed daemon bundle from bakery, checks its sha256 and `otool -L` (system libraries only), then runs `daemon upgrade`.
+
+The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when bakery does not hold the current `fork/main` revision, so a failed or unavailable phone is retried without rebuilding the app. The M1 never holds the signing identity or provisioning profile.
 
 ## The loop
 
@@ -25,10 +28,11 @@ The M1 Pro is not in the RS cluster yet. Its unit ships disabled (`scripts/ci/sh
 1. Takes a lock. A run that finds a build or trial still going exits.
 2. Fetches `fork/main`. If it has not moved since the last run, it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest.
-4. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
-5. Records the verdict and sends one ntfy message per verdict.
+4. On M1, after checking for a daemon bundle, the loop starts the iOS role in the background. It checks or uploads the unsigned app, then asks the M2 signer to renew provisioning if needed and install both phones; daemon deployment does not wait for it.
+5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
+6. Records the verdict and sends one ntfy message per verdict.
 
-The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`, so the daemon, the apps and the verdict carry one label, `0.1.0-<revision>`. The verdict line records that label next to the commit, and the deploy wrappers print `<attempt> <label>` on stdout.
+The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`. The daemon label is `0.1.0-<revision>`; the iOS app label is `<app version>-<revision>`. Deploy verdicts and wrappers carry the same revision.
 
 Rules:
 
@@ -36,7 +40,8 @@ Rules:
 - A build failure marks the commit skipped on that host and keeps the current version. Building never waits for a deploy.
 - A failed trial marks the commit skipped on that host (the daemon also remembers it as `fail`, so `--force` is needed to retry).
 - Three consecutive failures on one host pause its deploys (`~/.paseo-rs/ci/paused`) and send an alert. Builds continue. Clear the pause by deleting the file.
-- Both Macs sign the app with `Apple Development: jakiej+apple@gmail.com (5Q3PRDUMBK)`, the identity in the M2's login keychain. The keychain access granted to one build is meant to carry over to the next build signed with the same identity. Check the first CI build on the M2 for a keychain prompt; if one appears, the signing step needs changing.
+- The M2 signs iOS apps with identity `403AF9D5998C138C86448DB4F54F9E2029ED3D1C`. It refreshes the personal-team profile when fewer than 48 hours remain. The profile filename can change; select it by team, bundle ID and both `ProvisionedDevices` entries.
+- Profile refresh uses `DEVELOPER_DIR=/Applications/Xcode-16.2.0.app`, which has the iOS platform needed by these phones. Do not use Xcode 16.4 for profile refresh on this host.
 
 ## Rollback
 
@@ -51,10 +56,14 @@ Rules:
 | File                                        | What                                                                 |
 | ------------------------------------------- | -------------------------------------------------------------------- |
 | `scripts/rs-ci.sh`                          | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`) |
+| `scripts/ci/rs-ios-m1.sh`                   | unsigned M1 app build, bakery upload and M2 handoff                  |
+| `scripts/ci/rs-ios-sign-m2.sh`              | M2 profile renewal and two-device install coordinator                |
+| `scripts/ci/sign-install.sh`                | re-sign one archive and install it on one iPhone                     |
+| `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices          |
 | `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                               |
 | `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                   |
 | `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 timer, disabled                                                   |
 | `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                          |
 | `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                      |
 
-Enable the M2 timer with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/sh.paseo.rs.ci-m2.plist` after copying the plist there with `__HOME__` replaced. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.
+Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install and enable its timer; the plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.
