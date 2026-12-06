@@ -665,6 +665,12 @@ fn origin_ok(ctx: &Ctx, headers: &HeaderMap) -> bool {
     if !host_allowed(ctx, host) {
         return false;
     }
+    // The desktop renderer uses its private `paseo://app` scheme, which has
+    // no daemon port to compare with Host. Admit it only for loopback Hosts;
+    // host_allowed above continues to enforce the DNS-rebinding boundary.
+    if origin == "paseo://app" && is_loopback_name(&host_only(host)) {
+        return true;
+    }
     let origin_host = origin.split("://").nth(1).unwrap_or(origin);
     same_origin_host(ctx, origin_host, host)
         || ctx
@@ -1754,6 +1760,22 @@ mod tests {
         h.remove(header::ORIGIN);
         h.insert(header::HOST, "anything.example".parse()?);
         assert!(origin_ok(&ctx, &h), "native clients send no Origin");
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_origin_is_allowed_only_for_loopback_hosts() -> anyhow::Result<()> {
+        let ctx = ctx(Config::default())?;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "paseo://app".parse()?);
+        headers.insert(header::HOST, "localhost:7767".parse()?);
+        assert!(origin_ok(&ctx, &headers));
+
+        headers.insert(header::ORIGIN, "paseo://other".parse()?);
+        assert!(!origin_ok(&ctx, &headers));
+        headers.insert(header::ORIGIN, "paseo://app".parse()?);
+        headers.insert(header::HOST, "10.0.0.5:7767".parse()?);
+        assert!(!origin_ok(&ctx, &headers));
         Ok(())
     }
 
