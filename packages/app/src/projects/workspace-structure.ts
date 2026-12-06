@@ -1,6 +1,7 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 import { compareNames, compareText } from "@/utils/collation";
+import { claimGroupAliases, groupAliases } from "./group-aliases";
 import {
   groupProjects,
   placementKey,
@@ -20,6 +21,8 @@ export interface WorkspaceStructureHostPlacement {
 
 export interface WorkspaceStructureProject {
   viewKey: string;
+  /** Every saved-state key this group owns; see group-aliases.ts. The current `viewKey` is first. */
+  aliases: readonly string[];
   projectKey: string | null;
   projectName: string;
   projectKind: WorkspaceDescriptor["projectKind"] | "unknown";
@@ -65,6 +68,16 @@ export function buildWorkspaceStructureProjects(input: {
       groupKeyByPlacement.set(placementKey(member), group.key);
     }
   }
+  const aliasesByGroup = claimGroupAliases(
+    groups.map((group) => ({
+      key: group.key,
+      aliases: groupAliases({
+        key: group.key,
+        memberKeys: group.members.flatMap((member) => (member.key ? [member.key] : [])),
+        placementKeys: group.members.map(placementKey),
+      }),
+    })),
+  );
 
   const workspacesByGroup = new Map<string, WorkspaceSortItem[]>();
   for (const session of input.sessions) {
@@ -84,7 +97,14 @@ export function buildWorkspaceStructureProjects(input: {
   }
 
   return groups
-    .map((group) => buildGroupProject(group, workspacesByGroup.get(group.key) ?? [], input))
+    .map((group) =>
+      buildGroupProject(
+        group,
+        aliasesByGroup.get(group.key) ?? [group.key],
+        workspacesByGroup.get(group.key) ?? [],
+        input,
+      ),
+    )
     .sort(
       (left, right) =>
         compareNames(left.projectName, right.projectName) ||
@@ -115,6 +135,7 @@ function hasSharedIdentity(
 
 function buildGroupProject(
   group: ProjectGroup<PlacementEntry>,
+  aliases: string[],
   workspaces: WorkspaceSortItem[],
   input: { workspaceSort?: WorkspaceSort },
 ): WorkspaceStructureProject {
@@ -124,6 +145,7 @@ function buildGroupProject(
   const nameSource = named ?? first;
   return {
     viewKey: group.key,
+    aliases,
     projectKey: hasSharedIdentity(group, members) ? group.key : null,
     projectName: nameSource
       ? (nameSource.project.projectCustomName ??

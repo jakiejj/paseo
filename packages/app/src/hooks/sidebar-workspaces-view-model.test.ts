@@ -112,6 +112,7 @@ function project(input: {
 }): WorkspaceStructureProject {
   return {
     viewKey: input.projectKey,
+    aliases: [input.projectKey],
     projectKey: input.projectKey,
     projectName: input.projectName ?? input.projectKey,
     projectKind: input.projectKind ?? "git",
@@ -752,6 +753,7 @@ function workspacePlacement(input: {
     serverId,
     workspaceId: input.workspaceId,
     projectViewKey,
+    projectAliases: [projectViewKey],
     projectName: projectViewKey,
     projectKind: "git",
     workspaceKind: "worktree",

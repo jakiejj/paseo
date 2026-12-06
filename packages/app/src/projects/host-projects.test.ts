@@ -14,6 +14,7 @@ import { normalizeWorkspaceDescriptor } from "@/stores/session-store";
 function project(): HostProjectListItem {
   return {
     viewKey: "view:acme/app",
+    aliases: ["view:acme/app"],
     projectKey: "remote:github.com/acme/app",
     projectName: "acme/app",
     projectKind: "git",

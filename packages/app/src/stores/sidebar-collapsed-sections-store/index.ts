@@ -21,12 +21,12 @@ import {
 } from "./state";
 
 interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
-  toggleProjectCollapsed: (projectKey: string) => void;
-  setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
+  toggleProjectCollapsed: (aliases: readonly string[]) => void;
+  setProjectCollapsed: (aliases: readonly string[], collapsed: boolean) => void;
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   toggleSectionCollapsed: (section: CollapsibleSidebarSection) => void;
   toggleShowAllProjects: () => void;
-  toggleSectionProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
+  toggleSectionProjectFold: (section: FoldableSidebarSection, aliases: readonly string[]) => void;
   setSectionProjectExpanded: (
     section: SidebarFoldSection,
     projectViewKeys: readonly string[],
@@ -44,16 +44,15 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       showAllProjects: false,
       expandedFavoriteProjectKeys: new Set(),
       expandedRecentProjectKeys: new Set(),
-      toggleProjectCollapsed: (projectKey) =>
-        set((state) => toggleProjectCollapsed(state, projectKey)),
-      setProjectCollapsed: (projectKey, collapsed) =>
-        set((state) => setProjectCollapsed(state, projectKey, collapsed)),
+      toggleProjectCollapsed: (aliases) => set((state) => toggleProjectCollapsed(state, aliases)),
+      setProjectCollapsed: (aliases, collapsed) =>
+        set((state) => setProjectCollapsed(state, aliases, collapsed)),
       toggleWorkspaceGroupCollapsed: (workspaceGroupKey) =>
         set((state) => toggleWorkspaceGroupCollapsed(state, workspaceGroupKey)),
       toggleSectionCollapsed: (section) => set((state) => toggleSectionCollapsed(state, section)),
       toggleShowAllProjects: () => set((state) => toggleShowAllProjects(state)),
-      toggleSectionProjectFold: (section, projectViewKey) =>
-        set((state) => toggleSectionProjectFold(state, section, projectViewKey)),
+      toggleSectionProjectFold: (section, aliases) =>
+        set((state) => toggleSectionProjectFold(state, section, aliases)),
       setSectionProjectExpanded: (section, projectViewKeys) =>
         set((state) => setSectionProjectExpanded(state, section, projectViewKeys)),
     }),

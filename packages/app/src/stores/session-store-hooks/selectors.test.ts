@@ -56,6 +56,7 @@ function projectDescriptorFromTestWorkspace(workspace: WorkspaceDescriptor): Pro
   return {
     projectId: workspace.projectId,
     projectKey: workspace.projectId,
+    projectRepoKey: workspace.projectId,
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,
     projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
@@ -377,6 +378,7 @@ describe("workspace structure composition", () => {
     const emptyProject: ProjectDescriptor = {
       projectId: "project-a",
       projectKey: "project-a",
+      projectRepoKey: "project-a",
       projectDisplayName: "Project A",
       projectCustomName: null,
       projectCustomIconRevision: null,
@@ -437,6 +439,7 @@ describe("workspace structure composition", () => {
     const emptyProject: ProjectDescriptor = {
       projectId: "empty-project",
       projectKey: "empty-project",
+      projectRepoKey: "empty-project",
       projectDisplayName: "Empty Project",
       projectCustomName: null,
       projectRootPath: "/repo/empty",
@@ -613,6 +616,7 @@ it("a prompt changes only its project's structure and output preserves both proj
 it("applies manual order only when requested without mutating the automatic baseline", () => {
   const project = {
     viewKey: "p",
+    aliases: ["p"],
     projectKey: "p",
     projectName: "P",
     projectKind: "git" as const,

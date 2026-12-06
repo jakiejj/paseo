@@ -2,6 +2,7 @@
 // project. Favorites and Recent are grouped by project, so a row there is found under its project
 // header. Pure, so the list and the keyboard shortcuts read the same split.
 
+import { isGroupMarked } from "@/projects/group-aliases";
 import type {
   SidebarProjectEntry,
   SidebarStateBucket,
@@ -37,6 +38,7 @@ export interface SidebarSectionEntry {
 /** One project's rows inside Favorites or Recent. Cross-host projects arrive as one group. */
 export interface SidebarSectionGroup {
   projectViewKey: string;
+  projectAliases: readonly string[];
   projectName: string;
   /** Most recent first; a busy workspace ranks above every idle one. */
   workspaces: SidebarWorkspacePlacement[];
@@ -106,6 +108,7 @@ function groupByProject(
   for (const workspace of workspaces) {
     const group = groups.get(workspace.projectViewKey) ?? {
       projectViewKey: workspace.projectViewKey,
+      projectAliases: workspace.projectAliases,
       projectName: projectNames.get(workspace.projectViewKey) ?? workspace.projectName,
       workspaces: [],
     };
@@ -184,6 +187,6 @@ export function unfoldedSectionWorkspaces(
   foldedProjectKeys: ReadonlySet<string>,
 ): SidebarWorkspacePlacement[] {
   return groups.flatMap((group) =>
-    foldedProjectKeys.has(group.projectViewKey) ? [] : group.workspaces,
+    isGroupMarked(foldedProjectKeys, group.projectAliases) ? [] : group.workspaces,
   );
 }

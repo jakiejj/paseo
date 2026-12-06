@@ -19,6 +19,7 @@ function makeWorkspace(
     serverId: "srv",
     workspaceId: id,
     projectViewKey,
+    projectAliases: [projectViewKey],
     projectName: "Project",
     projectKind: "git",
     workspaceKind: "worktree",
@@ -50,6 +51,7 @@ function makeProject(
 ): SidebarProjectEntry {
   return {
     viewKey,
+    aliases: [viewKey],
     projectName: "Project",
     projectKind: "git",
     iconWorkingDir: `/repo/${viewKey}`,

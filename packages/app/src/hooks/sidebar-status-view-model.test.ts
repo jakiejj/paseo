@@ -16,6 +16,7 @@ function ws(
     serverId: input.serverId ?? "srv",
     workspaceId: input.workspaceId ?? input.workspaceKey.split(":")[1] ?? "ws",
     projectViewKey: input.projectViewKey ?? "proj",
+    projectAliases: [input.projectViewKey ?? "proj"],
     projectName: input.projectName ?? "Project",
     projectRootPath: input.projectRootPath,
     workspaceDirectory: input.workspaceDirectory ?? "",

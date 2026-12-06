@@ -11,6 +11,7 @@ function placement(workspaceKey: string): SidebarWorkspacePlacement {
     serverId: "s1",
     workspaceId: workspaceKey,
     projectViewKey: "p1",
+    projectAliases: ["p1"],
     projectName: "Project 1",
     projectKind: "git",
     workspaceKind: "worktree",
@@ -21,6 +22,7 @@ function placement(workspaceKey: string): SidebarWorkspacePlacement {
 function project(projectKey: string, workspaces: SidebarWorkspacePlacement[]): SidebarProjectEntry {
   return {
     viewKey: projectKey,
+    aliases: [projectKey],
     projectName: projectKey,
     projectKind: "git",
     iconWorkingDir: "",

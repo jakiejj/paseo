@@ -41,6 +41,7 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
     workspaceId: id,
     serverId: "srv",
     projectViewKey: "prj-view",
+    projectAliases: ["prj-view"],
     projectName: "Repo",
     projectRootPath: "/repo",
     workspaceDirectory: `/repo/${id}`,

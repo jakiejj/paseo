@@ -22,6 +22,7 @@ function placement(id: string, projectViewKey: string, serverId = "a"): SidebarW
     serverId,
     workspaceId: id,
     projectViewKey,
+    projectAliases: [projectViewKey],
     projectName: projectViewKey,
     projectKind: "git",
     workspaceKind: "worktree",
@@ -32,6 +33,7 @@ function placement(id: string, projectViewKey: string, serverId = "a"): SidebarW
 function project(viewKey: string, workspaces: SidebarWorkspacePlacement[]): SidebarProjectEntry {
   return {
     viewKey,
+    aliases: [viewKey],
     projectName: viewKey,
     projectKind: "git",
     iconWorkingDir: `/repo/${viewKey}`,

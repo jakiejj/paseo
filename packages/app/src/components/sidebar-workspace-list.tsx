@@ -250,7 +250,7 @@ interface SidebarWorkspaceListProps {
   hasActiveProjectFilter: boolean;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   collapsedProjectKeys: ReadonlySet<string>;
-  onToggleProjectCollapsed: (projectViewKey: string) => void;
+  onToggleProjectCollapsed: (aliases: readonly string[]) => void;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   groupMode: SidebarGroupMode;
   isRefreshing?: boolean;
@@ -1663,7 +1663,7 @@ function ProjectBlock({
   selectionEnabled: boolean;
   showShortcutBadges: boolean;
   shortcutIndexByWorkspaceKey: Map<string, number>;
-  onToggleCollapsed: (projectViewKey: string) => void;
+  onToggleCollapsed: (aliases: readonly string[]) => void;
   /** "Show more" on this project's workspaces, owned by the list so a drop's remount keeps it. */
   workspacesExpanded: boolean;
   onToggleWorkspacesExpanded: (projectViewKey: string) => void;
@@ -1791,8 +1791,8 @@ function ProjectBlock({
   });
 
   const handleToggleCollapsed = useCallback(() => {
-    onToggleCollapsed(project.viewKey);
-  }, [onToggleCollapsed, project.viewKey]);
+    onToggleCollapsed(project.aliases);
+  }, [onToggleCollapsed, project.aliases]);
 
   const handleToggleWorkspacesExpanded = useCallback(() => {
     onToggleWorkspacesExpanded(project.viewKey);
@@ -2006,7 +2006,7 @@ function SidebarSectionProjectHeader({
   iconDataUri: string | null;
   folded: boolean;
   foldedIndicator: FoldedHeaderIndicator | null;
-  onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
+  onToggleProjectFold: (section: FoldableSidebarSection, aliases: readonly string[]) => void;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   onWorkspacePress?: () => void;
@@ -2033,8 +2033,8 @@ function SidebarSectionProjectHeader({
     displayName,
   });
   const onToggle = useCallback(() => {
-    onToggleProjectFold(section, project?.viewKey ?? "");
-  }, [onToggleProjectFold, section, project?.viewKey]);
+    onToggleProjectFold(section, project?.aliases ?? []);
+  }, [onToggleProjectFold, section, project?.aliases]);
   if (!project || !rowModel) return null;
   return (
     <View testID={testID}>
@@ -2071,6 +2071,7 @@ const NO_DRAG = () => {};
 
 const EMPTY_SECTION_PROJECT: SidebarProjectEntry = {
   viewKey: "",
+  aliases: [],
   projectName: "",
   projectKind: "directory",
   iconWorkingDir: "",
@@ -2108,7 +2109,7 @@ function SidebarSectionList({
   groups: readonly SidebarSectionGroup[];
   renderRow: (workspace: SidebarWorkspacePlacement) => ReactElement;
   foldedProjectKeys: ReadonlySet<string>;
-  onToggleProjectFold: (section: FoldableSidebarSection, projectViewKey: string) => void;
+  onToggleProjectFold: (section: FoldableSidebarSection, aliases: readonly string[]) => void;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   indicatorByViewKey: ReadonlyMap<string, FoldedHeaderIndicator>;
   projectByViewKey: ReadonlyMap<string, SidebarProjectEntry>;
@@ -2414,19 +2415,11 @@ function ProjectModeList({
   );
   // Folded is the default: a section folds every project the user has not expanded.
   const foldedFavoriteProjectKeys = useMemo(
-    () =>
-      foldedKeysFor(
-        expandedFavoriteProjectKeys,
-        projects.map((project) => project.viewKey),
-      ),
+    () => foldedKeysFor(expandedFavoriteProjectKeys, projects),
     [expandedFavoriteProjectKeys, projects],
   );
   const foldedRecentProjectKeys = useMemo(
-    () =>
-      foldedKeysFor(
-        expandedRecentProjectKeys,
-        projects.map((project) => project.viewKey),
-      ),
+    () => foldedKeysFor(expandedRecentProjectKeys, projects),
     [expandedRecentProjectKeys, projects],
   );
   const toggleSectionProjectFold = useSidebarCollapsedSectionsStore(
@@ -2525,9 +2518,9 @@ function ProjectModeList({
   );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
-    favorites: favorites.map((group) => group.projectViewKey),
-    recent: recent.map((group) => group.projectViewKey),
-    projects: unpinnedProjects.map((project) => project.viewKey),
+    favorites: favorites.flatMap((group) => group.projectAliases),
+    recent: recent.flatMap((group) => group.projectAliases),
+    projects: unpinnedProjects.flatMap((project) => project.aliases),
   };
   useEffect(() => registerSidebarFoldTargets(() => foldTargetsRef.current), []);
 

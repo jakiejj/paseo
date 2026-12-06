@@ -4,6 +4,7 @@ import { buildNewWorkspaceProjectIconTargets } from "./project-icon-targets";
 
 const project: HostProjectListItem = {
   viewKey: "project-view",
+  aliases: ["project-view"],
   projectKey: "remote:github.com/acme/app",
   projectName: "app",
   projectKind: "git",

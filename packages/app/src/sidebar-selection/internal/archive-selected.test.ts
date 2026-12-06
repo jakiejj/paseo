@@ -14,6 +14,7 @@ function makeEntry(
     workspaceKey: `srv:${overrides.workspaceId}`,
     serverId: "srv",
     projectViewKey: "prj-view",
+    projectAliases: ["prj-view"],
     projectName: "Repo",
     projectRootPath: "/repo",
     workspaceDirectory: `/repo/${overrides.workspaceId}`,

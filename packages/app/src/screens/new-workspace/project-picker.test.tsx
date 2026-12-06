@@ -13,6 +13,7 @@ function project(input: {
 }): HostProjectListItem {
   return {
     ...input,
+    aliases: [input.viewKey],
     projectKind: "git",
     iconWorkingDir: `/work/${input.projectId}`,
     hosts: [

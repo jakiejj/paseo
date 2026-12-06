@@ -57,6 +57,7 @@ describe("sidebar order keys that end in whitespace", () => {
     const projects: SidebarProjectEntry[] = [
       {
         viewKey: PROJECT_KEY,
+        aliases: [PROJECT_KEY],
         projectName: "Reklamation ",
         projectKind: "non_git",
         iconWorkingDir: "/home/u/Reklamation ",

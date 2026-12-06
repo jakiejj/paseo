@@ -8,6 +8,7 @@ function workspace(workspaceId: string, projectViewKey: string): SidebarWorkspac
     serverId: "host",
     workspaceId,
     projectViewKey,
+    projectAliases: [projectViewKey],
     projectName: projectViewKey,
     projectRootPath: `/repo/${projectViewKey}`,
     workspaceDirectory: `/repo/${projectViewKey}/${workspaceId}`,

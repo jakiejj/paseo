@@ -12,6 +12,7 @@ function projectFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor
     // A daemon always derives a key for every project, so fixtures carry one too.
     // Same key on two hosts means the same project, which is what grouping asserts.
     projectKey: workspace.projectId,
+    projectRepoKey: workspace.projectId,
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,
     projectRootPath: workspace.projectRootPath,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isGroupMarked, setGroupMarked } from "@/projects/group-aliases";
 
 export interface CollapsedProjectsState {
   /**
@@ -80,36 +81,36 @@ const EXPANDED_FIELD = {
 } as const satisfies Record<SidebarFoldSection, keyof CollapsedProjectsState>;
 
 /**
- * The folded projects among `projectViewKeys`: every one the user has not expanded. Screens derive
- * their folded sets this way, so a project with no saved state is folded.
+ * The folded projects among `projects`: every one none of whose aliases the user has expanded.
+ * Screens derive their folded sets this way, so a project with no saved state is folded.
  */
 export function foldedKeysFor(
   expanded: ReadonlySet<string>,
-  projectViewKeys: readonly string[],
+  projects: readonly { viewKey: string; aliases: readonly string[] }[],
 ): Set<string> {
-  return new Set(projectViewKeys.filter((key) => !expanded.has(key)));
+  return new Set(
+    projects.filter((project) => !isGroupMarked(expanded, project.aliases)).map((p) => p.viewKey),
+  );
 }
 
-/** Whether one section's project is folded: folded unless the user expanded it. */
+/** Whether one section's project is folded: folded unless the user expanded it under any alias. */
 export function isSectionProjectFolded(
   state: CollapsedProjectsState,
   section: SidebarFoldSection,
-  projectViewKey: string,
+  aliases: readonly string[],
 ): boolean {
-  return !state[EXPANDED_FIELD[section]].has(projectViewKey);
+  return !isGroupMarked(state[EXPANDED_FIELD[section]], aliases);
 }
 
-/** Flip one section's project between folded and expanded. */
+/** Flip one section's project between folded and expanded, under every alias of its group. */
 export function toggleSectionProjectFold(
   state: CollapsedProjectsState,
   section: FoldableSidebarSection,
-  projectViewKey: string,
+  aliases: readonly string[],
 ): CollapsedProjectsState {
-  const expanded = state[EXPANDED_FIELD[section]];
-  const keys = expanded.has(projectViewKey)
-    ? [...expanded].filter((key) => key !== projectViewKey)
-    : [...expanded, projectViewKey];
-  return setSectionProjectExpanded(state, section, keys);
+  const field = EXPANDED_FIELD[section];
+  const expanded = isGroupMarked(state[field], aliases);
+  return { ...state, [field]: setGroupMarked(state[field], aliases, !expanded) };
 }
 
 /** Replace one section's expanded projects: every other project in it stays folded. */
@@ -125,18 +126,16 @@ export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedP
   return { ...state, showAllProjects: !state.showAllProjects };
 }
 
-/** Show more: flip a project between folded and expanded. */
+/** Show more: flip a project between folded and expanded, under every alias of its group. */
 export function toggleProjectCollapsed(
   state: CollapsedProjectsState,
-  projectKey: string,
+  aliases: readonly string[],
 ): CollapsedProjectsState {
-  const next = new Set(state.expandedProjectKeys);
-  if (next.has(projectKey)) {
-    next.delete(projectKey);
-  } else {
-    next.add(projectKey);
-  }
-  return { ...state, expandedProjectKeys: next };
+  const expanded = isGroupMarked(state.expandedProjectKeys, aliases);
+  return {
+    ...state,
+    expandedProjectKeys: setGroupMarked(state.expandedProjectKeys, aliases, !expanded),
+  };
 }
 
 export function toggleWorkspaceGroupCollapsed(
@@ -154,16 +153,13 @@ export function toggleWorkspaceGroupCollapsed(
 
 export function setProjectCollapsed(
   state: CollapsedProjectsState,
-  projectKey: string,
+  aliases: readonly string[],
   collapsed: boolean,
 ): CollapsedProjectsState {
-  const next = new Set(state.expandedProjectKeys);
-  if (collapsed) {
-    next.delete(projectKey);
-  } else {
-    next.add(projectKey);
-  }
-  return { ...state, expandedProjectKeys: next };
+  return {
+    ...state,
+    expandedProjectKeys: setGroupMarked(state.expandedProjectKeys, aliases, !collapsed),
+  };
 }
 
 export function serializeCollapsedProjects(state: CollapsedProjectsState): {

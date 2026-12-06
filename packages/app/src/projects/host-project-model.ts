@@ -32,8 +32,10 @@ export function hostProjectFromRoute(route: HostProjectRouteContext): HostProjec
   if (!projectId || !iconWorkingDir) {
     return null;
   }
+  const viewKey = createProjectViewKey({ kind: "placement", serverId: route.serverId, projectId });
   return {
-    viewKey: createProjectViewKey({ kind: "placement", serverId: route.serverId, projectId }),
+    viewKey,
+    aliases: [viewKey],
     projectKey: null,
     projectName: trimOptional(route.displayName) || projectId,
     projectKind: "unknown",
@@ -66,12 +68,14 @@ export function hostProjectFromWorkspace(input: {
     return null;
   }
   const canCreate = canCreateWorktreeForProjectKind(input.workspace.projectKind);
+  const viewKey = createProjectViewKey({
+    kind: "placement",
+    serverId: input.serverId,
+    projectId,
+  });
   return {
-    viewKey: createProjectViewKey({
-      kind: "placement",
-      serverId: input.serverId,
-      projectId,
-    }),
+    viewKey,
+    aliases: [viewKey],
     projectKey: input.workspace.project?.projectKey ?? null,
     projectName: input.workspace.projectDisplayName || projectId,
     projectKind: input.workspace.projectKind,

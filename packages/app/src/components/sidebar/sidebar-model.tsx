@@ -53,7 +53,7 @@ interface SidebarModel extends SidebarWorkspacesListResult {
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
   collapsedProjectKeys: ReadonlySet<string>;
-  toggleProjectCollapsed: (projectViewKey: string) => void;
+  toggleProjectCollapsed: (aliases: readonly string[]) => void;
   shortcutModel: SidebarShortcutModel;
   sections: SidebarSections;
 }
@@ -185,21 +185,17 @@ export function SidebarModelProvider({
   );
   const [now, setNow] = useState(Date.now);
   // Folded is the default: these are the projects the user has not expanded, by section.
-  const allProjectKeys = useMemo(
-    () => list.projects.map((project) => project.viewKey),
-    [list.projects],
-  );
   const collapsedProjectKeys = useMemo(
-    () => foldedKeysFor(expandedProjectKeys, allProjectKeys),
-    [allProjectKeys, expandedProjectKeys],
+    () => foldedKeysFor(expandedProjectKeys, list.projects),
+    [list.projects, expandedProjectKeys],
   );
   const foldedFavoriteProjectKeys = useMemo(
-    () => foldedKeysFor(expandedFavoriteProjectKeys, allProjectKeys),
-    [allProjectKeys, expandedFavoriteProjectKeys],
+    () => foldedKeysFor(expandedFavoriteProjectKeys, list.projects),
+    [list.projects, expandedFavoriteProjectKeys],
   );
   const foldedRecentProjectKeys = useMemo(
-    () => foldedKeysFor(expandedRecentProjectKeys, allProjectKeys),
-    [allProjectKeys, expandedRecentProjectKeys],
+    () => foldedKeysFor(expandedRecentProjectKeys, list.projects),
+    [list.projects, expandedRecentProjectKeys],
   );
   const projectionInput = useMemo(
     () => ({

@@ -9,6 +9,7 @@ import {
 function projectFor(serverId: string, key = "project"): HostProjectListItem {
   return {
     viewKey: `view:${serverId}:${key}`,
+    aliases: [`view:${serverId}:${key}`],
     projectKey: key,
     projectName: key,
     projectKind: "git",

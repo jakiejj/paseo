@@ -11,11 +11,7 @@ export function useSidebarShortcutModel(input: { projects: SidebarProjectEntry[]
   );
   // Folded is the default: the projects the user has not expanded.
   const collapsedProjectKeys = useMemo(
-    () =>
-      foldedKeysFor(
-        expandedProjectKeys,
-        projects.map((project) => project.viewKey),
-      ),
+    () => foldedKeysFor(expandedProjectKeys, projects),
     [expandedProjectKeys, projects],
   );
   const setProjectCollapsed = useSidebarCollapsedSectionsStore(

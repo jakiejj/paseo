@@ -24,6 +24,7 @@ export interface SidebarWorkspacePlacement {
   serverId: string;
   workspaceId: string;
   projectViewKey: string;
+  projectAliases: readonly string[];
   projectName: string;
   projectRootPath?: string;
   workspaceDirectory?: string;
@@ -61,6 +62,7 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
 
 export interface SidebarProjectEntry {
   viewKey: string;
+  aliases: readonly string[];
   projectName: string;
   projectKind: WorkspaceStructureProject["projectKind"];
   iconWorkingDir: string;
@@ -147,6 +149,8 @@ export function createSidebarWorkspaceEntry(input: {
   serverId: string;
   workspace: WorkspaceDescriptor;
   projectViewKey?: string;
+  /** The project group's saved-state aliases; a standalone entry is its own alias. */
+  projectAliases?: readonly string[];
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
 }): SidebarWorkspaceEntry {
@@ -157,6 +161,7 @@ export function createSidebarWorkspaceEntry(input: {
     serverId: input.serverId,
     workspaceId: input.workspace.id,
     projectViewKey,
+    projectAliases: input.projectAliases ?? [projectViewKey],
     projectName: projectNameForWorkspace(input.workspace),
     projectRootPath: input.workspace.projectRootPath,
     workspaceDirectory: input.workspace.workspaceDirectory,
@@ -297,6 +302,7 @@ function createStructuralWorkspaceEntry(input: {
     serverId: identity.serverId,
     workspaceId: identity.workspaceId,
     projectViewKey: input.project.viewKey,
+    projectAliases: input.project.aliases,
     projectName: input.project.projectName,
     projectRootPath: input.project.iconWorkingDir,
     workspaceDirectory: undefined,
@@ -376,6 +382,7 @@ export function buildSidebarWorkspaceEntries(input: {
       serverId: placement.serverId,
       workspace,
       projectViewKey: placement.projectViewKey,
+      projectAliases: placement.projectAliases,
       pendingCreateAttempts: input.pendingCreateAttempts,
       workspaceAgentActivity: session.workspaceAgentActivity,
     });
@@ -428,6 +435,7 @@ export function buildSidebarProjectsFromStructure(input: {
   return buildSidebarProjectsFromHostProjects({
     projects: input.projects.map((project) => ({
       viewKey: project.viewKey,
+      aliases: project.aliases,
       projectKey: project.projectKey,
       projectName: project.projectName,
       projectKind: project.projectKind,
@@ -447,6 +455,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
 
   return input.projects.map((project) => ({
     viewKey: project.viewKey,
+    aliases: project.aliases,
     projectName: project.projectName,
     projectKind: project.projectKind,
     iconWorkingDir: project.iconWorkingDir,

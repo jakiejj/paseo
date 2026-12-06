@@ -34,7 +34,9 @@ export function placementKey(input: { serverId: string; projectId: string }): st
   return JSON.stringify([input.serverId, input.projectId]);
 }
 
-export function groupProjects<T extends ProjectGroupInput>(inputs: readonly T[]): ProjectGroup<T>[] {
+export function groupProjects<T extends ProjectGroupInput>(
+  inputs: readonly T[],
+): ProjectGroup<T>[] {
   const rooted = new Map<string, T[]>();
   const rootless: T[] = [];
   const plain: T[] = [];
@@ -70,7 +72,10 @@ export function groupProjects<T extends ProjectGroupInput>(inputs: readonly T[])
   return [...rootGroups, ...standalone.map(rootlessGroup)];
 }
 
-function rootedGroup<T extends ProjectGroupInput>(root: string, members: readonly T[]): ProjectGroup<T> {
+function rootedGroup<T extends ProjectGroupInput>(
+  root: string,
+  members: readonly T[],
+): ProjectGroup<T> {
   return { key: `root:${root}`, rootCommit: root, members: sortedMembers(members) };
 }
 

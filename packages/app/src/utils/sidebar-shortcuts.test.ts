@@ -27,6 +27,7 @@ function workspace(input: {
     serverId: input.serverId,
     workspaceId: input.workspaceId,
     projectViewKey: input.projectKey ?? "project-default",
+    projectAliases: [input.projectKey ?? "project-default"],
     projectName: input.projectKey ?? "Project",
     workspaceDirectory: input.workspaceDirectory,
     workspaceDirectoryLabel: input.workspaceDirectory,
@@ -50,6 +51,7 @@ function workspace(input: {
 function project(projectKey: string, workspaces: SidebarWorkspaceEntry[]): SidebarProjectEntry {
   return {
     viewKey: projectKey,
+    aliases: [projectKey],
     projectName: projectKey,
     projectKind: "git",
     iconWorkingDir: workspaces[0]?.workspaceDirectory ?? "",

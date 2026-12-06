@@ -2,6 +2,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
+import { isGroupMarked } from "@/projects/group-aliases";
 import type { StatusGroup } from "@/hooks/sidebar-status-view-model";
 
 export interface SidebarShortcutWorkspaceTarget {
@@ -36,7 +37,7 @@ export function buildSidebarShortcutModel(input: {
   return buildSidebarShortcutSections({
     sections: input.projects.map((project) => ({
       workspaces: project.workspaces,
-      collapsed: input.collapsedProjectKeys.has(project.viewKey),
+      collapsed: isGroupMarked(input.collapsedProjectKeys, project.aliases),
     })),
     shortcutLimit: input.shortcutLimit,
   });

@@ -16,6 +16,7 @@ function workspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorks
     serverId: "srv",
     workspaceId: "ws-root",
     projectViewKey: "project-1",
+    projectAliases: ["project-1"],
     projectName: "paseo",
     workspaceDirectory: "/repo",
     workspaceDirectoryLabel: "/repo",
@@ -55,6 +56,7 @@ function project(overrides: ProjectOverrides = {}): SidebarProjectEntry {
   );
   return {
     viewKey: "project-1",
+    aliases: ["project-1"],
     projectName: "paseo",
     projectKind,
     iconWorkingDir: "/repo",

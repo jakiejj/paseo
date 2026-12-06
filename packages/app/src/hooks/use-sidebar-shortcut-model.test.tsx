@@ -18,6 +18,7 @@ function workspace(projectKey: string, workspaceId: string): SidebarWorkspaceEnt
     serverId: "srv",
     workspaceId,
     projectViewKey: projectKey,
+    projectAliases: [projectKey],
     projectName: projectKey,
     projectRootPath: `/repo/${projectKey}`,
     workspaceDirectory: `/repo/${projectKey}/${workspaceId}`,
@@ -42,6 +43,7 @@ function workspace(projectKey: string, workspaceId: string): SidebarWorkspaceEnt
 function project(projectKey: string): SidebarProjectEntry {
   return {
     viewKey: projectKey,
+    aliases: [projectKey],
     projectName: projectKey,
     projectKind: "git",
     iconWorkingDir: `/repo/${projectKey}`,

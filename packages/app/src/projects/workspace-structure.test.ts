@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
-import { buildWorkspaceStructureProjects, createProjectViewKey } from "./workspace-structure";
+import { buildWorkspaceStructureProjects } from "./workspace-structure";
 
 function project(input: {
   id: string;
