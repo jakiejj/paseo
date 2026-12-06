@@ -869,6 +869,9 @@ class AdapterDaemonClient {
         workspaceSetupRun: true,
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
+        // The app's Created and Last prompt sorts (projects/workspace-structure.ts) read each
+        // workspace's times, which the app derives from the Rust workspace and agent records.
+        workspaceSortTimes: true,
         // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.

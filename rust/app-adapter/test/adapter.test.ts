@@ -670,6 +670,13 @@ describe("worktree setup", () => {
     expect(features).toMatchObject({ workspaceSetupObservation: true, workspaceSetupRun: true });
   });
 
+  it("advertises the sort times the app's automatic workspace sorts need", async () => {
+    const c = client();
+    await c.connect();
+    const features = c.getLastServerInfoMessage()?.features;
+    expect(features).toMatchObject({ workspaceSortTimes: true });
+  });
+
   it("reports refused setup runs as errors", async () => {
     let started = false;
     daemon.methods.set("workspace.setup.run", (p) => {
