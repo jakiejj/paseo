@@ -1619,3 +1619,41 @@ async fn clients_list_shows_each_connection_with_its_identity() -> anyhow::Resul
     drop(ws);
     Ok(())
 }
+
+/// `daemon.clients` is live: a subscriber gets the list, then each change as a fresh list.
+#[tokio::test]
+async fn clients_topic_sends_the_list_then_each_change() -> anyhow::Result<()> {
+    let (ctx, url) = start().await?;
+    let (_, token) = ctx.auth.issue_client("owner").await?;
+    let mut watcher = raw(&url, &token).await?;
+    watcher
+        .send(Message::Text(
+            json!({"id": 3, "sub": "daemon.clients", "params": {}})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+    let first = loop {
+        let m = next_msg(&mut watcher).await?;
+        if m.snapshot.is_some() {
+            break m;
+        }
+    };
+    assert_eq!(
+        first.snapshot.unwrap()["sessions"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let _second = raw(&url, &token).await?;
+    let change = loop {
+        let m = next_msg(&mut watcher).await?;
+        if m.delta.is_some() {
+            break m;
+        }
+    };
+    assert_eq!(
+        change.delta.unwrap()["sessions"].as_array().map(Vec::len),
+        Some(2)
+    );
+    Ok(())
+}

@@ -10,8 +10,8 @@ use paseo_protocol::Hello;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::ApiResult;
 use crate::registry::{Empty, MethodOpts, Registry};
+use crate::{ApiError, ApiResult};
 
 /// Cleans a client-claimed display string: control characters and bidi overrides are dropped,
 /// line and tab breaks become spaces, runs of spaces collapse, and the ends are trimmed.
@@ -100,10 +100,23 @@ struct Live {
 
 /// The connections open now, by session id. A connection is registered once its hello is in and
 /// leaves when its [`ConnectionGuard`] drops.
-#[derive(Default)]
 pub struct ClientRegistry {
     next: AtomicU64,
     live: Mutex<BTreeMap<u64, Live>>,
+    /// One message per change to the list, numbered; `daemon.clients` subscribers read these.
+    changes: tokio::sync::broadcast::Sender<u64>,
+    changed: AtomicU64,
+}
+
+impl Default for ClientRegistry {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::new(0),
+            live: Mutex::new(BTreeMap::new()),
+            changes: tokio::sync::broadcast::channel(64).0,
+            changed: AtomicU64::new(0),
+        }
+    }
 }
 
 /// Keeps one connection listed; dropping it removes the connection.
@@ -117,6 +130,7 @@ impl Drop for ConnectionGuard {
         if let Ok(mut live) = self.registry.live.lock() {
             live.remove(&self.id);
         }
+        self.registry.announce();
     }
 }
 
@@ -155,10 +169,17 @@ impl ClientRegistry {
         if let Ok(mut live) = self.live.lock() {
             live.insert(id, Live { session });
         }
+        self.announce();
         ConnectionGuard {
             registry: self.clone(),
             id,
         }
+    }
+
+    /// Tell live subscribers the list changed.
+    fn announce(&self) {
+        let seq = self.changed.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.changes.send(seq);
     }
 
     /// The connections open now, oldest first.
@@ -175,8 +196,45 @@ pub struct ClientsList {
     pub sessions: Vec<ClientSession>,
 }
 
+/// `daemon.clients`: the connections, live. Each subscriber gets the list, then the whole list
+/// again after every change, so a reader never has to merge deltas.
+pub fn register_topic(reg: &mut Registry) {
+    reg.topic::<Empty, _, _>(
+        "daemon.clients",
+        MethodOpts::client("Connected clients, live: the list, then the list after each change"),
+        |req| async move {
+            let registry = req
+                .ctx
+                .services
+                .get::<ClientRegistry>()
+                .ok_or_else(|| ApiError::unavailable("no client registry on this daemon"))?;
+            let rx = registry.changes.subscribe();
+            let snapshot = serde_json::to_value(ClientsList {
+                sessions: registry.list(),
+            })
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+            let watcher = registry.clone();
+            let events = crate::changes::broadcast_events(rx, move |seq: u64| {
+                let sessions = watcher.list();
+                Some(crate::registry::SubEvent::Delta {
+                    seq,
+                    delta: serde_json::json!({ "sessions": sessions }),
+                })
+            });
+            Ok(crate::registry::Subscription {
+                snapshot: Some(snapshot),
+                seq: 0,
+                binary: false,
+                watch: None,
+                events,
+            })
+        },
+    );
+}
+
 /// `daemon.clients.list`: the connections the Devices view shows.
 pub fn register_list(reg: &mut Registry) {
+    register_topic(reg);
     reg.method(
         "daemon.clients.list",
         MethodOpts::client(
