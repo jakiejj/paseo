@@ -38,6 +38,10 @@ import {
   ARCHIVE_BUTTON_FOOTPRINT,
   SidebarWorkspaceArchiveButton,
 } from "@/components/sidebar/sidebar-workspace-menu";
+import {
+  FAVORITE_BUTTON_FOOTPRINT,
+  SidebarWorkspaceFavoriteButton,
+} from "@/components/sidebar/sidebar-workspace-favorite-button";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 
 const needsInputColorMapping = (theme: Theme) => ({
@@ -554,6 +558,9 @@ export function SidebarWorkspaceTrailingActionOverlay({
   scrimBackdrop,
   workspaceKey,
   onArchiveButtonPress,
+  showFavoriteButton = false,
+  serverId,
+  workspaceId,
   showArchiveIndicator = false,
   children,
 }: {
@@ -566,6 +573,10 @@ export function SidebarWorkspaceTrailingActionOverlay({
    * the scrim widens to cover it rather than the slot reserving its width.
    */
   onArchiveButtonPress?: () => void;
+  /** Puts the row's star first among the hover actions; the scrim widens to cover it too. */
+  showFavoriteButton?: boolean;
+  serverId?: string;
+  workspaceId?: string;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
   showArchiveIndicator?: boolean;
   children: ReactNode;
@@ -602,11 +613,23 @@ export function SidebarWorkspaceTrailingActionOverlay({
       {scrimBackdrop ? (
         <TrailingActionScrim
           backdrop={scrimBackdrop}
-          width={onArchiveButtonPress ? SCRIM_WIDTH + ARCHIVE_BUTTON_FOOTPRINT : SCRIM_WIDTH}
+          width={
+            SCRIM_WIDTH +
+            (onArchiveButtonPress ? ARCHIVE_BUTTON_FOOTPRINT : 0) +
+            (showFavoriteButton ? FAVORITE_BUTTON_FOOTPRINT : 0)
+          }
           testID="sidebar-workspace-trailing-scrim"
         />
       ) : null}
       <View style={sidebarWorkspaceRowStyles.trailingActionOverlay}>
+        {showFavoriteButton ? (
+          <SidebarWorkspaceFavoriteButton
+            workspaceKey={workspaceKey}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            hovered
+          />
+        ) : null}
         {onArchiveButtonPress ? (
           <SidebarWorkspaceArchiveButton
             workspaceKey={workspaceKey}

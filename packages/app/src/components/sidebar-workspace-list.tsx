@@ -699,6 +699,8 @@ function WorkspaceRowRightGroup({
     showArchiveIndicator,
   });
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
+  // The hover actions overlay the title from the right; the star joins them so they never cover it.
+  const starInActions = showArchiveButton;
 
   return (
     <>
@@ -710,6 +712,7 @@ function WorkspaceRowRightGroup({
         serverId={workspace.serverId}
         workspaceId={workspace.workspaceId}
         hovered={isHovered}
+        concealed={starInActions}
       />
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot reserveWidth={reserveSlotWidth}>
@@ -725,6 +728,9 @@ function WorkspaceRowRightGroup({
             scrimBackdrop={showScrim ? backdrop : undefined}
             workspaceKey={workspace.workspaceKey}
             onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
+            showFavoriteButton={starInActions}
+            serverId={workspace.serverId}
+            workspaceId={workspace.workspaceId}
             showArchiveIndicator={showArchivingSpinner}
           >
             {onArchive ? (

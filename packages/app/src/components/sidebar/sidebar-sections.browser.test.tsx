@@ -5,6 +5,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { PortalProvider } from "@gorhom/portal";
 
 // The sections are a Rust-build layout; the TypeScript build keeps plain project groups.
 vi.mock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
@@ -17,6 +18,7 @@ vi.mock("expo-router", () => ({
 import { SidebarModelProvider, useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
 import { ToastProvider } from "@/contexts/toast-context";
+import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
@@ -182,6 +184,18 @@ function click(testId: string) {
 
 const SHOW_MORE = "projects-show-more";
 
+/** A hovered row opens its hover card through a portal, so the sidebar needs the portal host. */
+function SidebarUnderTest() {
+  return (
+    <PortalProvider>
+      <SidebarModelProvider active>
+        <ModelList />
+      </SidebarModelProvider>
+      <FloatingPanelPortalHost />
+    </PortalProvider>
+  );
+}
+
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
@@ -221,9 +235,7 @@ describe("sidebar sections", () => {
             <SafeAreaProvider>
               <KeyboardActionDispatcherProvider>
                 <ToastProvider>
-                  <SidebarModelProvider active>
-                    <ModelList />
-                  </SidebarModelProvider>
+                  <SidebarUnderTest />
                 </ToastProvider>
               </KeyboardActionDispatcherProvider>
             </SafeAreaProvider>
@@ -344,6 +356,43 @@ describe("sidebar sections", () => {
 
     act(() => starOf("busy")!.click());
     expect(starToggles.workspaceIds).toEqual(["busy"]);
+  });
+
+  it("shows a hovered row's star beside its archive button, neither covering the other", () => {
+    const key = `${SERVER_ID}:touched`;
+    const row = byTestId(`sidebar-workspace-row-${key}`);
+    act(() => {
+      row!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    });
+    const star = byTestId(`sidebar-workspace-favorite-button-${key}`);
+    const archive = byTestId(`sidebar-workspace-archive-button-${key}`);
+    const scrim = row!.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspace-trailing-scrim"]',
+    );
+    expect(star).not.toBeNull();
+    expect(archive).not.toBeNull();
+    expect(scrim, "hovering shows the scrim").toBeTruthy();
+    // The scrim ignores the pointer, so hit testing skips it; let it take hits to see what paints on top.
+    for (const node of [scrim!, ...scrim!.querySelectorAll<HTMLElement>("*")]) {
+      node.style.pointerEvents = "auto";
+    }
+    // The row's own topmost layer at a control's centre; the hover card, a portal, may cover the row.
+    const topmostInRow = (control: HTMLElement) => {
+      const box = control.getBoundingClientRect();
+      return document
+        .elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        .find((node) => row!.contains(node));
+    };
+    for (const control of [star!, archive!]) {
+      const hit = topmostInRow(control);
+      expect(
+        control.contains(hit ?? null),
+        `${control.dataset.testid}: ${hit?.outerHTML.slice(0, 80)}`,
+      ).toBe(true);
+    }
+    act(() => {
+      row!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+    });
   });
 
   it("every project header shows its latest workspace's indicator, folded or expanded", async () => {
