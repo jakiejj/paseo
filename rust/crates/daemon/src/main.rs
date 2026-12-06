@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+mod usage_cli;
+
 use paseo_core::client::{Client, ClientEvent};
 use paseo_core::config::Config;
 use paseo_daemon::attach::{End, write_out};
@@ -101,6 +103,11 @@ enum Cmd {
     },
     /// Hosts in the cluster with reachability (`host.list`).
     Hosts,
+    /// Local feature and RPC use counts (docs/feature-usage.md).
+    Usage {
+        #[command(subcommand)]
+        cmd: UsageCmd,
+    },
     /// Create, join and link a cluster.
     Cluster {
         #[command(subcommand)]
@@ -189,6 +196,21 @@ enum DebugCmd {
     Dump {
         /// Only these tables (default: all).
         tables: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum UsageCmd {
+    /// Feature and RPC uses, most used first. `--unused` lists RPC methods with no use.
+    Features {
+        /// Only the last N days, like `30d`; all-time when omitted.
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        unused: bool,
+        /// Sum across every reachable cluster host.
+        #[arg(long)]
+        all_hosts: bool,
     },
 }
 
@@ -1407,6 +1429,13 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             }
         },
         Cmd::Hosts => api.show(View::Hosts, "host.list", Value::Null).await?,
+        Cmd::Usage { cmd } => match cmd {
+            UsageCmd::Features {
+                since,
+                unused,
+                all_hosts,
+            } => usage_cli::features(api, since, unused, all_hosts).await?,
+        },
         Cmd::Skill { cmd } => match cmd {
             SkillCmd::Ls => api.show(View::Skills, "skill.list", Value::Null).await?,
             SkillCmd::Add { url, path, name } => {
