@@ -65,6 +65,10 @@ pub struct Timeline {
     /// Tool calls a subagent made (see [`subagent_update`]). Kept across
     /// turns: a background subagent outlives the turn that launched it.
     subagent_tools: HashSet<String>,
+    /// Tool calls the provider reports as outliving their turn (`outlivesTurn`): a running
+    /// shell the turn started. `end_turn` leaves them open, so their completion updates the
+    /// same row. Forgotten once the call completes or fails.
+    outliving_tools: HashSet<String>,
 }
 
 impl Timeline {
@@ -88,6 +92,7 @@ impl Timeline {
             plugin,
             mcp_servers: vec![],
             subagent_tools: HashSet::new(),
+            outliving_tools: HashSet::new(),
         }
     }
 
@@ -189,9 +194,13 @@ impl Timeline {
     pub fn end_turn(&mut self) -> Vec<Effect> {
         let mut out = self.close_open();
         self.names.clear();
-        let mut tools: Vec<_> = self
+        let (outliving, closing): (Vec<_>, Vec<_>) = self
             .tools
             .drain()
+            .partition(|(id, _)| self.outliving_tools.contains(id));
+        self.tools.extend(outliving);
+        let mut tools: Vec<_> = closing
+            .into_iter()
             .map(|(_, t)| t)
             .filter(|t| !t.done)
             .collect();
@@ -320,6 +329,15 @@ impl Timeline {
         else {
             return vec![];
         };
+        match (u["outlivesTurn"].as_bool(), u["status"].as_str()) {
+            (Some(true), _) => {
+                self.outliving_tools.insert(id.clone());
+            }
+            (_, Some("completed" | "failed")) => {
+                self.outliving_tools.remove(&id);
+            }
+            _ => {}
+        }
         let seen = self.tools.get(&id).map(|t| t.kind);
         if seen == Some(TimelineKind::System) || (seen.is_none() && is_compaction(u)) {
             return self.compaction(id, u);
@@ -913,6 +931,47 @@ mod tests {
         assert_eq!(e[0].item.data["text"], "Hello!");
         assert_eq!(e[1].item.kind, TimelineKind::Thought);
         assert_eq!(e[1].item.index, 1);
+    }
+
+    /// A shell the provider reports as outliving its turn keeps its row: the turn ends while
+    /// the command runs, and the command's completion updates that row, not a new one.
+    #[test]
+    fn shell_outliving_its_turn_updates_its_own_row() {
+        let mut tl = Timeline::new("agt_1", 5);
+        let now = Instant::now();
+        let e = tl.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "sh1", "title": "sleep 30", "kind": "execute", "status": "in_progress", "outlivesTurn": true, "rawInput": {"command": "sleep 30"}}),
+            now,
+        );
+        let row = e[0].item.id.clone();
+        assert!(
+            tl.end_turn().is_empty(),
+            "the running shell is not closed at turn end"
+        );
+        let e = tl.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "sh1", "status": "completed", "rawOutput": {"exitCode": 0}}),
+            now,
+        );
+        assert_eq!(e[0].item.id, row, "the completion updates the same row");
+        assert!(e[0].item.done);
+        assert!(
+            tl.end_turn().is_empty(),
+            "a finished shell is not reopened or closed again"
+        );
+    }
+
+    /// A shell that was not reported as outliving its turn closes at turn end, as before.
+    #[test]
+    fn running_tool_closes_at_turn_end_unless_it_outlives_the_turn() {
+        let mut tl = Timeline::new("agt_1", 5);
+        let now = Instant::now();
+        tl.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read a.rs", "kind": "read", "status": "in_progress"}),
+            now,
+        );
+        let e = tl.end_turn();
+        assert_eq!(e.len(), 1);
+        assert!(e[0].item.done);
     }
 
     #[test]

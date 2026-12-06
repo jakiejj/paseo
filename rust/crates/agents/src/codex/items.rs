@@ -138,6 +138,10 @@ pub fn tool_call(item: &Value, started: bool) -> Option<Value> {
         "contextCompaction" => json!({"title": "Compact conversation", "kind": "other"}),
         _ => return None,
     };
+    // A running command can outlive the turn that started it; the timeline keeps its row open.
+    if ty == "commandExecution" && st == "in_progress" {
+        u["outlivesTurn"] = json!(true);
+    }
     u["sessionUpdate"] = json!(if started {
         "tool_call"
     } else {
@@ -513,6 +517,17 @@ pub fn mcp_config(servers: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A running command may outlive its turn, so its update says so until it finishes.
+    #[test]
+    fn running_commands_outlive_their_turn_until_they_finish() {
+        let running = json!({"type": "commandExecution", "id": "c1", "command": "sleep 30", "status": "inProgress"});
+        let u = tool_call(&running, true).expect("a tool call");
+        assert_eq!(u["outlivesTurn"], true);
+        let done = json!({"type": "commandExecution", "id": "c1", "command": "sleep 30", "status": "completed"});
+        let u = tool_call(&done, false).expect("a tool call");
+        assert!(u.get("outlivesTurn").is_none());
+    }
 
     #[test]
     fn command_items_become_execute_tool_calls() {
