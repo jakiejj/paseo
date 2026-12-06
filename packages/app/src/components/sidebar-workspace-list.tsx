@@ -171,6 +171,8 @@ import {
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
+  type SidebarNewWorkspaceBlockReason,
+  type SidebarProjectTrailingAction,
 } from "@/utils/sidebar-project-row-model";
 import { placementFolder, placementRowLabel } from "@/projects/placement-label";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
@@ -288,6 +290,8 @@ interface ProjectHeaderRowProps {
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
   worktreeTarget: SidebarProjectHostTarget | null;
+  /** Why this project cannot take a new workspace: its + stays, disabled, with the reason. */
+  newWorkspaceBlock?: SidebarNewWorkspaceBlockReason | null;
   isProjectActive?: boolean;
   onWorkspacePress?: () => void;
   onWorktreeCreated?: (workspaceId: string) => void;
@@ -445,6 +449,7 @@ function ProjectRowTrailingActions({
   projectViewKey,
   displayName,
   worktreeTarget,
+  newWorkspaceBlock,
   settingsTarget,
   projectPath,
   isHovered,
@@ -458,6 +463,7 @@ function ProjectRowTrailingActions({
   projectViewKey: string;
   displayName: string;
   worktreeTarget: SidebarProjectHostTarget | null;
+  newWorkspaceBlock: SidebarNewWorkspaceBlockReason | null;
   settingsTarget: { serverId: string; projectId: string } | null;
   projectPath: string;
   isHovered: boolean;
@@ -489,6 +495,13 @@ function ProjectRowTrailingActions({
           visible={actionsVisible}
           showShortcutHint={isProjectActive}
           testID={`sidebar-project-new-worktree-${projectViewKey}`}
+        />
+      ) : null}
+      {!pickerVisible && !worktreeTarget && newWorkspaceBlock ? (
+        <BlockedNewWorkspaceButton
+          reason={newWorkspaceBlock}
+          visible={actionsVisible}
+          testID={`sidebar-project-new-worktree-blocked-${projectViewKey}`}
         />
       ) : null}
       {onRemoveProject ? (
@@ -884,6 +897,67 @@ function NewWorkspacePicker({
   );
 }
 
+/** The + of a project that cannot take a workspace: dimmed, its reason on hover and on press. */
+function BlockedNewWorkspaceButton({
+  reason,
+  visible,
+  testID,
+}: {
+  reason: SidebarNewWorkspaceBlockReason;
+  visible: boolean;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const reasonText = t(NEW_WORKSPACE_BLOCK_KEYS[reason]);
+  // Touch screens cannot hover, so the press shows the same reason.
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      toast.show(reasonText);
+    },
+    [reasonText, toast],
+  );
+  return (
+    <View style={styles.projectTrailingControlSlot} pointerEvents={visible ? "auto" : "none"}>
+      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild disabled={!visible}>
+          <Pressable
+            style={[
+              styles.projectIconActionButton,
+              styles.projectIconActionButtonDisabled,
+              !visible && styles.projectIconActionButtonHidden,
+            ]}
+            onPress={handlePress}
+            accessibilityRole={platformIsWeb ? undefined : "button"}
+            accessibilityState={DISABLED_ACCESSIBILITY_STATE}
+            accessibilityLabel={reasonText}
+            testID={testID}
+          >
+            <ThemedPlus size={15} uniProps={foregroundMutedColorMapping} />
+          </Pressable>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.projectActionTooltipText}>{reasonText}</Text>
+        </TooltipContent>
+      </Tooltip>
+    </View>
+  );
+}
+
+const DISABLED_ACCESSIBILITY_STATE = { disabled: true } as const;
+
+const NEW_WORKSPACE_BLOCK_KEYS = {
+  needs_jj: "rustV2.workspaceList.newWorkspaceNeedsJj",
+} as const satisfies Record<SidebarNewWorkspaceBlockReason, string>;
+
+/** The block reason on a trailing action, for the header that shows it. */
+function newWorkspaceBlockOf(
+  action: SidebarProjectTrailingAction,
+): SidebarNewWorkspaceBlockReason | null {
+  return action.kind === "new_workspace_blocked" ? action.reason : null;
+}
+
 function NewWorktreeButton({
   displayName,
   onPress,
@@ -1101,6 +1175,7 @@ function ProjectHeaderRow({
   chevron,
   onPress,
   worktreeTarget,
+  newWorkspaceBlock = null,
   isProjectActive = false,
   onWorkspacePress,
   onWorktreeCreated: _onWorktreeCreated,
@@ -1204,6 +1279,7 @@ function ProjectHeaderRow({
         projectViewKey={project.viewKey}
         displayName={displayName}
         worktreeTarget={worktreeTarget}
+        newWorkspaceBlock={newWorkspaceBlock}
         settingsTarget={settingsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
@@ -2053,6 +2129,7 @@ function ProjectBlock({
         worktreeTarget={
           rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
         }
+        newWorkspaceBlock={newWorkspaceBlockOf(rowModel.trailingAction)}
         isProjectActive={active}
         onWorkspacePress={onWorkspacePress}
         onWorktreeCreated={onWorktreeCreated}
@@ -2230,6 +2307,7 @@ function SidebarSectionProjectHeader({
         worktreeTarget={
           rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
         }
+        newWorkspaceBlock={newWorkspaceBlockOf(rowModel.trailingAction)}
         isProjectActive={false}
         onWorkspacePress={onWorkspacePress}
         onWorktreeCreated={onWorktreeCreated}
@@ -3452,6 +3530,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   projectIconActionButtonHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  projectIconActionButtonDisabled: {
+    opacity: theme.opacity[50],
   },
   projectIconActionButtonHidden: {
     opacity: 0,

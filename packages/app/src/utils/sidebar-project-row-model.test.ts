@@ -119,8 +119,19 @@ describe("buildSidebarProjectRowModel", () => {
     expect(result).toEqual({
       kind: "project_section",
       chevron: "collapse",
-      trailingAction: { kind: "none" },
+      trailingAction: { kind: "new_workspace_blocked", reason: "needs_jj" },
     });
+  });
+
+  it("blocks the new workspace action on a plain git repo that has no jj, with the reason", () => {
+    const result = buildSidebarProjectRowModel({
+      project: project({
+        projectKind: "git",
+        hosts: [{ serverId: "srv", iconWorkingDir: "/repo", worktreeSupport: "unsupported" }],
+      }),
+      collapsed: false,
+    });
+    expect(result.trailingAction).toEqual({ kind: "new_workspace_blocked", reason: "needs_jj" });
   });
 
   it("renders a single-workspace git project as an expandable section with the new workspace action", () => {
@@ -155,14 +166,14 @@ describe("buildSidebarProjectRowModel", () => {
     });
   });
 
-  it("hides the new workspace action for a non-git project when the host lacks workspace multiplicity", () => {
+  it("blocks the new workspace action, with its reason, for a non-git project when the host lacks workspace multiplicity", () => {
     const result = buildSidebarProjectRowModel({
       project: project({ projectKind: "directory", workspaces: [] }),
       collapsed: false,
       supportsMultiplicityByServerId: new Map([["srv", false]]),
     });
 
-    expect(result.trailingAction).toEqual({ kind: "none" });
+    expect(result.trailingAction).toEqual({ kind: "new_workspace_blocked", reason: "needs_jj" });
   });
 
   it("still shows the new workspace action for a git project regardless of multiplicity", () => {

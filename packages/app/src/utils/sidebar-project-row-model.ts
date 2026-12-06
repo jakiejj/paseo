@@ -9,8 +9,12 @@ export interface SidebarProjectHostTarget {
   iconRevision?: string;
 }
 
+/** Why a project cannot take a new workspace; the header shows the reason on its disabled action. */
+export type SidebarNewWorkspaceBlockReason = "needs_jj";
+
 export type SidebarProjectTrailingAction =
   | { kind: "new_workspace"; target: SidebarProjectHostTarget }
+  | { kind: "new_workspace_blocked"; reason: SidebarNewWorkspaceBlockReason }
   | { kind: "none" };
 
 export interface SidebarProjectSectionRowModel {
@@ -134,7 +138,11 @@ function projectTrailingAction(
     supportsMultiplicityByServerId,
     preferredServerId,
   );
-  return target ? { kind: "new_workspace", target } : { kind: "none" };
+  if (target) return { kind: "new_workspace", target };
+  // Every host here is a directory or a repo without jj: RS creates workspaces only in jj repos.
+  return project.hosts.length > 0
+    ? { kind: "new_workspace_blocked", reason: "needs_jj" }
+    : { kind: "none" };
 }
 
 export function buildSidebarProjectRowModel(input: {
