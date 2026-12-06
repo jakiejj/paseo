@@ -1,6 +1,7 @@
 // The one indicator a folded project header shows: the indicator of its most recently active
 // workspace, whatever that workspace's row would show.
 
+import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 export interface FoldableWorkspaceStatus {
@@ -28,22 +29,56 @@ export function latestActiveWorkspace<T extends FoldableWorkspaceStatus>(
   return best;
 }
 
+/** A host's dot when it is not online: the host dot's colour and label. */
+export type HostDotStatus = "connecting" | "offline";
+
+/**
+ * The dot a host's workspaces show instead of their own status, or null when the host is online.
+ * Idle and error hosts read as offline, as the host status dot draws them.
+ */
+export function hostDotStatus(status: HostRuntimeConnectionStatus): HostDotStatus | null {
+  if (status === "online") return null;
+  return status === "connecting" ? "connecting" : "offline";
+}
+
 /**
  * What a project header draws. `badge` is the row's own badge for an active bucket. `idle` is a
- * muted dot for a done workspace, which rows draw too. `activityAt` is the time for its label, null
- * when the project has never had activity.
+ * muted dot for a done workspace, which rows draw too. `host` replaces both while the latest
+ * workspace's host is not online, so no status is claimed for it. `activityAt` is the time for
+ * its label, null when the project has never had activity.
  */
 export type FoldedHeaderIndicator =
   | { kind: "badge"; bucket: Exclude<SidebarStateBucket, "done"> }
-  | { kind: "idle"; activityAt: Date | null };
+  | { kind: "idle"; activityAt: Date | null }
+  | { kind: "host"; status: HostDotStatus };
 
 /**
  * A folded header's indicator (expanded headers show none): the badge for an active
- * latest workspace, otherwise the idle dot, so a header is never blank.
+ * latest workspace, otherwise the idle dot, so a header is never blank. The latest workspace's
+ * host decides first: while it is not online the header shows that instead.
  */
-export function headerIndicator(latest: FoldableWorkspaceStatus | null): FoldedHeaderIndicator {
+export function headerIndicator(
+  latest: FoldableWorkspaceStatus | null,
+  hostStatus: HostRuntimeConnectionStatus = "online",
+): FoldedHeaderIndicator {
+  const host = hostDotStatus(hostStatus);
+  if (latest && host) return { kind: "host", status: host };
   if (latest && latest.statusBucket !== "done") {
     return { kind: "badge", bucket: latest.statusBucket };
   }
   return { kind: "idle", activityAt: latest?.statusEnteredAt ?? null };
+}
+
+/**
+ * The indicator a header draws in its current fold state. The folded indicator (badge or idle dot)
+ * is folded-only, since an expanded header's workspaces carry their own status. An offline host
+ * shows either way: its workspaces claim no status, and expanded rows say nothing about it.
+ */
+export function headerIndicatorShownWhen(
+  indicator: FoldedHeaderIndicator | null | undefined,
+  folded: boolean,
+): FoldedHeaderIndicator | null {
+  if (!indicator) return null;
+  if (folded || indicator.kind === "host") return indicator;
+  return null;
 }

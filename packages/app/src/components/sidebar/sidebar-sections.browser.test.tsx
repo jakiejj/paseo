@@ -396,25 +396,26 @@ describe("sidebar sections", () => {
     });
   });
 
-  it("every project header shows its latest workspace's indicator, folded or expanded", async () => {
+  it("every project header shows its host's status while the host is not online", async () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-project-"]',
     );
     expect(groups.length).toBeGreaterThan(0);
     const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
-    const dotId = `sidebar-project-idle-${viewKey}`;
-    // Folded by default: the header still carries the indicator.
+    const hostId = `sidebar-project-host-${viewKey}`;
+    // The fixture hosts are not connected, so their workspaces show the host's dot, not the
+    // workspace's own idle dot.
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
     });
-    await vi.waitFor(() => expect(byTestId(dotId)).not.toBeNull());
-    // The project's latest workspace is "touched", two hours ago: the label carries that time.
-    expect(byTestId(dotId)?.getAttribute("aria-label")).toMatch(/2h/);
-    // Expanded: the workspaces show their own status, so the header drops its dot.
+    await vi.waitFor(() => expect(byTestId(hostId)).not.toBeNull());
+    expect(byTestId(hostId)?.getAttribute("aria-label")).toBe("Offline");
+    expect(byTestId(`sidebar-project-idle-${viewKey}`)).toBeNull();
+    // Expanded: the offline or connecting host still shows on the header.
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
     });
-    await vi.waitFor(() => expect(byTestId(dotId)).toBeNull());
+    await vi.waitFor(() => expect(byTestId(hostId)).not.toBeNull());
   });
 
   it("enables Fold all and Unfold all once the menu opens over listed projects", async () => {

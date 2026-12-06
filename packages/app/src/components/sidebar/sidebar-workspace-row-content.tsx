@@ -6,6 +6,9 @@ import { Check, CircleAlert, Folder, FolderGit2, Monitor } from "lucide-react-na
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
+import { HostConnectionDot } from "@/components/host-status-dot";
+import { hostDotStatus, type HostDotStatus } from "@/components/sidebar/folded-project-status";
+import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
   WorkspaceMetaRow,
@@ -161,6 +164,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   // The workspace carries label names; their colors live in its host's catalog, so the row is
   // where the two meet — the meta line is handed finished definitions.
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
+  // A workspace on a host that is not online claims no status: its dot is the host's.
+  const hostDot = useWorkspaceHostDot(workspace.serverId);
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
@@ -190,7 +195,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         iconDataUri={leadingProjectIconDataUri}
         displayName={leadingProjectName}
         projectViewKey={workspace.projectViewKey}
-        statusBucket={workspace.statusBucket}
+        statusBucket={bucketUnlessHostDown(workspace.statusBucket, hostDot)}
         backdrop={backdrop}
         loading={isLoading}
         testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
@@ -199,6 +204,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   } else {
     leadingVisual = (
       <WorkspaceStatusIndicator
+        hostDot={hostDot}
         bucket={workspace.statusBucket}
         workspaceKind={workspace.workspaceKind}
         loading={isLoading}
@@ -265,12 +271,26 @@ function WorkspaceSelectionCheckbox({
   );
 }
 
+function useWorkspaceHostDot(serverId: string): HostDotStatus | null {
+  return hostDotStatus(useHostRuntimeConnectionStatus(serverId));
+}
+
+/** The workspace's bucket, or none while its host is not online: the host's dot stands for it. */
+function bucketUnlessHostDown(
+  bucket: SidebarStateBucket,
+  hostDot: HostDotStatus | null,
+): SidebarStateBucket | null {
+  return hostDot ? null : bucket;
+}
+
 function WorkspaceStatusIndicator({
+  hostDot,
   bucket,
   workspaceKind,
   loading = false,
   reserveIdleSpace = true,
 }: {
+  hostDot: HostDotStatus | null;
   bucket: SidebarWorkspaceEntry["statusBucket"];
   workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
   loading?: boolean;
@@ -280,6 +300,14 @@ function WorkspaceStatusIndicator({
   // reason it is a dot elsewhere: every status in the sidebar sits in this one slot, so busy
   // has to fill it without displacing anything. A row starting up and a row working are both
   // busy, so they share the ring and differ only in testID.
+  if (hostDot) {
+    return (
+      <View style={styles.workspaceStatusDot} testID={`workspace-status-indicator-host-${hostDot}`}>
+        <HostConnectionDot status={hostDot} />
+      </View>
+    );
+  }
+
   if (loading) {
     return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-loading">

@@ -13,6 +13,15 @@ export function HostStatusDot({ serverId }: { serverId: string }) {
   return <View style={[styles.dot, statusStyle(status)]} />;
 }
 
+/** The dot a workspace shows while its host is not online. Same colours as the host dot. */
+export function HostConnectionDot({ status }: { status: "connecting" | "offline" }) {
+  return (
+    <View
+      style={[styles.dot, status === "connecting" ? styles.dotConnecting : styles.dotOffline]}
+    />
+  );
+}
+
 function statusStyle(status: HostRuntimeConnectionStatus) {
   if (status === "online") return styles.dotOnline;
   if (status === "connecting") return styles.dotConnecting;

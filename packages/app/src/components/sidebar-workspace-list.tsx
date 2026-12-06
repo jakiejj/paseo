@@ -43,7 +43,11 @@ import { ExternalLink, Settings, MoreVertical, Plus, Trash2 } from "lucide-react
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import {
+  useHosts,
+  useHostRuntimeConnectionStatus,
+  useHostRuntimeConnectionStatuses,
+} from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -103,7 +107,10 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
-import { SidebarFoldedIdleDot } from "@/components/sidebar/sidebar-folded-idle-dot";
+import {
+  SidebarFoldedHostDot,
+  SidebarFoldedIdleDot,
+} from "@/components/sidebar/sidebar-folded-idle-dot";
 import { useProjectRemoveAction } from "@/components/sidebar/use-project-remove-action";
 import { SidebarFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import {
@@ -112,6 +119,7 @@ import {
 } from "@/components/sidebar/sidebar-fold-all";
 import {
   headerIndicator,
+  headerIndicatorShownWhen,
   latestActiveWorkspace,
   type FoldedHeaderIndicator,
 } from "@/components/sidebar/folded-project-status";
@@ -1028,6 +1036,14 @@ function FoldedHeaderIdleDot({
   indicator: FoldedHeaderIndicator | null;
   projectViewKey: string;
 }) {
+  if (indicator?.kind === "host") {
+    return (
+      <SidebarFoldedHostDot
+        status={indicator.status}
+        testID={`sidebar-project-host-${projectViewKey}`}
+      />
+    );
+  }
   if (indicator?.kind !== "idle") return null;
   return (
     <SidebarFoldedIdleDot
@@ -2269,9 +2285,10 @@ function SidebarSectionList({
                   iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
                   folded={folded}
                   // An expanded project shows its workspaces' own status, so the header drops its dot.
-                  foldedIndicator={
-                    folded ? (indicatorByViewKey.get(group.projectViewKey) ?? null) : null
-                  }
+                  foldedIndicator={headerIndicatorShownWhen(
+                    indicatorByViewKey.get(group.projectViewKey),
+                    folded,
+                  )}
                   onToggleProjectFold={onToggleProjectFold}
                   supportsMultiplicityByServerId={supportsMultiplicityByServerId}
                   activeWorkspaceSelection={activeWorkspaceSelection}
@@ -2632,7 +2649,13 @@ function ProjectModeList({
     () => new Map(projects.map((project) => [project.viewKey, project])),
     [projects],
   );
+  const serverIds = useMemo(
+    () => Array.from(new Set(Array.from(workspaceEntriesByKey.values(), (e) => e.serverId))),
+    [workspaceEntriesByKey],
+  );
+  const hostStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
   // Every project header's indicator: its latest workspace's, over all of the project's workspaces.
+  // That workspace's host decides whether the header speaks for the workspace at all.
   const indicatorByViewKey = useMemo(
     () =>
       new Map(
@@ -2641,10 +2664,14 @@ function ProjectModeList({
             const entry = workspaceEntriesByKey.get(workspace.workspaceKey);
             return entry ? [entry] : [];
           });
-          return [project.viewKey, headerIndicator(latestActiveWorkspace(entries))] as const;
+          const latest = latestActiveWorkspace(entries);
+          const hostStatus = latest
+            ? (hostStatusByServerId.get(latest.serverId) ?? "connecting")
+            : "online";
+          return [project.viewKey, headerIndicator(latest, hostStatus)] as const;
         }),
       ),
-    [projects, workspaceEntriesByKey],
+    [projects, workspaceEntriesByKey, hostStatusByServerId],
   );
   const foldTargetsRef = useRef<SidebarFoldTargets>({ favorites: [], recent: [], projects: [] });
   foldTargetsRef.current = {
@@ -2870,11 +2897,10 @@ function ProjectModeList({
           project={item}
           workspaceEntriesByKey={workspaceEntriesByKey}
           // An expanded project shows its workspaces' own status, so the header drops its dot.
-          foldedIndicator={
-            collapsedProjectKeys.has(item.viewKey)
-              ? (indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR)
-              : null
-          }
+          foldedIndicator={headerIndicatorShownWhen(
+            indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR,
+            collapsedProjectKeys.has(item.viewKey),
+          )}
           collapsed={collapsedProjectKeys.has(item.viewKey)}
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}

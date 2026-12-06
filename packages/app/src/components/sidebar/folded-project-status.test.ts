@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { headerIndicator, latestActiveWorkspace } from "./folded-project-status";
+import {
+  headerIndicator,
+  headerIndicatorShownWhen,
+  latestActiveWorkspace,
+} from "./folded-project-status";
 
 const T = Date.parse("2026-12-05T10:00:00.000Z");
 const at = (minutesAgo: number) => new Date(T - minutesAgo * 60_000);
@@ -54,5 +58,55 @@ describe("headerIndicator", () => {
       kind: "idle",
       activityAt: null,
     });
+  });
+});
+
+describe("headerIndicator with the latest workspace's host", () => {
+  const running = { statusBucket: "running" as const, statusEnteredAt: at(1) };
+  const done = { statusBucket: "done" as const, statusEnteredAt: at(120) };
+
+  it("never claims running or idle for a workspace on an offline host", () => {
+    expect(headerIndicator(running, "offline")).toEqual({ kind: "host", status: "offline" });
+    expect(headerIndicator(done, "offline")).toEqual({ kind: "host", status: "offline" });
+  });
+
+  it("shows connecting while the latest workspace's host is connecting", () => {
+    expect(headerIndicator(running, "connecting")).toEqual({ kind: "host", status: "connecting" });
+  });
+
+  it("maps idle and error hosts to offline, as the host dot does", () => {
+    expect(headerIndicator(done, "idle")).toEqual({ kind: "host", status: "offline" });
+    expect(headerIndicator(done, "error")).toEqual({ kind: "host", status: "offline" });
+  });
+
+  it("keeps the badge or idle dot while the host is online", () => {
+    expect(headerIndicator(running, "online")).toEqual({ kind: "badge", bucket: "running" });
+    expect(headerIndicator(done, "online")).toEqual({
+      kind: "idle",
+      activityAt: done.statusEnteredAt,
+    });
+  });
+
+  it("has no host to speak for a project with no workspaces", () => {
+    expect(headerIndicator(null, "offline")).toEqual({ kind: "idle", activityAt: null });
+  });
+});
+
+describe("headerIndicatorShownWhen", () => {
+  const idle = { kind: "idle" as const, activityAt: null };
+  const host = { kind: "host" as const, status: "offline" as const };
+
+  it("shows the folded indicator only while folded", () => {
+    expect(headerIndicatorShownWhen(idle, true)).toEqual(idle);
+    expect(headerIndicatorShownWhen(idle, false)).toBeNull();
+  });
+
+  it("shows an offline host on an expanded header too", () => {
+    expect(headerIndicatorShownWhen(host, false)).toEqual(host);
+    expect(headerIndicatorShownWhen(host, true)).toEqual(host);
+  });
+
+  it("shows nothing for a project with no indicator", () => {
+    expect(headerIndicatorShownWhen(undefined, true)).toBeNull();
   });
 });

@@ -5,6 +5,7 @@
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { HostConnectionDot } from "@/components/host-status-dot";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { formatTimeAgo } from "@/utils/time";
 import type { Theme } from "@/styles/theme";
@@ -22,6 +23,23 @@ export function SidebarFoldedIdleDot({
   return (
     <View style={styles.slot} accessible accessibilityLabel={label} testID={testID}>
       <View style={styles.dot} />
+    </View>
+  );
+}
+
+/** A folded header whose latest workspace's host is not online: that host's dot, in place of the idle dot. */
+export function SidebarFoldedHostDot({
+  status,
+  testID,
+}: {
+  status: "connecting" | "offline";
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const label = t(`common.connectionStatus.${status}`);
+  return (
+    <View style={styles.slot} accessible accessibilityLabel={label} testID={testID}>
+      <HostConnectionDot status={status} />
     </View>
   );
 }
