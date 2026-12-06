@@ -20,7 +20,7 @@ import {
 import { useBuiltInDaemonManagement } from "@/desktop/hooks/use-built-in-daemon-management";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings, type DesktopSettings } from "@/desktop/settings/desktop-settings";
-import { resolveAppVersion } from "@/utils/app-version";
+import { resolveAppVersion, resolveDaemonVersionLabel } from "@/utils/app-version";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 type DesktopDaemonSettings = DesktopSettings["daemon"];
@@ -322,10 +322,10 @@ function showsVersionMismatch(appVersion: string | null, daemonVersion: string |
 // The label is the daemon's own (host.info / daemon.status): the same string the Hosts screen shows.
 function daemonDetailText(
   t: (key: string, options: { pid: number | string }) => string,
-  status: { pid: number | null; versionLabel?: string | null } | null,
+  status: { pid: number | null; versionLabel?: string | null; version?: string | null } | null,
 ): string {
   const pid = t("desktop.daemon.status.pid", { pid: status?.pid ? status.pid : "—" });
-  return [pid, status?.versionLabel].filter(Boolean).join(" · ");
+  return [pid, resolveDaemonVersionLabel(status)].filter(Boolean).join(" · ");
 }
 
 export function LocalDaemonSection() {

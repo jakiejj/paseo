@@ -46,6 +46,7 @@ const DaemonStatusSchema = z.object({
   host_id: z.string(),
   host_name: z.string(),
   version: z.string(),
+  revision: z.string().optional(),
   uptime_secs: z.number(),
   home: z.string(),
   listen: z.string(),

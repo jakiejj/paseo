@@ -141,6 +141,56 @@ describe("connection", () => {
     expect(daemon.negotiated).toEqual([undefined]);
   });
 
+  it("labels the entry host with its revision when the build has one", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.1.0",
+      revision: "8ca0ae2b8",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    const info = c.getLastServerInfoMessage()!;
+    expect(info.version).toBe("0.1.0");
+    expect(info.versionLabel).toBe("0.1.0-8ca0ae2b8");
+  });
+
+  it("labels the entry host with the plain version when the build has no revision", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.1.0",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()!.versionLabel).toBe("0.1.0");
+  });
+
+  it("labels a routed member from its own host.info, through the entry host", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-b",
+      name: "box",
+      version: "0.1.0",
+      revision: "8ca0ae2b8",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    await until(() => routed.getLastServerInfoMessage() !== null);
+    expect(routed.getLastServerInfoMessage()!.versionLabel).toBe("0.1.0-8ca0ae2b8");
+  });
+
   it("rejects a wrong token as an auth failure", async () => {
     const c = client({ password: "nope" });
     await expect(c.connect()).rejects.toBeInstanceOf(DaemonAuthenticationError);

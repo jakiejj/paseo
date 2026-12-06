@@ -260,6 +260,11 @@ export interface Methods {
     params: T.RemoveHostParams;
     result: T.ClusterInfo;
   };
+  /** Rename this host: its config, and its member record on every peer */
+  "cluster.rename": {
+    params: T.ClusterRenameParams;
+    result: T.RenameResult;
+  };
   /** Remove a link; cluster.link can add it again */
   "cluster.unlink": {
     params: T.UnlinkParams;
@@ -1089,6 +1094,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "cluster.leave": { perm: "client", mcp: false, doc: "Leave the cluster and forget it on this host" },
   "cluster.link": { perm: "client", mcp: false, doc: "Add a link from this host to another member" },
   "cluster.remove_host": { perm: "client", mcp: false, doc: "Remove a member for good; it cannot rejoin with the same host id" },
+  "cluster.rename": { perm: "client", mcp: false, doc: "Rename this host: its config, and its member record on every peer" },
   "cluster.unlink": { perm: "client", mcp: false, doc: "Remove a link; cluster.link can add it again" },
   "cluster.update": { perm: "client", mcp: false, doc: "Update every host to a version, one at a time, waiting for each to rejoin; stops at the first failure" },
   "daemon.diagnostics": { perm: "client", mcp: false, doc: "Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status" },

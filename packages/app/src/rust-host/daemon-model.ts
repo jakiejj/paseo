@@ -1,5 +1,6 @@
 import { formatDuration } from "@/utils/time";
 import type { ClusterHost, GroqKeyStatus, RustDaemonStatus } from "./client";
+import { resolveDaemonVersionLabel } from "@/utils/app-version";
 
 export type ClusterMembership =
   | { kind: "solo" }
@@ -32,7 +33,7 @@ export interface DaemonStatusRows {
 /** The read-only values the Daemon section shows, formatted for display. */
 export function toDaemonStatusRows(status: RustDaemonStatus): DaemonStatusRows {
   return {
-    version: status.version,
+    version: resolveDaemonVersionLabel(status) ?? status.version,
     uptime: formatDuration(status.uptime_secs * 1000),
     listen: status.listen,
     home: status.home,

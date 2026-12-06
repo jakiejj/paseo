@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import appPackage from "../../package.json";
 
 function toVersionOrNull(value: unknown): string | null {
@@ -21,7 +22,7 @@ function toVersionOrNull(value: unknown): string | null {
 export function resolveAppVersionLabel(): string | null {
   const version = resolveAppVersion();
   const revision = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_REVISION);
-  return version && revision ? `${version}-${revision}` : version;
+  return version ? buildVersionLabel(version, revision) : null;
 }
 
 /**
@@ -29,9 +30,15 @@ export function resolveAppVersionLabel(): string | null {
  * plain version when the daemon predates the label. Never compare this; use the plain version.
  */
 export function resolveDaemonVersionLabel(
-  info: { versionLabel?: string | null; version?: string | null } | null | undefined,
+  info:
+    | { versionLabel?: string | null; version?: string | null; revision?: string | null }
+    | null
+    | undefined,
 ): string | null {
-  return toVersionOrNull(info?.versionLabel) ?? toVersionOrNull(info?.version);
+  const label = toVersionOrNull(info?.versionLabel);
+  if (label) return label;
+  const version = toVersionOrNull(info?.version);
+  return version ? buildVersionLabel(version, info?.revision) : null;
 }
 
 export function resolveAppVersion(): string | null {

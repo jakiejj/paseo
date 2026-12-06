@@ -940,6 +940,7 @@ function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
   nextVersion: string | null;
+  nextVersionLabel: string | null;
   nextMachineKind: string | null;
   nextDesktopManaged: boolean | undefined;
   nextPasswordConfigured: boolean | undefined;
@@ -956,11 +957,13 @@ function isSessionServerInfoUnchanged(input: {
   }
   const prevHostname = currentServerInfo.hostname?.trim() || null;
   const prevVersion = currentServerInfo.version?.trim() || null;
+  const prevVersionLabel = currentServerInfo.versionLabel?.trim() || null;
   const prevMachineKind = currentServerInfo.machineKind?.trim() || null;
   return (
     currentServerInfo.serverId === input.nextServerId &&
     prevHostname === input.nextHostname &&
     prevVersion === input.nextVersion &&
+    prevVersionLabel === input.nextVersionLabel &&
     prevMachineKind === input.nextMachineKind &&
     currentServerInfo.desktopManaged === input.nextDesktopManaged &&
     areServerInfoAuthFieldsEqual(currentServerInfo, input) &&
@@ -1101,6 +1104,7 @@ export const useSessionStore = create<SessionStore>()(
 
           const nextHostname = info.hostname?.trim() || null;
           const nextVersion = info.version?.trim() || null;
+          const nextVersionLabel = info.versionLabel?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
           const nextPasswordConfigured = info.passwordConfigured;
@@ -1115,6 +1119,7 @@ export const useSessionStore = create<SessionStore>()(
               currentServerInfo: session.serverInfo,
               nextHostname,
               nextVersion,
+              nextVersionLabel,
               nextMachineKind,
               nextDesktopManaged,
               nextPasswordConfigured,
@@ -1139,6 +1144,7 @@ export const useSessionStore = create<SessionStore>()(
                   serverId: info.serverId,
                   hostname: nextHostname,
                   version: nextVersion,
+                  versionLabel: nextVersionLabel,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
                   ...(nextDesktopManaged !== undefined
                     ? { desktopManaged: nextDesktopManaged }

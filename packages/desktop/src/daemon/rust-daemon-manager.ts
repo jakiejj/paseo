@@ -13,6 +13,7 @@ import type { DesktopCommandHandler } from "../settings/desktop-settings-command
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { resolveRustDaemonHome } from "./daemon-flavor.js";
 import type { DesktopDaemonStatus, DesktopDaemonStopReason } from "./daemon-manager.js";
+import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 
 // The Rust daemon (`rust/`, binary `paseo`) managed the way daemon-manager.ts manages the
 // TypeScript one: Electron spawns `paseo daemon run` detached, reads status through the bundled
@@ -322,7 +323,13 @@ export function statusFromRustDaemonStatus(input: {
     pid: typeof payload.pid === "number" ? payload.pid : pid,
     home,
     version: typeof payload.version === "string" ? payload.version : null,
-    versionLabel: typeof payload.version_label === "string" ? payload.version_label : null,
+    versionLabel:
+      typeof payload.version === "string"
+        ? buildVersionLabel(
+            payload.version,
+            typeof payload.revision === "string" ? payload.revision : null,
+          )
+        : null,
     desktopManaged: launchedByDesktop,
     ownedByDesktop: owned?.pid === pid,
     startedAt: launchedByDesktop && launch ? launch.startedAt : input.since,

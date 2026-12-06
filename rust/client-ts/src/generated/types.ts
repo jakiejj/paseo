@@ -534,6 +534,10 @@ export interface ClusterInfo {
   ntfy_topic: string;
 }
 
+export interface ClusterRenameParams {
+  name: string;
+}
+
 export interface ClusterUpdateParams {
   /** The version every host should end up on. */
   version: string;
@@ -661,6 +665,8 @@ export interface DaemonStatus {
    * processes across restarts); an older version's after an upgrade.
    */
   pty_holders: HolderStatus[];
+  /** The build revision, when the build has one. Clients format it with `version`. */
+  revision?: string;
   /** Terminals, running or exited; null when terminals are not loaded. */
   terminals: number | null;
   /** Seconds since the daemon was built (`paseo_daemon::build`). */
@@ -1020,6 +1026,8 @@ export interface HostInfoResult {
    */
   own_capabilities: string[];
   protocol: number;
+  /** The build revision, when the build has one. Clients format it with `version`. */
+  revision?: string;
   version: string;
   /** What to show people: `version` plus the build revision. */
   version_label: string;
@@ -1755,10 +1763,10 @@ export interface Project {
   jj?: ProjectJj;
   /**
    * Cross-host identity: the same key on two hosts means the same
-   * repository, so clients group them as one project. `remote:<remote>`
-   * (path lowercased on GitHub, which ignores its case) when `remote` is a
-   * network remote; absent with no remote or a local-path remote, which
-   * names a different repository on every host. Derived from `remote`.
+   * repository. `remote:<remote>` (path lowercased on GitHub, which ignores
+   * its case) when `remote` is a network remote; absent with no remote or
+   * a local-path remote, which names a different repository on every host.
+   * Derived from `remote`.
    */
   key?: string;
   name: string;
@@ -1777,7 +1785,7 @@ export interface Project {
    * commit links them. Empty from a daemon that predates it, or with no
    * network remote; clients then use `key` alone.
    */
-  remotes?: Array<string>;
+  remotes?: string[];
   /**
    * Cross-fork identity: the commit id of the repository's first commit
    * (the root of `trunk()`'s first-parent history, else `@`'s). Clones and
@@ -2028,6 +2036,10 @@ export interface ReloadParams {
 
 export interface RemoveHostParams {
   host: string;
+}
+
+export interface RenameResult {
+  name: string;
 }
 
 /** One report as clients see it (`usage.list` results and `usage.report` deltas). */

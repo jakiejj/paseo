@@ -1583,6 +1583,9 @@ struct HostInfoResult {
     version: String,
     /// What to show people: `version` plus the build revision.
     version_label: String,
+    /// The build revision, when the build has one. Clients format it with `version`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
     protocol: u32,
     /// Everything advertised, including dynamic capabilities.
     capabilities: Vec<String>,
@@ -1635,6 +1638,7 @@ pub(crate) fn register_core(reg: &mut Registry) {
                 name: ctx.host_name.clone(),
                 version: ctx.version.clone(),
                 version_label: ctx.version_label.clone(),
+                revision: crate::protocol::build_revision().map(String::from),
                 protocol: PROTOCOL_VERSION,
                 capabilities: ctx.capabilities().await,
                 own_capabilities: ctx.registry().capabilities.clone(),

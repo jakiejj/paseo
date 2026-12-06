@@ -973,3 +973,36 @@ describe("updateSessionServerInfo", () => {
     expect(updated?.localCredentialAuth).toBe(true);
   });
 });
+
+describe("updateSessionServerInfo version label", () => {
+  it("keeps the daemon's label through later updates, and applies a changed label", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+    const base = {
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.1.0",
+      features: { daemonPasswordManagement: true },
+    };
+
+    store.updateSessionServerInfo("test-server", { ...base, versionLabel: "0.1.0-8ca0ae2b8" });
+    expect(useSessionStore.getState().sessions["test-server"]?.serverInfo?.versionLabel).toBe(
+      "0.1.0-8ca0ae2b8",
+    );
+
+    // A later update (the adapter sends the label with every server_info) keeps it.
+    store.updateSessionServerInfo("test-server", {
+      ...base,
+      versionLabel: "0.1.0-8ca0ae2b8",
+      passwordConfigured: true,
+    });
+    expect(useSessionStore.getState().sessions["test-server"]?.serverInfo?.versionLabel).toBe(
+      "0.1.0-8ca0ae2b8",
+    );
+
+    store.updateSessionServerInfo("test-server", { ...base, versionLabel: "0.1.0-deadbeef1" });
+    expect(useSessionStore.getState().sessions["test-server"]?.serverInfo?.versionLabel).toBe(
+      "0.1.0-deadbeef1",
+    );
+  });
+});

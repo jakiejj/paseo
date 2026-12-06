@@ -10,6 +10,7 @@ import type {
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
+import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
   AgentBackgroundWorkItemPayload,
@@ -789,7 +790,6 @@ class AdapterDaemonClient {
           id: welcome.host,
           name: welcome.host,
           version: welcome.version,
-          version_label: welcome.version_label ?? welcome.version,
           protocol: welcome.protocol,
           capabilities: welcome.capabilities,
           cluster: welcome.cluster,
@@ -807,7 +807,7 @@ class AdapterDaemonClient {
       serverId: info.id,
       hostname: info.name,
       version: info.version,
-      versionLabel: info.version_label,
+      versionLabel: buildVersionLabel(info.version, info.revision),
       capabilities: {
         voice: {
           dictation: {
@@ -2433,7 +2433,7 @@ class AdapterDaemonClient {
     const count = (n: number | null) => (n === null ? "unknown" : String(n));
     const lines: [string, string][] = [
       ["Host", `${st.host_name} (${st.host_id})`],
-      ["Version", st.version_label],
+      ["Version", buildVersionLabel(st.version, st.revision)],
       ["PID", String(st.pid)],
       ["Uptime", `${st.uptime_secs}s`],
       ["Home", st.home],
