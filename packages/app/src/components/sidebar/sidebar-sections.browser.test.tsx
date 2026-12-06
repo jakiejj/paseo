@@ -521,19 +521,26 @@ describe("sidebar sections", () => {
       expect(byTestId(`sidebar-recent-section-project-${alpha}`)).not.toBeNull(),
     );
     const recentHeader = byTestId(`sidebar-recent-section-project-${alpha}`);
-    expect(
-      recentHeader?.querySelector('[data-testid="project-status-indicator-running"]'),
-    ).not.toBeNull();
-    expect(idleIn(recentHeader)).toHaveLength(0);
-    const showMoreHeaders = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-idle-"]'),
-    ).filter(
-      (el) =>
-        el.dataset.testid === `sidebar-project-idle-${alpha}` &&
-        !el.closest('[data-testid^="sidebar-recent-section-"]') &&
-        !el.closest('[data-testid^="sidebar-favorites-section-"]'),
+    // The badge sits in the header's right-hand slot, after the title.
+    const badge = recentHeader?.querySelector<HTMLElement>(
+      `[data-testid="sidebar-project-badge-${alpha}"]`,
     );
-    expect(showMoreHeaders).toHaveLength(1);
+    expect(badge).not.toBeNull();
+    const headerBox = recentHeader!.getBoundingClientRect();
+    expect(badge!.getBoundingClientRect().left).toBeGreaterThan(
+      headerBox.left + headerBox.width / 2,
+    );
+    expect(idleIn(recentHeader)).toHaveLength(0);
+    // old-a has no activity yet: Show more's header has no status, so no dot of any kind.
+    const outsideSections = (el: HTMLElement) =>
+      !el.closest('[data-testid^="sidebar-recent-section-"]') &&
+      !el.closest('[data-testid^="sidebar-favorites-section-"]');
+    const showMoreDots = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        `[data-testid^="sidebar-project-idle-"], [data-testid^="sidebar-project-badge-"], [data-testid^="sidebar-project-host-"]`,
+      ),
+    ).filter((el) => outsideSections(el) && el.dataset.testid?.endsWith(alpha));
+    expect(showMoreDots).toHaveLength(0);
     online.mockRestore();
   });
 

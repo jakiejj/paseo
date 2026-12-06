@@ -1,3 +1,5 @@
+import { getStatusDotColor } from "@/utils/status-dot-color";
+import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -1043,13 +1045,51 @@ function FoldedHeaderIdleDot({
       />
     );
   }
-  if (indicator?.kind !== "idle") return null;
+  // No activity and no status: nothing, not a grey dot.
+  if (indicator?.kind !== "idle" || indicator.activityAt === null) return null;
   return (
     <SidebarFoldedIdleDot
       activityAt={indicator.activityAt}
       testID={`sidebar-project-idle-${projectViewKey}`}
     />
   );
+}
+
+/**
+ * A folded header's active status (running, needs input, ...) as a dot in the header's right slot,
+ * the same slot as the idle and host dots. Workspace rows keep their status on the left.
+ */
+function FoldedHeaderBadgeDot({
+  bucket,
+  projectViewKey,
+}: {
+  bucket: Exclude<SidebarStateBucket, "done">;
+  projectViewKey: string;
+}) {
+  return (
+    <View
+      style={styles.headerStatusSlot}
+      testID={`sidebar-project-badge-${projectViewKey}`}
+      accessibilityLabel={bucket}
+      accessible
+    >
+      <View style={styles.headerBadgeDot(bucket)} />
+    </View>
+  );
+}
+
+/** Every header indicator, in the right-hand slot; nothing when the header has no status. */
+function FoldedHeaderStatus({
+  indicator,
+  projectViewKey,
+}: {
+  indicator: FoldedHeaderIndicator | null;
+  projectViewKey: string;
+}) {
+  if (indicator?.kind === "badge") {
+    return <FoldedHeaderBadgeDot bucket={indicator.bucket} projectViewKey={projectViewKey} />;
+  }
+  return <FoldedHeaderIdleDot indicator={indicator} projectViewKey={projectViewKey} />;
 }
 
 function ProjectHeaderRow({
@@ -1139,14 +1179,13 @@ function ProjectHeaderRow({
     [isDragging, selected, isHovered],
   );
 
-  const badgeBucket = foldedIndicator?.kind === "badge" ? foldedIndicator.bucket : null;
   const rowChildren = (
     <>
       <View style={styles.projectRowLeft}>
         <ProjectLeadingVisual
           displayName={displayName}
           iconDataUri={iconDataUri}
-          statusBucket={badgeBucket}
+          statusBucket={null}
           projectViewKey={project.viewKey}
           backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
           chevron={chevron}
@@ -1159,8 +1198,8 @@ function ProjectHeaderRow({
             {displayName}
           </Text>
         </View>
-        <FoldedHeaderIdleDot indicator={foldedIndicator} projectViewKey={project.viewKey} />
       </View>
+      <FoldedHeaderStatus indicator={foldedIndicator} projectViewKey={project.viewKey} />
       <ProjectRowTrailingActions
         projectViewKey={project.viewKey}
         displayName={displayName}
@@ -2205,7 +2244,6 @@ function SidebarSectionProjectHeader({
   );
 }
 
-// A project with no indicator yet (not in the list this render): an idle dot, never a blank header.
 /** The groups of a Favorites or Recent section that are folded, by project view key. */
 function foldedSectionGroupKeys(
   expanded: ReadonlySet<string>,
@@ -2217,8 +2255,6 @@ function foldedSectionGroupKeys(
       .map((group) => group.projectViewKey),
   );
 }
-
-const NO_PROJECT_INDICATOR: FoldedHeaderIndicator = { kind: "idle", activityAt: null };
 
 // Section headers are not dragged; ProjectHeaderRow still takes a drag callback.
 const NO_DRAG = () => {};
@@ -2940,7 +2976,7 @@ function ProjectModeList({
           workspaceEntriesByKey={workspaceEntriesByKey}
           // An expanded project shows its workspaces' own status, so the header drops its dot.
           foldedIndicator={headerIndicatorShownWhen(
-            indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR,
+            indicatorByViewKey.get(item.viewKey) ?? null,
             collapsedProjectKeys.has(item.viewKey),
           )}
           collapsed={collapsedProjectKeys.has(item.viewKey)}
@@ -3356,6 +3392,19 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 3,
     ...theme.shadow.md,
   },
+  headerStatusSlot: {
+    width: 18,
+    height: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  headerBadgeDot: (bucket: Exclude<SidebarStateBucket, "done">) => ({
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: getStatusDotColor({ theme, bucket }) ?? theme.colors.foregroundMuted,
+  }),
   projectRowLeft: {
     flexDirection: "row",
     alignItems: "center",
