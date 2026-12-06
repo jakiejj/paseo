@@ -1,3 +1,4 @@
+import { recordFeatureUse, shortcutFeatureId } from "@/feature-usage";
 export type KeyboardActionScope = "global" | "message-input" | "sidebar" | "workspace";
 
 export type WorkspacePanelTarget = "changes" | "files" | "pull-request";
@@ -160,6 +161,7 @@ export function createKeyboardActionDispatcher() {
     },
 
     dispatch(action: KeyboardActionDefinition): boolean {
+      recordFeatureUse(shortcutFeatureId(action.id));
       const candidates = Array.from(handlers.values())
         .filter((handler) => handler.actions.includes(action.id))
         .filter((handler) => handler.enabled)

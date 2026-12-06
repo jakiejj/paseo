@@ -1,9 +1,10 @@
+import { recordFeatureUse } from "@/feature-usage";
 // The Rust daemon's workspace actions in the workspace header menu: History, Pull request
 // (host capability `github`), Threads (with an unread dot for `thread_post` attention) and Move to
 // host (when the cluster has another host). Each opens a sheet that the menu's owner renders.
 
 import { ArrowRightLeft, GitPullRequest, History, MessagesSquare } from "lucide-react-native";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -49,6 +50,9 @@ export function useRustWorkspaceMenu(
   const threads = useThreads(host, source, enabled);
   const unread = useUnreadThreads(host, source, enabled);
   const [open, setOpen] = useState<RustWorkspaceSheet | null>(null);
+  useEffect(() => {
+    if (open) recordFeatureUse("workspace.menu.open");
+  }, [open]);
   const close = useCallback(() => setOpen(null), []);
   const openHistory = useCallback(() => setOpen("history"), []);
   const openPullRequest = useCallback(() => setOpen("pr"), []);

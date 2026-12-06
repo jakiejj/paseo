@@ -1,5 +1,6 @@
 import { Redirect, useLocalSearchParams } from "expo-router";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { recordFeatureUse, settingsFeatureId } from "@/feature-usage";
 import { useHostRuntimeBootstrapState } from "@/app/_layout";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
@@ -42,6 +43,9 @@ export default function SettingsSectionRoute() {
   const normalized = normalizeSettingsSectionSlug(rawSection);
   const section: SettingsSectionSlug = normalized ?? "general";
   const view = useMemo(() => ({ kind: "section" as const, section }), [section]);
+  useEffect(() => {
+    recordFeatureUse(settingsFeatureId(section));
+  }, [section]);
 
   // COMPAT(settingsDaemonRedirect): added 2026-07-08, remove after 2027-01-08.
   if (rawSection === "daemon") {

@@ -12,7 +12,7 @@ function make(send: (p: FeatureUsagePayload) => Promise<unknown>, extra = {}) {
 describe("FeatureUsageRecorder", () => {
   it("batches counts per id and sends them after the interval", async () => {
     vi.useFakeTimers();
-    const send = vi.fn(async () => undefined);
+    const send = vi.fn(async (_payload: FeatureUsagePayload) => undefined);
     const r = make(send);
     r.record("sidebar.foldAll");
     r.record("sidebar.foldAll");
@@ -28,7 +28,7 @@ describe("FeatureUsageRecorder", () => {
   });
 
   it("sends the registry with the first call of a connection only", async () => {
-    const send = vi.fn(async () => undefined);
+    const send = vi.fn(async (_payload: FeatureUsagePayload) => undefined);
     const r = make(send, { batchSize: 1 });
     r.record("pairing.qr");
     await r.flush();
@@ -59,7 +59,7 @@ describe("FeatureUsageRecorder", () => {
   });
 
   it("drops new ids past the cap but keeps counting known ids", () => {
-    const send = vi.fn(async () => undefined);
+    const send = vi.fn(async (_payload: FeatureUsagePayload) => undefined);
     const r = make(send, { maxIds: 2, batchSize: 100 });
     r.record("a.one");
     r.record("a.two");
@@ -69,7 +69,7 @@ describe("FeatureUsageRecorder", () => {
   });
 
   it("flushes early when the batch size is reached", async () => {
-    const send = vi.fn(async () => undefined);
+    const send = vi.fn(async (_payload: FeatureUsagePayload) => undefined);
     const r = make(send, { batchSize: 2 });
     r.record("a.one");
     r.record("a.two");
@@ -78,7 +78,7 @@ describe("FeatureUsageRecorder", () => {
   });
 
   it("ignores records after dispose", () => {
-    const send = vi.fn(async () => undefined);
+    const send = vi.fn(async (_payload: FeatureUsagePayload) => undefined);
     const r = make(send);
     r.dispose();
     r.record("pairing.qr");

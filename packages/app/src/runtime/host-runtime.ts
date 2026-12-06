@@ -127,6 +127,7 @@ import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { appFrameCodecConfig } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
+import { connectFeatureUsage, type FeatureUsageConnection } from "@/feature-usage";
 import {
   createNativeEtTransportFactory,
   deleteNativeEtIdentity,
@@ -863,6 +864,7 @@ export class HostRuntimeController {
   private activeClient: DaemonClient | null = null;
   private unsubscribeClientStatus: (() => void) | null = null;
   private unsubscribeClientHandlers: (() => void) | null = null;
+  private featureUsage: FeatureUsageConnection | null = null;
   private probeIntervalHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
   private connectionFirstSeenAt = new Map<string, number>();
@@ -963,6 +965,7 @@ export class HostRuntimeController {
       clearInterval(this.probeIntervalHandle);
       this.probeIntervalHandle = null;
     }
+    this.stopFeatureUsageConnection();
     if (this.unsubscribeClientStatus) {
       this.unsubscribeClientStatus();
       this.unsubscribeClientStatus = null;
@@ -1783,6 +1786,7 @@ export class HostRuntimeController {
   }
 
   private async disposePreviousActiveClient(): Promise<void> {
+    this.stopFeatureUsageConnection();
     if (this.unsubscribeClientStatus) {
       this.unsubscribeClientStatus();
       this.unsubscribeClientStatus = null;
@@ -1964,6 +1968,11 @@ export class HostRuntimeController {
     this.attachActiveClient({ client: replacement, connection: target });
   }
 
+  private stopFeatureUsageConnection(): void {
+    this.featureUsage?.stop();
+    this.featureUsage = null;
+  }
+
   private attachActiveClient(input: { client: DaemonClient; connection: HostConnection }): void {
     const { client, connection } = input;
     this.unsubscribeClientHandlers =
@@ -1984,6 +1993,16 @@ export class HostRuntimeController {
         return;
       }
       if (state.status === "connected") this.learnRelaySecurity(client, connection.id);
+      if (state.status === "connected") {
+        if (
+          !this.featureUsage &&
+          client.getLastServerInfoMessage()?.features?.usageFeatures === true
+        ) {
+          this.featureUsage = connectFeatureUsage((payload) => client.recordUsageFeatures(payload));
+        }
+      } else {
+        this.featureUsage?.reset();
+      }
       // Switch evidence belongs to the socket it was measured against.
       if (state.status !== "connected") {
         this.resetSwitchCandidate();

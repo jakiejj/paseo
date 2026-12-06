@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -100,6 +101,7 @@ export function ComposerQueueTrack({
   );
   const handleSendNow = useCallback(
     (messageId: string) => {
+      recordFeatureUse("composer.sendNow");
       sendQueuedMessageNow({ model, messageId, sendBehavior }).catch(onError);
     },
     [model, sendBehavior, onError],

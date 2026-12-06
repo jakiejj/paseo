@@ -1,3 +1,4 @@
+import { recordFeatureUse } from "@/feature-usage";
 import type { WorkspaceSort } from "@/projects/workspace-structure";
 import { useCallback, useMemo } from "react";
 import {
@@ -66,7 +67,14 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
-  const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
+  const setWorkspaceSortState = useSidebarViewStore((state) => state.setWorkspaceSort);
+  const setWorkspaceSort = useCallback(
+    (sort: WorkspaceSort) => {
+      recordFeatureUse("sidebar.sort");
+      setWorkspaceSortState(sort);
+    },
+    [setWorkspaceSortState],
+  );
   const grouping = useSidebarViewStore((state) => state.groupMode);
   const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
