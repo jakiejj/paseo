@@ -149,7 +149,7 @@ describe("AgentTracks on the Rust daemon", () => {
                 serverId={SERVER_ID}
                 workspaceId="wsp_1"
                 agentId={AGENT_ID}
-                parentAgentId={null}
+                parentAddress={null}
               />
             </PaneProvider>
           </ToastApiProvider>

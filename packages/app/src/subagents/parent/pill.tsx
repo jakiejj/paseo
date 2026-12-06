@@ -7,6 +7,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { composerPillStyles } from "@/composer/pill-styles";
 import { ComposerTrackMark } from "@/composer/tracks";
 import type { Theme } from "@/styles/theme";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useParentAgent } from "./use-parent-agent";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
@@ -18,15 +19,9 @@ const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foregrou
  * the parent rather than saying "parent": in a stack of subagents the title is what tells you
  * where you will land.
  */
-export function ParentAgentPill({
-  serverId,
-  parentAgentId,
-}: {
-  serverId: string;
-  parentAgentId: string;
-}): ReactElement {
+export function ParentAgentPill({ parent: parentAddress }: { parent: AgentAddress }): ReactElement {
   const { t } = useTranslation();
-  const parent = useParentAgent(serverId, parentAgentId);
+  const parent = useParentAgent(parentAddress);
   const [isHovered, setIsHovered] = useState(false);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
   const handleHoverOut = useCallback(() => setIsHovered(false), []);

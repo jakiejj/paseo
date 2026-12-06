@@ -103,7 +103,7 @@ import { WorkspaceDraftComposer } from "@/composer/draft/workspace-tab";
 import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timeline";
 import { AgentTracks } from "@/panels/agent-tracks";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
-import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
+import { ParentAgentCallout, useParentAgentAddress } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import {
@@ -1255,9 +1255,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [focusRestoredComposer, streamViewRef],
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
-  const parentAgentId = useParentAgentId(serverId, agentId);
+  const parentAddress = useParentAgentAddress(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
-  const parentPillAgentId = showsComposer ? parentAgentId : null;
+  const parentPillAddress = showsComposer ? parentAddress : null;
   const rawAgentInputDraft = useAgentInputDraft({
     draftKey: buildDraftStoreKey({
       serverId,
@@ -1307,9 +1307,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       composerState,
     ],
   );
-  const parentCallout = parentAgentId ? (
-    <ParentAgentCallout serverId={serverId} parentAgentId={parentAgentId} />
-  ) : null;
+  const parentCallout = parentAddress ? <ParentAgentCallout parent={parentAddress} /> : null;
   const agentComposerSection = showsComposer ? (
     <RenderProfile id={`AgentComposerSection:${agentId}`}>
       <AgentComposerSection
@@ -1384,7 +1382,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           serverId={serverId}
           workspaceId={workspaceId}
           agentId={agentId}
-          parentAgentId={parentPillAgentId}
+          parentAddress={parentPillAddress}
         />
       ) : null}
     </View>

@@ -40,6 +40,29 @@ function createFakeNavigators(target: AgentNavTarget): {
 }
 
 describe("resolveNavigateToAgent", () => {
+  it("opens a parent on its host in another workspace on every click", () => {
+    // The child's parent, parsed from the wire ref `host/agent`: the host is the parent's server.
+    const PARENT_HOST = "hst_host1";
+    const PARENT_AGENT = "agt_parent";
+    const PARENT_WORKSPACE = "wks_parent";
+    const { deps, tabNavigations, hostNavigations } = createFakeNavigators({
+      agentWorkspaceId: PARENT_WORKSPACE,
+    });
+
+    resolveNavigateToAgent({ serverId: PARENT_HOST, agentId: PARENT_AGENT }, deps);
+    resolveNavigateToAgent({ serverId: PARENT_HOST, agentId: PARENT_AGENT }, deps);
+
+    expect(hostNavigations).toEqual([]);
+    expect(tabNavigations).toHaveLength(2);
+    for (const nav of tabNavigations) {
+      expect(nav).toMatchObject({
+        serverId: PARENT_HOST,
+        workspaceId: PARENT_WORKSPACE,
+        target: { kind: "agent", agentId: PARENT_AGENT },
+      });
+    }
+  });
+
   it("carries a request for a tab to the workspace navigation", () => {
     const { deps, tabNavigations } = createFakeNavigators({ agentWorkspaceId: WORKSPACE_ID });
 

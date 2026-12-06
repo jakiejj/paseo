@@ -134,6 +134,20 @@ describe("toAgent", () => {
       extras: { pendingPermissions: [] },
     });
     expect(agent.parentAgentId).toBe("a0");
+    expect(agent.parentServerId).toBe("hst_host1");
+    expect(agent.labels).toEqual({
+      "paseo.parent-agent-id": "a0",
+      "paseo.parent-server-id": "hst_host1",
+    });
+  });
+
+  it("keeps a parent on the child's own server without a server label", () => {
+    const agent = toAgent(wireAgent({ parent: "a0" }), {
+      serverId: "h1",
+      extras: { pendingPermissions: [] },
+    });
+    expect(agent.parentAgentId).toBe("a0");
+    expect(agent.parentServerId).toBeNull();
     expect(agent.labels).toEqual({ "paseo.parent-agent-id": "a0" });
   });
 

@@ -212,6 +212,10 @@ function ProviderSubagentPanel() {
     timeline?.epoch && firstTimelineSeq !== null ? `${timeline.epoch}:${firstTimelineSeq}` : null;
   const subtitle = descriptor?.subtitle?.trim();
 
+  const parentAddress = useMemo(
+    () => ({ serverId, agentId: target.parentAgentId }),
+    [serverId, target.parentAgentId],
+  );
   const streamContext = useMemo<AgentScreenAgent>(
     () => ({
       serverId,
@@ -277,7 +281,7 @@ function ProviderSubagentPanel() {
           sheetTabFor={sheetTabFor}
         />
       </View>
-      <ParentAgentCallout serverId={serverId} parentAgentId={target.parentAgentId} />
+      <ParentAgentCallout parent={parentAddress} />
     </View>
   );
 }

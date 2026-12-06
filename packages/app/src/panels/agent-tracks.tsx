@@ -36,12 +36,12 @@ export const AgentTracks = memo(function AgentTracks({
   serverId,
   workspaceId,
   agentId,
-  parentAgentId,
+  parentAddress,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
-  parentAgentId: string | null;
+  parentAddress: AgentAddress | null;
 }): ReactElement {
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
@@ -124,7 +124,7 @@ export const AgentTracks = memo(function AgentTracks({
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
       <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
-      {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
+      {parentAddress ? <ParentAgentPill parent={parentAddress} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack
         serverId={serverId}

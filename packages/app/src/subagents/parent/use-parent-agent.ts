@@ -1,4 +1,5 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useAgentDescriptor } from "@/agent-presentation";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { useLeaveSheet } from "@/screens/workspace/sheet-pane";
@@ -14,17 +15,30 @@ export interface ParentAgent {
   open: () => void;
 }
 
-/** The parent of a managed agent, or null for a root or detached agent. */
-export function useParentAgentId(serverId: string, agentId: string): string | null {
-  return useSessionStore((state) => {
+/**
+ * The parent of a managed agent, or null for a root or detached agent. The address was parsed
+ * once when the agent was mapped from the wire; its server defaults to the child's own.
+ */
+export function useParentAgentAddress(serverId: string, agentId: string): AgentAddress | null {
+  const parentAgentId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.parentAgentId ?? null;
   });
+  const parentServerId = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return agent?.parentServerId ?? null;
+  });
+  return useMemo(
+    () => (parentAgentId ? { serverId: parentServerId ?? serverId, agentId: parentAgentId } : null),
+    [parentAgentId, parentServerId, serverId],
+  );
 }
 
 /** The parent as its own tab presents it, and the way back to it. */
-export function useParentAgent(serverId: string, parentAgentId: string): ParentAgent {
+export function useParentAgent(parent: AgentAddress): ParentAgent {
+  const { serverId, agentId: parentAgentId } = parent;
   const descriptor = useAgentDescriptor({ kind: "agent", agentId: parentAgentId }, { serverId });
   const leaveSheet = useLeaveSheet();
   // Going back to the parent leaves the sheet the child is shown in. When the child was chosen

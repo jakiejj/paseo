@@ -8,6 +8,7 @@ import { StatusIcon } from "@/components/status-icon";
 import { Button } from "@/components/ui/button";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useParentAgent, type ParentAgent } from "./use-parent-agent";
 
 function ParentIcon({
@@ -28,14 +29,12 @@ const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foregrou
 
 /** Stands in the composer's place on a subagent shown without one: who the parent is, and the way back. */
 export function ParentAgentCallout({
-  serverId,
-  parentAgentId,
+  parent: parentAddress,
 }: {
-  serverId: string;
-  parentAgentId: string;
+  parent: AgentAddress;
 }): ReactElement {
   const { t } = useTranslation();
-  const parent = useParentAgent(serverId, parentAgentId);
+  const parent = useParentAgent(parentAddress);
 
   return (
     <View style={styles.rail} dataSet={CHAT_COLUMN_RAIL_DATASET}>

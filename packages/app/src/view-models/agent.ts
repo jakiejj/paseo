@@ -2,6 +2,8 @@
 // The TypeScript daemon's path still builds the same `Agent` from its snapshot payload
 // (utils/agent-snapshots.ts).
 
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import { PARENT_AGENT_ID_LABEL, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import type {
   AgentCapabilityFlags,
@@ -74,7 +76,9 @@ export interface Agent {
   archivedAt?: Date | null;
   /** Background agents stay out of tabs, the subagent track and agent lists. Open them by id. */
   background?: boolean;
+  /** Parsed once from the wire `parent`. `parentServerId` is set only for a parent on another server. */
   parentAgentId: string | null;
+  parentServerId?: string | null;
   labels: Record<string, string>;
   metadata?: Record<string, JsonValue>;
   projectPlacement?: ProjectPlacementPayload | null;
@@ -102,8 +106,6 @@ export interface AgentViewContext {
   attention?: AgentAttention;
   extras: AgentExtras;
 }
-
-const PARENT_LABEL = "paseo.parent-agent-id";
 
 /** Categories with their own picker: mode, model and the thinking level (`thinkingOptionId`). */
 const PICKER_CATEGORIES = new Set(["mode", "model", "thought_level"]);
@@ -260,18 +262,27 @@ function unknownPlacement(workspaceId: string): ProjectPlacementPayload {
 }
 
 /**
- * The wire `parent` is `host/agentId` when the parent may live on another host. The app keys
- * agents by bare id within a server, so the parent is matched by its id part.
+ * The wire `parent` is `host/agentId`, and on RS the app's serverId is the host id, so the host
+ * part is the parent's serverId. A bare id is a parent on the child's own server.
  */
-function parentAgentIdFromRef(parent: string | undefined): string | null {
+function parseParentRef(parent: string | undefined, childServerId: string): AgentAddress | null {
   if (!parent) return null;
-  const id = parent.slice(parent.lastIndexOf("/") + 1).trim();
-  return id || null;
+  const slash = parent.lastIndexOf("/");
+  const agentId = parent.slice(slash + 1).trim();
+  if (!agentId) return null;
+  const serverId = slash > 0 ? parent.slice(0, slash).trim() : "";
+  return { serverId: serverId || childServerId, agentId };
+}
+
+function parentLabels(parent: AgentAddress | null, childServerId: string): Record<string, string> {
+  if (!parent) return {};
+  if (parent.serverId === childServerId) return { [PARENT_AGENT_ID_LABEL]: parent.agentId };
+  return parentAddressLabels(parent);
 }
 
 export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
-  const parentId = parentAgentIdFromRef(agent.parent);
+  const parent = parseParentRef(agent.parent, ctx.serverId);
   const { extras, attention } = ctx;
   const updatedAt = new Date(agent.updated_at);
   const lastUserMessageAt =
@@ -321,8 +332,10 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     attentionTimestamp: attention?.at ?? null,
     archivedAt: agent.archived ? updatedAt : null,
     background: false,
-    parentAgentId: parentId,
-    labels: parentId ? { [PARENT_LABEL]: parentId } : {},
+    parentAgentId: parent?.agentId ?? null,
+    parentServerId: parent && parent.serverId !== ctx.serverId ? parent.serverId : null,
+    // An absent parent-server label means the child's own server.
+    labels: parentLabels(parent, ctx.serverId),
     projectPlacement: ctx.workspace
       ? workspacePlacement(ctx.workspace, ctx.project)
       : unknownPlacement(agent.workspace_id),
