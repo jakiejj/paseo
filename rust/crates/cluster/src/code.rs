@@ -44,6 +44,32 @@ pub fn advertised(given: Option<&str>, default: Option<String>) -> Option<String
     }
 }
 
+/// Whether `address` names this host's own listener: the same port, on this host. Loopback and
+/// wildcard hosts all count as this host. Members recorded at such an address dial themselves.
+pub fn is_listen_address(address: &str, listen: &str) -> bool {
+    fn split(a: &str) -> Option<(String, u16)> {
+        let rest = a.trim().trim_end_matches('/');
+        let rest = rest
+            .strip_prefix("ws://")
+            .or_else(|| rest.strip_prefix("wss://"))
+            .unwrap_or(rest);
+        let rest = rest.split('/').next()?;
+        let (host, port) = rest.rsplit_once(':')?;
+        let host = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        Some((host, port.parse().ok()?))
+    }
+    fn is_this_host(host: &str) -> bool {
+        matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0" | "::")
+    }
+    let (Some((a_host, a_port)), Some((l_host, l_port))) = (split(address), split(listen)) else {
+        return false;
+    };
+    a_port == l_port && (a_host == l_host || (is_this_host(&a_host) && is_this_host(&l_host)))
+}
+
 pub fn ws_url(address: &str) -> String {
     // `et://` addresses are dialed as they are (see [`crate::et`]).
     if crate::et::is_et(address) {
@@ -107,5 +133,29 @@ mod tests {
         assert_eq!(accept_url("h:1"), "http://h:1/cluster/accept");
         assert_eq!(accept_url("wss://h/ws"), "https://h/cluster/accept");
         assert_eq!(ws_url("et://u@h:2022/"), "et://u@h");
+    }
+
+    #[test]
+    fn a_member_address_on_this_hosts_own_listener_is_refused() {
+        // bakery's listener is 127.0.0.1:7767: a member recorded there dials bakery itself.
+        assert!(is_listen_address(
+            "ws://127.0.0.1:7767/ws",
+            "127.0.0.1:7767"
+        ));
+        assert!(is_listen_address(
+            "127.0.0.1:7767",
+            "ws://127.0.0.1:7767/ws"
+        ));
+        assert!(is_listen_address("ws://localhost:7767/ws", "0.0.0.0:7767"));
+        // Another port on this host is a tunnel, not the listener.
+        assert!(!is_listen_address(
+            "ws://127.0.0.1:7768/ws",
+            "127.0.0.1:7767"
+        ));
+        // Another host with the same port is a different machine.
+        assert!(!is_listen_address(
+            "ws://10.0.0.142:7767/ws",
+            "127.0.0.1:7767"
+        ));
     }
 }

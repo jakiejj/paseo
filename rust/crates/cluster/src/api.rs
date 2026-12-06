@@ -307,6 +307,14 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             p.host_id
         )));
     }
+    // A member recorded at this host's own listener dials this host: it can never link.
+    if let Some(address) = &p.address
+        && crate::code::is_listen_address(address, c.ctx.config.server.listen.primary())
+    {
+        return Err(ApiError::bad_request(format!(
+            "address {address} is this host's own listener; it cannot be a member's address"
+        )));
+    }
     let member = state.member(&p.host_id);
     if let Some(m) = &member
         && (m.removed || !retry)
