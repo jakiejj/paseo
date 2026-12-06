@@ -2,6 +2,7 @@ import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-st
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 import { compareNames, compareText } from "@/utils/collation";
 import { claimGroupAliases, groupAliases } from "./group-aliases";
+import { pickGroupName } from "./group-name";
 import {
   groupProjects,
   placementKey,
@@ -141,17 +142,17 @@ function buildGroupProject(
 ): WorkspaceStructureProject {
   const members = group.members;
   const first = members[0];
-  const named = members.find((member) => member.project.projectCustomName);
-  const nameSource = named ?? first;
   return {
     viewKey: group.key,
     aliases,
     projectKey: hasSharedIdentity(group, members) ? group.key : null,
-    projectName: nameSource
-      ? (nameSource.project.projectCustomName ??
-        nameSource.project.projectDisplayName ??
-        projectDisplayNameFromProjectId(nameSource.project.projectId))
-      : group.key,
+    projectName: pickGroupName(
+      members.map(({ project }) => ({
+        displayName:
+          project.projectDisplayName || projectDisplayNameFromProjectId(project.projectId),
+        customName: project.projectCustomName ?? null,
+      })),
+    ),
     projectKind: first?.project.projectKind ?? "directory",
     iconWorkingDir: first?.project.projectRootPath ?? "",
     hosts: members.map(({ serverId, project }) => ({
