@@ -364,12 +364,23 @@ export class Connection {
     return JSON.stringify({
       hello: {
         protocol: PROTOCOL_VERSION,
-        // Compression costs CPU and saves no bandwidth on loopback or a Unix socket, so the hello
-        // offers none there (as the TypeScript client does).
-        codecs: this.opts.frameCodecs ?? (isLocalDaemonUrl(this.url) ? [] : offeredCodecs()),
+        codecs: this.offeredCodecNames(),
         client: this.opts.clientName ?? "app",
       },
     });
+  }
+
+  /**
+   * The codec names the hello offers. The daemon accepts only names, and a non-string entry
+   * makes it refuse the hello, so entries that are not strings are dropped. An app passes its
+   * native codec objects here; with none left, the default applies. Compression costs CPU and
+   * saves no bandwidth on loopback or a Unix socket, so the default offers none there.
+   */
+  private offeredCodecNames(): string[] {
+    const configured = this.opts.frameCodecs;
+    const names = configured?.filter((c): c is string => typeof c === "string") ?? [];
+    if (configured && (configured.length === 0 || names.length > 0)) return names;
+    return isLocalDaemonUrl(this.url) ? [] : offeredCodecs();
   }
 
   private token(): string | undefined {

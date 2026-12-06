@@ -144,6 +144,23 @@ describe("connection", () => {
     expect(daemon.negotiated).toEqual([undefined]);
   });
 
+  it("keeps the hello to codec names when the app passes its native codec objects", async () => {
+    // The app hands `frameCodecs` FrameCodec objects. JSON turns them into objects, which the
+    // daemon rejects as "expected hello" and every host goes offline.
+    const nativeCodec = {
+      id: "deflate-raw",
+      encode: (b: Uint8Array) => b,
+      decode: (b: Uint8Array) => b,
+    };
+    const c = client({ frameCodecs: [nativeCodec] as unknown as string[] });
+    await c.connect();
+    const hello = daemon.received.find((m) => m.hello) as {
+      hello: { codecs: unknown[] };
+    };
+    expect(hello.hello.codecs).toEqual([]);
+    expect(daemon.negotiated).toEqual([undefined]);
+  });
+
   it("labels the entry host with its revision when the build has one", async () => {
     daemon.methods.set("host.info", () => ({
       id: "host-a",
