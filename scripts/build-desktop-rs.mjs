@@ -72,8 +72,14 @@ if (sdkDir) {
     `patch."https://github.com/jakiejj/et-tunnel-sdk".et-tunnel.path=${JSON.stringify(sdkDir)}`,
   );
 }
+// Phase timings go to stdout, so a deploy log shows where the time went.
+const phase = (name, fn) => {
+  const t0 = Date.now();
+  fn();
+  console.log(`timing: ${name} ${Math.round((Date.now() - t0) / 1000)}s`);
+};
 try {
-  run("cargo", cargoArgs, rustDir);
+  phase("cargo", () => run("cargo", cargoArgs, rustDir));
 } finally {
   if (originalLock) writeFileSync(lockPath, originalLock);
 }
@@ -86,16 +92,24 @@ copyFileSync(path.join(cargoTargetDir(sdkDir), profileDir, exe), stagedBin);
 chmodSync(stagedBin, 0o755);
 
 // 2. The renderer, with the Rust adapter in place of @getpaseo/client.
-run("npm", ["run", "build:app-deps"], root);
-// Snapshot builds (not the release config) show the revision after the version.
-const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
-run("npx", ["expo", "export", "--platform", "web"], appDir, {
-  PASEO_WEB_PLATFORM: "electron",
-  APP_VARIANT: "rust",
-  EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
-});
-// FORK(rs-icon): the export copies the black PWA icons from packages/app/public; swap in the blue ones.
-run("node", ["scripts/apply-rs-web-icons.mjs", path.join(appDir, "dist")], root);
+// The deploy wrapper builds the app deps up to date before this runs (PASEO_RS_SKIP_APP_DEPS=1), and
+// reuses the web export of unchanged inputs (PASEO_RS_SKIP_WEB=1, packages/app/dist already in place).
+if (process.env.PASEO_RS_SKIP_APP_DEPS !== "1") {
+  phase("app deps", () => run("npm", ["run", "build:app-deps"], root));
+}
+if (process.env.PASEO_RS_SKIP_WEB !== "1") {
+  phase("web export", () => {
+    // Snapshot builds (not the release config) show the revision after the version.
+    const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
+    run("npx", ["expo", "export", "--platform", "web"], appDir, {
+      PASEO_WEB_PLATFORM: "electron",
+      APP_VARIANT: "rust",
+      EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
+    });
+    // FORK(rs-icon): the export copies the black PWA icons from packages/app/public; swap in the blue ones.
+    run("node", ["scripts/apply-rs-web-icons.mjs", path.join(appDir, "dist")], root);
+  });
+}
 
 // 3. The main process. tsc needs the server's declarations; the bundle inlines the helpers it uses.
 run("npm", ["run", "build:server"], root);
@@ -103,13 +117,15 @@ run("npm", ["run", "build:main"], desktopDir);
 run("node", ["scripts/bundle-main-rs.mjs"], desktopDir);
 
 // 4. The app.
-run(
-  "npx",
-  [
-    "electron-builder",
-    "--config",
-    process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ?? "electron-builder.rs.yml",
-    ...builderArgs,
-  ],
-  desktopDir,
+phase("desktop package", () =>
+  run(
+    "npx",
+    [
+      "electron-builder",
+      "--config",
+      process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ?? "electron-builder.rs.yml",
+      ...builderArgs,
+    ],
+    desktopDir,
+  ),
 );

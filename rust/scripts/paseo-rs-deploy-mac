@@ -83,21 +83,37 @@ else
     pl=$(git rev-parse "$C:packages/plugin" | hash_of)$DEPS_KEY
     [ "$(stored protocol)" = "$pr" ] || redo_pr=1
     { [ "$redo_pr" = 1 ] || [ "$(stored client)" != "$cl" ]; } && redo_cl=1
-    if [ "$(stored highlight)" != "$hl" ]; then npm run build:highlight:clean && echo "$hl" > .paseo-app-highlight.key || return 1; fi
-    if [ "$redo_pr" = 1 ]; then npm run build:protocol:clean && echo "$pr" > .paseo-app-protocol.key || return 1; fi
-    if [ "$redo_cl" = 1 ]; then npm run build:clean --workspace=@getpaseo/client && echo "$cl" > .paseo-app-client.key || return 1; fi
-    if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean && echo "$pl" > .paseo-app-plugin.key || return 1; fi
+    if [ "$(stored highlight)" != "$hl" ]; then npm run build:highlight:clean >&2 && echo "$hl" > .paseo-app-highlight.key || return 1; fi
+    if [ "$redo_pr" = 1 ]; then npm run build:protocol:clean >&2 && echo "$pr" > .paseo-app-protocol.key || return 1; fi
+    if [ "$redo_cl" = 1 ]; then npm run build:clean >&2 --workspace=@getpaseo/client && echo "$cl" > .paseo-app-client.key || return 1; fi
+    if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean >&2 && echo "$pl" > .paseo-app-plugin.key || return 1; fi
     APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
     echo "$APPDEPS_KEY"
   }
   T0=$SECONDS
+  WEB_CACHE_ROOT="$WORK/web-cache"
   (cd "$SRC" && unset CARGO_TARGET_DIR
     if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" != "$DEPS_KEY" ]; then
       npm ci --no-audit --no-fund && echo "$DEPS_KEY" > node_modules/.paseo-deps-key || exit 1
     fi
-    app_deps >/dev/null || exit 1
-    PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir) >>"$LOG" 2>&1
-  log "timing: build $((SECONDS-T0))s (deps and desktop packaging; cargo is in it)"
+    APPDEPS_KEY=$(app_deps) || exit 1
+    # The app deps were just brought up to date: the packaging script skips its own rebuild.
+    export PASEO_RS_SKIP_APP_DEPS=1
+    # The web export is reused when the app and its deps match an earlier export (same as the Linux host).
+    WEB_KEY=$(git rev-parse "$C:packages/app" | hash_of)$APPDEPS_KEY
+    if [ -f "$WEB_CACHE_ROOT/$WEB_KEY/index.html" ]; then
+      rm -rf packages/app/dist && cp -R "$WEB_CACHE_ROOT/$WEB_KEY" packages/app/dist
+      export PASEO_RS_SKIP_WEB=1
+      echo "web: reusing the export built from $WEB_KEY"
+    fi
+    PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir || exit 1
+    if [ "${PASEO_RS_SKIP_WEB:-0}" != 1 ]; then
+      mkdir -p "$WEB_CACHE_ROOT" && rm -rf "$WEB_CACHE_ROOT/$WEB_KEY.tmp" \
+        && cp -R packages/app/dist "$WEB_CACHE_ROOT/$WEB_KEY.tmp" && mv "$WEB_CACHE_ROOT/$WEB_KEY.tmp" "$WEB_CACHE_ROOT/$WEB_KEY"
+      (cd "$WEB_CACHE_ROOT" && ls -1t | tail -n +4 | xargs rm -rf 2>/dev/null) || true
+    fi
+    ) >>"$LOG" 2>&1
+  log "timing: build $((SECONDS-T0))s total (cargo, app deps, web export, desktop package: split in the lines above)"
   BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
   STAGE="$WORK/stage-$C/Paseo RS.app"
   rm -rf "$(dirname "$STAGE")"; mkdir -p "$(dirname "$STAGE")"
