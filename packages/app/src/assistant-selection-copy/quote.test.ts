@@ -9,6 +9,7 @@ import {
   formatReactionReply,
   locateQuoteSpan,
   openQuoteDraft,
+  reduceQuoteDraft,
 } from "./quote";
 
 describe("formatQuote", () => {
@@ -89,6 +90,38 @@ describe("a quote draft submitted in turn", () => {
     expect(appendQuoteReply(prompt, second?.markdown ?? "", "second reply")).toBe(
       "> one\n\nfirst reply\n\n> two\n\nsecond reply",
     );
+  });
+});
+
+describe("closing a quote draft", () => {
+  // The composer is written only by a submit (`appendQuoteReply` through `onQuote`); the draft
+  // reducer never reaches it, so a close here leaves the composer text where it was.
+  const openDraft = () =>
+    reduceQuoteDraft(null, { type: "open", markdown: "Hello", messageId: "m1" });
+
+  it("an outside tap closes the open draft", () => {
+    const draft = openDraft();
+    expect(draft).toEqual({ messageId: "m1", markdown: "Hello" });
+    expect(reduceQuoteDraft(draft, { type: "close" })).toBeNull();
+  });
+
+  it("the chat list starting to scroll closes the open draft", () => {
+    const draft = openDraft();
+    expect(reduceQuoteDraft(draft, { type: "close" })).toBeNull();
+  });
+
+  it("closing with no draft open stays closed", () => {
+    expect(reduceQuoteDraft(null, { type: "close" })).toBeNull();
+  });
+
+  it("opening another draft replaces the open one", () => {
+    const first = openDraft();
+    const second = reduceQuoteDraft(first, {
+      type: "open",
+      markdown: "Other",
+      messageId: "m2",
+    });
+    expect(second).toEqual({ messageId: "m2", markdown: "Other" });
   });
 });
 

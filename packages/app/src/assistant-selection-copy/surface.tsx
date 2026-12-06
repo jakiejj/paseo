@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import {
   AssistantQuoteDraftContext,
   AssistantSelectionActionsContext,
   type AssistantQuoteDraftValue,
 } from "./actions";
-import { openQuoteDraft, type QuoteDraft } from "./quote";
+import { reduceQuoteDraft } from "./quote";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
@@ -23,6 +23,11 @@ interface AssistantSelectionCopySurfaceProps {
  * Native Quote opens a reply input in the message row the selection is in (`message.tsx`), where
  * native reaction chips also sit: the renderer exposes no line layout to place it beside the span.
  * One draft is open at a time; opening another replaces it.
+ *
+ * The draft closes on a touch that starts outside its input, and when the chat list starts to
+ * scroll (`agent-stream/strategy-native.tsx`). Blur alone is not relied on: a list that keeps taps
+ * never blurs the input. Touch-start bubbles from the input to this view, so the input marks the
+ * touch as inside before this view reads it.
  */
 export function AssistantSelectionCopySurface({
   children,
@@ -30,34 +35,45 @@ export function AssistantSelectionCopySurface({
   onQuote,
   onReact,
 }: AssistantSelectionCopySurfaceProps) {
-  const [draft, setDraft] = useState<QuoteDraft | null>(null);
+  const [draft, dispatch] = useReducer(reduceQuoteDraft, null);
+  const touchInsideDraftRef = useRef(false);
 
   const openQuote = useCallback((markdown: string, messageId: string) => {
-    setDraft(openQuoteDraft(markdown, messageId));
+    dispatch({ type: "open", markdown, messageId });
   }, []);
   const actions = useMemo(
     () => ({ openQuote: onQuote ? openQuote : undefined, onReact }),
     [onQuote, onReact, openQuote],
   );
 
-  const cancel = useCallback(() => setDraft(null), []);
+  const cancel = useCallback(() => dispatch({ type: "close" }), []);
+  const markInside = useCallback(() => {
+    touchInsideDraftRef.current = true;
+  }, []);
   const submit = useCallback(
     (reply: string) => {
       if (!draft || !onQuote) return;
       onQuote(draft.markdown, reply);
-      setDraft(null);
+      dispatch({ type: "close" });
     },
     [draft, onQuote],
   );
-  const draftValue = useMemo<AssistantQuoteDraftValue | null>(
-    () => (draft ? { draft, submit, cancel } : null),
-    [draft, submit, cancel],
+  const draftValue = useMemo<AssistantQuoteDraftValue>(
+    () => ({ draft, submit, cancel, markInside }),
+    [draft, submit, cancel, markInside],
   );
+
+  const handleTouchStart = useCallback(() => {
+    if (!touchInsideDraftRef.current) cancel();
+    touchInsideDraftRef.current = false;
+  }, [cancel]);
 
   return (
     <AssistantSelectionActionsContext.Provider value={actions}>
       <AssistantQuoteDraftContext.Provider value={draftValue}>
-        <View style={style}>{children}</View>
+        <View style={style} onTouchStart={handleTouchStart}>
+          {children}
+        </View>
       </AssistantQuoteDraftContext.Provider>
     </AssistantSelectionActionsContext.Provider>
   );

@@ -1219,7 +1219,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         contextMenuItems={selectionMenu}
       />
       {quoteDraft ? (
-        <QuoteReplyRow onSubmit={quoteDraft.submit} onCancel={quoteDraft.cancel} />
+        <QuoteReplyRow
+          onSubmit={quoteDraft.submit}
+          onCancel={quoteDraft.cancel}
+          onTouchStart={quoteDraft.markInside}
+        />
       ) : null}
       {anchored.groups.map((group) => (
         <React.Fragment key={group.key}>

@@ -18,12 +18,15 @@ export const AssistantSelectionActionsContext = createContext<AssistantSelection
   null,
 );
 
-/** The open quote draft and what its reply input does. Native only; web places its input itself. */
+/** The quote draft state and what its reply input does. Native only; web places its input itself. */
 export interface AssistantQuoteDraftValue {
-  draft: QuoteDraft;
+  draft: QuoteDraft | null;
   /** Append the quote and `reply` to the composer; an empty reply appends the bare quote. */
   submit: (reply: string) => void;
+  /** Close the draft without appending. Called on a tap outside the input and on scroll-begin. */
   cancel: () => void;
+  /** Called from the draft's input on touch-start so the surface knows the tap was inside it. */
+  markInside: () => void;
 }
 
 export const AssistantQuoteDraftContext = createContext<AssistantQuoteDraftValue | null>(null);
@@ -33,7 +36,12 @@ export function useAssistantQuoteDraft(
   messageId: string | undefined,
 ): AssistantQuoteDraftValue | null {
   const value = useContext(AssistantQuoteDraftContext);
-  return value && messageId === value.draft.messageId ? value : null;
+  return value?.draft && messageId === value.draft.messageId ? value : null;
+}
+
+/** The quote draft state, for a list that must close the draft when it starts to scroll. */
+export function useAssistantQuoteDraftValue(): AssistantQuoteDraftValue | null {
+  return useContext(AssistantQuoteDraftContext);
 }
 
 interface SelectionMenuLabels {

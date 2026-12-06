@@ -13,20 +13,22 @@ const styles = StyleSheet.create((theme) => ({
 interface QuoteReplyRowProps {
   onSubmit: (reply: string) => void;
   onCancel: () => void;
+  /** Marks a touch on the row as inside the draft, so the surface does not close it. */
+  onTouchStart: () => void;
 }
 
 /**
  * The reply input under a quoted reply, on native. One line that grows with its text. Return
- * quotes with the reply (`submitBehavior="submit"` keeps Return from adding a line). Losing focus,
- * which a tap outside the input does, cancels.
+ * quotes with the reply (`submitBehavior="submit"` keeps Return from adding a line). A tap outside
+ * the row, or the chat list scrolling, cancels (see the surface); losing focus also cancels.
  */
-export function QuoteReplyRow({ onSubmit, onCancel }: QuoteReplyRowProps) {
+export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
   const { t } = useTranslation();
   const [reply, setReply] = useState("");
   const submit = useCallback(() => onSubmit(reply), [onSubmit, reply]);
 
   return (
-    <View style={styles.row}>
+    <View style={styles.row} onTouchStart={onTouchStart}>
       <FormTextInput
         multiline
         numberOfLines={1}

@@ -136,3 +136,17 @@ export interface QuoteDraft {
 export function openQuoteDraft(markdown: string, messageId: string): QuoteDraft | null {
   return formatQuote(markdown) ? { messageId, markdown } : null;
 }
+
+export type QuoteDraftAction =
+  | { type: "open"; markdown: string; messageId: string }
+  /** A tap outside the draft's input, or the chat list starting to scroll. Appends nothing. */
+  | { type: "close" };
+
+/** The draft after `action`. Closing drops the draft; the composer is never written to here. */
+export function reduceQuoteDraft(
+  _draft: QuoteDraft | null,
+  action: QuoteDraftAction,
+): QuoteDraft | null {
+  if (action.type === "open") return openQuoteDraft(action.markdown, action.messageId);
+  return null;
+}
