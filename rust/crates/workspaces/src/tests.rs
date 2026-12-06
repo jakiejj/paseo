@@ -1681,6 +1681,59 @@ async fn a_shallow_clone_omits_the_root_and_sets_shallow() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn unshallowing_publishes_the_root_without_a_restart() -> anyhow::Result<()> {
+    let e = env().await?;
+    write(&e.repo.join("b.txt"), "two\n");
+    jj(&e.repo, &["commit", "-m", "two"]);
+    let dir = shallow_clone(&e, "unshallow", "https://github.com/owner/repo");
+    // The root of `main`, the trunk the daemon reads: its first commit.
+    let origin = e.repo.parent().expect("parent").join("origin.git");
+    let first = sh(&origin, &["rev-list", "--max-parents=0", "main"])
+        .trim()
+        .to_string();
+    // Fetch from the local source: the unshallow must reach a real remote.
+    let src = format!(
+        "file://{}",
+        e.repo
+            .parent()
+            .expect("parent")
+            .join("origin.git")
+            .to_string_lossy()
+    );
+    sh(&dir, &["remote", "set-url", "origin", &src]);
+    let opened = e.call("project.open", json!({"path": dir})).await?;
+    let wid = opened["workspace"]["id"].clone();
+    let mut status = e
+        .ctx
+        .subscribe_local(client(), "jj.status", json!({"workspace_id": wid}), None)
+        .await?;
+    let mut projects = e
+        .ctx
+        .subscribe_local(client(), "projects", Value::Null, None)
+        .await?;
+    sh(&dir, &["fetch", "-q", "--unshallow", "origin"]);
+    // A jj operation: the op-heads watcher re-reads the project.
+    // `git fetch --unshallow` writes no jj operation; a jj operation wakes the watcher.
+    jj(&dir, &["bookmark", "create", "-r", "@", "probe"]);
+    loop {
+        let d = next_delta(&mut projects).await?;
+        if d["item"]["root_commit"] == json!(first) {
+            break;
+        }
+    }
+    drop(status);
+    let listed = e.call("project.list", json!({})).await?;
+    let p = listed
+        .as_array()
+        .and_then(|ps| ps.iter().find(|p| p["id"] == opened["project"]["id"]))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(p.get("shallow"), None, "{p}");
+    assert_eq!(p["root_commit"], json!(first), "{p}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_renamed_remote_keeps_the_root() -> anyhow::Result<()> {
     let e = env().await?;
     sh(

@@ -65,6 +65,15 @@ pub async fn record(jj: &Jj, path: &str, root: &Path) -> bool {
         remotes: crate::remote::keys(jj, root).await,
         shallow: is_shallow(root),
     };
+    let was_shallow = identity(path).shallow;
+    if was_shallow && !now.shallow {
+        // jj imported the shallow history into its index with no parents on
+        // the boundary commits; `debug reindex` rebuilds it from the now
+        // complete git history, so the root reads the real first commit.
+        if let Err(e) = jj.read(root).run(&["debug", "reindex"]).await {
+            tracing::warn!(project = %path, "jj reindex after unshallow: {}", e.message);
+        }
+    }
     let Ok(mut map) = IDENTITY.write() else {
         return false;
     };
