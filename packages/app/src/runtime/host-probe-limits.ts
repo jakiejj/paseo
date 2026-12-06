@@ -79,3 +79,23 @@ class KeyedSlots {
 }
 
 export const routedProbeSlots = new KeyedSlots(ROUTED_PROBES_PER_ORIGIN);
+
+/**
+ * Runs `attempt` again while the origin refuses it with `limit_exceeded`, waiting as a probe retry
+ * does. A refusal means the origin is busy, not that the member is gone, so the member stays
+ * connecting until the origin has room. Any other error, or the last refusal, is thrown.
+ */
+export async function retryWhileLimited<T>(
+  attempt: () => Promise<T>,
+  options: { maxAttempts: number; wait?: (ms: number) => Promise<void> },
+): Promise<T> {
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  for (let tryNumber = 0; ; tryNumber += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!isLimitExceededError(error) || tryNumber + 1 >= options.maxAttempts) throw error;
+      await wait(limitRetryDelayMs(tryNumber));
+    }
+  }
+}

@@ -64,7 +64,15 @@ import { getIsElectron, isDev, isWeb } from "@/constants/platform";
 import { isRustDaemonAdapterBuild } from "@/rust-host/client";
 import { pageDaemonConnectionHint } from "@/rust-host/initial-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
-import { acquireProbeSlot, isLimitExceededError, limitRetryDelayMs } from "./host-probe-limits";
+import {
+  acquireProbeSlot,
+  isLimitExceededError,
+  limitRetryDelayMs,
+  retryWhileLimited,
+} from "./host-probe-limits";
+
+/** Routed connects tried before a member is reported down: about a minute of origin back-off. */
+const ROUTED_CONNECT_ATTEMPTS = 6;
 
 const noopRelease = (): void => undefined;
 import { isPasswordRefusal } from "@/hosts/host-refusal";
@@ -788,21 +796,29 @@ function createDefaultDeps(
         const origin = resolveOrigin(connection.originServerId);
         if (!origin?.isConnected)
           throw new Error(`Origin host ${connection.originServerId} is unavailable`);
-        const client = new DaemonClient(
-          await buildRoutedProbeClientConfig({
-            origin,
-            serverId: host.serverId,
-            capabilities: appCapabilities,
-            trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-          }),
+        // The origin refuses a routed hello while it has too many calls in flight; the member is
+        // still reachable, so the connect waits for the origin instead of reporting the member down.
+        const client = await retryWhileLimited(
+          async () => {
+            const routed = new DaemonClient(
+              await buildRoutedProbeClientConfig({
+                origin,
+                serverId: host.serverId,
+                capabilities: appCapabilities,
+                trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+              }),
+            );
+            try {
+              await routed.connect();
+              return routed;
+            } catch (error) {
+              await routed.close();
+              throw error;
+            }
+          },
+          { maxAttempts: ROUTED_CONNECT_ATTEMPTS },
         );
-        try {
-          await client.connect();
-          return { client, serverId: host.serverId, hostname: null };
-        } catch (error) {
-          await client.close();
-          throw error;
-        }
+        return { client, serverId: host.serverId, hostname: null };
       }
       return connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
