@@ -115,4 +115,53 @@ export const SCENARIOS: Scenario[] = [
       await until("agent to go idle", async () => (await d.status(id)) === "idle");
     },
   },
+  {
+    name: "allow answers the pending permission and the turn completes",
+    mirrors:
+      "agent-manager.test.ts: respondToPermission emits refreshed state before permission_resolved",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "rm -f permission.txt", "queue");
+      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
+      await d.answerPermission(id, "allow");
+      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "deny answers the pending permission and the turn still completes",
+    mirrors:
+      "agent-manager.test.ts: auto-denies permission requests on a root Hub-dispatched agent and lets the turn complete",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "rm -f permission.txt", "queue");
+      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
+      await d.answerPermission(id, "deny");
+      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "two permission requests can be pending at once",
+    mirrors:
+      "agent-manager.test.ts: no TypeScript test; the TS fake holds one permission gate per tool call",
+    pending:
+      "TS turns run their tool calls one after another, so the fake never has two requests pending. Needs a fake that asks in parallel.",
+    run: async () => {},
+  },
+  {
+    name: "allow always for the session is accepted as a permission answer",
+    mirrors: "agent-manager.test.ts: no TypeScript test covers allow-always",
+    pending: "The fake offers only allow_once and reject_once. Needs an allow_always option.",
+    run: async () => {},
+  },
+  {
+    name: "answering a permission after the turn was cancelled is rejected",
+    mirrors:
+      "agent-manager.ts:5678 resolves pending permissions as Interrupted on cancel; no TS test answers after cancel",
+    pending: "No TS test pins the answer-after-cancel result. Add one before parity-checking it.",
+    run: async () => {},
+  },
 ];

@@ -27,7 +27,8 @@ the fix belongs to RS.
 ## Driver operations
 
 create agent, send with `queue | steer | interrupt`, started prompts, release the held turn,
-pending permissions, cancel, status, close. Grow it only when a scenario needs more.
+pending permissions, answer permission (`allow | deny`, the oldest pending), reconnect (TS drops and
+reopens its socket; RS opens a connection per call, so it is a no-op), cancel, status, close. Grow it only when a scenario needs more.
 
 ## Run
 

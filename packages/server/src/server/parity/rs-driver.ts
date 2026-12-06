@@ -5,7 +5,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ParityDriver, SendBehavior } from "./driver.js";
+import type { ParityDriver, PermissionDecision, SendBehavior } from "./driver.js";
 
 const run = promisify(execFile);
 
@@ -124,6 +124,21 @@ export async function createRsDriver(): Promise<ParityDriver> {
     },
     async cancel(id) {
       await call(rsBin, env, listen, token, "agent.cancel", { id });
+    },
+    async answerPermission(id, decision: PermissionDecision) {
+      const list = (await call(rsBin, env, listen, token, "agent.permissions", {
+        id,
+      })) as Array<{ request_id: string }>;
+      const request = list[0];
+      if (!request) throw new Error("no pending permission to answer");
+      await call(rsBin, env, listen, token, "agent.permission.respond", {
+        id,
+        request_id: request.request_id,
+        option_id: decision === "allow" ? "allow" : "reject",
+      });
+    },
+    async reconnect() {
+      // Each RS operation opens its own connection, so there is no session to drop.
     },
     async status(id) {
       const agent = (await call(rsBin, env, listen, token, "agent.get", { id })) as {

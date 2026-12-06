@@ -3,6 +3,7 @@
 // Keep it small: add an operation only when a scenario needs it.
 
 export type SendBehavior = "queue" | "steer" | "interrupt";
+export type PermissionDecision = "allow" | "deny";
 
 export interface ParityDriver {
   readonly daemon: "ts" | "rs";
@@ -23,6 +24,10 @@ export interface ParityDriver {
   /** The schedule's runs, newest last, with their status and error. */
   scheduleRuns(scheduleId: string): Promise<Array<{ status: string; error: string | null }>>;
   deleteSchedule(scheduleId: string): Promise<void>;
+  /** Answers the agent's oldest pending permission request. */
+  answerPermission(agentId: string, decision: PermissionDecision): Promise<void>;
+  /** Drops the driver's connection to the daemon and opens a new one. The agent is unaffected. */
+  reconnect(): Promise<void>;
   /** Stops the running turn and whatever it waits on. */
   cancel(agentId: string): Promise<void>;
   /** The agent's status as the daemon reports it, e.g. "idle" or "running". */

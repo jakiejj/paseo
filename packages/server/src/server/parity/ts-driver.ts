@@ -4,7 +4,7 @@ import path from "node:path";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
-import type { ParityDriver, SendBehavior } from "./driver.js";
+import type { ParityDriver, PermissionDecision, SendBehavior } from "./driver.js";
 
 interface Turn {
   prompt: string;
@@ -52,10 +52,11 @@ export async function createTsDriver(): Promise<ParityDriver> {
 
   const daemon = await createTestPaseoDaemon({ agentClients: { claude: fake } });
   const workdir = await mkdtemp(path.join(tmpdir(), "parity-cwd-"));
-  const client = new DaemonClient({
+  const clientConfig = {
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.19.2",
-  });
+  };
+  let client = new DaemonClient(clientConfig);
   await client.connect();
 
   return {
@@ -109,6 +110,23 @@ export async function createTsDriver(): Promise<ParityDriver> {
     },
     async deleteSchedule(scheduleId: string) {
       await client.scheduleDelete({ id: scheduleId });
+    },
+    async answerPermission(agentId: string, decision: PermissionDecision) {
+      const result = await client.fetchAgent(agentId);
+      const request = result?.agent.pendingPermissions?.[0];
+      if (!request) throw new Error("no pending permission to answer");
+      await client.respondToPermission(
+        agentId,
+        request.id,
+        decision === "allow"
+          ? { behavior: "allow", selectedActionId: "allow" }
+          : { behavior: "deny", selectedActionId: "reject", message: "denied" },
+      );
+    },
+    async reconnect() {
+      await client.close();
+      client = new DaemonClient(clientConfig);
+      await client.connect();
     },
     async status(agentId: string) {
       const result = await client.fetchAgent(agentId);
