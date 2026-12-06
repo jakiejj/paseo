@@ -55,6 +55,11 @@ struct Env {
 }
 
 async fn env() -> anyhow::Result<Env> {
+    env_with("").await
+}
+
+/// [`env`] with extra `[agents]` settings (`key = value` lines).
+async fn env_with(agents: &str) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let bin = env!("CARGO_BIN_EXE_paseo-fake-codex");
@@ -62,7 +67,7 @@ async fn env() -> anyhow::Result<Env> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[agents]\nprobe = false\n\n[agents.providers.codex]\nadapter = \"native\"\ncommand = {bin:?}\nargs = [\"app-server\"]\nenv = {{ FAKE_CODEX_LOG = {:?} }}\n",
+            "[agents]\nprobe = false\n{agents}\n[agents.providers.codex]\nadapter = \"native\"\ncommand = {bin:?}\nargs = [\"app-server\"]\nenv = {{ FAKE_CODEX_LOG = {:?} }}\n",
             home.join("codex.log").to_string_lossy()
         ),
     )?;
@@ -470,6 +475,89 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     );
     // Stopping all with none left is fine.
     e.call("agent.task.stop", json!({"id": a.id})).await?;
+    Ok(())
+}
+
+/// Waits until the agent lists `n` background tasks.
+async fn tasks_listed(e: &Env, id: &str, n: usize) -> anyhow::Result<()> {
+    for _ in 0..200 {
+        let tasks = e.call("agent.tasks", json!({"id": id})).await?;
+        if tasks["tasks"].as_array().map(Vec::len) == Some(n) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("agent {id} never listed {n} background task(s)")
+}
+
+/// Like TS's `canStopRuntime`: an idle adapter whose session still runs background tasks is
+/// not stopped, since the tasks would die with it. Once they end, idle stop applies again.
+#[tokio::test]
+async fn idle_stop_spares_an_adapter_with_background_tasks() -> anyhow::Result<()> {
+    let e = env_with("idle_stop_secs = 1\n").await?;
+    let procs = || -> i64 {
+        e.ctx
+            .db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM agent_processes", [], |r| r.get(0))?))
+            .unwrap_or(-1)
+    };
+    let agents = e
+        .ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .expect("agents installed");
+    let a = e.create("run it in the background").await?;
+    e.wait(&a.id).await?;
+    tasks_listed(&e, &a.id, 1).await?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    agents.stop_idle().await;
+    assert_eq!(
+        procs(),
+        1,
+        "the adapter holding a background task was stopped"
+    );
+    tasks_listed(&e, &a.id, 1).await?;
+
+    e.call("agent.task.stop", json!({"id": a.id, "task_id": "bg1"}))
+        .await?;
+    tasks_listed(&e, &a.id, 0).await?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    agents.stop_idle().await;
+    until("idle adapter stopped once its tasks ended", || procs() == 0).await?;
+    Ok(())
+}
+
+/// Like TS's `backgroundWork.count` on the agent: the record carries how many background tasks
+/// run, so clients can count them without listing them.
+#[tokio::test]
+async fn the_agent_record_counts_its_background_tasks() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("run it in the background").await?;
+    e.wait(&a.id).await?;
+    tasks_listed(&e, &a.id, 1).await?;
+    let count = || async {
+        let agent = e.call("agent.get", json!({"id": a.id})).await?;
+        anyhow::Ok(agent["background_tasks"].clone())
+    };
+    let mut seen = Value::Null;
+    for _ in 0..200 {
+        seen = count().await?;
+        if seen == json!(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(seen, json!(1));
+    e.call("agent.task.stop", json!({"id": a.id, "task_id": "bg1"}))
+        .await?;
+    for _ in 0..200 {
+        seen = count().await?;
+        if seen.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(seen, Value::Null, "a zero count is left out");
     Ok(())
 }
 

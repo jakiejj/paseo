@@ -26,6 +26,11 @@ export interface AdvisorProfiles {
 export interface Agent {
   archived: boolean;
   /**
+   * How many background tasks the agent's live session runs (`agent.tasks`); absent when
+   * none. Clients count them from here without listing them.
+   */
+  background_tasks?: number;
+  /**
    * Capabilities the session supports: `set_option`, `set_mode`, `set_model`,
    * and `rewind` (every agent). (`steer` and `background_tasks` are reserved.)
    */

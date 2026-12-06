@@ -189,6 +189,14 @@ pub struct Agent {
     /// mode switches, favorites). Null until the agent has run a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_at: Option<Timestamp>,
+    /// How many background tasks the agent's live session runs (`agent.tasks`); absent when
+    /// none. Clients count them from here without listing them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_tasks: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One entry in an agent timeline. `kind` is ours (provider-neutral, D3);

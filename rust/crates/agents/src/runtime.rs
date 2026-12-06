@@ -500,7 +500,10 @@ impl AgentRt {
         last_rev: u64,
     ) -> Arc<Self> {
         let tl = Timeline::with_plugin(&agent.id, next_index, providers.plugin(&agent.provider));
-        Arc::new_cyclic(|me| AgentRt {
+        // No session is live yet, so no background task runs (a stored count is stale).
+        let mut agent = agent;
+        agent.background_tasks = 0;
+        let rt = Arc::new_cyclic(|me| AgentRt {
             ctx,
             providers,
             me: me.clone(),
@@ -546,7 +549,26 @@ impl AgentRt {
             start_lock: tokio::sync::Mutex::new(()),
             proc: Mutex::new(None),
             wake: tokio::sync::Notify::new(),
-        })
+        });
+        rt.follow_task_count();
+        rt
+    }
+
+    /// Keeps `Agent::background_tasks` equal to the length of the task list, through every
+    /// change (a watch's report, a stop, a session ending). Ends with the runtime.
+    fn follow_task_count(&self) {
+        let mut rx = self.tasks_tx.subscribe();
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let n = u32::try_from(rx.borrow_and_update().len()).unwrap_or(u32::MAX);
+                let Some(rt) = me.upgrade() else { break };
+                let mut st = rt.st.lock().await;
+                if st.agent.background_tasks != n {
+                    rt.update(&mut st, |a| a.background_tasks = n).await;
+                }
+            }
+        });
     }
 
     fn jj(&self) -> Option<Arc<crate::jj::JjAgents>> {
@@ -3240,7 +3262,9 @@ impl AgentRt {
         let stop = st
             .live
             .as_ref()
-            .is_some_and(|l| !st.busy && l.load_session && st.last_active.elapsed() >= idle_for);
+            .is_some_and(|l| !st.busy && l.load_session && st.last_active.elapsed() >= idle_for)
+            // Background tasks die with the adapter (TS: `canStopRuntime`).
+            && self.tasks_tx.borrow().is_empty();
         let live = stop.then(|| st.live.take()).flatten()?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
@@ -3579,6 +3603,7 @@ impl Agents {
             created_at: now,
             updated_at: now,
             last_turn_at: None,
+            background_tasks: 0,
         };
         // Token and map entry first: once the row is visible (and the upsert
         // sent), `get` must find this runtime, not load a second one.
@@ -4854,6 +4879,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             last_turn_at: None,
+            background_tasks: 0,
         };
         let rt = AgentRt::new(ctx.clone(), providers, agent, false, 0, 0);
         let launch = crate::acp::Launch {

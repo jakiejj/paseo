@@ -6,9 +6,10 @@
 //! those rows into the live set. Stopping a task signals the process group that holds its
 //! output file open.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use paseo_plugin::{
     BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch, Transcripts, async_trait,
@@ -19,6 +20,10 @@ pub struct Claude;
 
 /// Tool calls remembered for matching their results; the oldest are dropped beyond this.
 const MAX_CALLS: usize = 500;
+
+/// How often the watch checks that its tasks' output files are still held, and how long a
+/// task must have been seen before it is checked.
+const LIVENESS_EVERY: Duration = Duration::from_secs(5);
 
 #[async_trait]
 impl BackgroundTasks for Claude {
@@ -46,10 +51,29 @@ impl BackgroundTasks for Claude {
         sink(Vec::new());
         let poll_shared = shared.clone();
         let poll = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            let mut last_liveness = Instant::now();
             loop {
                 ticker.tick().await;
                 let rows = tail.as_mut().map(Tail::read_new).unwrap_or_default();
+                // A Claude process that exits kills its tasks and writes no notification for
+                // them, while the adapter lives on: check the old tasks' output files.
+                let liveness = if last_liveness.elapsed() >= LIVENESS_EVERY {
+                    last_liveness = Instant::now();
+                    let checked = {
+                        let st = poll_shared.lock().expect("background tasks state");
+                        st.reducer.outputs_seen_before(LIVENESS_EVERY)
+                    };
+                    let probe = checked.clone();
+                    let held: HashSet<PathBuf> = tokio::task::spawn_blocking(move || {
+                        probe.into_iter().filter(|p| is_held(p)).collect()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    Some((checked, held))
+                } else {
+                    None
+                };
                 let (changed, snapshot, sink) = {
                     let mut st = poll_shared.lock().expect("background tasks state");
                     let mut changed = false;
@@ -57,6 +81,11 @@ impl BackgroundTasks for Claude {
                         changed |= st.reducer.apply(row);
                     }
                     changed |= st.reducer.drop_missing_outputs();
+                    if let Some((checked, held)) = &liveness {
+                        changed |= st.reducer.drop_unheld(LIVENESS_EVERY, |p| {
+                            held.contains(p) || !checked.contains(p)
+                        });
+                    }
                     let snapshot = st.reducer.tasks.clone();
                     (changed, snapshot, st.sink.clone())
                 };
@@ -87,6 +116,8 @@ pub(crate) struct Reducer {
     calls: HashMap<String, Call>,
     order: VecDeque<String>,
     tasks: Vec<Task>,
+    /// When each task was first seen.
+    seen: HashMap<String, Instant>,
 }
 
 impl Reducer {
@@ -105,6 +136,41 @@ impl Reducer {
         }
     }
 
+    /// Drops tasks seen at least `older_than` ago whose known output file no process holds
+    /// (`held`); `true` when any was dropped.
+    pub(crate) fn drop_unheld(
+        &mut self,
+        older_than: Duration,
+        held: impl Fn(&Path) -> bool,
+    ) -> bool {
+        let before = self.tasks.len();
+        let seen = &self.seen;
+        self.tasks.retain(|t| {
+            let old = seen.get(&t.id).is_some_and(|at| at.elapsed() >= older_than);
+            !old || t.output_path.as_deref().is_none_or(|p| held(Path::new(p)))
+        });
+        self.forget_dropped();
+        self.tasks.len() != before
+    }
+
+    /// The output files of the tasks seen at least `older_than` ago.
+    pub(crate) fn outputs_seen_before(&self, older_than: Duration) -> HashSet<PathBuf> {
+        self.tasks
+            .iter()
+            .filter(|t| {
+                self.seen
+                    .get(&t.id)
+                    .is_some_and(|at| at.elapsed() >= older_than)
+            })
+            .filter_map(|t| t.output_path.as_deref().map(PathBuf::from))
+            .collect()
+    }
+
+    fn forget_dropped(&mut self) {
+        let live: HashSet<&str> = self.tasks.iter().map(|t| t.id.as_str()).collect();
+        self.seen.retain(|id, _| live.contains(id.as_str()));
+    }
+
     /// Drops tasks whose known output file is gone; `true` when any was dropped.
     pub(crate) fn drop_missing_outputs(&mut self) -> bool {
         let before = self.tasks.len();
@@ -113,6 +179,7 @@ impl Reducer {
                 .as_deref()
                 .is_none_or(|p| Path::new(p).exists())
         });
+        self.forget_dropped();
         self.tasks.len() != before
     }
 
@@ -180,6 +247,7 @@ impl Reducer {
             if self.tasks.iter().any(|t| t.id == id) {
                 return false;
             }
+            self.seen.insert(id.to_string(), Instant::now());
             self.tasks.push(Task {
                 id: id.to_string(),
                 kind: "shell".into(),
@@ -203,6 +271,7 @@ impl Reducer {
             if id.is_empty() || self.tasks.iter().any(|t| t.id == id) {
                 return false;
             }
+            self.seen.insert(id.clone(), Instant::now());
             self.tasks.push(Task {
                 id,
                 kind: "monitor".into(),
@@ -232,6 +301,7 @@ impl Reducer {
     fn remove(&mut self, id: &str) -> bool {
         let before = self.tasks.len();
         self.tasks.retain(|t| t.id != id);
+        self.seen.remove(id);
         self.tasks.len() != before
     }
 }
@@ -434,6 +504,11 @@ fn current_uid() -> String {
             Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
         })
         .unwrap_or_else(|| "0".into())
+}
+
+/// Some process holds `path` open.
+pub(crate) fn is_held(path: &Path) -> bool {
+    path.exists() && !holders(&crate::sessions::canonical(path)).is_empty()
 }
 
 /// Sends SIGTERM to each process group holding `path` open, except the daemon's own group.
@@ -640,6 +715,47 @@ mod tests {
             "message": {"content": []}});
         assert!(r.apply(&kill));
         assert!(r.tasks.is_empty());
+    }
+
+    /// A Claude process that exits kills its background shells without writing their
+    /// notifications, and `claude-agent-acp` outlives it (it replaces or closes the query). A
+    /// task whose output file no process holds any more has ended, as TS's list clears when
+    /// the Claude process exits. A task seen too recently, or without an output file, stays.
+    #[test]
+    fn a_task_whose_output_nobody_holds_has_ended() {
+        let mut r = Reducer::default();
+        for (call, task) in [("toolu_1", "bheld"), ("toolu_2", "bgone")] {
+            r.apply(&bash_call(call, "sleep 300", "Wait"));
+            r.apply(&bash_start(call, task, &output_path(task)));
+        }
+        let held = |p: &Path| p.to_string_lossy().contains("bheld");
+        assert!(
+            !r.drop_unheld(Duration::from_secs(60), held),
+            "tasks seen just now are not checked"
+        );
+        assert!(r.drop_unheld(Duration::ZERO, held));
+        let ids: Vec<_> = r.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["bheld"]);
+        assert!(!r.drop_unheld(Duration::ZERO, held));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_output_file_is_held_while_its_process_runs() {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let out = dir.path().join("bsleep2.output");
+        let file = std::fs::File::create(&out).expect("test fixture");
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(std::process::Stdio::from(file))
+            .spawn()
+            .expect("test fixture");
+        let held_while_running = is_held(&out);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(held_while_running);
+        assert!(!is_held(&out));
+        assert!(!is_held(&dir.path().join("missing.output")));
     }
 
     #[test]
