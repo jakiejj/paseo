@@ -550,7 +550,7 @@ async fn create_workspace(
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
     let on = p.on.as_deref().map(str::trim).filter(|o| !o.is_empty());
-    let on = on.unwrap_or("trunk()");
+    let on = on.unwrap_or("trunk()").to_string();
     if on.starts_with('-') {
         return Err(ApiError::bad_request(format!("invalid revset {on:?}")));
     }
@@ -566,7 +566,7 @@ async fn create_workspace(
         Some(paths) => Some(check_sparse(paths)?),
         None => None,
     };
-    let commit = repo::resolve(&jj, &main, on).await?;
+    let commit = repo::resolve(&jj, &main, &on).await?;
     let source = match p.from_workspace.as_deref() {
         Some(id) => {
             let src = ws_for(ctx, caller, id).await?;
@@ -582,10 +582,13 @@ async fn create_workspace(
 
     // Name picking and `workspace add` are one step per project: two creates
     // with the same title would otherwise pick the same name and directory.
-    let naming = create_lock(&project.id);
-    let naming = naming.lock().await;
-    let op = p.op.as_deref().map(str::trim).filter(|o| !o.is_empty());
-    if let Some(op) = op
+    let naming = create_lock(&project.id).lock_owned().await;
+    let op =
+        p.op.as_deref()
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .map(String::from);
+    if let Some(op) = op.as_deref()
         && let Some(w) = store::workspace_by_op(ctx, op).await?
     {
         if w.project_id != project.id {
@@ -595,18 +598,81 @@ async fn create_workspace(
         }
         return Ok(w);
     }
+
+    // The rest runs as its own task. A caller that goes away (a client timeout, a dropped
+    // connection) must not cancel it between `workspace add` and the store row: that leaves a jj
+    // workspace the store does not know, and a retry then makes a duplicate of it. The task keeps
+    // the naming lock until the row exists, and rolls back on its own failure.
+    let work = CreateWork {
+        ctx: ctx.clone(),
+        cfg: cfg.clone(),
+        caller: caller.clone(),
+        jj,
+        project,
+        main,
+        on,
+        commit,
+        source,
+        sparse,
+        op,
+        p,
+        naming,
+    };
+    tokio::spawn(create_in_background(work))
+        .await
+        .map_err(paseo_core::internal)?
+}
+
+/// What a create needs once its name is held, owned so the create can finish without its caller.
+struct CreateWork {
+    ctx: Ctx,
+    cfg: WorkspacesConfig,
+    caller: Caller,
+    jj: paseo_jj::Jj,
+    project: Project,
+    main: PathBuf,
+    on: String,
+    commit: String,
+    source: PathBuf,
+    sparse: Option<Vec<String>>,
+    op: Option<String>,
+    p: CreateParams,
+    naming: tokio::sync::OwnedMutexGuard<()>,
+}
+
+async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
+    let CreateWork {
+        ctx,
+        cfg,
+        caller,
+        jj,
+        project,
+        main,
+        on,
+        commit,
+        source,
+        sparse,
+        op,
+        p,
+        naming,
+    } = work;
+    let requested = p
+        .bookmark
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
     // Starting on a remote bookmark continues it: track it, push back to it.
-    let tracked = remote_bookmark(on);
+    let tracked = remote_bookmark(&on);
     let given = requested.or(tracked.map(|(name, _)| name));
     // A generated name with nothing behind it is a placeholder autoname may replace.
     let auto_bookmark = given.is_none() && p.title.as_deref().is_none_or(|t| t.trim().is_empty());
     let bookmark = match given {
         Some(b) => b.to_string(),
-        None => generate_bookmark(ctx, &jj, &project, p.title.as_deref()).await?,
+        None => generate_bookmark(&ctx, &jj, &project, p.title.as_deref()).await?,
     };
 
     // Paseo's layout: <root>/<hash of the repo>/<slug>[-N].
-    let root = worktree_root(ctx, cfg).join(slug::project_hash(&project.path));
+    let root = worktree_root(&ctx, &cfg).join(slug::project_hash(&project.path));
     tokio::fs::create_dir_all(&root)
         .await
         .map_err(|e| ApiError::from_io(&e))?;
@@ -689,15 +755,15 @@ async fn create_workspace(
     };
     let insert = store::Insert {
         created_by: caller.agent_ref(),
-        create_op: op.map(String::from),
+        create_op: op,
         auto_bookmark,
         title_auto,
     };
-    store::insert_workspace(ctx, &w, insert).await?;
+    store::insert_workspace(&ctx, &w, insert).await?;
     // Held until the row exists, so a concurrent retry with the same `op` finds it.
     drop(naming);
     tracing::info!(project_id = %project.id, workspace_id = %w.id, bookmark = ?w.bookmark, path = %w.path, ms = populate.ms, "workspace created");
-    setup::run_for_new(ctx, &project.path, &w).await;
+    setup::run_for_new(&ctx, &project.path, &w).await;
     Ok(w)
 }
 

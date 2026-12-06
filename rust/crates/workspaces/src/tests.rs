@@ -1759,3 +1759,54 @@ async fn a_renamed_remote_keeps_the_root() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A create whose caller goes away partway (a client timeout, a dropped connection) must not leave
+/// a jj workspace the store does not know about: a retry would then pick a new name and make a
+/// duplicate of it.
+#[tokio::test]
+async fn a_cancelled_create_leaves_no_orphan_workspace() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _main_id) = e.open().await?;
+    let ctx = e.ctx.clone();
+    let params = json!({"project_id": pid, "bookmark": "cancelled"});
+    let call = tokio::spawn({
+        let ctx = ctx.clone();
+        let params = params.clone();
+        async move {
+            ctx.call_local(client(), "workspace.create", params, None, None)
+                .await
+        }
+    });
+    // Cancel once jj has added the workspace, while the rest of the create is still to run.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !jj_workspaces(&e.repo)
+        .iter()
+        .any(|n| n == "paseo-cancelled")
+    {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "create never added a workspace"
+        );
+        anyhow::ensure!(
+            !call.is_finished(),
+            "create finished before it could be cancelled"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    call.abort();
+    // Whatever the daemon still owns gets time to finish.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let rows = store::workspaces(&ctx, Some(pid.clone()), None).await?;
+    let stored = rows
+        .iter()
+        .any(|w| w.jj.as_ref().is_some_and(|j| j.name == "paseo-cancelled"));
+    let on_disk = jj_workspaces(&e.repo)
+        .iter()
+        .any(|n| n == "paseo-cancelled");
+    assert_eq!(
+        stored, on_disk,
+        "a jj workspace must exist exactly when the store has its row"
+    );
+    Ok(())
+}
