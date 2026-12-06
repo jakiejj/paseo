@@ -2388,11 +2388,11 @@ class AdapterDaemonClient {
    * `usage.features.record`: UI feature counts from the app (docs/feature-usage.md). The first
    * call of a connection carries the app registry, so the host can report ids with no uses.
    */
-  recordUsageFeatures(payload: {
+  async recordUsageFeatures(payload: {
     counts: { id: string; n: number }[];
     registry?: readonly string[];
-  }): Promise<unknown> {
-    return this.conn.call("usage.features.record", payload, { host: this.host });
+  }): Promise<void> {
+    await this.conn.call("usage.features.record", payload, { host: this.host });
   }
 
   /** Whether the host serves `usage.list`: it advertises the `usage` capability. */

@@ -1760,6 +1760,13 @@ export const ProviderUsageListRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const UsageFeaturesRecordRequestMessageSchema = z.object({
+  type: z.literal("usage.features.record.request"),
+  requestId: z.string(),
+  counts: z.array(z.object({ id: z.string(), n: z.number().int().nonnegative() })),
+  registry: z.array(z.string()).optional(),
+});
+
 export const UsageListReportsRequestMessageSchema = z.object({
   type: z.literal("usage.list_reports.request"),
   agentId: z.string().optional(),
@@ -3530,6 +3537,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateRequestMessageSchema,
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
+  UsageFeaturesRecordRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
@@ -6675,6 +6683,14 @@ export const ProviderUsageListResponseMessageSchema = z.object({
 
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
 export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
+export const UsageFeaturesRecordResponseMessageSchema = z.object({
+  type: z.literal("usage.features.record.response"),
+  payload: z.object({
+    requestId: z.string(),
+    accepted: z.number(),
+  }),
+});
+
 export const UsageListReportsUpdateMessageSchema = z.object({
   type: z.literal("usage.list_reports.update"),
   payload: z.object({ requestId: z.string(), report: UsageReportEntrySchema }),
@@ -7490,6 +7506,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateProgressMessageSchema,
   ProviderInstallationUpdateClearedMessageSchema,
   ProviderUsageListResponseMessageSchema,
+  UsageFeaturesRecordResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,

@@ -7172,6 +7172,22 @@ export class DaemonClientCore {
     );
   }
 
+  // Counts UI feature uses on the host (docs/feature-usage.md). Only sent to hosts that advertise
+  // `usageFeatures`; the TypeScript daemon does not, so this is never sent to it.
+  async recordUsageFeatures(
+    payload: { counts: { id: string; n: number }[]; registry?: readonly string[] },
+    requestId?: string,
+  ): Promise<void> {
+    await this.sendNamespacedCorrelatedSessionRequest<"usage.features.record.response">({
+      requestId,
+      message: {
+        type: "usage.features.record.request",
+        counts: payload.counts,
+        ...(payload.registry ? { registry: [...payload.registry] } : {}),
+      },
+    });
+  }
+
   async listProviderUsage(options?: { requestId?: string }): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
