@@ -22,12 +22,21 @@ interface DictationControlsProps {
   onRetry?: () => void;
   onDiscard?: () => void;
   disabled?: boolean;
+  focusable?: boolean;
 }
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+}
+
+function optionalCompactStyle<T>(compact: boolean, style: T): T | null {
+  return compact ? style : null;
+}
+
+function centerContainerStyle(compact: boolean) {
+  return compact ? overlayStyles.centerContainerCompact : overlayStyles.centerContainer;
 }
 
 export function DictationControls({
@@ -43,6 +52,7 @@ export function DictationControls({
   onRetry,
   onDiscard,
   disabled = false,
+  focusable,
 }: DictationControlsProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -75,6 +85,7 @@ export function DictationControls({
         disabled={disabled}
         accessibilityRole="button"
         accessibilityLabel={t("message.dictation.start")}
+        focusable={focusable}
         style={micButtonStyle}
       >
         <Mic size={theme.iconSize.md} color={theme.colors.foreground} />
@@ -152,7 +163,11 @@ export function DictationOverlay({
   onAcceptAndSend,
   onRetry,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & { errorText?: string }) {
+  compact = false,
+}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript" | "focusable"> & {
+  errorText?: string;
+  compact?: boolean;
+}) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const isFailed = status === "failed";
@@ -161,19 +176,28 @@ export function DictationOverlay({
   const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
 
   const containerStyle = useMemo(
-    () => [overlayStyles.container, { backgroundColor: theme.colors.accent }],
-    [theme.colors.accent],
+    () => [
+      overlayStyles.container,
+      optionalCompactStyle(compact, overlayStyles.compactContainer),
+      { backgroundColor: theme.colors.accent },
+    ],
+    [compact, theme.colors.accent],
   );
   const overlayCancelButtonStyle = useMemo(
     () => [
       overlayStyles.cancelButton,
+      optionalCompactStyle(compact, overlayStyles.compactButton),
       actionsDisabled && !isFailed && overlayStyles.buttonDisabled,
     ],
-    [actionsDisabled, isFailed],
+    [actionsDisabled, compact, isFailed],
   );
   const overlayTimerTextStyle = useMemo(
-    () => [overlayStyles.timerText, { color: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
+    () => [
+      overlayStyles.timerText,
+      optionalCompactStyle(compact, overlayStyles.compactTimerText),
+      { color: theme.colors.accentForeground },
+    ],
+    [compact, theme.colors.accentForeground],
   );
   const overlayTranscriptTextStyle = useMemo(
     () => [overlayStyles.transcriptText, { color: theme.colors.accentForeground, opacity: 0.95 }],
@@ -201,7 +225,7 @@ export function DictationOverlay({
         <X size={theme.iconSize.lg} color={theme.colors.accentForeground} strokeWidth={2.5} />
       </Pressable>
 
-      <View style={overlayStyles.centerContainer}>
+      <View style={centerContainerStyle(compact)}>
         <View style={overlayStyles.meterRow}>
           <VolumeMeter
             volume={volume}
@@ -226,9 +250,19 @@ export function DictationOverlay({
         ) : null}
       </View>
 
-      <View style={overlayStyles.actionButtonsContainer}>
+      <View
+        style={[
+          overlayStyles.actionButtonsContainer,
+          optionalCompactStyle(compact, overlayStyles.compactActionButtonsContainer),
+        ]}
+      >
         {actionsDisabled ? (
-          <View style={overlayStyles.loadingContainer}>
+          <View
+            style={[
+              overlayStyles.loadingContainer,
+              optionalCompactStyle(compact, overlayStyles.compactButton),
+            ]}
+          >
             <LoadingSpinner size="small" color={theme.colors.accentForeground} />
           </View>
         ) : null}
@@ -237,7 +271,10 @@ export function DictationOverlay({
             onPress={onRetry}
             accessibilityRole="button"
             accessibilityLabel={t("message.dictation.retry")}
-            style={overlayRetryButtonStyle}
+            style={[
+              overlayRetryButtonStyle,
+              optionalCompactStyle(compact, overlayStyles.compactButton),
+            ]}
           >
             <RefreshCcw size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
           </Pressable>
@@ -248,7 +285,11 @@ export function DictationOverlay({
               onPress={onAccept}
               accessibilityRole="button"
               accessibilityLabel={t("message.dictation.insert")}
-              style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
+              style={[
+                overlayStyles.actionButton,
+                optionalCompactStyle(compact, overlayStyles.compactButton),
+                OVERLAY_ACCEPT_BUTTON_BG,
+              ]}
             >
               <Pencil
                 size={theme.iconSize.lg}
@@ -260,7 +301,10 @@ export function DictationOverlay({
               onPress={onAcceptAndSend}
               accessibilityRole="button"
               accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={overlayConfirmButtonStyle}
+              style={[
+                overlayConfirmButtonStyle,
+                optionalCompactStyle(compact, overlayStyles.compactButton),
+              ]}
             >
               <ArrowUp size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
             </Pressable>
@@ -352,6 +396,12 @@ const overlayStyles = StyleSheet.create((theme) => ({
     paddingVertical: OVERLAY_VERTICAL_PADDING,
     height: FOOTER_HEIGHT,
   },
+  compactContainer: {
+    height: 36,
+    paddingHorizontal: theme.spacing[1],
+    paddingVertical: 0,
+    borderRadius: theme.borderRadius.md,
+  },
   cancelButton: {
     width: OVERLAY_BUTTON_SIZE,
     height: OVERLAY_BUTTON_SIZE,
@@ -360,12 +410,23 @@ const overlayStyles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  compactButton: {
+    width: 30,
+    height: 30,
+  },
   centerContainer: {
     flex: 1,
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[2],
+  },
+  centerContainerCompact: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[1],
   },
   meterRow: {
     flexDirection: "row",
@@ -378,6 +439,9 @@ const overlayStyles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.semibold,
     fontVariant: ["tabular-nums"],
   },
+  compactTimerText: {
+    fontSize: theme.fontSize.sm,
+  },
   transcriptText: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
@@ -389,6 +453,9 @@ const overlayStyles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  compactActionButtonsContainer: {
+    gap: theme.spacing[1],
   },
   actionButton: {
     width: OVERLAY_BUTTON_SIZE,

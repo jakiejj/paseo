@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   AssistantQuoteDraftContext,
   AssistantSelectionActionsContext,
@@ -9,6 +10,8 @@ import { reduceQuoteDraft } from "./quote";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
+  client: DaemonClient | null;
+  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the

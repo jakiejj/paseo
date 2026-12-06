@@ -9,12 +9,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { TextQuote } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { FormTextInput } from "@/components/ui/form-field";
+import { QuoteReplyInput } from "./quote-reply-input";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import { QUICK_EMOJIS } from "./quote";
@@ -50,6 +51,8 @@ function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: strin
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
+  client: DaemonClient | null;
+  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
@@ -99,6 +102,8 @@ function draftPlacement(range: Range, host: HTMLElement): Pick<QuoteDraft, "left
 }
 
 interface QuoteReplyInputProps {
+  client: DaemonClient | null;
+  serverId: string;
   left: number;
   top: number;
   onSubmit: (reply: string) => void;
@@ -106,9 +111,14 @@ interface QuoteReplyInputProps {
 }
 
 /** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
-function QuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps) {
-  const { t } = useTranslation();
-  const [reply, setReply] = useState("");
+function PositionedQuoteReplyInput({
+  client,
+  serverId,
+  left,
+  top,
+  onSubmit,
+  onCancel,
+}: QuoteReplyInputProps) {
   const wrapRef = useRef<View>(null);
 
   useEffect(() => {
@@ -121,7 +131,7 @@ function QuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps
   }, [onCancel]);
 
   const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent) => {
+    (event: TextInputKeyPressEvent, reply: string, submit: (reply: string) => void) => {
       const native = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
         shiftKey?: boolean;
         isComposing?: boolean;
@@ -134,23 +144,19 @@ function QuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps
       }
       if (native.key !== "Enter" || native.shiftKey) return;
       event.preventDefault();
-      onSubmit(reply);
+      submit(reply);
     },
-    [onCancel, onSubmit, reply],
+    [onCancel],
   );
 
   return (
     <View ref={wrapRef} style={[styles.quoteReply, { left, top }]}>
-      <FormTextInput
-        multiline
-        numberOfLines={1}
-        initialValue=""
-        autoFocus
-        onChangeText={setReply}
+      <QuoteReplyInput
+        client={client}
+        serverId={serverId}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
         onKeyPress={handleKeyPress}
-        placeholder={t("message.actions.quoteReplyPlaceholder")}
-        accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
-        testID="assistant-quote-reply-input"
       />
     </View>
   );
@@ -165,6 +171,8 @@ function selectedMessageId(range: Range): string | null {
 
 export function AssistantSelectionCopySurface({
   children,
+  client,
+  serverId,
   style,
   onQuote,
   onReact,
@@ -340,7 +348,9 @@ export function AssistantSelectionCopySurface({
         {draft ? (
           <>
             <style>{`::highlight(${draft.highlight}) { background-color: ${styles.quoteSpan.backgroundColor}; color: ${styles.quoteSpan.color}; }`}</style>
-            <QuoteReplyInput
+            <PositionedQuoteReplyInput
+              client={client}
+              serverId={serverId}
               left={draft.left}
               top={draft.top}
               onSubmit={submitDraft}

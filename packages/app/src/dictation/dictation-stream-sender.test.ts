@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import { appendDictatedReplyText } from "@/assistant-selection-copy/quote";
 
 interface FakeFinish {
   dictationId: string;
@@ -178,6 +179,7 @@ describe("DictationStreamSender", () => {
     const result = await sender.finish(finalSeq);
 
     expect(result.text).toBe("ok");
+    expect(appendDictatedReplyText("typed reply", result.text)).toBe("typed reply ok");
     expect(client.chunks.map((c) => c.seq)).toEqual([0, 1]);
     expect(client.finishes).toEqual([{ dictationId: "d1", finalSeq: 1 }]);
   });

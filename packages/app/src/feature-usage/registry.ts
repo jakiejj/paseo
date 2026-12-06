@@ -12,6 +12,7 @@ const STATIC_FEATURE_IDS = [
   "sidebar.sort",
   "workspace.menu.open",
   "composer.quoteReply",
+  "composer.quoteReplyDictation",
   "composer.sendNow",
   "message.reaction",
   "sideChat.open",

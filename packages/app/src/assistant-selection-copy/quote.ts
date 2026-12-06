@@ -31,6 +31,13 @@ export function appendQuoteReply(prompt: string, markdown: string, reply: string
   return text ? `${quoted}${text}` : quoted;
 }
 
+export function appendDictatedReplyText(reply: string, transcript: string): string {
+  const text = transcript.trim();
+  if (!text) return reply;
+  if (!reply) return text;
+  return `${reply}${reply.endsWith(" ") || reply.endsWith("\n") ? "" : " "}${text}`;
+}
+
 /** The part of the composer a quote is appended to. */
 export interface QuoteTarget {
   getState(): { prompt: string };

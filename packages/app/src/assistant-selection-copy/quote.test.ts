@@ -4,6 +4,7 @@ import {
   QUICK_EMOJIS,
   appendQuote,
   appendQuoteReply,
+  appendDictatedReplyText,
   findQuoteSpans,
   formatQuote,
   formatReactionReply,
@@ -63,6 +64,19 @@ describe("appendQuoteReply", () => {
 
   it("leaves the prompt alone for an empty selection", () => {
     expect(appendQuoteReply("draft", "  ", "reply")).toBe("draft");
+  });
+});
+
+describe("appendDictatedReplyText", () => {
+  it("appends dictation to existing reply text with a separator", () => {
+    expect(appendDictatedReplyText("typed reply", "spoken words")).toBe("typed reply spoken words");
+  });
+
+  it("keeps an existing trailing separator and ignores an empty transcript", () => {
+    expect(appendDictatedReplyText("typed reply\n", " spoken words ")).toBe(
+      "typed reply\nspoken words",
+    );
+    expect(appendDictatedReplyText("typed reply", "  ")).toBe("typed reply");
   });
 });
 

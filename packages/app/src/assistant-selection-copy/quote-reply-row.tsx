@@ -1,9 +1,7 @@
-import { recordFeatureUse } from "@/feature-usage";
-import { useCallback, useState } from "react";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useTranslation } from "react-i18next";
-import { FormTextInput } from "@/components/ui/form-field";
+import { QuoteReplyInput } from "./quote-reply-input";
 
 const styles = StyleSheet.create((theme) => ({
   row: {
@@ -12,6 +10,8 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 interface QuoteReplyRowProps {
+  client: DaemonClient | null;
+  serverId: string;
   onSubmit: (reply: string) => void;
   onCancel: () => void;
   /** Marks a touch on the row as inside the draft, so the surface does not close it. */
@@ -23,28 +23,21 @@ interface QuoteReplyRowProps {
  * quotes with the reply (`submitBehavior="submit"` keeps Return from adding a line). A tap outside
  * the row, or the chat list scrolling, cancels (see the surface); losing focus also cancels.
  */
-export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
-  const { t } = useTranslation();
-  const [reply, setReply] = useState("");
-  const submit = useCallback(() => {
-    recordFeatureUse("composer.quoteReply");
-    onSubmit(reply);
-  }, [onSubmit, reply]);
-
+export function QuoteReplyRow({
+  client,
+  serverId,
+  onSubmit,
+  onCancel,
+  onTouchStart,
+}: QuoteReplyRowProps) {
   return (
-    <View style={styles.row} onTouchStart={onTouchStart}>
-      <FormTextInput
-        multiline
-        numberOfLines={1}
-        initialValue=""
-        autoFocus
-        submitBehavior="submit"
-        onChangeText={setReply}
-        onSubmitEditing={submit}
-        onBlur={onCancel}
-        placeholder={t("message.actions.quoteReplyPlaceholder")}
-        accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
-        testID="assistant-quote-reply-input"
+    <View style={styles.row}>
+      <QuoteReplyInput
+        client={client}
+        serverId={serverId}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onTouchStart={onTouchStart}
       />
     </View>
   );

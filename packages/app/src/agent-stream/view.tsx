@@ -1264,6 +1264,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           {rustBranching.sheet}
           <AssistantSelectionCopySurface
+            client={client}
+            serverId={resolvedServerId}
             style={stylesheet.container}
             onQuote={readOnly ? undefined : quoteSelection}
             onReact={reactToReply ?? undefined}
