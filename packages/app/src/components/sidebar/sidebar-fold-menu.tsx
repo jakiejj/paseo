@@ -11,6 +11,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  useDropdownMenuOpen,
 } from "@/components/ui/dropdown-menu";
 import { densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -44,12 +45,6 @@ export function SidebarFoldMenu({
   testID: string;
 }) {
   const { t } = useTranslation();
-  // Re-read on every expansion change, so the items reflect the section as it is now.
-  useSidebarCollapsedSectionsStore((state) => expandedSetOf(state, section));
-  const anyFolded = hasFoldedSidebarProjects(section);
-  const canFold = hasExpandedSidebarProjects(section);
-  const onFold = useCallback(() => foldSidebarSectionProjects(section), [section]);
-  const onUnfold = useCallback(() => unfoldSidebarSectionProjects(section), [section]);
 
   return (
     <DropdownMenu>
@@ -62,15 +57,38 @@ export function SidebarFoldMenu({
       >
         <ThemedChevronsDownUp size={14} uniProps={triggerIconProps} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" width={220}>
-        <DropdownMenuItem disabled={!canFold} onSelect={onFold} testID={`${testID}-fold`}>
-          {t("rustV2.workspaceList.foldAllProjects")}
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!anyFolded} onSelect={onUnfold} testID={`${testID}-unfold`}>
-          {t("rustV2.workspaceList.unfoldAllProjects")}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
+      <SidebarFoldMenuItems section={section} testID={testID} />
     </DropdownMenu>
+  );
+}
+
+// Inside the menu so the enabled states are read when it opens. The project list registers its
+// fold targets after the header first renders, so a read at trigger render sees no projects and
+// greys out both items until an expansion changes.
+function SidebarFoldMenuItems({
+  section,
+  testID,
+}: {
+  section: SidebarFoldSection;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  useDropdownMenuOpen();
+  useSidebarCollapsedSectionsStore((state) => expandedSetOf(state, section));
+  const anyFolded = hasFoldedSidebarProjects(section);
+  const canFold = hasExpandedSidebarProjects(section);
+  const onFold = useCallback(() => foldSidebarSectionProjects(section), [section]);
+  const onUnfold = useCallback(() => unfoldSidebarSectionProjects(section), [section]);
+
+  return (
+    <DropdownMenuContent align="end" width={220}>
+      <DropdownMenuItem disabled={!canFold} onSelect={onFold} testID={`${testID}-fold`}>
+        {t("rustV2.workspaceList.foldAllProjects")}
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!anyFolded} onSelect={onUnfold} testID={`${testID}-unfold`}>
+        {t("rustV2.workspaceList.unfoldAllProjects")}
+      </DropdownMenuItem>
+    </DropdownMenuContent>
   );
 }
 

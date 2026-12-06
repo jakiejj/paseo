@@ -1655,7 +1655,7 @@ function ProjectBlock({
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   /** Which workspaces show before the group's Show more: every one on Rust builds. */
   /** The project's status indicator, from its latest workspace over all of them (`ProjectModeList`). */
-  foldedIndicator: FoldedHeaderIndicator;
+  foldedIndicator: FoldedHeaderIndicator | null;
   visibilityPolicy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement>;
   collapsed: boolean;
   displayName: string;
@@ -2141,7 +2141,10 @@ function SidebarSectionList({
                   displayName={group.projectName}
                   iconDataUri={projectIconByProjectViewKey.get(group.projectViewKey) ?? null}
                   folded={folded}
-                  foldedIndicator={indicatorByViewKey.get(group.projectViewKey) ?? null}
+                  // An expanded project shows its workspaces' own status, so the header drops its dot.
+                  foldedIndicator={
+                    folded ? (indicatorByViewKey.get(group.projectViewKey) ?? null) : null
+                  }
                   onToggleProjectFold={onToggleProjectFold}
                   supportsMultiplicityByServerId={supportsMultiplicityByServerId}
                   activeWorkspaceSelection={activeWorkspaceSelection}
@@ -2739,7 +2742,12 @@ function ProjectModeList({
           key={item.viewKey}
           project={item}
           workspaceEntriesByKey={workspaceEntriesByKey}
-          foldedIndicator={indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR}
+          // An expanded project shows its workspaces' own status, so the header drops its dot.
+          foldedIndicator={
+            collapsedProjectKeys.has(item.viewKey)
+              ? (indicatorByViewKey.get(item.viewKey) ?? NO_PROJECT_INDICATOR)
+              : null
+          }
           collapsed={collapsedProjectKeys.has(item.viewKey)}
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}

@@ -38,7 +38,7 @@ export type FoldedHeaderIndicator =
   | { kind: "idle"; activityAt: Date | null };
 
 /**
- * The header's indicator, shown whether the project is folded or expanded: the badge for an active
+ * A folded header's indicator (expanded headers show none): the badge for an active
  * latest workspace, otherwise the idle dot, so a header is never blank.
  */
 export function headerIndicator(latest: FoldableWorkspaceStatus | null): FoldedHeaderIndicator {

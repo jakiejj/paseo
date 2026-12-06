@@ -44,6 +44,11 @@ export function DropdownMenuContent(props: MenuSurfaceProps): ReactElement | nul
   return <MenuSurface {...props} />;
 }
 
+/** Whether the enclosing menu is open; re-renders its caller on open and close. */
+export function useDropdownMenuOpen(): boolean {
+  return useMenuContext("useDropdownMenuOpen").open;
+}
+
 export function useDropdownMenuClose(): () => void {
   const { setOpen } = useMenuContext("useDropdownMenuClose");
   return useCallback(() => setOpen(false), [setOpen]);
