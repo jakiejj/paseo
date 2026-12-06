@@ -26,6 +26,7 @@ PROFILE_FINDER=${RS_CI_PROFILE_FINDER:-$HOME/.local/libexec/paseo-rs/find-ios-pr
 STORE=${RS_CI_IOS_STORE:-$HOME/.ios-xfer/signed-builds}
 CANDIDATE="$STORE/candidate"
 PHONES="$STORE/phones"
+HOLD="$STORE/held-candidate"
 LOCK="$HOME/.ios-xfer/sign.lock"
 LOG="$HOME/.ios-xfer/profile-renew.log"
 PHONE_IDS=("$UDID_IFIRST" "$UDID_XSMAX")
@@ -109,6 +110,10 @@ case "$COMMAND" in
       log "DRY RUN: sign candidate $REVISION and install only on iFirst ($UDID_IFIRST); leave other phones unchanged"
       exit 0
     fi
+    if [[ "$(cat "$HOLD" 2>/dev/null || true)" = "$REVISION" ]]; then
+      log "candidate $REVISION is held after an iFirst rollback; waiting for a newer build"
+      exit 0
+    fi
     [[ -x "$SIGN_INSTALL" ]] || { echo "missing signer: $SIGN_INSTALL" >&2; exit 1; }
     [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
     [[ -d "$IOS_DIR" ]] || { echo "missing Xcode project: $IOS_DIR" >&2; exit 1; }
@@ -121,6 +126,7 @@ case "$COMMAND" in
     }
     profile=$(find_profile 2>/dev/null || true)
     expiry=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expirationEpoch"])' "$profile" 2>/dev/null || echo 0)
+    profile_refreshed=0
     if (( expiry < $(date +%s) + 172800 )); then
       log "provisioning profile is missing or expires within 48 hours; refreshing it"
       workspace="$IOS_DIR/PaseoRS.xcworkspace"
@@ -136,6 +142,7 @@ case "$COMMAND" in
       profile=$(find_profile "" 2>/dev/null || true)
       expiry=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expirationEpoch"])' "$profile" 2>/dev/null || echo 0)
       if (( expiry < $(date +%s) + 172800 )); then echo "no refreshed profile covers both phones for at least 48 hours" >&2; exit 1; fi
+      profile_refreshed=1
     fi
     PROFILE_UUID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["uuid"])' "$profile")
     [[ "$PROFILE_UUID" =~ ^[A-Fa-f0-9-]{36}$ ]] || { echo "invalid selected profile UUID" >&2; exit 1; }
@@ -143,6 +150,10 @@ case "$COMMAND" in
     mkdir -p "$STORE/candidates/$REVISION" "$PHONES/$UDID_IFIRST" "$CANDIDATE"
     signed_app="$STORE/candidates/$REVISION/PaseoRS.app"
     previous_ifirst=$(current_rev "$UDID_IFIRST")
+    if [[ "$previous_ifirst" = "$REVISION" && "$profile_refreshed" = 0 ]]; then
+      log "candidate $REVISION is already installed on iFirst with a valid profile"
+      exit 0
+    fi
     if [[ -z "$previous_ifirst" ]]; then
       log "no previous signed iFirst app is recorded; rollback history starts with this managed install"
     fi
@@ -162,8 +173,9 @@ profile_uuid=$PROFILE_UUID
 signed_app=$signed_app
 EOF
     mv "$CANDIDATE/manifest.tmp" "$CANDIDATE/manifest"
-    # sign-install installed only iFirst; record after it returns successfully.
+    # Record only after the archived signed app has been installed successfully.
     record_install "$UDID_IFIRST" "$REVISION" "$previous_ifirst"
+    if [[ -f "$HOLD" && "$(cat "$HOLD")" != "$REVISION" ]]; then rm -f "$HOLD"; fi
     log "candidate $REVISION (build $build_number, $signed_app) installed on iFirst only"
     ;;
   promote)
@@ -196,6 +208,10 @@ EOF
     [[ -z "$remaining" ]] || printf '%s\n' "$remaining" > "$tmp"
     mv "$tmp" "$dir/rollback"
     printf '%s\n' "$target" > "$dir/current.tmp"; mv "$dir/current.tmp" "$dir/current"
+    if [[ "$udid" = "$UDID_IFIRST" && -f "$CANDIDATE/manifest" ]]; then
+      held=$(sed -n 's/^revision=//p' "$CANDIDATE/manifest" | head -1)
+      [[ "$held" =~ ^[A-Fa-f0-9]{9}$ ]] && printf '%s\n' "$held" > "$HOLD"
+    fi
     log "rolled $REVISION back from $current to $target"
     ;;
   *) echo "usage: $0 [candidate] <revision> [--dry-run] | promote [--dry-run] | rollback <iFirst|JYVJ|UDID> [--dry-run]" >&2; exit 2 ;;
