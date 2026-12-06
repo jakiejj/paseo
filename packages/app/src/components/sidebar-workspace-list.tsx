@@ -158,10 +158,12 @@ import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
+  listNewWorkspaceTargets,
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
 } from "@/utils/sidebar-project-row-model";
+import { placementFolder, placementRowLabel } from "@/projects/placement-label";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
@@ -439,6 +441,8 @@ function ProjectRowTrailingActions({
   isHovered,
   isProjectActive,
   onBeginWorkspaceSetup,
+  workspaceTargets,
+  onBeginWorkspaceSetupAt,
   onRemoveProject,
   removeProjectStatus,
 }: {
@@ -450,14 +454,26 @@ function ProjectRowTrailingActions({
   isHovered: boolean;
   isProjectActive: boolean;
   onBeginWorkspaceSetup: () => void;
+  workspaceTargets: readonly SidebarProjectHostTarget[];
+  onBeginWorkspaceSetupAt: (target: SidebarProjectHostTarget) => void;
   onRemoveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const actionsVisible = isHovered || revealsWithoutHover;
+  const pickerVisible = workspaceTargets.length > 1;
   return (
     <View style={styles.projectTrailingActions}>
-      {worktreeTarget ? (
+      {pickerVisible ? (
+        <NewWorkspacePicker
+          projectViewKey={projectViewKey}
+          displayName={displayName}
+          targets={workspaceTargets}
+          onPick={onBeginWorkspaceSetupAt}
+          visible={actionsVisible}
+        />
+      ) : null}
+      {!pickerVisible && worktreeTarget ? (
         <NewWorktreeButton
           displayName={displayName}
           onPress={onBeginWorkspaceSetup}
@@ -763,6 +779,102 @@ function WorkspaceRowRightGroup({
   );
 }
 
+function WorkspaceTargetItem({
+  target,
+  label,
+  onPick,
+}: {
+  target: SidebarProjectHostTarget;
+  label: string;
+  onPick: (target: SidebarProjectHostTarget) => void;
+}) {
+  const handleSelect = useCallback(() => onPick(target), [onPick, target]);
+  return (
+    <DropdownMenuItem
+      testID={`sidebar-project-new-workspace-target-${target.serverId}`}
+      onSelect={handleSelect}
+    >
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+/** The host placements of a project that can take a new workspace, the active host's first. */
+function useWorkspaceTargets(
+  project: SidebarProjectEntry,
+  activeTarget: SidebarProjectHostTarget | null,
+): readonly SidebarProjectHostTarget[] {
+  const hosts = useHosts();
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const supportsMultiplicity = useHostFeatureMap(serverIds, "workspaceMultiplicity");
+  const preferredServerId = activeTarget?.serverId;
+  return useMemo(
+    () => listNewWorkspaceTargets(project, supportsMultiplicity, preferredServerId),
+    [project, supportsMultiplicity, preferredServerId],
+  );
+}
+
+/** The + of a group with several placements: the host and checkout to create the workspace in. */
+function NewWorkspacePicker({
+  projectViewKey,
+  displayName,
+  targets,
+  onPick,
+  visible,
+}: {
+  projectViewKey: string;
+  displayName: string;
+  targets: readonly SidebarProjectHostTarget[];
+  onPick: (target: SidebarProjectHostTarget) => void;
+  visible: boolean;
+}) {
+  const { t } = useTranslation();
+  const hosts = useHosts();
+  const hostLabelByServerId = useMemo(
+    () => new Map(hosts.map((host) => [host.serverId, host.label])),
+    [hosts],
+  );
+  const pressableStyle = useCallback(
+    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.projectIconActionButton,
+      !visible && styles.projectIconActionButtonHidden,
+      (Boolean(hovered) || pressed) && styles.projectIconActionButtonHovered,
+    ],
+    [visible],
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        style={pressableStyle}
+        accessibilityRole={platformIsWeb ? undefined : "button"}
+        accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
+          projectName: displayName,
+        })}
+        testID={`sidebar-project-new-worktree-${projectViewKey}`}
+      >
+        <ThemedPlus size={15} uniProps={foregroundMutedColorMapping} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        width={260}
+        sheetTitle={t("sidebar.workspace.actions.newWorkspace")}
+      >
+        {targets.map((target) => (
+          <WorkspaceTargetItem
+            key={`${target.serverId}:${target.projectId}`}
+            target={target}
+            label={placementRowLabel({
+              serverName: hostLabelByServerId.get(target.serverId) ?? target.serverId,
+              folder: placementFolder(target.iconWorkingDir),
+            })}
+            onPick={onPick}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function NewWorktreeButton({
   displayName,
   onPress,
@@ -953,20 +1065,27 @@ function ProjectHeaderRow({
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
+  const beginWorkspaceSetupAt = useCallback(
+    (target: SidebarProjectHostTarget) => {
+      onWorkspacePress?.();
+      router.navigate(
+        buildNewWorkspaceRoute({
+          serverId: target.serverId,
+          sourceDirectory: target.iconWorkingDir,
+          displayName,
+          projectId: target.projectId,
+        }) as Href,
+      );
+    },
+    [displayName, onWorkspacePress],
+  );
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
       return;
     }
-    onWorkspacePress?.();
-    router.navigate(
-      buildNewWorkspaceRoute({
-        serverId: worktreeTarget.serverId,
-        sourceDirectory: worktreeTarget.iconWorkingDir,
-        displayName,
-        projectId: worktreeTarget.projectId,
-      }) as Href,
-    );
-  }, [displayName, onWorkspacePress, worktreeTarget]);
+    beginWorkspaceSetupAt(worktreeTarget);
+  }, [beginWorkspaceSetupAt, worktreeTarget]);
+  const workspaceTargets = useWorkspaceTargets(project, worktreeTarget);
   const interaction = useLongPressDragInteraction({
     drag,
     menuController,
@@ -1036,6 +1155,8 @@ function ProjectHeaderRow({
         isHovered={isHovered}
         isProjectActive={isProjectActive}
         onBeginWorkspaceSetup={handleBeginWorkspaceSetup}
+        workspaceTargets={workspaceTargets}
+        onBeginWorkspaceSetupAt={beginWorkspaceSetupAt}
         onRemoveProject={onRemoveProject}
         removeProjectStatus={removeProjectStatus}
       />

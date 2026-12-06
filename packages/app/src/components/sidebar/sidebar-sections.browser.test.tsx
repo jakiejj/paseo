@@ -5,6 +5,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { router } from "expo-router";
 import { PortalProvider } from "@gorhom/portal";
 
 // The sections are a Rust-build layout; the TypeScript build keeps plain project groups.
@@ -523,5 +524,14 @@ describe("sidebar project group across placements", () => {
   it("labels each row with its host and folder when one project spans two hosts", () => {
     expect(titleOf(LOCAL_ID, "ws-a")).toBe("Sections host · ws-a");
     expect(titleOf(REMOTE_ID, "ws-b")).toBe("Remote host · ws-b");
+  });
+
+  it("offers a host and folder target per placement from the + of a spanning group", () => {
+    click("sidebar-project-new-worktree-shared");
+    expect(byTestId(`sidebar-project-new-workspace-target-${LOCAL_ID}`)?.textContent).toBe(
+      "Sections host · shared",
+    );
+    act(() => byTestId(`sidebar-project-new-workspace-target-${REMOTE_ID}`)!.click());
+    expect(String(vi.mocked(router.navigate).mock.lastCall?.[0])).toContain(REMOTE_ID);
   });
 });
