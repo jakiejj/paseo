@@ -97,24 +97,18 @@ export async function createRsDriver(): Promise<ParityDriver> {
       return agent.id;
     },
     async send(id, text, behavior: SendBehavior) {
-      if (behavior === "interrupt") {
-        // TS's send-with-interrupt cancels the running turn and starts the prompt. RS has no
-        // single call for it, so cancel, wait for the turn to end, then prompt.
-        await call(rsBin, env, listen, token, "agent.cancel", { id });
-        await waitFor("the cancelled turn to end", async () => {
-          const agent = (await call(rsBin, env, listen, token, "agent.get", { id })) as {
-            status: string;
-          };
-          return agent.status !== "running";
-        });
-        await call(rsBin, env, listen, token, "agent.prompt", { id, text });
-        return;
-      }
-      if (behavior === "steer") {
-        await call(rsBin, env, listen, token, "agent.steer", { id, text });
-        return;
-      }
-      await call(rsBin, env, listen, token, "agent.prompt", { id, text });
+      // The app's Send now: queue the prompt, then promote it. `steer` promotes with the
+      // default behaviour; `interrupt` cancels the running turn and runs the prompt next.
+      const queued = (await call(rsBin, env, listen, token, "agent.prompt", { id, text })) as {
+        prompt: string;
+        queued: boolean;
+      };
+      if (!queued.queued || behavior === "queue") return;
+      await call(rsBin, env, listen, token, "agent.queue.promote", {
+        id,
+        prompt: queued.prompt,
+        ...(behavior === "interrupt" ? { behavior: "interrupt" } : {}),
+      });
     },
     async startedPrompts() {
       return await readStartedPrompts(acpLog);
@@ -232,10 +226,13 @@ async function readStartedPrompts(logPath: string): Promise<string[]> {
   const prompts: string[] = [];
   for (const line of log.split("\n")) {
     if (!line.trim()) continue;
-    const message = JSON.parse(line) as {
-      method?: string;
-      params?: { prompt?: Array<{ text?: string }> };
-    };
+    let message: { method?: string; params?: { prompt?: Array<{ text?: string }> } };
+    try {
+      message = JSON.parse(line);
+    } catch {
+      // The fake may still be writing its newest line; the next poll reads it whole.
+      continue;
+    }
     if (message.method === "session/prompt") {
       const text = (message.params?.prompt ?? []).map((block) => block.text ?? "").join("");
       prompts.push(stripInjectedInstructions(text));

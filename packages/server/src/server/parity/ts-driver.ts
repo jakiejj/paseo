@@ -37,6 +37,9 @@ export async function createTsDriver(): Promise<ParityDriver> {
         turn.release();
       }
     },
+    // A provider that can steer: a steer enters the running turn instead of replacing it. The
+    // RS fake steers too, so both daemons see the same provider.
+    steerActiveTurn: async () => ({ status: "accepted" }),
     beforeTurnComplete: async () => {
       // Turns complete in start order, so the first one not yet completing is this one.
       const turn = turns.find((t) => !t.completing);

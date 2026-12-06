@@ -59,7 +59,16 @@ impl AgentRt {
     /// `agent.queue.promote`: steer the prompt into the running turn when the
     /// agent can steer, else (or when the turn ended meanwhile) move it to the
     /// front and cancel the turn ([`AgentRt::promote_by_cancel`]).
-    pub async fn promote(self: &Arc<Self>, prompt: &str, by: &str) -> ApiResult<PromoteResult> {
+    pub async fn promote(
+        self: &Arc<Self>,
+        prompt: &str,
+        by: &str,
+        behavior: crate::api::PromoteBehavior,
+    ) -> ApiResult<PromoteResult> {
+        // `interrupt` skips steering: the prompt goes to the front and the turn is cancelled.
+        if behavior == crate::api::PromoteBehavior::Interrupt {
+            return self.promote_by_cancel(prompt, by).await;
+        }
         let q = {
             let mut st = self.st.lock().await;
             if !st.busy || !Self::can_steer(&st) {

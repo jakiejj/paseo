@@ -1863,6 +1863,22 @@ export interface ProjectTrustStatusParams {
   path: string;
 }
 
+export type PromoteBehavior = "steer" | "interrupt";
+
+/** `agent.queue.promote`'s parameters: [`QueuedParams`] plus how the prompt goes in. */
+export interface PromoteParams {
+  /**
+   * `steer` (default): into the running turn when the provider can steer, else the turn is
+   * cancelled. `interrupt`: cancel the running turn and run the prompt next, as TS's
+   * "Send now" does.
+   */
+  behavior?: PromoteBehavior;
+  /** The agent. */
+  id: string;
+  /** The queued prompt's id (from `agent.prompt` or `agent.queue`). */
+  prompt: string;
+}
+
 /** `agent.queue.promote`'s result. */
 export interface PromoteResult {
   /** True when a running turn was cancelled to make room for it. */
@@ -2191,7 +2207,7 @@ export interface Rule {
 
 /** `workspace.cache_rules` params. */
 export interface RulesParams {
-  /** Include this project's `.paseo/config.toml` layer. */
+  /** Include this project's `paseo.json` layer. */
   project_id?: string | null;
 }
 

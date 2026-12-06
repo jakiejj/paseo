@@ -5,6 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
+import { useAppSettings } from "@/hooks/use-settings";
 import type { TopicSource } from "@/subscriptions/source";
 import { useRustAgentRecord } from "./hooks";
 import { promoteActionFor, sortQueue } from "./model";
@@ -38,6 +39,9 @@ function QueueTrack({
   const agent = useRustAgentRecord(serverId, source, agentId);
   const queue = topicValue(useRustTopic(serverId, source, agentQueueTopic, { id: agentId }));
   const action = promoteActionFor(agent?.capabilities ?? []);
+  // The composer's Send-now setting: `interrupt` cancels the running turn, as TS's send does.
+  const { settings: appSettings } = useAppSettings();
+  const interrupts = appSettings.sendBehavior === "interrupt";
   const onError = useCallback(
     (error: unknown) => {
       toast.error(t("rustV2.queue.failed", { message: toRustCallError(error).message }));
@@ -46,7 +50,12 @@ function QueueTrack({
   );
   const promote = useMutation({
     mutationFn: (prompt: string) =>
-      callRust(source, "agent.queue.promote", { id: agentId, prompt }, promoteResultSchema),
+      callRust(
+        source,
+        "agent.queue.promote",
+        interrupts ? { id: agentId, prompt, behavior: "interrupt" } : { id: agentId, prompt },
+        promoteResultSchema,
+      ),
     onError,
   });
   const remove = useMutation({

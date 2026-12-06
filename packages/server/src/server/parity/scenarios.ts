@@ -59,6 +59,28 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "send now with steer keeps the running turn going",
+    mirrors: "composer/index.tsx sendBehavior steer: the running turn is not cut",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.send(id, "second hang", "steer");
+      await settle();
+      if ((await d.status(id)) !== "running") throw new Error("a steer cut the running turn");
+      if ((await d.startedPrompts(id)).length !== 1) {
+        throw new Error("a steer started a second turn while the first was running");
+      }
+      await d.releaseTurn(id);
+      // TS runs the steered prompt next once the turn ends; RS folded it into the turn.
+      await until("the turn to end", async () => {
+        return (await d.status(id)) !== "running" || (await d.startedPrompts(id)).length === 2;
+      });
+      if ((await d.startedPrompts(id)).length === 2) await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
     name: "cancel clears a pending permission request",
     mirrors: "agent-manager.ts:5678 resolves pending permissions as Interrupted on cancel",
     run: async (d) => {

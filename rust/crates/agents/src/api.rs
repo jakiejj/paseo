@@ -145,6 +145,28 @@ struct QueuedParams {
     prompt: String,
 }
 
+/// `agent.queue.promote`'s parameters: [`QueuedParams`] plus how the prompt goes in.
+#[derive(Deserialize, JsonSchema)]
+struct PromoteParams {
+    /// The agent.
+    id: String,
+    /// The queued prompt's id (from `agent.prompt` or `agent.queue`).
+    prompt: String,
+    /// `steer` (default): into the running turn when the provider can steer, else the turn is
+    /// cancelled. `interrupt`: cancel the running turn and run the prompt next, as TS's
+    /// "Send now" does.
+    #[serde(default)]
+    behavior: PromoteBehavior,
+}
+
+#[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromoteBehavior {
+    #[default]
+    Steer,
+    Interrupt,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct QueueResult {
     queue: Vec<QueuedPrompt>,
@@ -1071,13 +1093,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.queue.promote",
         MethodOpts::client(
-            "Run a queued prompt next: steers it into the running turn when the agent has the `steer` capability, else cancels the turn, keeping the rest of the queue",
+            "Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept",
         ),
-        move |req, p: QueuedParams| {
+        move |req, p: PromoteParams| {
             let a = a.clone();
             async move {
                 let rt = a.get(&p.id).await?;
-                rt.promote(&p.prompt, req.caller.name()).await
+                rt.promote(&p.prompt, req.caller.name(), p.behavior).await
             }
         },
     );

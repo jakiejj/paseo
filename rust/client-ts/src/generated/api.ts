@@ -110,9 +110,9 @@ export interface Methods {
     params: T.IdParams;
     result: T.QueuedPrompt[];
   };
-  /** Run a queued prompt next: steers it into the running turn when the agent has the `steer` capability, else cancels the turn, keeping the rest of the queue */
+  /** Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept */
   "agent.queue.promote": {
-    params: T.QueuedParams;
+    params: T.PromoteParams;
     result: T.PromoteResult;
   };
   /** Drop a queued prompt */
@@ -1069,7 +1069,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
-  "agent.queue.promote": { perm: "client", mcp: false, doc: "Run a queued prompt next: steers it into the running turn when the agent has the `steer` capability, else cancels the turn, keeping the rest of the queue" },
+  "agent.queue.promote": { perm: "client", mcp: false, doc: "Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept" },
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
   "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
