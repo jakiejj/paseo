@@ -487,16 +487,18 @@ impl Inner {
                     st.mode = value.to_string();
                 }
                 "model" => {
-                    if !st.models.is_empty() && !st.models.iter().any(|m| m["id"] == value) {
-                        return Err(invalid(format!("unknown model {value}")));
-                    }
-                    st.model = Some(value.to_string());
-                    let keep = st
-                        .effort
-                        .as_deref()
-                        .is_some_and(|e| items::effort_valid(&st.models, value, e));
-                    if !keep {
-                        st.effort = items::default_effort(&st.models, value);
+                    if !st.models.is_empty() {
+                        let (model, effort) = items::resolve_model_choice(
+                            &st.models,
+                            value,
+                            st.model.as_deref(),
+                            st.effort.as_deref(),
+                        )
+                        .map_err(invalid)?;
+                        st.model = Some(model);
+                        st.effort = effort;
+                    } else {
+                        st.model = Some(value.to_string());
                     }
                 }
                 "reasoning_effort" => {

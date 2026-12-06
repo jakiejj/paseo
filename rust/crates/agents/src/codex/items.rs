@@ -420,9 +420,64 @@ fn efforts(model: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The base id and optional effort from an ACP model choice (`model[effort]`).
+fn split_model_choice(value: &str) -> (&str, Option<&str>) {
+    match value.strip_suffix(']').and_then(|v| v.rsplit_once('[')) {
+        Some((model, effort)) if !model.is_empty() && !effort.is_empty() => (model, Some(effort)),
+        _ => (value, None),
+    }
+}
+
+/// Resolve a model choice against Codex's model catalog. A bare model keeps
+/// the current effort when the model supports it, otherwise uses its default.
+pub fn resolve_model_choice(
+    models: &[Value],
+    value: &str,
+    current_model: Option<&str>,
+    current_effort: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let (base, requested_effort) = split_model_choice(value);
+    let found = models.iter().find(|m| {
+        m["id"].as_str().is_some_and(|id| {
+            let (id_base, _) = split_model_choice(id);
+            id == base || id_base == base
+        }) || m["model"].as_str() == Some(base)
+    });
+    let Some(model) = found else {
+        return Err(format!("Codex does not offer model {base}"));
+    };
+    let id = model["id"].as_str().unwrap_or(base);
+    let (id_base, _) = split_model_choice(id);
+    let model_id = model["model"].as_str().unwrap_or(id_base).to_string();
+    let supported = efforts(model);
+    let effort = if let Some(want) = requested_effort {
+        if !supported.contains(&want) && !supported.is_empty() {
+            return Err(format!(
+                "Codex model {base} does not offer reasoning effort {want}"
+            ));
+        }
+        Some(want.to_string())
+    } else {
+        current_effort
+            .filter(|e| {
+                current_model.is_some_and(|m| split_model_choice(m).0 == base)
+                    && supported.contains(e)
+            })
+            .map(String::from)
+            .or_else(|| default_effort(models, id).or_else(|| default_effort(models, base)))
+    };
+    Ok((model_id, effort))
+}
+
 /// A model's default effort, if it offers efforts.
 pub fn default_effort(models: &[Value], model: &str) -> Option<String> {
-    let m = models.iter().find(|m| m["id"] == model)?;
+    let (base, _) = split_model_choice(model);
+    let m = models.iter().find(|m| {
+        m["id"]
+            .as_str()
+            .is_some_and(|id| split_model_choice(id).0 == base)
+            || m["model"].as_str() == Some(base)
+    })?;
     let list = efforts(m);
     m["defaultReasoningEffort"]
         .as_str()
@@ -433,9 +488,15 @@ pub fn default_effort(models: &[Value], model: &str) -> Option<String> {
 
 /// Whether `effort` is one of `model`'s (true for an unknown model).
 pub fn effort_valid(models: &[Value], model: &str, effort: &str) -> bool {
+    let (base, _) = split_model_choice(model);
     models
         .iter()
-        .find(|m| m["id"] == model)
+        .find(|m| {
+            m["id"]
+                .as_str()
+                .is_some_and(|id| split_model_choice(id).0 == base)
+                || m["model"].as_str() == Some(base)
+        })
         .is_none_or(|m| efforts(m).contains(&effort))
 }
 
@@ -455,27 +516,61 @@ pub fn config_options(
     if !models.is_empty() {
         let choices: Vec<Value> = models
             .iter()
-            .map(|m| {
+            .flat_map(|m| {
                 let efforts: Vec<Value> = m["supportedReasoningEfforts"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|e| json!({"value": e["reasoningEffort"], "label": e["reasoningEffort"], "description": e["description"]}))
                     .collect();
-                json!({
-                    "value": m["id"],
+                let id = m["id"].as_str().unwrap_or_default();
+                let (base, _) = split_model_choice(id);
+                let mut ids = vec![base.to_string()];
+                ids.extend(efforts.iter().filter_map(|e| {
+                    Some(format!("{}[{}]", base, e["value"].as_str()?))
+                }));
+                ids.dedup();
+                ids.into_iter().map(move |choice_id| json!({
+                    "value": choice_id,
                     "name": m["displayName"].as_str().or(m["id"].as_str()),
                     "description": m["description"],
                     "_meta": {"reasoningEfforts": efforts, "reasoningEffort": m["defaultReasoningEffort"]},
-                })
+                }))
             })
             .collect();
         opts.push(json!({
             "id": "model", "name": "Model", "category": "model", "type": "select",
-            "currentValue": model, "options": choices,
+            "currentValue": model.map(|m| {
+                let (base, explicit_effort) = split_model_choice(m);
+                let qualified = models.iter().any(|model| {
+                    model["id"].as_str().is_some_and(|id| {
+                        let (id_base, id_effort) = split_model_choice(id);
+                        id_base == base && id_effort.is_some()
+                    })
+                });
+                match explicit_effort
+                    .map(String::from)
+                    .or_else(|| {
+                        qualified
+                            .then(|| effort.map(String::from).or_else(|| default_effort(models, base)))
+                            .flatten()
+                    })
+                {
+                    Some(e) => format!("{base}[{e}]"),
+                    None => m.to_string(),
+                }
+            }), "options": choices,
         }));
     }
-    if let Some(m) = model.and_then(|id| models.iter().find(|m| m["id"] == id)) {
+    if let Some(m) = model.and_then(|id| {
+        let (base, _) = split_model_choice(id);
+        models.iter().find(|m| {
+            m["id"]
+                .as_str()
+                .is_some_and(|v| split_model_choice(v).0 == base)
+                || m["model"].as_str() == Some(base)
+        })
+    }) {
         let list = efforts(m);
         if !list.is_empty() {
             opts.push(json!({
@@ -517,6 +612,45 @@ pub fn mcp_config(servers: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_model_uses_current_effort_then_model_default() {
+        let models = vec![json!({
+            "id": "gpt-6-luna[low]", "model": "gpt-6-luna",
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"}, {"reasoningEffort": "medium"}
+            ]
+        })];
+        assert_eq!(
+            resolve_model_choice(&models, "gpt-6-luna", Some("gpt-6-luna"), Some("low")),
+            Ok(("gpt-6-luna".into(), Some("low".into())))
+        );
+        assert_eq!(
+            resolve_model_choice(&models, "gpt-6-luna", Some("gpt-6.2-sol"), Some("low")),
+            Ok(("gpt-6-luna".into(), Some("medium".into())))
+        );
+        assert_eq!(
+            resolve_model_choice(&models, "gpt-6-luna[low]", None, None),
+            Ok(("gpt-6-luna".into(), Some("low".into())))
+        );
+    }
+
+    #[test]
+    fn unavailable_model_and_effort_keep_their_reason() {
+        let models = vec![json!({
+            "id": "gpt-6-luna[low]", "model": "gpt-6-luna",
+            "supportedReasoningEfforts": [{"reasoningEffort": "low"}]
+        })];
+        assert_eq!(
+            resolve_model_choice(&models, "gpt-not-offered", None, None),
+            Err("Codex does not offer model gpt-not-offered".into())
+        );
+        assert_eq!(
+            resolve_model_choice(&models, "gpt-6-luna[high]", None, None),
+            Err("Codex model gpt-6-luna does not offer reasoning effort high".into())
+        );
+    }
 
     /// A running command may outlive its turn, so its update says so until it finishes.
     #[test]
@@ -637,7 +771,13 @@ mod tests {
         ];
         let o = config_options(&models, "auto", Some("gpt-a"), Some("low"));
         assert_eq!(o[0]["currentValue"], "auto");
-        assert_eq!(o[1]["options"][1]["value"], "gpt-b");
+        assert!(
+            o[1]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["value"] == "gpt-b")
+        );
         assert_eq!(o[2]["category"], "thought_level");
         assert_eq!(o[2]["currentValue"], "low");
         assert_eq!(default_effort(&models, "gpt-b").as_deref(), Some("high"));

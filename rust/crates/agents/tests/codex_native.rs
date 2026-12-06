@@ -262,6 +262,51 @@ async fn mode_model_and_effort_reach_the_next_turn() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn bare_codex_model_uses_default_effort_and_unknown_model_is_rejected() -> anyhow::Result<()>
+{
+    let e = env().await?;
+    let a = e.create("hello").await?;
+    e.wait(&a.id).await?;
+
+    let set: Agent = serde_json::from_value(
+        e.call(
+            "agent.set_model",
+            json!({"id": a.id, "model": "gpt-6-luna"}),
+        )
+        .await?,
+    )?;
+    assert_eq!(set.model.as_deref(), Some("gpt-6-luna"));
+    let options = e.call("agent.options.list", json!({"id": a.id})).await?;
+    assert!(
+        options["options"].as_array().unwrap().iter().any(|o| {
+            o["id"] == "model"
+                && o["current"] == "gpt-6-luna[medium]"
+                && o["choices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == "gpt-6-luna")
+        }),
+        "{options}"
+    );
+
+    let unavailable = e
+        .call(
+            "agent.set_model",
+            json!({"id": a.id, "model": "gpt-not-offered"}),
+        )
+        .await
+        .expect_err("an unavailable model must fail");
+    assert!(
+        unavailable
+            .message
+            .contains("Codex does not offer model gpt-not-offered"),
+        "{unavailable}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_interrupts_the_turn() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("hang here").await?;

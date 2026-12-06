@@ -283,9 +283,13 @@ impl Fake {
                 } else {
                     reply(
                         &id,
-                        json!({"data": [{"id": "gpt-big", "model": "gpt-big", "displayName": "GPT Big",
+                        json!({"data": [
+                        {"id": "gpt-big", "model": "gpt-big", "displayName": "GPT Big",
                         "description": "smart", "hidden": false, "isDefault": false, "defaultReasoningEffort": "high",
-                        "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "h"}]}],
+                        "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "h"}]},
+                        {"id": "gpt-6-luna[low]", "model": "gpt-6-luna", "displayName": "GPT-6 Luna",
+                        "description": "luna", "hidden": false, "isDefault": false, "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": "l"}, {"reasoningEffort": "medium", "description": "m"}]}],
                         "nextCursor": null}),
                     );
                 }
