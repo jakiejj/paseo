@@ -1,0 +1,4 @@
+module PaseoEtNative {
+    header "PaseoEtNative.h"
+    export *
+}

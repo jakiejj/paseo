@@ -1,0 +1,26 @@
+[
+  {
+    "name": "main",
+    "change_id": "pzxqoyypskunutvwmstwsqqmrxtvwqln",
+    "conflict": false,
+    "remotes": [
+      {
+        "remote": "origin",
+        "change_id": "pzxqoyypskunutvwmstwsqqmrxtvwqln",
+        "tracked": true,
+        "synced": true
+      }
+    ]
+  },
+  {
+    "name": "feature-x",
+    "change_id": "wprnvpnzzooylvwuuvuwvqkzkmrzsrxt",
+    "conflict": false,
+    "remotes": []
+  },
+  {
+    "name": "release",
+    "conflict": true,
+    "remotes": []
+  }
+]

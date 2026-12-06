@@ -1,0 +1,418 @@
+import {
+  DaemonClient,
+  createHelloRejectedError,
+  getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
+  type DaemonAuthFailureReason,
+  type DaemonHelloRejection,
+} from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
+import {
+  isRemoteHostConnection,
+  type HostConnection,
+  type RemoteHostConnection,
+  type RemoteEtHostConnection,
+} from "@/types/host-connection";
+import { createAppFrameCodecs } from "@/runtime/frame-codecs";
+import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
+import { createHostLogger } from "@/runtime/host-logger";
+import { createNativeEtTransportFactory, NATIVE_ET_WEBSOCKET_URL } from "@/hosts/native-et";
+import { getOrCreateClientId } from "./client-id";
+import { resolveAppVersion } from "./app-version";
+import { resolveAppClientIdentity } from "@/devices/client-info";
+import {
+  buildDaemonWebSocketUrl,
+  buildRelayWebSocketUrl,
+  shouldUseTlsForDefaultHostedRelay,
+} from "./daemon-endpoints";
+import {
+  buildDesktopDaemonTransportUrl,
+  createDesktopDaemonTransportFactory,
+  desktopTargetForRemoteHost,
+} from "@/desktop/daemon/desktop-daemon-transport";
+import type { DesktopDaemonTransportTarget } from "@/desktop/daemon/desktop-daemon";
+import {
+  ET_CONNECT_TIMEOUT_MS,
+  createEtClientTransportFactory,
+  etConnectionUrl,
+} from "@/rust-host/et/et-runtime";
+
+export interface DaemonProbeClient {
+  readonly lastError: string | null;
+  readonly helloRejection?: DaemonHelloRejection | null;
+  readonly authFailureReason?: DaemonAuthFailureReason | null;
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  getLastServerInfoMessage(): { serverId: string; hostname: string | null } | null;
+}
+
+export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient> {
+  createLogger: typeof createHostLogger;
+  getClientId(): Promise<string>;
+  resolveAppVersion(): string | null;
+  resolveClientIdentity?: typeof resolveAppClientIdentity;
+  createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
+  createNativeEtTransportFactory?: (
+    connection: RemoteEtHostConnection,
+  ) => DaemonClientConfig["transportFactory"];
+  buildDesktopTransportUrl(input: DesktopDaemonTransportTarget): string;
+  createClient(config: DaemonClientConfig): TClient;
+}
+
+const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
+  createLogger: createHostLogger,
+  getClientId: getOrCreateClientId,
+  resolveAppVersion,
+  resolveClientIdentity: resolveAppClientIdentity,
+  createDesktopTransportFactory: createDesktopDaemonTransportFactory,
+  buildDesktopTransportUrl: buildDesktopDaemonTransportUrl,
+  createClient: (config) => new DaemonClient(config),
+};
+
+function buildRemoteHostClientConfig(input: {
+  connection: RemoteHostConnection;
+  base: Omit<DaemonClientConfig, "url">;
+  desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
+  createNativeEtTransportFactory?: DaemonConnectionDependencies<DaemonProbeClient>["createNativeEtTransportFactory"];
+  buildDesktopTransportUrl: (target: DesktopDaemonTransportTarget) => string;
+}): DaemonClientConfig {
+  if (input.connection.type === "remoteEt" && input.connection.nativeIdentity) {
+    const createTransport = input.createNativeEtTransportFactory ?? createNativeEtTransportFactory;
+    return {
+      ...input.base,
+      url: NATIVE_ET_WEBSOCKET_URL,
+      transportFactory: createTransport(input.connection),
+    };
+  }
+  if (!input.desktopTransportFactory) {
+    const transport = input.connection.type === "remoteEt" ? "Eternal Terminal" : "Remote SSH";
+    throw new Error(`${transport} is only available in the desktop app.`);
+  }
+  return {
+    ...input.base,
+    transportFactory: input.desktopTransportFactory,
+    url: input.buildDesktopTransportUrl(desktopTargetForRemoteHost(input.connection)),
+  };
+}
+
+function normalizeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function pickBestReason(reason: string | null, lastError: string | null): string {
+  const genericReason =
+    reason &&
+    (reason.toLowerCase() === "transport error" || reason.toLowerCase() === "transport closed");
+  const genericLastError =
+    lastError &&
+    (lastError.toLowerCase() === "transport error" ||
+      lastError.toLowerCase() === "transport closed" ||
+      lastError.toLowerCase() === "unable to connect");
+
+  if (genericReason && lastError && !genericLastError) {
+    return lastError;
+  }
+  if (reason) return reason;
+  if (lastError) return lastError;
+  return "Unable to connect";
+}
+
+function deriveAuthFailureReason(
+  rejection: DaemonHelloRejection | null,
+): DaemonAuthFailureReason | null {
+  if (!rejection) return null;
+  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
+    return rejection.reason;
+  }
+  return null;
+}
+
+export class DaemonConnectionTestError extends Error {
+  reason: string | null;
+  lastError: string | null;
+  helloRejection: DaemonHelloRejection | null;
+  authFailureReason: DaemonAuthFailureReason | null;
+
+  constructor(
+    message: string,
+    details: {
+      reason: string | null;
+      lastError: string | null;
+      helloRejection?: DaemonHelloRejection | null;
+      authFailureReason?: DaemonAuthFailureReason | null;
+    },
+  ) {
+    super(message);
+    this.name = "DaemonConnectionTestError";
+    this.reason = details.reason;
+    this.lastError = details.lastError;
+    this.helloRejection =
+      details.helloRejection ??
+      (details.authFailureReason
+        ? normalizeHelloRejection({ reason: details.authFailureReason, accepts: ["password"] })
+        : null);
+    this.authFailureReason =
+      details.authFailureReason ?? deriveAuthFailureReason(this.helloRejection);
+  }
+}
+
+export function getConnectionHelloRejection(error: unknown): DaemonHelloRejection | null {
+  if (error instanceof DaemonConnectionTestError) return error.helloRejection;
+  return getDaemonHelloRejection(error);
+}
+
+export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailureReason | null {
+  if (error instanceof DaemonConnectionTestError) return error.authFailureReason;
+  return getDaemonAuthFailureReason(error);
+}
+
+function resolveConnectionCredentials(
+  connection: HostConnection,
+  options:
+    | { password?: string; localCredential?: DaemonClientConfig["localCredential"] }
+    | undefined,
+): Pick<DaemonClientConfig, "password" | "localCredential"> {
+  if (connection.type === "remoteEt" && connection.nativeIdentity) return {};
+  const password = options?.password;
+  return {
+    ...(password ? { password } : {}),
+    ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
+  };
+}
+
+function optionalClientConfig(options: {
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+}): Pick<DaemonClientConfig, "capabilities" | "trace"> {
+  return {
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+  };
+}
+
+export async function buildClientConfig(
+  connection: HostConnection,
+  serverId?: string,
+  options: {
+    capabilities?: DaemonClientConfig["capabilities"];
+    trace?: DaemonClientConfig["trace"];
+    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+    password?: string;
+    localCredential?: DaemonClientConfig["localCredential"];
+  } = {},
+  deps: Pick<
+    DaemonConnectionDependencies<DaemonProbeClient>,
+    | "getClientId"
+    | "resolveAppVersion"
+    | "resolveClientIdentity"
+    | "createDesktopTransportFactory"
+    | "createNativeEtTransportFactory"
+    | "buildDesktopTransportUrl"
+  > = defaultDaemonConnectionDependencies,
+): Promise<DaemonClientConfig> {
+  if (connection.type === "routed")
+    throw new Error("Routed host connections are resolved by HostRuntime");
+  const clientId = await deps.getClientId();
+  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
+  const desktopTransportFactory = deps.createDesktopTransportFactory();
+  const base = {
+    clientId,
+    clientType: appIdentity.clientType,
+    clientInfo: appIdentity.clientInfo,
+    appVersion: deps.resolveAppVersion() ?? undefined,
+    suppressSendErrors: true,
+    webSocketFactory: createAppWebSocketFactory(),
+    frameCodecs: createAppFrameCodecs(),
+    reconnect: { enabled: false },
+    ...resolveConnectionCredentials(connection, options),
+    ...optionalClientConfig(options),
+    createPluginClientBundleStore: options.createPluginClientBundleStore,
+    ...((connection.type === "directSocket" || connection.type === "directPipe") &&
+    desktopTransportFactory
+      ? { transportFactory: desktopTransportFactory }
+      : {}),
+  };
+
+  if (connection.type === "directSocket" || connection.type === "directPipe") {
+    return {
+      ...base,
+      url: deps.buildDesktopTransportUrl({
+        transportType: connection.type === "directSocket" ? "socket" : "pipe",
+        transportPath: connection.path,
+      }),
+    };
+  }
+
+  if (isRemoteHostConnection(connection)) {
+    return buildRemoteHostClientConfig({
+      connection,
+      base,
+      desktopTransportFactory,
+      createNativeEtTransportFactory: deps.createNativeEtTransportFactory,
+      buildDesktopTransportUrl: deps.buildDesktopTransportUrl,
+    });
+  }
+
+  if (connection.type === "directTcp") {
+    return {
+      ...base,
+      url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
+    };
+  }
+
+  if (connection.type === "et") {
+    return {
+      ...base,
+      url: etConnectionUrl(connection.address),
+      transportFactory: createEtClientTransportFactory(connection.address),
+      connectTimeoutMs: ET_CONNECT_TIMEOUT_MS,
+    };
+  }
+
+  if (!serverId) {
+    throw new Error("serverId is required to probe a relay connection");
+  }
+
+  return {
+    ...base,
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId,
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
+
+export function connectAndProbe(
+  config: DaemonClientConfig,
+  timeoutMs: number,
+): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+export function connectAndProbe<TClient extends DaemonProbeClient>(
+  config: DaemonClientConfig,
+  timeoutMs: number,
+  deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
+): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+export function connectAndProbe(
+  config: DaemonClientConfig,
+  timeoutMs: number,
+  deps: Pick<
+    DaemonConnectionDependencies<DaemonProbeClient>,
+    "createClient"
+  > = defaultDaemonConnectionDependencies,
+): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
+  const client = deps.createClient(config);
+
+  return new Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }>(
+    (resolve, reject) => {
+      const timer = setTimeout(() => {
+        void client.close().catch(() => undefined);
+        reject(
+          new DaemonConnectionTestError("Connection timed out", {
+            reason: "Connection timed out",
+            lastError: client.lastError ?? null,
+          }),
+        );
+      }, timeoutMs);
+
+      void client
+        .connect()
+        .then(() => {
+          clearTimeout(timer);
+          const serverInfo = client.getLastServerInfoMessage();
+          if (!serverInfo) {
+            void client.close().catch(() => undefined);
+            reject(
+              new DaemonConnectionTestError("Missing server info message", {
+                reason: "Missing server info message",
+                lastError: client.lastError ?? null,
+              }),
+            );
+            return;
+          }
+          resolve({
+            client,
+            serverId: serverInfo.serverId,
+            hostname: serverInfo.hostname,
+          });
+          return;
+        })
+        .catch((error) => {
+          clearTimeout(timer);
+          const reason = normalizeNonEmptyString(
+            error instanceof Error ? error.message : String(error),
+          );
+          const lastError = normalizeNonEmptyString(client.lastError);
+          const legacyAuthFailure =
+            getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
+          const helloRejection =
+            getDaemonHelloRejection(error) ??
+            client.helloRejection ??
+            (legacyAuthFailure
+              ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+              : null);
+          const authFailureReason = deriveAuthFailureReason(helloRejection);
+          const message = helloRejection
+            ? createHelloRejectedError(helloRejection).message
+            : pickBestReason(reason, lastError);
+          void client.close().catch(() => undefined);
+          reject(
+            new DaemonConnectionTestError(message, {
+              reason,
+              lastError,
+              helloRejection,
+              authFailureReason,
+            }),
+          );
+        });
+    },
+  );
+}
+
+interface ProbeOptions {
+  serverId?: string;
+  timeoutMs?: number;
+  password?: string;
+  localCredential?: DaemonClientConfig["localCredential"];
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+  createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+}
+
+function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {
+  if (options?.timeoutMs) return options.timeoutMs;
+  if (connection.type === "relay") return 10_000;
+  if (isRemoteHostConnection(connection)) return 15_000;
+  // SSH bootstrap, ET session and, on first use, `paseo token issue` over SSH.
+  if (connection.type === "et") return ET_CONNECT_TIMEOUT_MS;
+  return 6_000;
+}
+
+export function connectToDaemon(
+  connection: HostConnection,
+  options?: ProbeOptions,
+): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+export function connectToDaemon<TClient extends DaemonProbeClient>(
+  connection: HostConnection,
+  options: ProbeOptions | undefined,
+  deps: DaemonConnectionDependencies<TClient>,
+): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+export async function connectToDaemon(
+  connection: HostConnection,
+  options?: ProbeOptions,
+  deps: DaemonConnectionDependencies<DaemonProbeClient> = defaultDaemonConnectionDependencies,
+): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
+  const config = await buildClientConfig(connection, options?.serverId, options, deps);
+  let serverId = options?.serverId;
+  config.logger = deps.createLogger(() => serverId);
+  const result = await connectAndProbe(config, resolveTimeout(connection, options), deps);
+  serverId = result.serverId;
+  return result;
+}

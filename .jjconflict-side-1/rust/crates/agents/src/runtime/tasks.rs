@@ -1,0 +1,315 @@
+//! Background tasks: what an agent's session left running outside its turn. Each provider's own
+//! source runs behind [`paseo_plugin::BackgroundTasks`] (see [`crate::background`]). The runtime
+//! follows a live session through it and lists the `background_tasks` capability when the watch
+//! started. Nothing here knows where a provider's tasks come from.
+
+use super::*;
+use paseo_plugin::{AdapterLink, Task, TaskSession, TaskSink, TaskWatch};
+
+/// One background task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BackgroundTask {
+    /// The task id `agent.task.stop` takes.
+    pub id: String,
+    /// `shell` (a command), `monitor` (a command whose output events reach the agent), or
+    /// `other`.
+    pub kind: String,
+    /// What the agent said the task is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The OS process id, when the provider reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// When the task started, ms since the epoch (when the daemon first saw it, if the provider
+    /// does not say).
+    #[serde(default)]
+    pub started_at: i64,
+    /// A file the task's output goes to, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+/// `agent.tasks`'s result.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BackgroundTasks {
+    pub tasks: Vec<BackgroundTask>,
+}
+
+/// A live session's watch. Dropping it stops reporting and clears the agent's task list.
+pub(crate) struct TaskGuard {
+    pub(crate) watch: Box<dyn TaskWatch>,
+    alive: Arc<AtomicBool>,
+    tx: watch::Sender<Vec<BackgroundTask>>,
+    /// Which of the agent's watches this is, and the agent's newest: a replaced session's
+    /// guard that drops late must not clear its successor's list.
+    generation: u64,
+    newest: Arc<AtomicU64>,
+}
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        if self.newest.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
+        self.tx.send_if_modified(|cur| {
+            if cur.is_empty() {
+                return false;
+            }
+            cur.clear();
+            true
+        });
+    }
+}
+
+/// The adapter connection as a provider's watch sees it.
+struct Adapter {
+    conn: Arc<Conn>,
+    notes: broadcast::Sender<(String, Value)>,
+}
+
+#[async_trait]
+impl AdapterLink for Adapter {
+    async fn request(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        self.conn
+            .request(method, params)
+            .await
+            .map_err(anyhow::Error::new)
+    }
+
+    fn notifications(&self) -> broadcast::Receiver<(String, Value)> {
+        self.notes.subscribe()
+    }
+}
+
+impl AgentRt {
+    /// Start following the background tasks of the session just opened. `None` when the
+    /// provider reports none for it (the agent then lacks the capability).
+    pub(super) async fn start_tasks(
+        &self,
+        conn: &Arc<Conn>,
+        session_id: &str,
+        agent: &Agent,
+        ws: &Workspace,
+        init: &Value,
+    ) -> Option<Arc<TaskGuard>> {
+        let provider = self.providers.tasks(&agent.provider)?;
+        let launch = match self.providers.resolve_agent(&agent.provider).await {
+            Ok(l) => crate::providers::plugin_launch(&l),
+            Err(e) => {
+                tracing::warn!(agent = %agent.id, "background tasks: no launch: {e}");
+                return None;
+            }
+        };
+        let alive = Arc::new(AtomicBool::new(true));
+        let generation = self.tasks_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let session = TaskSession {
+            session_id: session_id.to_string(),
+            cwd: PathBuf::from(&ws.path),
+            launch,
+            init: init.clone(),
+            adapter: Arc::new(Adapter {
+                conn: conn.clone(),
+                notes: self.adapter_notes.clone(),
+            }),
+        };
+        match provider
+            .watch(session, self.task_sink(&agent.id, alive.clone()))
+            .await
+        {
+            Ok(Some(watch)) => Some(Arc::new(TaskGuard {
+                watch,
+                alive,
+                tx: self.tasks_tx.clone(),
+                generation,
+                newest: self.tasks_generation.clone(),
+            })),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(agent = %agent.id, "background tasks unavailable: {e}");
+                None
+            }
+        }
+    }
+
+    /// The sink a watch reports to: converts the provider's tasks, fills in `started_at` for
+    /// the ones that do not say, and publishes changes (`agent.tasks`).
+    fn task_sink(&self, agent_id: &str, alive: Arc<AtomicBool>) -> TaskSink {
+        let tx = self.tasks_tx.clone();
+        let ctx = self.ctx.clone();
+        let agent_id = agent_id.to_string();
+        let seen: Mutex<HashMap<String, i64>> = Mutex::new(HashMap::new());
+        Arc::new(move |tasks: Vec<Task>| {
+            if !alive.load(Ordering::SeqCst) {
+                return;
+            }
+            let now = now_ms();
+            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+            let mut first_seen = HashMap::new();
+            let list: Vec<BackgroundTask> = tasks
+                .into_iter()
+                .map(|t| {
+                    let started_at = t
+                        .started_at
+                        .unwrap_or_else(|| *seen.get(&t.id).unwrap_or(&now));
+                    first_seen.insert(t.id.clone(), started_at);
+                    BackgroundTask {
+                        id: t.id,
+                        kind: t.kind,
+                        description: t.description,
+                        command: t.command,
+                        cwd: t.cwd,
+                        pid: t.pid,
+                        started_at,
+                        output_path: t.output_path,
+                    }
+                })
+                .collect();
+            *seen = first_seen;
+            drop(seen);
+            let changed = tx.send_if_modified(|cur| {
+                if *cur == list {
+                    return false;
+                }
+                *cur = list.clone();
+                true
+            });
+            if changed {
+                ctx.events
+                    .emit("agent.tasks", json!({"agent_id": agent_id, "tasks": list}));
+            }
+        })
+    }
+
+    /// Watch the background tasks (the `agent.tasks` topic).
+    pub fn tasks_watch(&self) -> watch::Receiver<Vec<BackgroundTask>> {
+        self.tasks_tx.subscribe()
+    }
+
+    /// The agent's live task watch; errors when the agent lacks the capability.
+    async fn task_watch(&self) -> ApiResult<Option<Arc<TaskGuard>>> {
+        let st = self.st.lock().await;
+        if !st
+            .agent
+            .capabilities
+            .iter()
+            .any(|c| c == "background_tasks")
+        {
+            return Err(ApiError::unsupported(format!(
+                "provider {} does not report background tasks",
+                st.agent.provider
+            )));
+        }
+        Ok(st.live.as_ref().and_then(|l| l.tasks.clone()))
+    }
+
+    /// The agent's background tasks (`agent.tasks`); empty without a live session.
+    pub async fn tasks(&self) -> ApiResult<BackgroundTasks> {
+        self.task_watch().await?;
+        Ok(BackgroundTasks {
+            tasks: self.tasks_tx.borrow().clone(),
+        })
+    }
+
+    /// Stop background task `task`, or every one when `None` (`agent.task.stop`).
+    pub async fn stop_task(&self, task: Option<&str>) -> ApiResult<()> {
+        let guard = self.task_watch().await?;
+        let Some(guard) = guard else {
+            return match task {
+                Some(t) => Err(ApiError::not_found(format!("no background task {t}"))),
+                None => Ok(()),
+            };
+        };
+        match task {
+            Some(t) => {
+                if guard.watch.stop(t).await.map_err(internal)? {
+                    Ok(())
+                } else {
+                    Err(ApiError::not_found(format!("no background task {t}")))
+                }
+            }
+            None => {
+                let ids: Vec<String> = self
+                    .tasks_tx
+                    .borrow()
+                    .iter()
+                    .map(|t| t.id.clone())
+                    .collect();
+                for id in ids {
+                    guard.watch.stop(&id).await.map_err(internal)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    #[async_trait]
+    impl TaskWatch for Nothing {
+        async fn stop(&self, _id: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    fn task() -> BackgroundTask {
+        BackgroundTask {
+            id: "bg1".into(),
+            kind: "shell".into(),
+            description: None,
+            command: Some("sleep 1".into()),
+            cwd: None,
+            pid: None,
+            started_at: 1,
+            output_path: None,
+        }
+    }
+
+    fn guard(
+        tx: &watch::Sender<Vec<BackgroundTask>>,
+        generation: u64,
+        newest: &Arc<AtomicU64>,
+    ) -> (TaskGuard, Arc<AtomicBool>) {
+        let alive = Arc::new(AtomicBool::new(true));
+        let g = TaskGuard {
+            watch: Box::new(Nothing),
+            alive: alive.clone(),
+            tx: tx.clone(),
+            generation,
+            newest: newest.clone(),
+        };
+        (g, alive)
+    }
+
+    #[test]
+    fn dropping_the_watch_clears_the_list() {
+        let (tx, rx) = watch::channel(vec![task()]);
+        let newest = Arc::new(AtomicU64::new(1));
+        let (g, alive) = guard(&tx, 1, &newest);
+        assert_eq!(rx.borrow().len(), 1);
+        drop(g);
+        assert!(rx.borrow().is_empty());
+        assert!(!alive.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_replaced_watch_dropping_late_keeps_its_successors_list() {
+        let (tx, rx) = watch::channel(vec![]);
+        let newest = Arc::new(AtomicU64::new(2));
+        let (old, old_alive) = guard(&tx, 1, &newest);
+        let (_new, _) = guard(&tx, 2, &newest);
+        tx.send_replace(vec![task()]);
+        drop(old);
+        assert_eq!(rx.borrow().len(), 1);
+        assert!(!old_alive.load(Ordering::SeqCst));
+    }
+}

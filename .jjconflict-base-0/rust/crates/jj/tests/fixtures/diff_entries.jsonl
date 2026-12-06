@@ -1,0 +1,5 @@
+{"path":"a.txt","source":"a.txt","status":"modified","conflicted":false,"file_type":"file"}
+{"path":"bin.dat","source":"bin.dat","status":"modified","conflicted":false,"file_type":"file"}
+{"path":"dir/sp ace.txt","source":"dir/sp ace.txt","status":"added","conflicted":false,"file_type":"file"}
+{"path":"gone.txt","source":"gone.txt","status":"removed","conflicted":false,"file_type":""}
+{"path":"new.txt","source":"old.txt","status":"renamed","conflicted":false,"file_type":"file"}

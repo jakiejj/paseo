@@ -1,0 +1,16 @@
+# Build output
+dist/
+release/
+release-rs/
+
+# Paseo RS: the Rust daemon staged by `npm run build:desktop:rs`
+build-rs/
+
+# Dependencies
+node_modules/
+
+# TypeScript
+*.tsbuildinfo
+
+# Isolated dev environment (PASEO_HOME + Electron userData) created by scripts/dev.sh
+.dev/

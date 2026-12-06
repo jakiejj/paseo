@@ -1,0 +1,126 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
+import { subscriptions } from "@/subscriptions/store";
+import { createDaemonFileSession } from "./daemon-session.rust";
+import type { FileObservation } from "./handle";
+
+vi.mock("@/subscriptions/host-key", () => ({
+  subscriptionHostKey: (serverId: string) => `key:${serverId}`,
+}));
+
+interface OpenSub {
+  topic: string;
+  params: unknown;
+  handlers: TopicHandlers;
+  closed: boolean;
+}
+
+class RpcError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const HOST = "key:srv";
+
+afterEach(() => {
+  subscriptions.setSource(HOST, null);
+});
+
+function createHost() {
+  const subs: OpenSub[] = [];
+  const source: TopicSource = {
+    subscribe(topic, params, handlers) {
+      const sub: OpenSub = { topic, params, handlers, closed: false };
+      subs.push(sub);
+      return { close: () => (sub.closed = true) };
+    },
+    async call(method) {
+      if (method === "workspace.list") return [{ id: "w1", path: "/repo", archived: false }];
+      throw new RpcError("not_found", method);
+    },
+  };
+  subscriptions.setSource(HOST, source);
+  const client = {
+    rustTopicSource: () => source,
+    readFile: adapterOnly,
+    subscribeFile: adapterOnly,
+    writeFile: adapterOnly,
+  };
+  return { subs, client, open: () => subs.find((sub) => sub.topic === "fs.file" && !sub.closed) };
+}
+
+function adapterOnly(): Promise<never> {
+  return Promise.reject(new Error("the adapter no longer serves files"));
+}
+
+function session(client: ReturnType<typeof createHost>["client"]) {
+  return createDaemonFileSession({
+    client,
+    serverId: "srv",
+    features: { workspaceFileEditing: true, fileByteWrites: true },
+  });
+}
+
+it("follows the file's fs.file topic and reports its deletion as missing", async () => {
+  const host = createHost();
+  const observed: FileObservation[] = [];
+  const pending = session(host.client).observe({ cwd: "/repo", path: "src/a.ts" }, (next) =>
+    observed.push(next),
+  );
+  await vi.waitFor(() => expect(host.open()).toBeDefined());
+  const sub = host.open()!;
+  expect(sub.params).toEqual({ workspace_id: "w1", path: "src/a.ts" });
+  sub.handlers.snapshot(
+    { text: "one", size: 3, binary: false, mtime: 86_400_000 },
+    {
+      resumed: false,
+    },
+  );
+  const { initial, unsubscribe } = await pending;
+  expect(initial).toEqual({
+    status: "ready",
+    size: 3,
+    modifiedAt: "1970-01-02T00:00:00.000Z",
+    kind: "text",
+    mimeType: "text/plain",
+  });
+
+  sub.handlers.delta({ text: "two!", size: 4, binary: false, mtime: 86_401_000 });
+  expect(observed).toEqual([expect.objectContaining({ status: "ready", size: 4 })]);
+
+  sub.closed = true;
+  sub.handlers.closed(new RpcError("not_found", "deleted"));
+  expect(observed[1]).toEqual({ status: "missing", cwd: "/repo", path: "src/a.ts" });
+
+  // The store reopens a closed subscription, so a recreated file comes back.
+  await vi.waitFor(() => expect(host.open()).toBeDefined());
+  host.open()!.handlers.snapshot(
+    { text: "new", size: 3, binary: false, mtime: 86_402_000 },
+    {
+      resumed: false,
+    },
+  );
+  expect(observed[2]).toMatchObject({ status: "ready", modifiedAt: "1970-01-02T00:00:02.000Z" });
+
+  unsubscribe();
+  expect(host.open()).toBeUndefined();
+});
+
+it("classifies binary files by extension", async () => {
+  const host = createHost();
+  const pending = session(host.client).observe({ cwd: "/repo", path: "logo.png" }, () => {});
+  await vi.waitFor(() => expect(host.open()).toBeDefined());
+  host.open()!.handlers.snapshot(
+    { base64: "", size: 0, binary: true, mtime: 0 },
+    {
+      resumed: false,
+    },
+  );
+  const { initial, unsubscribe } = await pending;
+  expect(initial).toMatchObject({ status: "ready", kind: "image", mimeType: "image/png" });
+  unsubscribe();
+});

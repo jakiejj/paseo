@@ -1,0 +1,847 @@
+//! `paseo daemon upgrade` / `daemon.upgrade.start`: switch this host to a new
+//! daemon binary with a trial and an automatic way back. The design and its
+//! reasons are in `docs/rs-deploy.md`; in short:
+//!
+//! 1. **Preflight** ([`preflight`]): the candidate runs `--sandbox` on an
+//!    empty home and on a copy of this database; any failure ends here.
+//! 2. **Drain**: no turn starts ([`paseo_agents::Drain`]; prompts queue),
+//!    running turns finish (capped by `drain_secs`).
+//! 3. **Handover** ([`handover`]): this daemon shuts down as on SIGTERM but
+//!    keeps its process and listening sockets, snapshots the database and
+//!    starts the candidate, passing it the sockets. It is now the standby.
+//! 4. **Trial** ([`trial`]): the candidate serves for `trial_secs` and judges
+//!    itself; the standby kills it if no verdict comes in time.
+//! 5. **Pass**: the standby installs the candidate at the stable path (the
+//!    replaced binary stays as `<path>.previous`) and goes away. **Fail**: the
+//!    candidate drains and exits, the standby restores the database if the
+//!    candidate migrated it past what this binary reads, and serves again.
+//!
+//! Every step is a line in `$PASEO_RS_HOME/upgrade/history.jsonl`; the last
+//! line is the newest state, which `daemon.status` reports.
+
+#[cfg(unix)]
+pub mod handover;
+pub mod preflight;
+#[cfg(unix)]
+pub mod trial;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, internal, lock};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+/// Under the home dir: history, database snapshots, preflight homes.
+pub const DIR: &str = "upgrade";
+const HISTORY: &str = "history.jsonl";
+/// Where a macOS app bundle keeps the daemon binary.
+pub const BUNDLE_BIN: &str = "Contents/Resources/bin/paseo";
+
+/// `[upgrade]` in config.toml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpgradeConfig {
+    /// How long the candidate serves before its verdict.
+    pub trial_secs: u64,
+    /// How long the drain waits for running turns before it interrupts them
+    /// (they resume on the next daemon, as after a restart).
+    pub drain_secs: u64,
+    /// Run the canary agent during the trial.
+    pub canary: bool,
+    pub canary_provider: String,
+    /// Default: `haiku` for `claude`, the provider's default otherwise.
+    pub canary_model: Option<String>,
+    /// How long the canary may take to answer.
+    pub canary_timeout_secs: u64,
+    /// How often the trial checks health.
+    pub health_every_secs: u64,
+}
+
+impl Default for UpgradeConfig {
+    fn default() -> Self {
+        Self {
+            trial_secs: 60,
+            drain_secs: 60,
+            canary: true,
+            canary_provider: "claude".into(),
+            canary_model: None,
+            canary_timeout_secs: 180,
+            health_every_secs: 15,
+        }
+    }
+}
+
+impl UpgradeConfig {
+    pub fn load(ctx: &Ctx) -> ApiResult<Self> {
+        ctx.config
+            .section("upgrade")
+            .map_err(|e| ApiError::bad_request(format!("{e:#}")))
+    }
+
+    pub fn canary_model(&self) -> Option<String> {
+        match &self.canary_model {
+            Some(m) if m.is_empty() => None,
+            Some(m) => Some(m.clone()),
+            None => (self.canary_provider == "claude").then(|| "haiku".into()),
+        }
+    }
+}
+
+/// A daemon binary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonBuild {
+    /// sha256 of the binary, lowercase hex.
+    pub sha256: String,
+    /// What the deployer called it (a commit), when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeOutcome {
+    Preflight,
+    Draining,
+    Trial,
+    /// The candidate passed and is installed.
+    Pass,
+    /// The candidate failed its trial; the previous binary serves again.
+    /// Its sha256 is skipped by later upgrades unless forced.
+    Fail,
+    /// The candidate failed preflight; nothing changed.
+    PreflightFailed,
+    /// Stopped during the attempt (a service stop, `daemon stop`); the
+    /// previous binary stays installed.
+    Aborted,
+}
+
+impl UpgradeOutcome {
+    pub fn finished(self) -> bool {
+        !matches!(self, Self::Preflight | Self::Draining | Self::Trial)
+    }
+}
+
+/// One line of `upgrade/history.jsonl`; the last line of an attempt is its
+/// current state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UpgradeRecord {
+    pub attempt: String,
+    pub outcome: UpgradeOutcome,
+    /// Unix millis.
+    pub started_at: i64,
+    /// Unix millis, once the outcome is final.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub from: DaemonBuild,
+    pub to: DaemonBuild,
+    /// The stable path the candidate replaces on a pass.
+    pub install: String,
+    /// The trial ends around then (Unix millis), while `outcome` is `trial`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_ends_at: Option<i64>,
+    /// After a fail: the candidate had migrated the database past what the
+    /// previous binary reads, so the pre-handover snapshot was restored and
+    /// writes made during the trial are in `upgrade/<attempt>.failed.db`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub db_restored: bool,
+}
+
+impl UpgradeRecord {
+    pub fn with(&self, outcome: UpgradeOutcome, reason: Option<String>) -> Self {
+        let mut r = self.clone();
+        r.outcome = outcome;
+        r.reason = reason;
+        if outcome.finished() {
+            r.ended_at = Some(now_ms());
+            r.trial_ends_at = None;
+        }
+        r
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+pub fn dir(home: &Path) -> PathBuf {
+    home.join(DIR)
+}
+
+pub fn append(home: &Path, rec: &UpgradeRecord) {
+    use std::io::Write as _;
+    let res = (|| -> anyhow::Result<()> {
+        paseo_core::fsutil::private_dir(&dir(home))?;
+        let mut f = paseo_core::fsutil::private_options()
+            .create(true)
+            .append(true)
+            .open(dir(home).join(HISTORY))?;
+        writeln!(f, "{}", serde_json::to_string(rec)?)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            tracing::info!(attempt = %rec.attempt, outcome = ?rec.outcome, reason = rec.reason.as_deref().unwrap_or(""), "upgrade")
+        }
+        Err(e) => tracing::warn!("upgrade history: {e:#}"),
+    }
+}
+
+/// Every record, oldest first; unreadable lines are skipped.
+pub fn history(home: &Path) -> Vec<UpgradeRecord> {
+    std::fs::read_to_string(dir(home).join(HISTORY))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Why `sha256` must not be tried again, when an earlier attempt failed it.
+pub fn skipped(home: &Path, sha256: &str) -> Option<String> {
+    history(home)
+        .into_iter()
+        .rev()
+        .find(|r| {
+            r.to.sha256 == sha256
+                && matches!(
+                    r.outcome,
+                    UpgradeOutcome::Fail | UpgradeOutcome::PreflightFailed
+                )
+        })
+        .map(|r| {
+            format!(
+                "{}: {}",
+                r.attempt,
+                r.reason.unwrap_or_else(|| "failed".into())
+            )
+        })
+}
+
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h)?;
+    Ok(hex::encode(h.finalize()))
+}
+
+/// How this process runs, from `daemon run`'s hidden flags.
+#[derive(Debug, Clone, Default)]
+pub struct Process {
+    /// The stable path of this daemon's binary: where it stays after an
+    /// upgrade installs it. Default: the running executable.
+    pub exe: Option<PathBuf>,
+    /// UpgradeStarted by an upgrade handover, not by the service: a pass makes the
+    /// standby exit instead of becoming the anchor.
+    pub child: bool,
+    /// `--sandbox`: preflight mode (see `crate::build_with`).
+    pub sandbox: bool,
+}
+
+impl Process {
+    pub fn exe(&self) -> PathBuf {
+        self.exe
+            .clone()
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_default()
+    }
+}
+
+/// Where a pass installs the candidate.
+#[derive(Debug, Clone)]
+pub enum Install {
+    /// A binary: the candidate is copied to `<dest>.candidate` and renamed
+    /// over `dest`; `dest` is hard-linked to `<dest>.previous` first.
+    File { dest: PathBuf },
+    /// A macOS app bundle: `dest` moves to `<dest>.previous` and the staged
+    /// bundle moves to `dest`.
+    Bundle { staged: PathBuf, dest: PathBuf },
+}
+
+impl Install {
+    pub fn dest(&self) -> &Path {
+        match self {
+            Self::File { dest } | Self::Bundle { dest, .. } => dest,
+        }
+    }
+
+    /// The binary the trial runs.
+    pub fn candidate_exe(&self) -> PathBuf {
+        match self {
+            Self::File { dest } => sibling(dest, ".candidate"),
+            Self::Bundle { staged, .. } => staged.join(BUNDLE_BIN),
+        }
+    }
+
+    /// The candidate's binary once installed.
+    pub fn installed_exe(&self) -> PathBuf {
+        match self {
+            Self::File { dest } => dest.clone(),
+            Self::Bundle { dest, .. } => dest.join(BUNDLE_BIN),
+        }
+    }
+
+    /// Put the candidate at the stable path. The old binary stays as
+    /// `<dest>.previous`.
+    pub fn apply(&self) -> std::io::Result<()> {
+        let previous = sibling(self.dest(), ".previous");
+        match self {
+            Self::File { dest } => {
+                let _ = std::fs::remove_file(&previous);
+                if std::fs::hard_link(dest, &previous).is_err() {
+                    std::fs::copy(dest, &previous)?;
+                }
+                std::fs::rename(sibling(dest, ".candidate"), dest)
+            }
+            Self::Bundle { staged, dest } => {
+                if previous.exists() {
+                    std::fs::remove_dir_all(&previous)?;
+                }
+                std::fs::rename(dest, &previous)?;
+                if let Err(e) = std::fs::rename(staged, dest) {
+                    let _ = std::fs::rename(&previous, dest);
+                    return Err(e);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// After a failed or abandoned attempt.
+    pub fn discard(&self) {
+        if let Self::File { dest } = self {
+            let _ = std::fs::remove_file(sibling(dest, ".candidate"));
+        }
+    }
+}
+
+pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// What the old daemon hands its process when it ends for a handover.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub record: UpgradeRecord,
+    pub install: Install,
+    pub trial_secs: u64,
+    pub drain_secs: u64,
+    /// Cluster hosts reachable right before the handover; the candidate
+    /// must reach them again.
+    pub peers: Vec<String>,
+}
+
+/// The upgrade state of one daemon process, a service on the [`Ctx`].
+pub struct Upgrader {
+    pub process: Process,
+    busy: AtomicBool,
+    plan: Mutex<Option<Plan>>,
+    /// This binary, hashed once in the background.
+    build: Arc<OnceLock<String>>,
+    hashing: std::sync::Once,
+    /// SIGTERM or Ctrl-C ended this run: a plan made meanwhile is dropped,
+    /// so a stop during the preflight or drain stops the daemon.
+    stop_requested: AtomicBool,
+    /// The attempt this daemon is preparing (preflight, drain).
+    active: Mutex<Option<Plan>>,
+}
+
+impl Upgrader {
+    pub fn new(process: Process) -> Self {
+        let up = Self {
+            process,
+            busy: AtomicBool::new(false),
+            plan: Mutex::new(None),
+            build: Arc::new(OnceLock::new()),
+            hashing: std::sync::Once::new(),
+            stop_requested: AtomicBool::new(false),
+            active: Mutex::new(None),
+        };
+        // Hash now: a candidate runs from its staging path, and a pass moves that away.
+        up.sha256();
+        up
+    }
+
+    /// A stop signal arrived; see [`Upgrader::take_plan`].
+    pub fn stop_requested(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// The handover plan, once an upgrade ended the run for one. After a
+    /// stop signal the attempt is recorded as aborted and there is none.
+    pub fn take_plan(&self, home: &Path) -> Option<Plan> {
+        let plan = lock(&self.plan).take();
+        let active = lock(&self.active).take();
+        if !self.stop_requested.load(Ordering::SeqCst) {
+            return plan;
+        }
+        if let Some(p) = plan.or(active)
+            && history(home)
+                .iter()
+                .rev()
+                .find(|r| r.attempt == p.record.attempt)
+                .is_some_and(|r| !r.outcome.finished())
+        {
+            append(
+                home,
+                &p.record.with(
+                    UpgradeOutcome::Aborted,
+                    Some("the daemon was stopped during the upgrade".into()),
+                ),
+            );
+            p.install.discard();
+        }
+        None
+    }
+
+    /// This binary's sha256, hashed in the background from [`Upgrader::new`]
+    /// (`None` until that is done).
+    pub fn sha256(&self) -> Option<String> {
+        self.hashing.call_once(|| {
+            let slot = self.build.clone();
+            let exe = std::env::current_exe().ok();
+            std::thread::spawn(move || {
+                if let Some(sha) = exe.and_then(|e| sha256_file(&e).ok()) {
+                    let _ = slot.set(sha);
+                }
+            });
+        });
+        self.build.get().cloned()
+    }
+}
+
+/// `daemon.status`'s view: this binary, the one it replaced, and the newest
+/// attempt.
+pub fn status(
+    ctx: &Ctx,
+) -> (
+    Option<DaemonBuild>,
+    Option<DaemonBuild>,
+    Option<UpgradeRecord>,
+) {
+    let sha = ctx.services.get::<Upgrader>().and_then(|u| u.sha256());
+    let history = history(&ctx.config.home);
+    let last = history.last().cloned();
+    let installed_by = sha.as_ref().and_then(|s| {
+        history
+            .iter()
+            .rev()
+            .find(|r| r.outcome == UpgradeOutcome::Pass && &r.to.sha256 == s)
+    });
+    let build = sha.map(|sha256| DaemonBuild {
+        label: installed_by.and_then(|r| r.to.label.clone()),
+        sha256,
+    });
+    (build, installed_by.map(|r| r.from.clone()), last)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpgradeParams {
+    /// Path, on this host, of the new `paseo` binary, or of a macOS app
+    /// bundle holding it. Not needed with `rollback`.
+    #[serde(default)]
+    pub candidate: Option<String>,
+    /// Go back to the build the last pass replaced: the `.previous` copy of
+    /// the install path, run through the same trial.
+    #[serde(default)]
+    pub rollback: bool,
+    /// The stable path to replace on a pass. Default: this daemon's binary,
+    /// or for a bundle the bundle holding it.
+    #[serde(default)]
+    pub install: Option<String>,
+    /// A name for the candidate in the history, such as its commit.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Override `[upgrade] trial_secs`.
+    #[serde(default)]
+    pub trial_secs: Option<u64>,
+    /// Skip the sandbox preflight.
+    #[serde(default)]
+    pub skip_preflight: bool,
+    /// Try a candidate an earlier attempt failed.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UpgradeStarted {
+    pub attempt: String,
+    pub record: UpgradeRecord,
+}
+
+fn install_for(p: &UpgradeParams, process: &Process) -> ApiResult<Install> {
+    let candidate = PathBuf::from(p.candidate.as_deref().unwrap_or_default());
+    let meta = std::fs::metadata(&candidate)
+        .map_err(|e| ApiError::not_found(format!("{}: {e}", candidate.display())))?;
+    let own = process.exe();
+    if meta.is_dir() {
+        if !candidate.join(BUNDLE_BIN).is_file() {
+            return Err(ApiError::bad_request(format!(
+                "{} is a directory without {BUNDLE_BIN}",
+                candidate.display()
+            )));
+        }
+        let dest = match &p.install {
+            Some(d) => PathBuf::from(d),
+            None => bundle_of(&own).ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "this daemon ({}) does not run from an app bundle; pass install",
+                    own.display()
+                ))
+            })?,
+        };
+        return Ok(Install::Bundle {
+            staged: candidate,
+            dest,
+        });
+    }
+    let dest = p.install.as_ref().map_or(own, PathBuf::from);
+    Ok(Install::File { dest })
+}
+
+/// The `.app` holding `exe`, when it sits at [`BUNDLE_BIN`] in one.
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let bundle = exe.ancestors().nth(4)?;
+    (bundle.join(BUNDLE_BIN) == exe && bundle.extension().is_some_and(|e| e == "app"))
+        .then(|| bundle.to_path_buf())
+}
+
+fn candidate_path(p: &UpgradeParams) -> PathBuf {
+    let c = PathBuf::from(p.candidate.as_deref().unwrap_or_default());
+    if c.is_dir() { c.join(BUNDLE_BIN) } else { c }
+}
+
+async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult<UpgradeStarted> {
+    if cfg!(not(unix)) {
+        return Err(ApiError::unavailable("upgrades need a Unix host"));
+    }
+    if p.rollback {
+        // The previous build of the install path (default: this daemon's
+        // binary, or the bundle holding it).
+        let dest = match &p.install {
+            Some(d) => PathBuf::from(d),
+            None => bundle_of(&up.process.exe()).unwrap_or_else(|| up.process.exe()),
+        };
+        let previous = sibling(&dest, ".previous");
+        if !previous.exists() {
+            return Err(ApiError::not_found(format!(
+                "no previous build at {} to roll back to",
+                previous.display()
+            )));
+        }
+        p.candidate = Some(previous.display().to_string());
+        p.install = Some(dest.display().to_string());
+        p.force = true;
+    }
+    let Some(candidate) = p.candidate.clone() else {
+        return Err(ApiError::bad_request("give a candidate, or rollback"));
+    };
+    if !Path::new(&candidate).is_absolute() {
+        return Err(ApiError::bad_request("candidate must be an absolute path"));
+    }
+    if up.process.sandbox {
+        return Err(ApiError::conflict("a sandboxed daemon does not upgrade"));
+    }
+    let cfg = UpgradeConfig::load(ctx)?;
+    let install = install_for(&p, &up.process)?;
+    let source = candidate_path(&p);
+    let to_sha = {
+        let s = source.clone();
+        tokio::task::spawn_blocking(move || sha256_file(&s))
+            .await
+            .map_err(internal)?
+            .map_err(|e| ApiError::bad_request(format!("{}: {e}", source.display())))?
+    };
+    let home = ctx.config.home.clone();
+    if !p.force
+        && let Some(why) = skipped(&home, &to_sha)
+    {
+        return Err(ApiError::conflict(format!(
+            "this candidate failed before ({why}); pass force to try it again"
+        )));
+    }
+    let from_sha = match up.sha256() {
+        Some(s) => s,
+        None => {
+            // The stable path: this process may run from a staging path a pass has moved.
+            let exe = up.process.exe();
+            tokio::task::spawn_blocking(move || sha256_file(&exe))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?
+        }
+    };
+    if from_sha == to_sha && !p.force {
+        return Err(ApiError::conflict(
+            "the candidate is the binary this daemon runs; pass force to upgrade anyway",
+        ));
+    }
+    // The history covers a candidate in its trial, which has no attempt of
+    // its own in this process.
+    if history(&home).last().is_some_and(|r| !r.outcome.finished())
+        || up.busy.swap(true, Ordering::SeqCst)
+    {
+        return Err(ApiError::conflict("an upgrade is already in progress"));
+    }
+    let from_label = status(ctx).0.and_then(|b| b.label);
+    // Stage a plain binary next to its destination (same filesystem, so
+    // the pass is a rename), out of reach of the build that wrote it.
+    if let Install::File { dest } = &install {
+        let staged = install.candidate_exe();
+        let (src, dst) = (source.clone(), staged.clone());
+        let copied = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            std::fs::copy(&src, &dst)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(internal)?;
+        if let Err(e) = copied {
+            up.busy.store(false, Ordering::SeqCst);
+            return Err(ApiError::bad_request(format!(
+                "staging the candidate next to {}: {e}",
+                dest.display()
+            )));
+        }
+    }
+    let attempt = paseo_core::ids::new_id("upg");
+    let record = UpgradeRecord {
+        attempt: attempt.clone(),
+        outcome: UpgradeOutcome::Preflight,
+        started_at: now_ms(),
+        ended_at: None,
+        reason: None,
+        from: DaemonBuild {
+            sha256: from_sha,
+            label: from_label,
+        },
+        to: DaemonBuild {
+            sha256: to_sha,
+            label: p.label.clone(),
+        },
+        install: install.dest().display().to_string(),
+        trial_ends_at: None,
+        db_restored: false,
+    };
+    append(&home, &record);
+    let plan = Plan {
+        record: record.clone(),
+        install,
+        trial_secs: p.trial_secs.unwrap_or(cfg.trial_secs),
+        drain_secs: cfg.drain_secs,
+        peers: Vec::new(),
+    };
+    let (ctx2, up2) = (ctx.clone(), up.clone());
+    let skip_preflight = p.skip_preflight;
+    tokio::spawn(async move {
+        if let Err(reason) = prepare(&ctx2, &up2, plan, skip_preflight).await {
+            up2.busy.store(false, Ordering::SeqCst);
+            tracing::warn!("upgrade: {reason}");
+        }
+    });
+    Ok(UpgradeStarted { attempt, record })
+}
+
+/// Preflight, drain, then end the run with the plan for the handover.
+async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result<(), String> {
+    let home = ctx.config.home.clone();
+    *lock(&up.active) = Some(plan.clone());
+    if !skip && let Err(e) = preflight::run(ctx, &plan.install.candidate_exe()).await {
+        let reason = format!("preflight: {e:#}");
+        append(
+            &home,
+            &plan
+                .record
+                .with(UpgradeOutcome::PreflightFailed, Some(reason.clone())),
+        );
+        plan.install.discard();
+        return Err(reason);
+    }
+    if ctx.cancel.is_cancelled() {
+        append(
+            &home,
+            &plan
+                .record
+                .with(UpgradeOutcome::Aborted, Some("the daemon stopped".into())),
+        );
+        plan.install.discard();
+        return Err("the daemon stopped".into());
+    }
+    // Turns stop starting before the history says so.
+    if let Some(d) = ctx.services.get::<paseo_agents::Drain>() {
+        d.set(true);
+    }
+    plan.record = plan.record.with(UpgradeOutcome::Draining, None);
+    append(&home, &plan.record);
+    *lock(&up.active) = Some(plan.clone());
+    drain(ctx, Duration::from_secs(plan.drain_secs)).await;
+    plan.peers = reachable_peers(ctx).await;
+    if ctx.cancel.is_cancelled() {
+        // Stopped while draining: no handover.
+        append(
+            &home,
+            &plan.record.with(
+                UpgradeOutcome::Aborted,
+                Some("the daemon was stopped during the upgrade".into()),
+            ),
+        );
+        plan.install.discard();
+        return Err("the daemon stopped".into());
+    }
+    *lock(&up.plan) = Some(plan);
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// Stop starting turns and wait (at most `cap`) for the running ones.
+pub async fn drain(ctx: &Ctx, cap: Duration) {
+    if let Some(d) = ctx.services.get::<paseo_agents::Drain>() {
+        d.set(true);
+    }
+    let Some(agents) = ctx.services.get::<paseo_agents::Agents>() else {
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + cap;
+    loop {
+        let busy = agents.busy();
+        if busy == 0 {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(
+                busy,
+                "upgrade drain: turns still running after {}s; they are interrupted and resume on the next daemon",
+                cap.as_secs()
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Other cluster hosts reachable from here now.
+pub async fn reachable_peers(ctx: &Ctx) -> Vec<String> {
+    let Ok(list) = ctx
+        .call_local(Caller::Internal, "host.list", json!({}), None, None)
+        .await
+    else {
+        return Vec::new();
+    };
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["reachable"] == json!(true) && h["id"].as_str() != Some(&ctx.host_id))
+        .filter_map(|h| h["id"].as_str().map(String::from))
+        .collect()
+}
+
+pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
+    let up = Arc::new(Upgrader::new(process));
+    ctx.services.put(up.clone());
+    reg.method(
+        "daemon.upgrade.start",
+        MethodOpts::client(
+            "Switch this host to a new daemon binary: preflight, drain, hand over, trial; \
+             installs it on a pass, goes back on a fail (see daemon.status last_upgrade)",
+        ),
+        move |req, p: UpgradeParams| {
+            let up = up.clone();
+            async move { start(&req.ctx, &up, p).await }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_keeps_the_last_state_and_skips_failed_candidates() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rec = UpgradeRecord {
+            attempt: "upg_1".into(),
+            outcome: UpgradeOutcome::Preflight,
+            started_at: 1,
+            ended_at: None,
+            reason: None,
+            from: DaemonBuild {
+                sha256: "aa".into(),
+                label: None,
+            },
+            to: DaemonBuild {
+                sha256: "bb".into(),
+                label: Some("abc123".into()),
+            },
+            install: "/x/paseo".into(),
+            trial_ends_at: None,
+            db_restored: false,
+        };
+        append(dir.path(), &rec);
+        assert_eq!(skipped(dir.path(), "bb"), None);
+        append(
+            dir.path(),
+            &rec.with(UpgradeOutcome::Fail, Some("canary".into())),
+        );
+        let h = history(dir.path());
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[1].outcome, UpgradeOutcome::Fail);
+        assert!(h[1].ended_at.is_some());
+        assert_eq!(skipped(dir.path(), "bb").as_deref(), Some("upg_1: canary"));
+        assert_eq!(skipped(dir.path(), "aa"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn file_install_keeps_the_previous_binary() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("paseo");
+        std::fs::write(&dest, b"old")?;
+        let install = Install::File { dest: dest.clone() };
+        std::fs::write(install.candidate_exe(), b"new")?;
+        install.apply()?;
+        assert_eq!(std::fs::read(&dest)?, b"new");
+        assert_eq!(std::fs::read(sibling(&dest, ".previous"))?, b"old");
+        assert!(!install.candidate_exe().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_install_moves_the_bundles() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("Paseo RS.app");
+        let staged = dir.path().join("stage/Paseo RS.app");
+        for (b, body) in [(&dest, "old"), (&staged, "new")] {
+            std::fs::create_dir_all(b.join(BUNDLE_BIN).parent().unwrap_or(b))?;
+            std::fs::write(b.join(BUNDLE_BIN), body)?;
+        }
+        assert_eq!(bundle_of(&dest.join(BUNDLE_BIN)), Some(dest.clone()));
+        assert_eq!(bundle_of(&dir.path().join("paseo")), None);
+        let install = Install::Bundle {
+            staged: staged.clone(),
+            dest: dest.clone(),
+        };
+        assert_eq!(install.candidate_exe(), staged.join(BUNDLE_BIN));
+        install.apply()?;
+        assert_eq!(std::fs::read(dest.join(BUNDLE_BIN))?, b"new");
+        assert_eq!(
+            std::fs::read(sibling(&dest, ".previous").join(BUNDLE_BIN))?,
+            b"old"
+        );
+        assert!(!staged.exists());
+        Ok(())
+    }
+}

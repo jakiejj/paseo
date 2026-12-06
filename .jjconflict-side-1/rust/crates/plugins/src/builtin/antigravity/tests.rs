@@ -1,0 +1,434 @@
+//! Translated from `plugins/antigravity-provider/server/provider.test.ts`.
+// The fake `agy` is a shell script, so the tests that run it are unix-only.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use paseo_plugin::{CommandKind, ProviderLaunch, ToolCall, ToolCallContext};
+use serde_json::{Value, json};
+
+use super::{Antigravity, parse_semver_triplet, provider, version_of};
+
+/// A fake `agy` shell script in a temp dir. Every run appends its arguments to `requests.log`.
+struct Fake {
+    _dir: tempfile::TempDir,
+    exe: PathBuf,
+    log: PathBuf,
+}
+
+impl Fake {
+    fn new(body: &str) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let exe = dir.path().join("agy");
+        let log = dir.path().join("requests.log");
+        let fake = Self {
+            _dir: dir,
+            exe,
+            log,
+        };
+        fake.write(body);
+        fake
+    }
+
+    fn write(&self, body: &str) {
+        let script = format!("#!/bin/sh\necho \"$*\" >> \"$CAPTURE\"\n{body}\n");
+        std::fs::write(&self.exe, script).expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.exe, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake agy");
+        }
+    }
+
+    fn launch(&self, extra_env: &[(&str, &str)]) -> ProviderLaunch {
+        let mut env = BTreeMap::from([("CAPTURE".to_string(), path_str(&self.log))]);
+        for (k, v) in extra_env {
+            env.insert(k.to_string(), v.to_string());
+        }
+        ProviderLaunch {
+            command: path_str(&self.exe),
+            args: vec!["acp".into()],
+            env,
+        }
+    }
+
+    fn invocations(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+const VERSIONED: &str = r#"case "$*" in *--version*) echo "1.5.18"; exit 0;; esac; exit 1"#;
+
+#[test]
+fn launches_agy_acp() {
+    let p = provider();
+    assert_eq!(p.id(), "antigravity");
+    assert_eq!(p.name(), "Antigravity");
+    assert_eq!(p.launches(), vec![ProviderLaunch::new("agy", &["acp"])]);
+    assert!(p.thinking_per_model());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rejects_agy_older_than_1_5_1_without_spawning_agy_acp() {
+    let fake = Fake::new(
+        r#"case "$*" in *acp*) exit 1;; esac
+case "$*" in *--version*) echo "1.5.0";; esac"#,
+    );
+    let status = provider().status(Some(&fake.launch(&[]))).await;
+    assert!(!status.available);
+    assert_eq!(
+        status.diagnostic.as_deref(),
+        Some(
+            "Antigravity CLI 1.5.0 is older than 1.5.1. Update Antigravity CLI to 1.5.1 or later (earlier versions restrict model access for ACP clients).\nSSH session: no\nSign-in: can differ from agy over SSH"
+        )
+    );
+    assert_eq!(fake.invocations(), ["--version"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn memoizes_agy_version_by_binary_stat() {
+    let fake = Fake::new(r#"case "$*" in *--version*) echo "1.5.18";; esac"#);
+    let p = provider();
+    let launch = fake.launch(&[]);
+    assert!(p.status(Some(&launch)).await.available);
+    assert!(p.status(Some(&launch)).await.available);
+    assert_eq!(fake.invocations().len(), 1);
+
+    // Modifying the binary invalidates the stat-keyed cache.
+    fake.write(r#"case "$*" in *--version*) echo "1.5.0";; esac"#);
+    let status = p.status(Some(&launch)).await;
+    assert!(!status.available);
+    assert!(
+        status
+            .diagnostic
+            .expect("a diagnostic")
+            .contains("1.5.0 is older than 1.5.1")
+    );
+    assert_eq!(fake.invocations().len(), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn says_agy_runs_outside_ssh_without_ssh_variables() {
+    let fake = Fake::new(VERSIONED);
+    let status = provider().status(Some(&fake.launch(&[]))).await;
+    assert!(status.available);
+    assert_eq!(
+        status.diagnostic.as_deref(),
+        Some("SSH session: no\nSign-in: can differ from agy over SSH")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn says_agy_runs_in_ssh_with_each_ssh_variable() {
+    let fake = Fake::new(VERSIONED);
+    for var in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+        let status = provider().status(Some(&fake.launch(&[(var, "set")]))).await;
+        assert!(status.available, "{var}");
+        assert_eq!(
+            status.diagnostic,
+            Some(format!(
+                "SSH session: yes ({var})\nSign-in: can differ from agy outside SSH"
+            ))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reports_ssh_session_when_version_fails() {
+    let fake = Fake::new("exit 1");
+    let status = provider()
+        .status(Some(&fake.launch(&[("SSH_CONNECTION", "set")])))
+        .await;
+    assert!(!status.available);
+    assert_eq!(
+        status.diagnostic.as_deref(),
+        Some(
+            "Antigravity CLI did not report its version. Install Antigravity 1.5.1 or later.\nSSH session: yes (SSH_CONNECTION)\nSign-in: can differ from agy outside SSH"
+        )
+    );
+}
+
+#[tokio::test]
+async fn not_installed_asks_to_install() {
+    let status = provider().status(None).await;
+    assert!(!status.available);
+    assert_eq!(
+        status.diagnostic.as_deref(),
+        Some("Install Antigravity 1.5.1 or later.")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reads_the_version_agy_prints() {
+    let fake = Fake::new(r#"[ "$1" = "--version" ] && echo "Antigravity CLI 1.6.2""#);
+    let version = Antigravity::default()
+        .version(&fake.launch(&[]))
+        .await
+        .expect("agy --version runs");
+    assert_eq!(version.as_deref(), Some("1.6.2"));
+}
+
+/// A wrapper launch (`[sh, script, acp]`) runs `sh script --version`.
+#[cfg(unix)]
+#[tokio::test]
+async fn runs_version_through_a_wrapper() {
+    let fake = Fake::new(VERSIONED);
+    let mut launch = fake.launch(&[]);
+    launch.args = vec![launch.command.clone(), "acp".into()];
+    launch.command = "/bin/sh".into();
+    assert!(provider().status(Some(&launch)).await.available);
+    assert_eq!(fake.invocations(), ["--version"]);
+}
+
+#[test]
+fn parses_versions() {
+    assert_eq!(version_of("1.5.18\n").as_deref(), Some("1.5.18"));
+    assert_eq!(
+        version_of("Antigravity CLI 1.6.2-beta.1 (abc)\n").as_deref(),
+        Some("1.6.2-beta.1")
+    );
+    assert_eq!(version_of("dev build\nmore").as_deref(), Some("dev build"));
+    assert_eq!(version_of("  \n"), None);
+    assert_eq!(parse_semver_triplet("1.5.18"), Some([1, 5, 18]));
+    assert_eq!(parse_semver_triplet("v1.5.0"), None);
+    assert_eq!(parse_semver_triplet("agy 10.0.1-rc"), Some([10, 0, 1]));
+    assert_eq!(parse_semver_triplet("dev build"), None);
+}
+
+#[test]
+fn separates_skills_from_built_in_commands() {
+    let p = provider();
+    for name in [
+        "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
+    ] {
+        assert_eq!(p.command_kind(name), Some(CommandKind::Command), "{name}");
+    }
+    for name in ["agy-customizations", "antigravity-guide", "diagnose"] {
+        assert_eq!(p.command_kind(name), Some(CommandKind::Skill), "{name}");
+    }
+}
+
+// ------------------------------------------------------------- tool calls
+
+struct Call {
+    name: &'static str,
+    kind: &'static str,
+    input: Value,
+    output: Value,
+    locations: Vec<String>,
+}
+
+impl Call {
+    fn new(name: &'static str, kind: &'static str, input: Value) -> Self {
+        Self {
+            name,
+            kind,
+            input,
+            output: Value::Null,
+            locations: vec![],
+        }
+    }
+
+    fn view(&self) -> ToolCall<'_> {
+        ToolCall {
+            id: "t",
+            name: Some(self.name),
+            kind: self.kind,
+            title: "",
+            status: "completed",
+            input: &self.input,
+            output: &self.output,
+            locations: &self.locations,
+        }
+    }
+
+    fn map(&self, servers: &[String]) -> (Option<String>, Option<Value>) {
+        let cx = ToolCallContext {
+            mcp_servers: servers,
+        };
+        match provider().tool_call(&self.view(), &cx) {
+            Some(p) => (p.name, p.detail),
+            None => (None, None),
+        }
+    }
+}
+
+#[test]
+fn maps_run_command_to_a_shell() {
+    let mut call = Call::new(
+        "run_command",
+        "execute",
+        json!({"CommandLine": "printf test; exit 7", "WaitMsBeforeAsync": 5000, "toolSummary": "Run exit code test"}),
+    );
+    // Running: no output yet.
+    assert_eq!(
+        call.map(&[]).1,
+        Some(json!({"type": "shell", "command": "printf test; exit 7"}))
+    );
+    call.output =
+        json!({"output": "Command exited with code 7.\n\nCommand output:\ntest", "exit_code": 7});
+    assert_eq!(
+        call.map(&[]),
+        (
+            None,
+            Some(json!({
+                "type": "shell",
+                "command": "printf test; exit 7",
+                "output": "Command exited with code 7.\n\nCommand output:\ntest",
+                "exit_code": 7,
+            }))
+        )
+    );
+}
+
+#[test]
+fn maps_reads_with_their_line_range() {
+    let mut call = Call::new(
+        "read_file",
+        "read",
+        json!({"Path": "/repo/probe.txt", "StartLine": 2, "EndLine": 2}),
+    );
+    call.locations = vec!["/repo/probe.txt".into()];
+    assert_eq!(
+        call.map(&[]).1,
+        Some(json!({"type": "read", "file_path": "/repo/probe.txt", "offset": 2, "limit": 1}))
+    );
+    // Without a location the input's path; an end before the start gives no limit.
+    let call = Call::new(
+        "view_file",
+        "read",
+        json!({"Path": "/repo/a.txt", "StartLine": 5, "EndLine": 3}),
+    );
+    assert_eq!(
+        call.map(&[]).1,
+        Some(json!({"type": "read", "file_path": "/repo/a.txt", "offset": 5}))
+    );
+    // A read with no path anywhere keeps the daemon's reading.
+    assert_eq!(Call::new("read_file", "read", json!({})).map(&[]).1, None);
+}
+
+#[test]
+fn maps_write_file_to_a_write() {
+    let mut call = Call::new(
+        "write_file",
+        "edit",
+        json!({"Path": "/repo/probe.txt", "Content": "alpha\nbeta\ngamma\n", "Overwrite": true}),
+    );
+    call.output = json!({});
+    assert_eq!(
+        call.map(&[]).1,
+        Some(
+            json!({"type": "write", "file_path": "/repo/probe.txt", "content": "alpha\nbeta\ngamma\n"})
+        )
+    );
+}
+
+#[test]
+fn leaves_edits_to_the_daemon() {
+    let call = Call::new(
+        "edit_file",
+        "edit",
+        json!({"Path": "/repo/probe.txt", "Target": "beta", "Replacement": "delta"}),
+    );
+    assert_eq!(call.map(&[]), (None, None));
+}
+
+#[test]
+fn maps_search_web_to_a_web_search() {
+    let call = Call::new(
+        "search_web",
+        "search",
+        json!({"query": "IANA example domains"}),
+    );
+    assert_eq!(
+        call.map(&[]).1,
+        Some(json!({"type": "search", "tool_name": "web_search", "query": "IANA example domains"}))
+    );
+}
+
+#[test]
+fn splits_mcp_calls_into_server_and_tool() {
+    let servers = ["paseo_get".to_string(), "local_tools".to_string()];
+    let paseo = Call::new(
+        "mcp_paseo_send_agent_prompt",
+        "other",
+        json!({"agentId": "agent-1", "prompt": "Hello", "toolSummary": "Send message"}),
+    );
+    assert_eq!(
+        paseo.map(&servers),
+        (
+            Some("paseo.send_agent_prompt".into()),
+            Some(
+                json!({"type": "unknown", "input": {"agentId": "agent-1", "prompt": "Hello"}, "output": null})
+            )
+        )
+    );
+    let mcp = Call::new(
+        "mcp_local_tools_echo_message",
+        "other",
+        json!({"message": "hello", "toolSummary": "Echo message hello"}),
+    );
+    assert_eq!(
+        mcp.map(&servers),
+        (
+            Some("local_tools.echo_message".into()),
+            Some(json!({"type": "unknown", "input": {"message": "hello"}, "output": null}))
+        )
+    );
+    // `paseo` and `paseo_get` both prefix it: the wire name stays.
+    let ambiguous = Call::new(
+        "mcp_paseo_get_agent_status",
+        "other",
+        json!({"agentId": "agent-1", "toolSummary": "Get agent status"}),
+    );
+    assert_eq!(
+        ambiguous.map(&servers),
+        (
+            Some("mcp_paseo_get_agent_status".into()),
+            Some(json!({"type": "unknown", "input": {"agentId": "agent-1"}, "output": null}))
+        )
+    );
+}
+
+#[test]
+fn keeps_turns_open_for_background_tools_but_not_daemons_or_recurring_schedules() {
+    let p = provider();
+    let open = |c: Call| p.keeps_turn_open(&c.view());
+    assert!(open(Call::new(
+        "run_command",
+        "execute",
+        json!({"CommandLine": "sleep 1"})
+    )));
+    assert!(!open(Call::new(
+        "run_command",
+        "execute",
+        json!({"CommandLine": "npm run dev", "IsDaemon": true})
+    )));
+    assert!(!open(Call::new(
+        "schedule",
+        "other",
+        json!({"CronExpression": "*/15 * * * *", "Prompt": "ping"})
+    )));
+    assert!(open(Call::new(
+        "schedule",
+        "other",
+        json!({"CronExpression": " ", "Prompt": "once"})
+    )));
+    assert!(open(Call::new("anything", "other", Value::Null)));
+}

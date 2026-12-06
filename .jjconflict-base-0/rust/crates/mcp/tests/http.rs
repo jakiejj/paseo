@@ -1,0 +1,686 @@
+//! Drive `/mcp` over real HTTP against a real Ctx with fake methods.
+
+use paseo_core::config::Config;
+use paseo_core::db::Db;
+use paseo_core::{ApiError, Ctx, Done, Empty, MethodOpts};
+use reqwest::StatusCode;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Deserialize, JsonSchema)]
+struct EchoParams {
+    /// Text to echo back.
+    text: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct EchoResult {
+    text: String,
+    caller: String,
+}
+
+struct Server {
+    _dir: tempfile::TempDir,
+    ctx: Ctx,
+    url: String,
+    http: reqwest::Client,
+}
+
+async fn start() -> anyhow::Result<Server> {
+    start_with(|_| {}).await
+}
+
+/// [`start`] plus extra methods registered by `extra`.
+async fn start_with(extra: impl FnOnce(&mut paseo_core::Registry)) -> anyhow::Result<Server> {
+    let dir = tempfile::tempdir()?;
+    let mut config = Config::load(dir.path())?;
+    config.server.listen = "127.0.0.1:0".into();
+    let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    reg.method(
+        "test.echo",
+        MethodOpts::agent("Echo text").mcp(),
+        |req, p: EchoParams| async move {
+            Ok(EchoResult {
+                text: p.text,
+                caller: req.caller.name().to_string(),
+            })
+        },
+    );
+    reg.method(
+        "test.secret",
+        MethodOpts::client("Client-only tool").mcp(),
+        |_req, _: Empty| async move {
+            Ok(EchoResult {
+                text: "secret".into(),
+                caller: String::new(),
+            })
+        },
+    );
+    reg.method(
+        "test.hidden",
+        MethodOpts::agent("Not an MCP tool"),
+        |_req, _: Empty| async move { Ok(Done::ok()) },
+    );
+    reg.method(
+        "test.fail",
+        MethodOpts::agent("Always fails").mcp(),
+        |_req, _: Empty| async move { Err::<Done, _>(ApiError::not_found("no such thing")) },
+    );
+    // Echoes its params, so tests see what the MCP layer forwards.
+    reg.method(
+        "agent.wait",
+        MethodOpts::agent("Fake wait").mcp(),
+        |_req, p: Value| async move { Ok(p) },
+    );
+    extra(&mut reg);
+    paseo_mcp::init(&ctx, &mut reg).await?;
+    ctx.install_registry(reg);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    Ok(Server {
+        _dir: dir,
+        ctx,
+        url,
+        http: reqwest::Client::new(),
+    })
+}
+
+impl Server {
+    async fn post(&self, token: &str, body: Value) -> anyhow::Result<reqwest::Response> {
+        Ok(self
+            .http
+            .post(&self.url)
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await?)
+    }
+
+    async fn rpc(&self, token: &str, method: &str, params: Value) -> anyhow::Result<Value> {
+        let resp = self
+            .post(
+                token,
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        Ok(resp.json().await?)
+    }
+}
+
+fn tool_names(list: &Value) -> Vec<String> {
+    list["result"]["tools"]
+        .as_array()
+        .map(|t| {
+            t.iter()
+                .filter_map(|x| x["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn initialize_list_and_call() -> anyhow::Result<()> {
+    let s = start().await?;
+    let (_, client) = s.ctx.auth.issue_client("laptop").await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+
+    // Auth.
+    let r = s
+        .http
+        .post(&s.url)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}))
+        .send()
+        .await?;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = s
+        .post(
+            "psk_bogus",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // No SSE stream.
+    let r = s.http.get(&s.url).bearer_auth(&agent).send().await?;
+    assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // initialize + session header.
+    let r = s
+        .post(
+            &agent,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers().get("mcp-session-id").is_some());
+    let init: Value = r.json().await?;
+    assert_eq!(init["id"], 0);
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+
+    let r = s
+        .post(
+            &agent,
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+
+    let ping = s.rpc(&agent, "ping", Value::Null).await?;
+    assert_eq!(ping["result"], json!({}));
+
+    // tools/list: mcp methods only, filtered by the caller's permission.
+    let list = s.rpc(&agent, "tools/list", json!({})).await?;
+    let mut names = tool_names(&list);
+    names.sort();
+    assert_eq!(names, vec!["agent_wait", "test_echo", "test_fail"]);
+    let echo = list["result"]["tools"]
+        .as_array()
+        .and_then(|t| t.iter().find(|x| x["name"] == "test_echo").cloned())
+        .unwrap_or_default();
+    assert_eq!(echo["description"], "Echo text");
+    assert_eq!(echo["inputSchema"]["type"], "object");
+    assert!(echo["inputSchema"]["properties"]["text"].is_object());
+    assert!(echo["inputSchema"].get("$schema").is_none());
+    assert!(echo["inputSchema"].get("title").is_none());
+
+    let mut client_names = tool_names(&s.rpc(&client, "tools/list", json!({})).await?);
+    client_names.sort();
+    assert_eq!(
+        client_names,
+        vec!["agent_wait", "test_echo", "test_fail", "test_secret"]
+    );
+
+    // tools/call success.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(
+        r["result"]["structuredContent"],
+        json!({"text": "hi", "caller": "agent:a"})
+    );
+    let text = r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        serde_json::from_str::<Value>(text)?,
+        json!({"text": "hi", "caller": "agent:a"})
+    );
+
+    // Bad arguments and API errors are tool errors.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], true);
+    let r = s
+        .rpc(&agent, "tools/call", json!({"name": "test_fail"}))
+        .await?;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no such thing")
+    );
+
+    // An agent cannot call a client-only method; a client can.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_secret", "arguments": {}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("forbidden")
+    );
+    let r = s
+        .rpc(
+            &client,
+            "tools/call",
+            json!({"name": "test_secret", "arguments": {}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(r["result"]["structuredContent"]["text"], "secret");
+
+    // Non-mcp methods and unknown names are not reachable as tools.
+    for name in ["test_hidden", "test.echo", "nope"] {
+        let r = s
+            .rpc(
+                &client,
+                "tools/call",
+                json!({"name": name, "arguments": {}}),
+            )
+            .await?;
+        assert_eq!(r["error"]["code"], -32602, "{name}");
+    }
+
+    // Unknown JSON-RPC method, parse error, batch.
+    let r = s.rpc(&agent, "resources/list", json!({})).await?;
+    assert_eq!(r["error"]["code"], -32601);
+    let r = s
+        .http
+        .post(&s.url)
+        .bearer_auth(&agent)
+        .body("{not json")
+        .send()
+        .await?;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.json::<Value>().await?["error"]["code"], -32700);
+    let r = s
+        .post(
+            &agent,
+            json!([
+                {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+            ]),
+        )
+        .await?;
+    let batch: Value = r.json().await?;
+    assert_eq!(batch.as_array().map(Vec::len), Some(2));
+    assert_eq!(batch[1]["id"], 2);
+
+    // A batch past the cap is refused whole; one at the cap runs.
+    let pings = |n: usize| {
+        Value::Array(
+            (0..n)
+                .map(|i| json!({"jsonrpc": "2.0", "id": i, "method": "ping"}))
+                .collect(),
+        )
+    };
+    let r = s.post(&agent, pings(paseo_mcp::MAX_BATCH + 1)).await?;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let v: Value = r.json().await?;
+    assert_eq!(v["error"]["code"], -32600, "{v}");
+    let r = s.post(&agent, pings(paseo_mcp::MAX_BATCH)).await?;
+    let v: Value = r.json().await?;
+    assert_eq!(v.as_array().map(Vec::len), Some(paseo_mcp::MAX_BATCH));
+
+    let r = s.post(&agent, json!([])).await?;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.json::<Value>().await?["error"]["code"], -32600);
+
+    // A revoked token is rejected.
+    s.ctx.auth.revoke_agent("agt_1").await?;
+    let r = s
+        .post(&agent, json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}))
+        .await?;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_route_registered_through_call_local_registry() -> anyhow::Result<()> {
+    // `rpc.list` (core, via call_local) reports MCP-exposed methods the same way tools/list does.
+    let s = start().await?;
+    let (_, client) = s.ctx.auth.issue_client("laptop").await?;
+    let methods = s
+        .ctx
+        .call_local(
+            paseo_core::Caller::Client { name: "t".into() },
+            "rpc.list",
+            Value::Null,
+            None,
+            None,
+        )
+        .await?;
+    let mcp: Vec<String> = methods
+        .as_array()
+        .map(|m| {
+            m.iter()
+                .filter(|x| x["mcp"] == true)
+                .filter_map(|x| x["name"].as_str().map(|n| n.replace('.', "_")))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut listed = tool_names(&s.rpc(&client, "tools/list", json!({})).await?);
+    listed.sort();
+    let mut mcp = mcp;
+    mcp.sort();
+    assert_eq!(listed, mcp);
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+/// Records forwarded calls instead of reaching a real cluster.
+#[derive(Default)]
+struct FakeRouter {
+    calls: std::sync::Mutex<Vec<(String, String, String, Value)>>,
+}
+
+#[async_trait::async_trait]
+impl paseo_core::Router for FakeRouter {
+    async fn call(
+        &self,
+        host: &str,
+        caller: &paseo_core::Caller,
+        method: &str,
+        params: Value,
+    ) -> paseo_core::ApiResult<Value> {
+        paseo_core::lock(&self.calls).push((
+            host.into(),
+            caller.name().to_string(),
+            method.into(),
+            params,
+        ));
+        Ok(json!({"remote": host}))
+    }
+    async fn subscribe(
+        &self,
+        _host: &str,
+        _caller: &paseo_core::Caller,
+        _topic: &str,
+        _params: Value,
+        _from: Option<u64>,
+    ) -> paseo_core::ApiResult<paseo_core::Subscription> {
+        Err(ApiError::unavailable("no subscriptions in this test"))
+    }
+    fn cluster_id(&self) -> Option<String> {
+        Some("cls_test".into())
+    }
+}
+
+#[tokio::test]
+async fn host_argument_routes_through_the_cluster() -> anyhow::Result<()> {
+    let s = start().await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+
+    // Every tool advertises the optional `host`.
+    let list = s.rpc(&agent, "tools/list", json!({})).await?;
+    for t in list["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        assert_eq!(
+            t["inputSchema"]["properties"]["host"]["type"], "string",
+            "{t}"
+        );
+    }
+
+    // Without a cluster another host is unavailable, never silently local.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi", "host": "hst_other"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not reachable")
+    );
+
+    let router = std::sync::Arc::new(FakeRouter::default());
+    s.ctx.set_router(router.clone());
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi", "host": "hst_other"}}),
+        )
+        .await?;
+    assert_eq!(
+        r["result"]["structuredContent"],
+        json!({"remote": "hst_other"})
+    );
+    let calls = paseo_core::lock(&router.calls).clone();
+    assert_eq!(
+        calls,
+        vec![(
+            "hst_other".to_string(),
+            "agent:a".to_string(),
+            "test.echo".to_string(),
+            json!({"text": "hi"})
+        )]
+    );
+
+    // This host's own id (or no host) runs locally; `host` is stripped.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi", "host": s.ctx.host_id}}),
+        )
+        .await?;
+    assert_eq!(
+        r["result"]["structuredContent"],
+        json!({"text": "hi", "caller": "agent:a"})
+    );
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi", "host": 3}}),
+        )
+        .await?;
+    assert_eq!(r["error"]["code"], -32602);
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct OwnHostParams {
+    /// The method's own host, not a routing target.
+    host: String,
+}
+
+/// A method whose params already have `host` keeps it: the schema is its own,
+/// the value reaches the method, and the call never leaves this host.
+#[tokio::test]
+async fn own_host_field_runs_locally() -> anyhow::Result<()> {
+    let s = start_with(|reg| {
+        reg.method(
+            "test.own_host",
+            MethodOpts::agent("Has its own host param").mcp(),
+            |_req, p: OwnHostParams| async move { Ok(p) },
+        );
+    })
+    .await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    let router = std::sync::Arc::new(FakeRouter::default());
+    s.ctx.set_router(router.clone());
+
+    let list = s.rpc(&agent, "tools/list", json!({})).await?;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .and_then(|t| t.iter().find(|t| t["name"] == "test_own_host"))
+        .cloned()
+        .expect("test_own_host listed");
+    assert_eq!(
+        tool["inputSchema"]["properties"]["host"]["description"],
+        "The method's own host, not a routing target.",
+        "{tool}"
+    );
+
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_own_host", "arguments": {"host": "hst_other"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(
+        r["result"]["structuredContent"],
+        json!({"host": "hst_other"})
+    );
+    assert!(paseo_core::lock(&router.calls).is_empty());
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+/// `initialize` with a version this server does not speak (or none) answers
+/// with the newest one it does.
+#[tokio::test]
+async fn initialize_falls_back_to_the_newest_version() -> anyhow::Result<()> {
+    let s = start().await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    for params in [
+        json!({"protocolVersion": "2099-01-01", "capabilities": {}}),
+        json!({"protocolVersion": "1999-01-01", "capabilities": {}}),
+        json!({"capabilities": {}}),
+    ] {
+        let r = s.rpc(&agent, "initialize", params.clone()).await?;
+        assert_eq!(r["result"]["protocolVersion"], "2025-06-18", "{params}");
+    }
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn protocol_version_header() -> anyhow::Result<()> {
+    let s = start().await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let send = |version: &'static str| {
+        s.http
+            .post(&s.url)
+            .bearer_auth(&agent)
+            .header("MCP-Protocol-Version", version)
+            .json(&ping)
+            .send()
+    };
+    for v in ["2025-06-18", "2025-03-26", "2024-11-05"] {
+        let r = send(v).await?;
+        assert_eq!(r.status(), StatusCode::OK, "{v}");
+    }
+    for v in ["1999-01-01", "2099-01-01", ""] {
+        let r = send(v).await?;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{v:?}");
+        assert_eq!(r.json::<Value>().await?["error"]["code"], -32600);
+    }
+    // No header at all is fine (older clients).
+    let r = s.post(&agent, ping.clone()).await?;
+    assert_eq!(r.status(), StatusCode::OK);
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_wait_timeout_is_capped() -> anyhow::Result<()> {
+    let s = start().await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    let wait = |args: Value| {
+        s.rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "agent_wait", "arguments": args}),
+        )
+    };
+    let r = wait(json!({"id": "agt_x", "timeout_ms": 8 * 60 * 60 * 1000})).await?;
+    assert_eq!(
+        r["result"]["structuredContent"]["timeout_ms"],
+        paseo_mcp::MAX_WAIT_MS
+    );
+    let r = wait(json!({"id": "agt_x"})).await?;
+    assert_eq!(
+        r["result"]["structuredContent"]["timeout_ms"],
+        paseo_mcp::MAX_WAIT_MS
+    );
+    let r = wait(json!({"id": "agt_x", "timeout_ms": 1000})).await?;
+    assert_eq!(r["result"]["structuredContent"]["timeout_ms"], 1000);
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+/// The real agent methods: the ones agents need are tools, the ones kept
+/// from agents on purpose are not.
+#[tokio::test]
+async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut config = Config::load(dir.path())?;
+    config.server.listen = "127.0.0.1:0".into();
+    let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    paseo_agents::init(&ctx, &mut reg).await?;
+    paseo_mcp::init(&ctx, &mut reg).await?;
+    ctx.install_registry(reg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let s = Server {
+        url: format!("http://{}/mcp", listener.local_addr()?),
+        _dir: dir,
+        ctx: ctx.clone(),
+        http: reqwest::Client::new(),
+    };
+    tokio::spawn(paseo_core::server::serve_on(ctx, listener));
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+
+    let names = tool_names(&s.rpc(&agent, "tools/list", json!({})).await?);
+    for want in [
+        "agent_permissions",
+        "agent_get",
+        "provider_list",
+        "agent_rename",
+        "agent_delete",
+        "agent_create",
+        "agent_prompt",
+        "agent_wait",
+        "agent_timeline_get",
+    ] {
+        assert!(names.iter().any(|n| n == want), "{want} missing: {names:?}");
+    }
+    for never in [
+        "agent_permission_respond",
+        "agent_set_mode",
+        "workspace_archive",
+    ] {
+        assert!(!names.iter().any(|n| n == never), "{never} exposed");
+    }
+
+    // provider_list carries models and modes, so agents can pick ids.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "provider_list", "arguments": {"probe": false}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let text = r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let providers: Value = serde_json::from_str(text)?;
+    let first = &providers[0];
+    assert!(first["id"].is_string(), "{providers}");
+    assert!(first["models"].is_array() && first["modes"].is_array());
+
+    // Scope stays with the daemon: an agent cannot delete one that is not its child.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "agent_delete", "arguments": {"id": "agt_other"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    s.ctx.cancel.cancel();
+    Ok(())
+}

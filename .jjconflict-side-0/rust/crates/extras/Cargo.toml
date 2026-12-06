@@ -1,0 +1,31 @@
+[package]
+name = "paseo-extras"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseo-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+reqwest.workspace = true
+rusqlite.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+axum.workspace = true
+tempfile.workspace = true
+paseo-cluster.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

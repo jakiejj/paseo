@@ -1,0 +1,2254 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DaemonAuthenticationError, DaemonClient } from "../src/daemon-client";
+import { Connection } from "../src/connection";
+import { DaemonRpcError } from "../src/errors";
+import {
+  createWebSocketTransportFactory,
+  defaultWebSocketFactory,
+} from "../src/websocket-transport";
+import { createHostChannelTransport } from "../src/hosts";
+import { createPaseoApi } from "../src/index";
+import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { toAgentSnapshot, toProjectDescriptor, toWorkspaceDescriptor } from "../src/map";
+import {
+  type Agent,
+  FRAME_END,
+  type Project,
+  type Workspace,
+  type WorkspaceSetup,
+} from "../src/wire";
+import { FakeCollection, FakeDaemon, FakeError, type Json, until } from "./fake-server";
+
+const project: Project = {
+  id: "p1",
+  path: "/repo",
+  name: "repo",
+  jj: { colocated: true },
+  created_at: 1,
+};
+const workspace: Workspace = {
+  id: "w1",
+  project_id: "p1",
+  kind: "main",
+  path: "/repo",
+  title: "repo",
+  jj: { name: "default", colocated: true },
+  archived: false,
+  created_by_daemon: false,
+  created_at: 1,
+};
+
+function agent(id: string, status: Agent["status"] = "idle", updated = 10): Agent {
+  return {
+    id,
+    workspace_id: "w1",
+    provider: "claude",
+    title: `agent ${id}`,
+    status,
+    capabilities: [],
+    archived: false,
+    created_at: 1,
+    updated_at: updated,
+  };
+}
+
+let daemon: FakeDaemon;
+let agents: FakeCollection<Agent>;
+const clients: DaemonClient[] = [];
+
+function client(
+  overrides: Partial<ConstructorParameters<typeof DaemonClient>[0]> = {},
+): DaemonClient {
+  const c = new DaemonClient({
+    url: daemon.url,
+    clientId: "test",
+    password: daemon.token,
+    reconnect: { baseDelayMs: 10, maxDelayMs: 20 },
+    ...overrides,
+  });
+  clients.push(c);
+  return c;
+}
+
+function agentSubs(): Json[] {
+  return daemon.received.filter((m) => m.sub === "agents");
+}
+
+function calls(method: string): Json[] {
+  return daemon.received.filter((m) => m.call === method);
+}
+
+beforeEach(async () => {
+  daemon = new FakeDaemon();
+  await daemon.start();
+  daemon.methods.set("host.info", () => ({
+    id: "host-a",
+    name: "laptop",
+    version: "0.0.0-test",
+    protocol: 1,
+    capabilities: ["dictation"],
+  }));
+  daemon.methods.set("workspace.list", () => [workspace]);
+  daemon.methods.set("project.list", () => [project]);
+  // The app holds the workspaces topic in its own store, so the adapter looks workspaces up.
+  daemon.methods.set("workspace.get", (p, msg) => {
+    const listed = daemon.methods.get("workspace.list")?.(p, msg, () => {}) as Workspace[];
+    const found = listed.find((w) => w.id === p.id);
+    if (!found) throw new FakeError("not_found", `no workspace ${String(p.id)}`);
+    return found;
+  });
+  new FakeCollection<Project>(daemon, "projects").upsert(project, { skipSend: true });
+  new FakeCollection<Workspace>(daemon, "workspaces").upsert(workspace, { skipSend: true });
+  agents = new FakeCollection<Agent>(daemon, "agents");
+  // The app holds the agents topic in its own store; the adapter reads agents with calls.
+  daemon.methods.set("agent.list", () => [...agents.items.values()]);
+  daemon.methods.set("agent.get", (p) => {
+    const found = agents.items.get(String(p.id));
+    if (!found) throw new FakeError("not_found", `no agent ${String(p.id)}`);
+    return found;
+  });
+});
+
+afterEach(async () => {
+  for (const c of clients.splice(0)) await c.close();
+  await daemon.stop();
+});
+
+describe("connection", () => {
+  it("sends hello, maps welcome and host.info to server_info", async () => {
+    const c = client();
+    const statuses: unknown[] = [];
+    c.on("status", (m) => statuses.push(m));
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    const info = c.getLastServerInfoMessage()!;
+    expect(info.serverId).toBe("host-a");
+    expect(info.hostname).toBe("laptop");
+    expect(info.capabilities?.voice?.dictation.enabled).toBe(true);
+    // The app refuses terminals, All changes and Add project without these.
+    expect(info.features).toMatchObject({
+      "terminal-restore-modes": true,
+      checkoutDiffAll: true,
+      projectAdd: true,
+      stableProjectIdentity: true,
+    });
+    expect(statuses).toHaveLength(1);
+    const hello = daemon.received.find((m) => m.hello) as {
+      hello: { protocol: number; codecs: string[] };
+    };
+    expect(hello.hello).toMatchObject({ protocol: 1, codecs: ["deflate"] });
+    // This fake picks no codec unless told to, so frames stay plain.
+    expect(daemon.negotiated).toEqual([undefined]);
+  });
+
+  it("rejects a wrong token as an auth failure", async () => {
+    const c = client({ password: "nope" });
+    await expect(c.connect()).rejects.toBeInstanceOf(DaemonAuthenticationError);
+    expect(c.authFailureReason).toBe("incorrect_password");
+  });
+
+  it("connects with the local credential, which wins over the password", async () => {
+    let reads = 0;
+    const c = client({
+      password: "stale",
+      localCredential: async () => {
+        reads += 1;
+        return daemon.token;
+      },
+    });
+    await c.connect();
+    expect(c.getConnectionState().status).toBe("connected");
+    expect(reads).toBe(1);
+  });
+
+  it("falls back to the password when the local credential has none", async () => {
+    const c = client({ localCredential: () => undefined });
+    await c.connect();
+    expect(c.getConnectionState().status).toBe("connected");
+  });
+
+  it("treats a 4003 close (token revoked) as an auth failure and stops reconnecting", async () => {
+    const c = client();
+    await c.connect();
+    daemon.closeClients(4003, "token revoked");
+    await until(() => c.authFailureReason !== null);
+    expect(c.authFailureReason).toBe("incorrect_password");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(c.getConnectionState().status).toBe("disconnected");
+  });
+});
+
+describe("host agent profiles", () => {
+  it("lists, saves and applies profiles through the shared client", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["agent_profiles"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    let stored: unknown[] = [
+      { provider: "claude", name: "Existing", options: { thought_level: "low" } },
+    ];
+    daemon.methods.set("provider.profiles.list", () => stored);
+    daemon.methods.set(
+      "provider.profiles.replace",
+      (params) => (stored = params.profiles as unknown[]),
+    );
+    daemon.methods.set("agent.create", () => agent("a1"));
+    daemon.methods.set("agent.config.apply", () => agent("a1"));
+    agents.upsert(agent("a1"), { skipSend: true });
+
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.agentProfiles === true);
+    const { config } = await c.getDaemonConfig();
+    expect(config.agentProfiles).toMatchObject([{ name: "Existing", thinkingOptionId: "low" }]);
+    const profile = {
+      id: "profile-advisor",
+      provider: "claude",
+      name: "Advisor",
+      notes: "Read-only advice",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      systemPrompt: "Analyze the evidence",
+      options: { feature: true },
+    };
+    const saved = await c.patchDaemonConfig({ agentProfiles: [profile] });
+    expect(saved.config.agentProfiles).toMatchObject([profile]);
+
+    await c.createAgent({
+      workspaceId: "w1",
+      provider: "claude",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      systemPrompt: profile.systemPrompt,
+      providerOptions: profile.options,
+    });
+    expect(calls("agent.create")[0].params).toMatchObject({
+      mode: "plan",
+      system_prompt: profile.systemPrompt,
+      options: { feature: "true", thought_level: "high" },
+    });
+    await c.applyAgentConfig("a1", { modeId: "plan" }, { expectedProvider: "claude" });
+    expect(calls("agent.config.apply")[0].params).toMatchObject({
+      id: "a1",
+      provider: "claude",
+      mode: "plan",
+      options: {},
+    });
+  });
+});
+
+describe("provider switching", () => {
+  it("switches through agent.provider.switch and reports a queued switch", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_switching"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    let queued = false;
+    daemon.methods.set("agent.provider.switch", (params) => ({
+      agent: { ...agent("a1"), provider: queued ? "claude" : params.provider },
+      prompt: { queued, op: "op-1" },
+    }));
+
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSwitching === true);
+    const switched = await c.switchAgentProvider("a1", {
+      provider: "codex",
+      modeId: "auto",
+      thinkingOptionId: "high",
+      providerOptions: { fast: true },
+      text: "carry on",
+      images: [{ data: "AAAA", mimeType: "image/png" }],
+    });
+    expect(calls("agent.provider.switch")[0].params).toMatchObject({
+      id: "a1",
+      provider: "codex",
+      mode: "auto",
+      options: { fast: "true", thought_level: "high" },
+      prompt: "carry on",
+      images: [{ mime: "image/png", base64: "AAAA" }],
+    });
+    expect(switched.agent?.provider).toBe("codex");
+    expect(switched.deliveryStatus).toBeUndefined();
+
+    queued = true;
+    const later = await c.switchAgentProvider("a1", { provider: "codex", text: "next" });
+    expect(later.deliveryStatus).toBe("queued");
+    expect(later.agent?.provider).toBe("claude");
+  });
+});
+
+describe("slash commands", () => {
+  it("lists an agent's commands, and a draft's by provider and directory", async () => {
+    daemon.methods.set("agent.commands.list", () => ({
+      commands: [
+        { name: "compact", description: "Compact", argument_hint: "", kind: "command" },
+        { name: "paseo", description: "Paseo reference", argument_hint: "<what>", kind: "skill" },
+      ],
+    }));
+    const c = client();
+    await c.connect();
+    const listed = await c.listCommands({ agentId: "a1" });
+    expect(calls("agent.commands.list")[0].params).toEqual({ id: "a1" });
+    expect(listed).toMatchObject({
+      agentId: "a1",
+      error: null,
+      commands: [
+        { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
+        { name: "paseo", description: "Paseo reference", argumentHint: "<what>", kind: "skill" },
+      ],
+    });
+    await c.listCommands({
+      agentId: "__new_agent__",
+      draftConfig: { provider: "claude", cwd: "/repo" },
+    });
+    expect(calls("agent.commands.list")[1].params).toEqual({ provider: "claude", cwd: "/repo" });
+  });
+});
+
+describe("calls", () => {
+  it("maps old requests onto API.md methods", async () => {
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
+    daemon.methods.set("agent.prompt", () => null);
+    daemon.methods.set("agent.cancel", () => null);
+    const c = client();
+    await c.connect();
+    const created = await c.createAgent({
+      cwd: "/repo/",
+      provider: "claude",
+      initialPrompt: "hi",
+      idempotencyKey: "op-1",
+    });
+    expect(created.id).toBe("a9");
+    expect(calls("agent.create")[0].params).toEqual({
+      workspace_id: "w1",
+      provider: "claude",
+      prompt: "hi",
+      op: "op-1",
+    });
+    await c.sendAgentMessage("a9", "more", { images: [{ data: "aGk=", mimeType: "image/png" }] });
+    expect(calls("agent.prompt")[0].params).toEqual({
+      id: "a9",
+      text: "more",
+      images: [{ mime: "image/png", base64: "aGk=" }],
+    });
+    await c.sendAgentMessage("a9", "again", { messageId: "m-1" });
+    expect(calls("agent.prompt")[1].params).toEqual({
+      id: "a9",
+      text: "again",
+      images: [],
+      op: "m-1",
+    });
+    await c.cancelAgent("a9");
+    expect(calls("agent.cancel")[0].params).toEqual({ id: "a9" });
+  });
+
+  it("passes daemon errors through with their code", async () => {
+    daemon.methods.set("agent.cancel", () => {
+      throw new FakeError("not_found", "no agent");
+    });
+    const c = client();
+    await c.connect();
+    const err = await c.cancelAgent("x").catch((e) => e);
+    expect(err).toBeInstanceOf(DaemonRpcError);
+    expect(err.code).toBe("not_found");
+  });
+
+  it("answers unported features with a not-supported error, not a crash", async () => {
+    const c = client() as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const err = (await (c.checkoutPrCreate("/repo", { title: "x" }) as Promise<unknown>).catch(
+      (e) => e,
+    )) as DaemonRpcError;
+    expect(err.code).toBe("unsupported");
+    expect(err.message).toMatch(/not supported by this host/);
+    expect(c.supportsDrain).toBe(false);
+    const sub = c.observeSchedules?.() as { ready: Promise<unknown> } | undefined;
+    if (sub) await expect(sub.ready).rejects.toThrow(/not supported/);
+    const api = createPaseoApi(client());
+    await expect((api.agents.list as () => Promise<unknown>)()).rejects.toThrow(/not supported/);
+  });
+});
+
+describe("subscriptions", () => {
+  it("relays the agents topic to the app's store and resumes after a drop", async () => {
+    agents.upsert(agent("a1"), { skipSend: true });
+    const c = client();
+    await c.connect();
+    const snapshots: { ids: string[]; resumed: boolean }[] = [];
+    const deltas: Json[] = [];
+    // A resumed snapshot carries no value: the deltas continue from before.
+    const ids = (value: unknown) => ((value ?? []) as { id: string }[]).map((a) => a.id);
+    const sub = c.rustTopicSource().subscribe(
+      "agents",
+      {},
+      {
+        snapshot: (value, info) => snapshots.push({ ids: ids(value), resumed: info.resumed }),
+        delta: (value) => deltas.push(value as Json),
+        closed: () => {},
+      },
+    );
+    await until(() => snapshots.length === 1);
+    expect(snapshots[0]).toEqual({ ids: ["a1"], resumed: false });
+
+    agents.upsert(agent("a2", "running", 20));
+    await until(() => deltas.length === 1);
+    expect(deltas[0]).toMatchObject({ op: "upsert", item: { id: "a2" } });
+
+    // Drop the socket; publish while the client is away; it resumes with `from`.
+    const subsBefore = agentSubs().length;
+    daemon.dropClients();
+    await until(() => c.getConnectionState().status === "disconnected");
+    agents.remove("a1");
+    await until(() => deltas.length === 2);
+    expect(deltas[1]).toMatchObject({ op: "remove", id: "a1" });
+    expect(agentSubs().slice(subsBefore)[0].from).toBe(2);
+    sub.close();
+  });
+
+  it("takes a fresh snapshot on resync", async () => {
+    agents.upsert(agent("a1"), { skipSend: true });
+    const c = client();
+    await c.connect();
+    const snapshots: { ids: string[]; resumed: boolean }[] = [];
+    const ids = (value: unknown) => (value as { id: string }[]).map((a) => a.id).sort();
+    const sub = c.rustTopicSource().subscribe(
+      "agents",
+      {},
+      {
+        snapshot: (value, info) => snapshots.push({ ids: ids(value), resumed: info.resumed }),
+        delta: () => {},
+        closed: () => {},
+      },
+    );
+    await until(() => snapshots.length === 1);
+    agents.items.set("a3", agent("a3"));
+    daemon.resync("agents", {});
+    // The client re-subscribes without `from`; the fresh snapshot replaces the old one.
+    await until(() => snapshots.length === 2);
+    expect(agentSubs()[1].from).toBeUndefined();
+    expect(snapshots[1]).toEqual({ ids: ["a1", "a3"], resumed: false });
+    sub.close();
+  });
+
+  /** A topic-source subscription that records what the connection told it. */
+  function recorded(c: DaemonClient) {
+    const seen: string[] = [];
+    const handle = c.rustTopicSource().subscribe(
+      "agents",
+      {},
+      {
+        snapshot: (_value, info) => seen.push(info.resumed ? "resumed" : "snapshot"),
+        delta: () => seen.push("delta"),
+        closed: () => seen.push("closed"),
+        interrupted: () => seen.push("interrupted"),
+        stalled: () => seen.push("stalled"),
+      },
+    );
+    return { seen, handle };
+  }
+
+  it("tells the store each time the connection comes back", async () => {
+    const c = client();
+    await c.connect();
+    let connected = 0;
+    const stop = c.rustTopicSource().onConnected?.(() => {
+      connected += 1;
+    });
+    expect(connected).toBe(0);
+    daemon.dropClients();
+    await until(() => connected === 1);
+    expect(c.getConnectionState().status).toBe("connected");
+    stop?.();
+    daemon.dropClients();
+    await until(() => c.getConnectionState().status === "disconnected");
+    await until(() => c.getConnectionState().status === "connected");
+    expect(connected).toBe(1);
+  });
+
+  it("tells the store a dropped socket interrupted a subscription, then resumes it", async () => {
+    agents.upsert(agent("a1"), { skipSend: true });
+    const c = client();
+    await c.connect();
+    const { seen, handle } = recorded(c);
+    await until(() => seen.length === 1);
+    daemon.dropClients();
+    await until(() => seen.length === 3);
+    expect(seen).toEqual(["snapshot", "interrupted", "resumed"]);
+    handle.close();
+  });
+
+  it("passes a stalled connection through to the store", async () => {
+    const c = client({ password: "wrong" });
+    const { seen } = recorded(c);
+    await c.connect().catch(() => undefined);
+    await until(() => seen.length > 0);
+    expect(seen).toEqual(["stalled"]);
+  });
+
+  it("stalls instead of closing when the client is disposed, so the store does not reopen", async () => {
+    const c = client();
+    await c.connect();
+    const { seen } = recorded(c);
+    await until(() => seen.length === 1);
+    await c.close();
+    expect(seen).toEqual(["snapshot", "stalled"]);
+    const after = recorded(c);
+    await until(() => after.seen.length === 1);
+    expect(after.seen).toEqual(["stalled"]);
+  });
+
+  it("answers permissions by option from agent.permissions, then waits for them to clear", async () => {
+    const options = [
+      { id: "o-allow", name: "Allow", kind: "allow_once" },
+      { id: "o-deny", name: "Deny", kind: "reject_once" },
+    ];
+    const pending: Json[] = [
+      { agent_id: "a1", request_id: "r1", title: "Run ls", options, item_id: "p1", created_at: 5 },
+    ];
+    daemon.methods.set("agent.permissions", () => pending);
+    const clearLater = () => setTimeout(() => (pending.length = 0), 20);
+    daemon.methods.set("agent.permission.respond", () => {
+      clearLater();
+      return null;
+    });
+    const c = client();
+    await c.connect();
+
+    await c.respondToPermission("a1", "r1", { behavior: "allow" });
+    expect(calls("agent.permissions")[0].params).toEqual({ id: "a1" });
+    expect(calls("agent.permission.respond")[0].params).toEqual({
+      id: "a1",
+      request_id: "r1",
+      option_id: "o-allow",
+    });
+    await until(() => pending.length === 0);
+    pending.push({
+      agent_id: "a1",
+      request_id: "r2",
+      title: "x",
+      options,
+      item_id: "p2",
+      created_at: 6,
+    });
+    await expect(
+      c.respondToPermissionAndWait("a1", "r2", { behavior: "deny" }, 2000),
+    ).resolves.toMatchObject({ requestId: "r2" });
+    expect(calls("agent.permission.respond")[1].params).toMatchObject({ option_id: "o-deny" });
+    await expect(c.respondToPermission("a1", "gone", { behavior: "allow" })).rejects.toThrow(
+      /No matching option/,
+    );
+  });
+
+  it("answers a question form with answers keyed by question text, and dismisses it", async () => {
+    const pending: Json[] = [];
+    daemon.methods.set("agent.permissions", () => pending);
+    daemon.methods.set("agent.permission.respond", () => null);
+    const c = client();
+    await c.connect();
+    for (const request_id of ["r1", "r2"]) {
+      pending.push({
+        agent_id: "a1",
+        request_id,
+        title: "AskUserQuestion",
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "dismiss", name: "Dismiss", kind: "reject_once" },
+        ],
+        item_id: `p-${request_id}`,
+        created_at: 5,
+        questions: [
+          { question: "Which path?", header: "Path", field: "path", options: [] },
+          { question: "Which languages?", header: "Langs", options: [] },
+        ],
+      });
+    }
+
+    // The form keys its answers by header and spreads the request input in.
+    await c.respondToPermission("a1", "r1", {
+      behavior: "allow",
+      updatedInput: { questions: [], answers: { Path: "Wide", Langs: "Rust, Zig" } },
+    });
+    expect(calls("agent.permission.respond")[0].params).toEqual({
+      id: "a1",
+      request_id: "r1",
+      option_id: "submit",
+      answers: { path: "Wide", "Which languages?": "Rust, Zig" },
+    });
+    await c.respondToPermission("a1", "r2", { behavior: "deny", message: "Dismissed by user" });
+    expect(calls("agent.permission.respond")[1].params).toEqual({
+      id: "a1",
+      request_id: "r2",
+      option_id: "dismiss",
+    });
+    await expect(
+      c.respondToPermission("a1", "r2", { behavior: "allow", updatedInput: { answers: {} } }),
+    ).rejects.toThrow(/No answers/);
+  });
+});
+
+describe("worktree setup", () => {
+  const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x", bookmark: "x" };
+  const run = (status: WorkspaceSetup["status"]): WorkspaceSetup => ({
+    workspace_id: "w2",
+    status,
+    started_at: 1,
+    commands: [
+      { command: "npm i", status: "succeeded", exit_code: 0, duration_ms: 40, log: "ok\n" },
+      { command: "make", status, log: "boom\n", ...(status === "failed" ? { exit_code: 2 } : {}) },
+      { command: "echo never", status: "pending", log: "" },
+    ],
+  });
+
+  beforeEach(() => {
+    daemon.methods.set("workspace.list", () => [workspace, wt]);
+    const workspaces = new FakeCollection<Workspace>(daemon, "workspaces");
+    for (const w of [workspace, wt]) workspaces.upsert(w, { skipSend: true });
+  });
+
+  it("turns on the setup features", async () => {
+    const c = client();
+    await c.connect();
+    const features = c.getLastServerInfoMessage()?.features;
+    expect(features).toMatchObject({ workspaceSetupObservation: true, workspaceSetupRun: true });
+  });
+
+  it("reports refused setup runs as errors", async () => {
+    let started = false;
+    daemon.methods.set("workspace.setup.run", (p) => {
+      expect(p).toEqual({ workspace_id: "w2" });
+      if (started) throw new FakeError("conflict", "setup is already running");
+      started = true;
+      return run("running");
+    });
+    const c = client();
+    await c.connect();
+    expect(await c.runWorkspaceSetup("w2", "r2")).toEqual({
+      requestId: "r2",
+      workspaceId: "w2",
+      started: true,
+      error: null,
+    });
+    expect(await c.runWorkspaceSetup("w2", "r3")).toMatchObject({
+      started: false,
+      error: "setup is already running",
+    });
+  });
+});
+
+describe("terminals and uploads", () => {
+  it("streams terminal.output with byte-offset seqs and resumes from them", async () => {
+    daemon.topics.set("terminal.output", {
+      binary: true,
+      snapshot: (params) => {
+        if (params.id !== "t1") throw new FakeError("not_found", "no terminal");
+        return { cols: 80, rows: 24, replay: "$ " };
+      },
+    });
+    const c = client();
+    await c.connect();
+    const snapshots: { value: unknown; resumed: boolean; seq?: number }[] = [];
+    const output: string[] = [];
+    const closed: Error[] = [];
+    const sub = c.rustTopicSource().subscribe(
+      "terminal.output",
+      { id: "t1" },
+      {
+        snapshot: (value, info) => snapshots.push({ value, ...info }),
+        delta: () => {},
+        binary: (payload) => output.push(new TextDecoder().decode(payload)),
+        closed: (error) => closed.push(error),
+      },
+    );
+    await until(() => snapshots.length === 1);
+    expect(snapshots[0]).toEqual({
+      value: { cols: 80, rows: 24, replay: "$ " },
+      resumed: false,
+      seq: 0,
+    });
+    daemon.sendBinary("terminal.output", { id: "t1" }, new TextEncoder().encode("ls\r\n"));
+    await until(() => output.length === 1);
+    expect(output).toEqual(["ls\r\n"]);
+
+    // A reconnect resumes from the bytes received: the ones sent while away follow, no replay.
+    const outputSubs = () => daemon.received.filter((m) => m.sub === "terminal.output");
+    const subsBefore = outputSubs().length;
+    daemon.dropClients();
+    await until(() => c.getConnectionState().status === "disconnected");
+    daemon.sendBinary("terminal.output", { id: "t1" }, new TextEncoder().encode("missed\r\n"));
+    await until(() => output.length === 2);
+    expect(outputSubs().slice(subsBefore)[0].from).toBe(4);
+    expect(snapshots[1]).toEqual({ value: undefined, resumed: true, seq: 4 });
+    expect(output[1]).toBe("missed\r\n");
+
+    // A subscriber that fell behind gets resync: a fresh subscription replays the screen again.
+    daemon.resync("terminal.output", { id: "t1" });
+    await until(() => snapshots.length === 3);
+    expect(snapshots[2]).toMatchObject({ resumed: false, seq: 12 });
+
+    daemon.close("terminal.output", { id: "t1" }, "not_found", "terminal exited");
+    await until(() => closed.length === 1);
+    expect(closed[0]).toMatchObject({ code: "not_found" });
+    sub.close();
+  });
+
+  it("resumes terminal.output from a caller's offset, or replays when the bytes are gone", async () => {
+    daemon.topics.set("terminal.output", {
+      binary: true,
+      snapshot: () => ({ cols: 80, rows: 24, replay: "$ " }),
+    });
+    const c = client();
+    await c.connect();
+    for (const chunk of ["ls\r\n", "pwd\r\n"]) {
+      daemon.sendBinary("terminal.output", { id: "t1" }, new TextEncoder().encode(chunk));
+    }
+    const open = (from: number) => {
+      const seen: { resumed: boolean; seq?: number; output: string[] } = {
+        resumed: false,
+        output: [],
+      };
+      let ready = false;
+      const handle = c.rustTopicSource().subscribe(
+        "terminal.output",
+        { id: "t1" },
+        {
+          snapshot: (_value, info) => {
+            Object.assign(seen, info);
+            ready = true;
+          },
+          delta: () => {},
+          binary: (payload) => seen.output.push(new TextDecoder().decode(payload)),
+          closed: () => {},
+        },
+        { from },
+      );
+      return { seen, handle, ready: () => ready };
+    };
+
+    const resumed = open(4);
+    await until(() => resumed.ready() && resumed.seen.output.length === 1);
+    expect(resumed.seen).toEqual({ resumed: true, seq: 4, output: ["pwd\r\n"] });
+    expect(daemon.received.findLast((m) => m.sub === "terminal.output")?.from).toBe(4);
+    resumed.handle.close();
+
+    daemon.truncateLog("terminal.output", { id: "t1" });
+    const fresh = open(4);
+    await until(() => fresh.ready());
+    expect(fresh.seen).toEqual({ resumed: false, seq: 9, output: [] });
+    fresh.handle.close();
+  });
+
+  it("uploads dictation audio on the allocated channel and ends with END", async () => {
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    daemon.methods.set("dictation.finish", () => ({ text: "hello world" }));
+    const c = client();
+    await c.connect();
+    await c.startDictationStream("x", "audio/webm");
+    c.sendDictationStreamChunk("x", 0, Buffer.from("abc").toString("base64"), "audio/webm");
+    c.sendDictationStreamChunk("x", 1, Buffer.from("def").toString("base64"), "audio/webm");
+    const result = await c.finishDictationStream("x", 1);
+    expect(result).toEqual({ dictationId: "x", text: "hello world" });
+    await until(() => daemon.uploads.length === 3);
+    expect(
+      daemon.uploads.map((u) => [u.flags, u.channel, Buffer.from(u.payload).toString()]),
+    ).toEqual([
+      [0, 7, "abc"],
+      [0, 7, "def"],
+      [2, 7, ""],
+    ]);
+    expect(calls("dictation.start")[0].params).toEqual({ mime: "audio/webm" });
+  });
+
+  // The app waits for an ack per chunk before it finishes the clip.
+  it("acks each dictation chunk once it is uploaded", async () => {
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    const c = client();
+    await c.connect();
+    const acks: unknown[] = [];
+    c.on("dictation_stream_ack", (m) => acks.push(m.payload));
+    await c.startDictationStream("x", "audio/webm");
+    c.sendDictationStreamChunk("x", 0, Buffer.from("abc").toString("base64"), "audio/webm");
+    c.sendDictationStreamChunk("x", 1, Buffer.from("def").toString("base64"), "audio/webm");
+    await until(() => acks.length === 2);
+    expect(acks).toEqual([
+      { dictationId: "x", ackSeq: 0 },
+      { dictationId: "x", ackSeq: 1 },
+    ]);
+  });
+});
+
+describe("deflate", () => {
+  beforeEach(() => {
+    daemon.codecs = ["deflate"];
+    daemon.topics.set("terminal.output", {
+      binary: true,
+      snapshot: () => ({ cols: 80, rows: 24, replay: "$ " }),
+    });
+  });
+
+  it("decodes compressed control and terminal frames, per channel", async () => {
+    const c = client();
+    await c.connect();
+    expect(daemon.negotiated).toEqual(["deflate"]);
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()!.hostname).toBe("laptop");
+
+    // Snapshots and deltas ride channel 0.
+    agents.upsert(agent("a1"), { skipSend: true });
+    let first: unknown = null;
+    const updates: Json[] = [];
+    const agentSub = c.rustTopicSource().subscribe(
+      "agents",
+      {},
+      {
+        snapshot: (value) => (first = value),
+        delta: (value) => updates.push(value as Json),
+        closed: () => {},
+      },
+    );
+    await until(() => first !== null);
+    expect((first as { id: string }[]).map((a) => a.id)).toEqual(["a1"]);
+    for (const id of ["a2", "a3"]) agents.upsert(agent(id, "running", 20));
+    await until(() => updates.length === 2);
+    expect(updates[1]).toMatchObject({ op: "upsert", item: { id: "a3" } });
+    agentSub.close();
+
+    // Terminal output: repeated chunks back-reference earlier frames on the channel.
+    const seen: string[] = [];
+    let snapshots = 0;
+    const sub = c.rustTopicSource().subscribe(
+      "terminal.output",
+      { id: "t1" },
+      {
+        snapshot: () => (snapshots += 1),
+        delta: () => {},
+        binary: (payload) => seen.push(new TextDecoder().decode(payload)),
+        closed: () => {},
+      },
+    );
+    await until(() => snapshots === 1);
+    const line = "   Compiling paseo-core v0.1.0 (/home/user/rust/crates/core)\r\n";
+    const big = "x".repeat(200_000);
+    for (const chunk of [line, line, big, line]) {
+      daemon.sendBinary("terminal.output", { id: "t1" }, new TextEncoder().encode(chunk));
+    }
+    await until(() => seen.length === 4);
+    expect(seen).toEqual([line, line, big, line]);
+
+    // A resync opens a new subscription whose channel gets a fresh stream.
+    daemon.resync("terminal.output", { id: "t1" });
+    await until(() => snapshots === 2);
+    daemon.sendBinary("terminal.output", { id: "t1" }, new TextEncoder().encode("after\r\n"));
+    await until(() => seen.length === 5);
+    expect(seen[4]).toBe("after\r\n");
+    sub.close();
+    expect(c.getConnectionState().status).toBe("connected");
+  });
+
+  it("drops the socket on an undecodable frame and reconnects with fresh decoders", async () => {
+    const c = client();
+    await c.connect();
+    const hellos = () => daemon.received.filter((m) => m.hello).length;
+    // Flags compressed, channel 0, and a payload with an invalid deflate block type.
+    daemon.sendRaw(new Uint8Array([1, 0, 0, 0xff, 0xff, 0xff, 0xff]));
+    await until(() => hellos() === 2 && c.getConnectionState().status === "connected");
+    expect(daemon.negotiated).toEqual(["deflate", "deflate"]);
+    daemon.methods.set("host.info", () => ({ id: "host-a", name: "again" }));
+    expect(await c.measureLatency({ timeoutMs: 2000 })).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("cluster", () => {
+  it("keeps a member's dictation on the origin host, where its upload channel lives", async () => {
+    daemon.methods.set("host.list", () => [
+      { id: "host-a", name: "laptop", reachable: true },
+      { id: "host-b", name: "desktop", reachable: true },
+    ]);
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    daemon.methods.set("dictation.finish", () => ({ text: "hi" }));
+    const origin = client();
+    await origin.connect();
+    await origin.listHosts();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    await routed.startDictationStream("x", "audio/webm");
+    expect(await routed.finishDictationStream("x", 0)).toEqual({ dictationId: "x", text: "hi" });
+    expect(calls("dictation.start")[0].host).toBeUndefined();
+    expect(calls("dictation.finish")[0].host).toBeUndefined();
+    await routed.close();
+  });
+
+  it("routes a member's calls and subscriptions over the origin socket with host set", async () => {
+    daemon.methods.set("host.list", () => [
+      { id: "host-a", name: "laptop", reachable: true },
+      { id: "host-b", name: "desktop", reachable: true },
+    ]);
+    daemon.methods.set("agent.cancel", () => null);
+    const origin = client();
+    await origin.connect();
+    const directory = await origin.listHosts();
+    expect(directory.hosts.map((h) => h.serverId)).toEqual(["host-b"]);
+
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    await routed.cancelAgent("a1");
+    expect(calls("agent.cancel")[0].host).toBe("host-b");
+    let ready = false;
+    const sub = routed
+      .rustTopicSource()
+      .subscribe(
+        "agents",
+        {},
+        { snapshot: () => (ready = true), delta: () => {}, closed: () => {} },
+      );
+    await until(() => ready);
+    expect(agentSubs().at(-1)?.host).toBe("host-b");
+    // Closing the subscription and the member client leaves the origin connected.
+    const wireId = agentSubs().at(-1)?.id;
+    expect(typeof wireId).toBe("number");
+    sub.close();
+    await routed.close();
+    const unsubscribed = (m: Json) => m.unsub === wireId;
+    await until(() => daemon.received.some(unsubscribed));
+    expect(origin.isConnected).toBe(true);
+  });
+});
+
+describe("cluster member reachability", () => {
+  it("reports a routed member disconnected while the origin cannot reach it", async () => {
+    const hosts = new Map<string, Json>([
+      ["host-a", { id: "host-a", name: "laptop", reachable: true }],
+      ["host-b", { id: "host-b", name: "desktop", reachable: true }],
+    ]);
+    daemon.topics.set("hosts", { snapshot: () => [...hosts.values()] });
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    const seen: string[] = [];
+    routed.subscribeConnectionStatus((s) => seen.push(s.status));
+    await routed.connect();
+    expect(routed.isConnected).toBe(true);
+
+    const down = { id: "host-b", name: "desktop", reachable: false };
+    hosts.set("host-b", down);
+    daemon.publish("hosts", {}, { op: "upsert", item: down });
+    await until(() => routed.getConnectionState().status === "disconnected");
+    expect(seen.at(-1)).toBe("disconnected");
+    expect(routed.lastError).toContain("host-b");
+    expect(origin.isConnected).toBe(true);
+    await expect(routed.measureLatency()).rejects.toThrow("not reachable");
+
+    // A fresh routed client (a probe) refuses to connect while the member is down.
+    const probe = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "probe", null),
+    });
+    await expect(probe.connect()).rejects.toThrow("not reachable");
+    await probe.close();
+
+    hosts.set("host-b", { ...down, reachable: true });
+    daemon.publish("hosts", {}, { op: "upsert", item: hosts.get("host-b") });
+    await until(() => routed.isConnected);
+    expect(seen.at(-1)).toBe("connected");
+    await routed.close();
+  });
+});
+
+describe("connection liveness", () => {
+  it("reports a timed-out call with DAEMON_REQUEST_TIMEOUT", async () => {
+    const c = client();
+    await c.connect();
+    daemon.methods.set("host.info", () => new Promise(() => {}));
+    const err = await c.measureLatency({ timeoutMs: 50 }).catch((e) => e);
+    expect(err.code).toBe("DAEMON_REQUEST_TIMEOUT");
+  });
+
+  it("measures latency and reconnects after the daemon closes the socket", async () => {
+    const c = client();
+    await c.connect();
+    const rtt = await c.measureLatency({ timeoutMs: 1000 });
+    expect(c.getLastLivenessRttMs()).toBe(rtt);
+    const hellos = () => daemon.received.filter((m) => m.hello).length;
+    expect(hellos()).toBe(1);
+    // The Rust daemon closes a socket after 45s of silence; the client comes back.
+    daemon.dropClients();
+    await until(() => hellos() === 2 && c.getConnectionState().status === "connected");
+  });
+
+  it("drops a half-open socket when a liveness probe gets no answer, then reconnects", async () => {
+    const conn = new Connection({
+      url: daemon.url,
+      token: daemon.token,
+      transportFactory: createWebSocketTransportFactory(defaultWebSocketFactory),
+      reconnect: { baseDelayMs: 10, maxDelayMs: 20 },
+      liveness: { intervalMs: 20, timeoutMs: 50 },
+    });
+    try {
+      await conn.connect();
+      await until(() => conn.lastRttMs !== null);
+      // The daemon stops answering, as a socket that died without a close would.
+      let answer = false;
+      daemon.methods.set("host.info", () => (answer ? { id: "host-a" } : new Promise(() => {})));
+      const states: string[] = [];
+      conn.onState((s) => states.push(s.status));
+      await until(() => states.includes("disconnected"));
+      answer = true;
+      await until(() => conn.getState().status === "connected");
+      expect(daemon.received.filter((m) => m.hello)).toHaveLength(2);
+    } finally {
+      conn.close();
+    }
+  });
+
+  it("keeps probing after a probe the daemon answers with an error", async () => {
+    let probes = 0;
+    daemon.methods.set("host.info", () => {
+      probes += 1;
+      if (probes === 1) throw new FakeError("internal", "busy");
+      return { id: "host-a" };
+    });
+    const conn = new Connection({
+      url: daemon.url,
+      token: daemon.token,
+      transportFactory: createWebSocketTransportFactory(defaultWebSocketFactory),
+      liveness: { intervalMs: 20, timeoutMs: 500 },
+    });
+    try {
+      await conn.connect();
+      await until(() => probes >= 3);
+      expect(conn.getState().status).toBe("connected");
+    } finally {
+      conn.close();
+    }
+  });
+});
+
+describe("providers", () => {
+  it("maps provider.list onto the snapshot, models and modes", async () => {
+    daemon.methods.set("provider.list", () => [
+      {
+        id: "claude",
+        name: "Claude",
+        available: true,
+        models: [{ id: "opus", name: "Opus" }],
+        modes: [
+          { id: "default", name: "Default" },
+          { id: "plan", name: "Plan" },
+        ],
+      },
+      { id: "codex", name: "Codex", available: false, models: [], modes: [] },
+    ]);
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providersSnapshot === true);
+    const snap = await c.getProvidersSnapshot();
+    expect(snap.entries.map((e) => [e.provider, e.status])).toEqual([
+      ["claude", "ready"],
+      ["codex", "unavailable"],
+    ]);
+    expect((await c.listProviderModels("claude")).models).toEqual([
+      { provider: "claude", id: "opus", label: "Opus" },
+    ]);
+    expect((await c.listProviderModes("claude")).modes.map((m) => m.id)).toEqual([
+      "default",
+      "plan",
+    ]);
+    expect((await c.listAvailableProviders()).providers).toEqual([
+      { provider: "claude", available: true, error: null },
+      { provider: "codex", available: false, error: null },
+    ]);
+    // provider.list is cached until a refresh.
+    expect(calls("provider.list")).toHaveLength(1);
+    await c.refreshProvidersSnapshot();
+    expect(calls("provider.list")).toHaveLength(2);
+  });
+});
+
+describe("files", () => {
+  it("sends rustFileUpload bytes on the upload channel, ending with END", async () => {
+    daemon.methods.set("file.upload", () => ({ upload: "u1", channel: 9 }));
+    daemon.methods.set("file.upload.finish", () => ({ path: "big.txt", size: 0 }));
+    const c = client();
+    await c.connect();
+    const bytes = new Uint8Array(600 * 1024).fill(120);
+    await c.rustFileUpload(
+      { workspace_id: "w1", path: "big.txt", overwrite: true, if_mtime: 0 },
+      bytes,
+    );
+    expect(calls("file.upload")[0].params).toEqual({
+      workspace_id: "w1",
+      path: "big.txt",
+      overwrite: true,
+      if_mtime: 0,
+      size: bytes.length,
+    });
+    expect(calls("file.upload.finish")[0].params).toEqual({ upload: "u1" });
+    const sent = daemon.uploads.filter((u) => u.channel === 9);
+    expect(sent.reduce((n, u) => n + u.payload.length, 0)).toBe(bytes.length);
+    expect(sent.at(-1)).toMatchObject({ flags: FRAME_END, payload: new Uint8Array(0) });
+    expect(sent.slice(0, -1).every((u) => u.flags === 0)).toBe(true);
+  });
+});
+
+describe("scripts", () => {
+  it("starts a script; script status and topic-backed observers are the app's", async () => {
+    daemon.methods.set("script.start", () => ({
+      id: "t1",
+      workspace_id: "w1",
+      title: "dev",
+      cols: 80,
+      rows: 24,
+      running: true,
+      script: "dev",
+      created_at: 1,
+    }));
+    const c = client();
+    await c.connect();
+    expect(await c.startWorkspaceScript("w1", "dev")).toMatchObject({
+      terminalId: "t1",
+      error: null,
+    });
+    expect(calls("script.start")[0].params).toEqual({ workspace_id: "w1", name: "dev" });
+    // packages/app/src/runtime/directory-sync/script-status-source.rust.ts reads `script.list`
+    // and the `terminals` topic; runtime/host-discovery.rust.ts holds `hosts`.
+    const old = c as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const name of ["listWorkspaceScripts", "startWorkspaceScriptWithStatus"])
+      await expect(old[name]("w1", "dev")).rejects.toThrow(/not supported/);
+    await expect((old.observeHosts() as { ready: Promise<unknown> }).ready).rejects.toThrow(
+      /not supported/,
+    );
+    expect(old.observeUntrustedProjects).toBeUndefined();
+    expect(daemon.received.filter((m) => m.sub === "terminals")).toEqual([]);
+  });
+});
+
+describe("agent actions", () => {
+  it("maps refresh, rename, delete, close and history onto agent and terminal calls", async () => {
+    const archived = { ...agent("a2"), archived: true, title: "old work", updated_at: 20 };
+    agents.upsert(agent("a1"), { skipSend: true });
+    agents.upsert(archived, { skipSend: true });
+    for (const m of ["agent.unarchive", "agent.rename", "agent.delete", "agent.archive"])
+      daemon.methods.set(m, (p) => ({ ...agent(p.id as string), updated_at: 50 }));
+    daemon.methods.set("terminal.remove", (p) => {
+      if (p.id === "gone") throw new FakeError("not_found", "no terminal");
+      return { ok: true };
+    });
+    const c = client();
+    await c.connect();
+
+    const history = await c.fetchAgentHistory({ page: { limit: 200 } });
+    expect(history.entries.map((e) => e.agent.id)).toEqual(["a2", "a1"]);
+    expect(history.pageInfo.hasMore).toBe(false);
+    const found = await c.fetchAgentHistory({ search: "OLD" });
+    expect(found.entries.map((e) => e.agent.id)).toEqual(["a2"]);
+
+    await c.refreshAgent("a1");
+    await c.refreshAgent("a2");
+    expect(calls("agent.unarchive").map((m) => m.params)).toEqual([{ id: "a2" }]);
+
+    await c.updateAgent("a1", { name: "Renamed" });
+    expect(calls("agent.rename")[0].params).toEqual({ id: "a1", title: "Renamed" });
+    await c.deleteAgent("a2");
+    expect(calls("agent.delete")[0].params).toEqual({ id: "a2" });
+
+    const closed = await c.closeItems({ agentIds: ["a1"], terminalIds: ["t1", "gone"] });
+    expect(calls("agent.archive")[0].params).toEqual({ id: "a1" });
+    expect(closed.agents.map((a) => a.agentId)).toEqual(["a1"]);
+    expect(closed.terminals).toEqual([
+      { terminalId: "t1", success: true },
+      { terminalId: "gone", success: false },
+    ]);
+  });
+});
+
+describe("child agents", () => {
+  it("splits a host-qualified parent into the app's parent labels", () => {
+    const child = { ...agent("a2"), parent: "host-a/a1" };
+    expect(toAgentSnapshot(child).labels).toEqual({
+      "paseo.parent-agent-id": "a1",
+      "paseo.parent-server-id": "host-a",
+    });
+    // The app reads them back as the parent's address on its host.
+    expect(getParentAddressFromLabels(toAgentSnapshot(child).labels, "host-a")).toEqual({
+      serverId: "host-a",
+      agentId: "a1",
+    });
+    expect(toAgentSnapshot({ ...agent("a3"), parent: "a1" }).labels).toEqual({
+      "paseo.parent-agent-id": "a1",
+    });
+    expect(toAgentSnapshot(agent("a4")).labels).toEqual({});
+  });
+
+  it("maps open tabs onto the app's open-tab labels", () => {
+    const child = { ...agent("a2"), parent: "host-a/a1", open_tabs: ["c1", "c2"] };
+    expect(toAgentSnapshot(child).labels).toMatchObject({
+      "paseo.open-agent-tab.c1": "true",
+      "paseo.open-agent-tab.c2": "true",
+    });
+  });
+
+  it("sends open-tab label updates to agent.tab.set and drops other labels", async () => {
+    daemon.methods.set("agent.tab.set", (p) => ({ ...agent(p.id as string) }));
+    const c = client();
+    await c.connect();
+    await c.updateAgent("a2", {
+      labels: {
+        "paseo.open-agent-tab.c1": "true",
+        "paseo.open-agent-tab.c2": "false",
+        "other.label": "x",
+      },
+    });
+    expect(calls("agent.tab.set").map((m) => m.params)).toEqual([
+      { id: "a2", client: "c1", open: true },
+      { id: "a2", client: "c2", open: false },
+    ]);
+  });
+});
+
+describe("background work", () => {
+  let tasks: Map<string, Json[]>;
+
+  beforeEach(() => {
+    tasks = new Map([
+      [
+        "codex",
+        [
+          {
+            id: "bg1",
+            kind: "shell",
+            command: "npm run dev",
+            description: "Dev server",
+            pid: 7,
+            started_at: 1_796_400_481_123,
+          },
+        ],
+      ],
+    ]);
+    agents.upsert({ ...agent("codex"), capabilities: ["background_tasks"] }, { skipSend: true });
+    agents.upsert(agent("claude"), { skipSend: true });
+    daemon.methods.set("agent.tasks", (p) => {
+      const list = tasks.get(String(p.id));
+      if (!list)
+        throw new FakeError("unsupported", "provider claude does not report background tasks");
+      return { tasks: list };
+    });
+    daemon.methods.set("agent.task.stop", stopTask);
+  });
+
+  function stopTask(p: Json): unknown {
+    const list = tasks.get(String(p.id)) ?? [];
+    const left = list.filter((t) => t.id !== p.task_id);
+    if (left.length === list.length) throw new FakeError("not_found", "no task");
+    tasks.set(String(p.id), left);
+    return { ok: true };
+  }
+
+  it("turns on the features and lists tasks as stoppable work, empty without the capability", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features).toMatchObject({
+      agentBackgroundWork: true,
+      agentBackgroundWorkStop: true,
+    });
+    const items = await c.listAgentBackgroundWork("codex");
+    expect(items).toEqual([
+      {
+        id: "bg1",
+        kind: "shell",
+        description: "Dev server",
+        command: "npm run dev",
+        startedAt: new Date(1_796_400_481_123).toISOString(),
+        canStop: true,
+        stopToken: "bg1",
+      },
+    ]);
+    expect(await c.listAgentBackgroundWork("claude")).toEqual([]);
+    await c.stopAgentBackgroundWork("codex", items[0]);
+    expect(calls("agent.task.stop")[0].params).toEqual({ id: "codex", task_id: "bg1" });
+    expect(await c.listAgentBackgroundWork("codex")).toEqual([]);
+  });
+
+  it("offers Stop for shells and monitors only, as TS does", async () => {
+    tasks.set("codex", [
+      { id: "m1", kind: "monitor", command: "tail -f log", started_at: 1 },
+      { id: "o1", kind: "other", started_at: 2 },
+    ]);
+    const c = client();
+    await c.connect();
+    const items = await c.listAgentBackgroundWork("codex");
+    expect(items.map((i) => [i.id, i.canStop, i.description])).toEqual([
+      ["m1", true, null],
+      ["o1", false, null],
+    ]);
+  });
+
+  it("counts the agent's background tasks on its snapshot, except when archived", () => {
+    expect(toAgentSnapshot({ ...agent("a1"), background_tasks: 2 }).backgroundWork).toEqual({
+      count: 2,
+    });
+    expect(toAgentSnapshot(agent("a1")).backgroundWork).toBeUndefined();
+    expect(
+      toAgentSnapshot({ ...agent("a1"), background_tasks: 2, archived: true }).backgroundWork,
+    ).toBeUndefined();
+  });
+
+  it("polls listed agents while observed and sends their lists when they change", async () => {
+    const c = client({ backgroundWorkPollMs: 20 });
+    await c.connect();
+    const sub = c.observeAgentBackgroundWork();
+    const updates: { agentId: string; items: { id: string }[] }[] = [];
+    let snapshots = 0;
+    sub.subscribe({
+      snapshot: () => snapshots++,
+      update: (m) => {
+        if (m.type === "agent.background_work.update") updates.push(m.payload);
+      },
+    });
+    expect(snapshots).toBe(1);
+    await c.listAgentBackgroundWork("codex");
+    await c.listAgentBackgroundWork("claude");
+
+    tasks.get("codex")!.push({ id: "bg2", kind: "shell", started_at: 2 });
+    await until(() => updates.length === 1);
+    expect(updates[0].agentId).toBe("codex");
+    expect(updates[0].items.map((i) => i.id)).toEqual(["bg1", "bg2"]);
+
+    // Stopping re-lists right away instead of waiting for the poll.
+    await c.stopAgentBackgroundWork("codex", updates[0].items[0] as never);
+    expect(updates.at(-1)?.items.map((i) => i.id)).toEqual(["bg2"]);
+    // An agent without the capability is listed once, then never polled.
+    expect(calls("agent.tasks").filter((m) => (m.params as Json).id === "claude")).toHaveLength(1);
+
+    await sub.release();
+    const polled = calls("agent.tasks").length;
+    tasks.get("codex")!.push({ id: "bg3", kind: "shell", started_at: 3 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(calls("agent.tasks")).toHaveLength(polled);
+    expect(updates).toHaveLength(2);
+  });
+});
+
+describe("bookmark suggestions", () => {
+  it("lists local bookmarks, then remotes the local list lacks as name@remote", async () => {
+    daemon.methods.set("jj.bookmarks", () => [
+      {
+        name: "main",
+        change_id: "kp",
+        conflict: false,
+        remotes: [
+          { remote: "origin", change_id: "kp", tracked: true, synced: true },
+          { remote: "upstream", change_id: "mm", tracked: false, synced: false },
+        ],
+      },
+      { name: "feature-x", change_id: "uo", conflict: false, remotes: [] },
+      {
+        name: "old",
+        conflict: false,
+        remotes: [{ remote: "origin", change_id: "zz", tracked: false, synced: false }],
+      },
+    ]);
+    const c = client();
+    await c.connect();
+    const all = await c.getBranchSuggestions({ cwd: "/repo" });
+    expect(calls("jj.bookmarks")[0].params).toEqual({ workspace_id: "w1" });
+    expect(all.error).toBeNull();
+    expect(all.branches).toEqual(["main", "feature-x", "main@upstream", "old@origin"]);
+    expect(all.branchDetails).toEqual([
+      { name: "main", hasLocal: true, hasRemote: true, committerDate: 0 },
+      { name: "feature-x", hasLocal: true, hasRemote: false, committerDate: 0 },
+      { name: "main@upstream", hasLocal: false, hasRemote: true, committerDate: 0 },
+      { name: "old@origin", hasLocal: false, hasRemote: true, committerDate: 0 },
+    ]);
+    // The filter is a case-insensitive substring match.
+    expect((await c.getBranchSuggestions({ cwd: "/repo", query: "MAIN" })).branches).toEqual([
+      "main",
+      "main@upstream",
+    ]);
+    expect((await c.getBranchSuggestions({ cwd: "/repo", limit: 2 })).branches).toEqual([
+      "main",
+      "feature-x",
+    ]);
+  });
+});
+
+describe("app flows", () => {
+  it("adds a project", async () => {
+    const other: Project = { id: "p2", path: "/other", name: "", created_at: 2 };
+    daemon.methods.set("project.open", (p) => {
+      if (p.path === "/missing") throw new FakeError("not_found", "no such directory");
+      return { project: other };
+    });
+    const c = client();
+    await c.connect();
+    const added = await c.addProject("/other");
+    expect(added.error).toBeNull();
+    expect(added.project).toMatchObject({
+      projectId: "p2",
+      projectDisplayName: "other",
+      projectKind: "directory",
+    });
+    const missing = await c.addProject("/missing");
+    expect(missing).toMatchObject({
+      project: null,
+      error: "no such directory",
+      errorCode: "directory_not_found",
+    });
+  });
+
+  it("reports the main workspace an added project opened", async () => {
+    const other: Project = { id: "p2", path: "/other", name: "", created_at: 2 };
+    const main = { id: "wks-main" } as Workspace;
+    daemon.methods.set("project.open", () => ({ project: other, workspace: main }));
+    const c = client();
+    await c.connect();
+    const added = await c.addProject("/other");
+    expect(added.error).toBeNull();
+    expect(added.workspaceId).toBe("wks-main");
+  });
+
+  it("streams creation snapshots so the app can navigate to a new workspace", async () => {
+    const wt: Workspace = {
+      ...workspace,
+      id: "w2",
+      kind: "added",
+      path: "/wt/x",
+      bookmark: "x",
+      title: "x",
+    };
+    daemon.methods.set("workspace.create", () => wt);
+    daemon.methods.set("agent.create", () => ({ ...agent("a1"), workspace_id: "w2" }));
+    const c = client();
+    await c.connect();
+    const events: {
+      kind: string;
+      phase: string;
+      revision: number;
+      workspaceId: string | null;
+      agentId: string | null;
+    }[] = [];
+    const created = await c.createWorkspace({
+      source: {
+        kind: "worktree",
+        action: "branch-off",
+        projectId: "p1",
+        branchName: "x",
+        baseBranch: "main",
+      },
+      idempotencyKey: "op-ws",
+      agent: { provider: "claude", initialPrompt: "hi" },
+      onEvent: (e) => events.push(e),
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(created.workspace?.id).toBe("w2");
+    expect(calls("workspace.create")[0].params).toEqual({
+      project_id: "p1",
+      on: "main",
+      bookmark: "x",
+      op: "op-ws",
+    });
+    await c.createWorkspace({
+      source: { kind: "worktree", action: "checkout", projectId: "p1", refName: "feat" },
+      agent: { provider: "claude", initialPrompt: "hi" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(calls("workspace.create")[1].params).toEqual({
+      project_id: "p1",
+      on: "feat",
+      bookmark: "feat",
+    });
+    // A remote bookmark is the starting point only; the daemon tracks it.
+    await c.createWorkspace({
+      source: { kind: "worktree", action: "checkout", projectId: "p1", refName: "feat@origin" },
+      agent: { provider: "claude", initialPrompt: "hi" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(calls("workspace.create")[2].params).toEqual({ project_id: "p1", on: "feat@origin" });
+    expect(events.map((e) => [e.kind, e.phase, e.revision, e.workspaceId, e.agentId])).toEqual([
+      ["workspace", "workspace_ready", 1, "w2", null],
+      ["workspace", "completed", 2, "w2", "a1"],
+    ]);
+
+    const agentEvents: { kind: string; phase: string; agentId: string | null }[] = [];
+    await c.createAgent({
+      cwd: "/repo",
+      provider: "claude",
+      onEvent: (e) => agentEvents.push(e),
+    } as Parameters<DaemonClient["createAgent"]>[0]);
+    expect(agentEvents.map((e) => [e.kind, e.phase, e.agentId])).toEqual([
+      ["agent", "completed", "a1"],
+    ]);
+  });
+
+  it("reports a failed agent stage and rethrows", async () => {
+    const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x" };
+    daemon.methods.set("workspace.create", () => wt);
+    daemon.methods.set("agent.create", () => {
+      throw new FakeError("bad_request", "no provider");
+    });
+    const c = client();
+    await c.connect();
+    const phases: string[] = [];
+    const err = await c
+      .createWorkspace({
+        source: { kind: "worktree", action: "branch-off", projectId: "p1" },
+        agent: { provider: "nope" },
+        onEvent: (e: { phase: string }) => phases.push(e.phase),
+      } as Parameters<DaemonClient["createWorkspace"]>[0])
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(DaemonRpcError);
+    expect(phases).toEqual(["workspace_ready", "failed"]);
+  });
+});
+
+describe("v1 mappings", () => {
+  const worktree: Workspace = {
+    ...workspace,
+    id: "w2",
+    kind: "added",
+    path: "/wt/x",
+    bookmark: "x",
+    title: "x",
+  };
+
+  it("maps the daemon's agent capability names onto the app's flags", () => {
+    const bare = toAgentSnapshot(agent("a1")).capabilities;
+    expect(bare).toMatchObject({
+      supportsSessionPersistence: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: true,
+      supportsRewindConversation: false,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+    });
+    const started = toAgentSnapshot({
+      ...agent("a2"),
+      session_id: "s1",
+      capabilities: ["set_option", "set_mode", "set_model"],
+    }).capabilities;
+    expect(started).toMatchObject({
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsRewindConversation: false,
+    });
+    // `rewind` has no adapter method behind it, so the app must not offer it.
+    const rewind = toAgentSnapshot({ ...agent("a3"), capabilities: ["rewind"] }).capabilities;
+    expect(rewind.supportsRewindConversation).toBe(false);
+  });
+
+  it("maps an added jj workspace as a worktree whose branch is its bookmark", () => {
+    const jjProject: Project = {
+      id: "p1",
+      path: "/repo",
+      name: "repo",
+      jj: { colocated: false },
+      created_at: 1,
+    };
+    expect(toWorkspaceDescriptor(worktree, jjProject, "running" as never, null)).toMatchObject({
+      workspaceKind: "worktree",
+      projectKind: "git",
+      gitRuntime: { currentBranch: "x" },
+    });
+    const plain: Project = { id: "p2", path: "/plain", name: "plain", created_at: 1 };
+    const main: Workspace = { ...workspace, project_id: "p2", path: "/plain", jj: undefined };
+    expect(toWorkspaceDescriptor(main, plain, "running" as never, null)).toMatchObject({
+      workspaceKind: "directory",
+      projectKind: "directory",
+    });
+  });
+
+  it("turns on the feature flags for what the adapter maps", async () => {
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()!.features).toMatchObject({
+      "terminal-input-mode-replay": true,
+      workspaceFileEditing: true,
+      fileByteWrites: true,
+      fsEntryOps: true,
+      fsEntryDuplicate: true,
+      projectRemove: true,
+      projectGithubClone: true,
+      skillManagement: true,
+    });
+    const features = c.getLastServerInfoMessage()!.features as Record<string, unknown>;
+    expect(features["terminal-size-ownership"]).toBe(true);
+    expect(features["terminal-grapheme-widths"]).toBeUndefined();
+  });
+
+  it("removes projects", async () => {
+    daemon.methods.set("project.remove", () => ({ ok: true }));
+    const c = client();
+    await c.connect();
+
+    expect(await c.removeProject("p1")).toEqual({ removedWorkspaceIds: ["w1"] });
+    expect(calls("project.remove")[0].params).toEqual({ id: "p1" });
+  });
+
+  it("imports a provider session as an agent", async () => {
+    daemon.methods.set("agent.import", () => agent("a9"));
+    const c = client();
+    await c.connect();
+    const snap = await c.importAgent({
+      providerId: "claude",
+      providerHandleId: "sess-1",
+      cwd: "/repo",
+    });
+    expect(snap.id).toBe("a9");
+    expect(calls("agent.import")[0].params).toEqual({
+      provider: "claude",
+      session_id: "sess-1",
+      workspace_id: "w1",
+    });
+  });
+
+  it("lists importable sessions with agent.sessions.list", async () => {
+    daemon.methods.set("provider.list", () => [
+      { id: "claude", name: "Claude Code", available: true, models: [], modes: [] },
+    ]);
+    daemon.methods.set("agent.sessions.list", () => [
+      {
+        provider: "claude",
+        session_id: "s2",
+        cwd: "/repo",
+        title: "Fix login",
+        last_prompt: "and the tests",
+        last_activity_at: 2000,
+      },
+      { provider: "claude", session_id: "s1", cwd: "/repo", last_activity_at: 1000 },
+    ]);
+    const c = client();
+    await c.connect();
+    const r = await c.fetchRecentProviderSessions({
+      cwd: "/repo",
+      providers: ["claude"],
+      limit: 10,
+    });
+    expect(calls("agent.sessions.list")[0].params).toEqual({
+      cwd: "/repo",
+      limit: 10,
+      provider: "claude",
+    });
+    expect(r.entries).toEqual([
+      {
+        providerId: "claude",
+        providerLabel: "Claude Code",
+        providerHandleId: "s2",
+        cwd: "/repo",
+        title: "Fix login",
+        firstPromptPreview: null,
+        lastPromptPreview: "and the tests",
+        lastActivityAt: "1970-01-01T00:00:02.000Z",
+      },
+      expect.objectContaining({ providerHandleId: "s1", title: null }),
+    ]);
+    const searched = await c.fetchRecentProviderSessions({ cwd: "/repo", query: "LOGIN" });
+    expect(searched.entries.map((e) => e.providerHandleId)).toEqual(["s2"]);
+  });
+
+  it("maps daemon.status onto the daemon status and diagnostics", async () => {
+    daemon.methods.set("daemon.status", () => ({
+      host_id: "h1",
+      host_name: "box",
+      version: "0.1.0",
+      uptime_secs: 60,
+      pid: 42,
+      home: "/home/u/.paseo-rs",
+      listen: "127.0.0.1:7767",
+      log_file: "/home/u/.paseo-rs/daemon.log",
+      agents: 3,
+      terminals: null,
+      workspaces: 2,
+      providers: [{ id: "claude", name: "Claude Code", on_path: true }],
+    }));
+    const c = client();
+    await c.connect();
+    const st = await c.getDaemonStatus();
+    expect(st).toMatchObject({
+      serverId: "h1",
+      version: "0.1.0",
+      pid: 42,
+      listen: "127.0.0.1:7767",
+      providers: [{ provider: "claude", available: true }],
+    });
+    expect(c.getLastServerInfoMessage()?.features?.daemonDiagnostics).toBe(true);
+    const diag = await c.collectDiagnostics();
+    expect(diag.diagnostic).toContain("Daemon diagnostics: box");
+    expect(diag.diagnostic).toContain("  Terminals: unknown");
+    expect(diag.diagnostic).toContain("  Provider Claude Code: on PATH");
+  });
+
+  it("wraps project.trust and project.trust.status", async () => {
+    daemon.methods.set("project.trust.status", () => ({
+      trusted: false,
+      hash: "abc",
+      sections: ["scripts"],
+    }));
+    daemon.methods.set("project.trust", (p) => ({
+      trusted: !p.revoke,
+      hash: "abc",
+      sections: ["scripts"],
+    }));
+    const c = client();
+    await c.connect();
+    expect(await c.getProjectTrustStatus("/repo")).toMatchObject({ trusted: false });
+    expect(calls("attention.clear")).toEqual([]);
+    expect((await c.trustProject("/repo", { hash: "abc" })).trusted).toBe(true);
+    expect((await c.trustProject("/repo", { revoke: true })).trusted).toBe(false);
+    expect(calls("project.trust").map((m) => m.params)).toEqual([
+      { path: "/repo", hash: "abc" },
+      { path: "/repo", revoke: true },
+    ]);
+    // A trusted project's leftover project_untrusted attention is cleared.
+    daemon.methods.set("project.trust.status", () => ({
+      trusted: true,
+      hash: "abc",
+      sections: [],
+    }));
+    daemon.methods.set("attention.clear", () => ({ cleared: 1 }));
+    await c.getProjectTrustStatus("/repo");
+    expect(calls("attention.clear").map((m) => m.params)).toEqual([
+      { target: "/repo", kind: "project_untrusted" },
+    ]);
+  });
+
+  it("gates notify and project trust with features", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()!.features).toMatchObject({
+      ntfyNotifications: true,
+      projectTrust: true,
+    });
+  });
+
+  it("maps notify.* and makes push token registration a quiet no-op", async () => {
+    const cfg = {
+      enabled: true,
+      topic: "paseo-abc",
+      server: "https://ntfy.sh",
+      subscribe_url: "https://ntfy.sh/paseo-abc",
+    };
+    daemon.methods.set("notify.config.get", () => cfg);
+    daemon.methods.set("notify.config.set", (p) => ({
+      ...cfg,
+      ...(p as object),
+      unreached: ["h2"],
+    }));
+    daemon.methods.set("notify.subscribe_url", () => ({
+      url: "https://ntfy.sh/paseo-abc",
+      app_url: "ntfy://ntfy.sh/paseo-abc?display=Paseo",
+      topic: "paseo-abc",
+      server: "https://ntfy.sh",
+    }));
+    const c = client();
+    await c.connect();
+    expect(() => c.registerPushToken("expo-token")).not.toThrow();
+    await expect(c.unregisterPushToken("expo-token")).resolves.toBeUndefined();
+    expect(await c.getNotifyConfig()).toEqual(cfg);
+    const set = await c.setNotifyConfig({ enabled: false, topic: "mine" });
+    expect(set).toMatchObject({ enabled: false, topic: "mine", unreached: ["h2"] });
+    expect(calls("notify.config.set")[0].params).toEqual({ enabled: false, topic: "mine" });
+    expect((await c.getNotifySubscribeUrl()).app_url).toBe(
+      "ntfy://ntfy.sh/paseo-abc?display=Paseo",
+    );
+    expect(daemon.received.some((m) => String(m.call ?? "").includes("push"))).toBe(false);
+  });
+
+  it("maps groq.key.* and re-sends server_info after a key change", async () => {
+    let stored = "";
+    daemon.methods.set("groq.key.status", () => ({
+      set: stored !== "",
+      source: stored ? "stored" : "none",
+    }));
+    daemon.methods.set("groq.key.set", (p) => {
+      stored = String((p as Json).key);
+      return { set: stored !== "", source: stored ? "stored" : "none" };
+    });
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: stored ? ["dictation"] : [],
+    }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.capabilities?.voice?.dictation.enabled).toBe(false);
+    expect(await c.getGroqKeyStatus()).toEqual({ set: false, source: "none" });
+    const statuses: unknown[] = [];
+    c.on("status", (m) => statuses.push(m));
+    expect(await c.setGroqKey("gsk_123")).toEqual({ set: true, source: "stored" });
+    expect(calls("groq.key.set")[0].params).toEqual({ key: "gsk_123" });
+    expect(c.getLastServerInfoMessage()?.capabilities?.voice?.dictation.enabled).toBe(true);
+    expect(statuses).toHaveLength(1);
+  });
+
+  it("surfaces groq.key.set's conflict when the key is in the config", async () => {
+    daemon.methods.set("groq.key.set", () => {
+      throw new FakeError("conflict", "the Groq key is set in config.toml");
+    });
+    const c = client();
+    await c.connect();
+    await expect(c.setGroqKey("gsk_123")).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("reads skills held back by a same-named folder as installed, so reconcile succeeds", async () => {
+    // A host that already has `paseo*` skill folders the daemon does not manage (another Paseo
+    // install put them there): the daemon leaves them alone and reports `conflict`. Onboarding's
+    // Continue waits for reconcile to read as installed, so `not-installed` here stalled it.
+    const list = () => ({
+      selection: { mode: "all" },
+      targets: ["~/.claude/skills"],
+      skills: [
+        { name: "paseo", description: "", custom: false, selected: true, state: "conflict" },
+        {
+          name: "paseo-handoff",
+          description: "",
+          custom: false,
+          selected: true,
+          state: "conflict",
+        },
+      ],
+    });
+    daemon.methods.set("skill.list", list);
+    daemon.methods.set("skill.select", list);
+    const c = client();
+    await c.connect();
+    const status = await c.reconcileAgentSkills();
+    expect(status).toEqual({
+      state: "up-to-date",
+      ops: [],
+      available: ["paseo", "paseo-handoff"],
+      installed: [],
+      selection: { mode: "all" },
+    });
+  });
+
+  it("maps skills status, save with confirmation and the legacy import", async () => {
+    let selection: Json | null = { mode: "custom", skills: ["paseo", "old"] };
+    const list = () => ({
+      selection,
+      targets: ["~/.claude/skills"],
+      skills: [
+        { name: "paseo", description: "", custom: false, selected: true, state: "installed" },
+        { name: "old", description: "", custom: false, selected: true, state: "outdated" },
+        { name: "new", description: "", custom: false, selected: false, state: "not_installed" },
+      ],
+    });
+    daemon.methods.set("skill.list", list);
+    daemon.methods.set("skill.select", (p) => {
+      selection = p;
+      return list();
+    });
+    daemon.methods.set("skill.uninstall", () => ({ ...list(), selection: null }));
+    const c = client();
+    await c.connect();
+    const status = await c.getAgentSkillsStatus();
+    expect(status).toEqual({
+      state: "drift",
+      ops: [{ kind: "update", name: "old" }],
+      available: ["paseo", "old", "new"],
+      installed: ["paseo", "old"],
+      selection: { mode: "custom", skills: ["paseo", "old"] },
+    });
+
+    const ask = await c.saveAgentSkillsSelection({ mode: "custom", skills: ["paseo"] });
+    expect(ask.confirmationRequired).toEqual({ removals: ["old"] });
+    expect(calls("skill.select")).toHaveLength(0);
+    const saved = await c.saveAgentSkillsSelection({ mode: "custom", skills: ["paseo"] }, ["old"]);
+    expect(saved.confirmationRequired).toBeNull();
+    expect(calls("skill.select")[0].params).toEqual({ mode: "custom", skills: ["paseo"] });
+
+    await c.reconcileAgentSkills();
+    expect(calls("skill.select")[1].params).toEqual({ mode: "custom", skills: ["paseo"] });
+    expect((await c.uninstallAgentSkills()).state).toBe("not-installed");
+
+    expect(await c.importLegacyAgentSkillsSelection({ mode: "all" })).toEqual({
+      imported: false,
+      selection: { mode: "custom", skills: ["paseo"] },
+    });
+    selection = null;
+    expect(await c.importLegacyAgentSkillsSelection({ mode: "all" })).toEqual({
+      imported: true,
+      selection: { mode: "all" },
+    });
+  });
+
+  it("answers features v1 leaves out with empty results instead of errors", async () => {
+    const c = client();
+    await c.connect();
+    expect(await c.scheduleList()).toMatchObject({ schedules: [], error: null });
+    // No forge: no sign-in prompt.
+    expect(await c.checkoutPrStatus("/repo")).toMatchObject({
+      cwd: "/repo",
+      status: null,
+      authState: "no_remote",
+    });
+    expect(await c.listCheckoutWorktrees("/repo")).toEqual([]);
+    expect(await c.stashList("/repo")).toMatchObject({ entries: [], error: null });
+    expect(
+      await c.listProviderControls({ provider: "claude", cwd: "/repo" } as Parameters<
+        DaemonClient["listProviderControls"]
+      >[0]),
+    ).toMatchObject({ provider: "claude", controls: [], options: {}, error: null });
+    expect(await c.getPluginCatalog()).toEqual([]);
+    expect(await c.listProviderUsage()).toMatchObject({ providers: [] });
+    // The desktop app registers its browser; the registration settles and no request follows.
+    const browser = c.registerBrowserHost({} as Parameters<DaemonClient["registerBrowserHost"]>[0]);
+    const snapshots: unknown[] = [];
+    browser.subscribe({ snapshot: (s) => snapshots.push(s), update: () => {} });
+    await expect(browser.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    expect(snapshots).toHaveLength(1);
+    await browser.release();
+    // None of them reached the daemon.
+    expect(
+      daemon.received.filter((m) => typeof m.call === "string" && m.call !== "host.info"),
+    ).toEqual([]);
+  });
+});
+
+describe("plugins and usage", () => {
+  const wireReport = {
+    id: "claude-usage:me@example.com",
+    source_id: "claude-usage",
+    source_label: "Claude",
+    icon: "claude",
+    account: { label: "me@example.com" },
+    fetched_at: "2026-12-03T10:00:00.000Z",
+    successful_at: "2026-12-03T10:00:00.000Z",
+    default_enabled: true,
+    report: {
+      status: "available",
+      plan_label: "Max",
+      observed_at: "2026-12-03T09:59:00.000Z",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5 hours",
+          short_label: "5h",
+          used_pct: 40,
+          resets_at: "2026-12-03T12:00:00.000Z",
+          duration_seconds: 18000,
+        },
+      ],
+      balances: [{ id: "extra", label: "Extra usage", used: 1, unit: "usd", resets_at: null }],
+    },
+  };
+  const report = {
+    id: "claude-usage:me@example.com",
+    sourceId: "claude-usage",
+    sourceLabel: "Claude",
+    icon: "claude",
+    account: { label: "me@example.com" },
+    fetchedAt: "2026-12-03T10:00:00.000Z",
+    successfulAt: "2026-12-03T10:00:00.000Z",
+    defaultEnabled: true,
+    report: {
+      status: "available",
+      planLabel: "Max",
+      observedAt: "2026-12-03T09:59:00.000Z",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5 hours",
+          shortLabel: "5h",
+          usedPct: 40,
+          resetsAt: "2026-12-03T12:00:00.000Z",
+          durationSeconds: 18000,
+        },
+      ],
+      balances: [{ id: "extra", label: "Extra usage", used: 1, unit: "usd", resetsAt: null }],
+    },
+  };
+  const expired = {
+    id: "codex-usage:default",
+    source_id: "codex-usage",
+    source_label: "Codex",
+    account: {},
+    fetched_at: "2026-12-03T10:00:01.000Z",
+    report: {
+      status: "unavailable",
+      problem: { kind: "expired", expires_at: "2026-12-01T00:00:00.000Z", refreshed_by: "codex" },
+    },
+    login_errors: [{ harness: "pi", report: { status: "error", error: "no auth" } }],
+  };
+
+  function usageHost(): void {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["usage"],
+    }));
+  }
+
+  it("leaves usage off until the host advertises the usage capability", async () => {
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.usageSources).toBeUndefined();
+    expect((await c.getDaemonConfig()).config.usage).toEqual({ enabled: false });
+    await expect(c.listUsageReports()).rejects.toThrow("Update the host to see usage.");
+    expect(calls("usage.list")).toEqual([]);
+  });
+
+  it("turns usage on for a host with the usage capability", async () => {
+    usageHost();
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.usageSources).toBe(true);
+    expect((await c.getDaemonConfig()).config.usage).toEqual({ enabled: true });
+  });
+
+  it("reports terminal agent hooks on for a host with the terminal_agent_hooks capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["terminal_agent_hooks"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    expect((await c.getDaemonConfig()).config.enableTerminalAgentHooks).toBe(true);
+  });
+
+  it("streams usage.list's usage.report events as reports, then returns the list", async () => {
+    usageHost();
+    daemon.methods.set("usage.list", async (_params, _msg, emit) => {
+      emit("usage.report", wireReport);
+      emit("usage.report", expired);
+      return { reports: [wireReport, expired] };
+    });
+    const c = client();
+    await c.connect();
+    const streamed: unknown[] = [];
+    const result = await c.listUsageReports({ forceRefresh: true, requestId: "r1" }, (r) =>
+      streamed.push(r),
+    );
+    const codex = {
+      id: "codex-usage:default",
+      sourceId: "codex-usage",
+      sourceLabel: "Codex",
+      account: {},
+      fetchedAt: "2026-12-03T10:00:01.000Z",
+      report: {
+        status: "unavailable",
+        problem: { kind: "expired", expiresAt: "2026-12-01T00:00:00.000Z", refreshedBy: "codex" },
+      },
+      loginErrors: [{ harness: "pi", report: { status: "error", error: "no auth" } }],
+    };
+    expect(streamed).toEqual([report, codex]);
+    expect(result).toEqual({ requestId: "r1", reports: [report, codex] });
+    expect(calls("usage.list")[0].params).toEqual({ force: true });
+
+    await c.listUsageReports({ agentId: "a1" });
+    expect(calls("usage.list")[1].params).toEqual({ agent_id: "a1" });
+    await c.listUsageReports({ reportIds: ["codex-usage:default"] });
+    expect(calls("usage.list")[2].params).toEqual({ ids: ["codex-usage:default"] });
+  });
+
+  it("maps plugin.list onto the Settings → Plugins rows", async () => {
+    daemon.methods.set("plugin.list", () => ({
+      plugins: [
+        {
+          id: "claude-usage",
+          name: "Claude usage",
+          builtin: true,
+          enabled: true,
+          status: "ok",
+          contributes: {},
+        },
+        {
+          id: "tunnel",
+          name: "Tunnel",
+          builtin: false,
+          enabled: true,
+          status: "failed",
+          error: "exit 1",
+          contributes: {},
+        },
+        {
+          id: "codex-usage",
+          name: "Codex usage",
+          builtin: true,
+          enabled: false,
+          status: "stopped",
+          contributes: {},
+        },
+      ],
+    }));
+    const c = client();
+    await c.connect();
+    expect(await c.listPlugins()).toEqual([
+      { id: "claude-usage", name: "Claude usage", path: "", enabled: true, status: "running" },
+      { id: "tunnel", name: "Tunnel", path: "", enabled: true, status: "failed", error: "exit 1" },
+      { id: "codex-usage", name: "Codex usage", path: "", enabled: false, status: "disabled" },
+    ]);
+  });
+});
+
+describe("QA fixes", () => {
+  it("sets session options with agent.set_option", async () => {
+    daemon.methods.set("agent.set_option", () => agent("a1"));
+    agents.upsert({ ...agent("a1"), model: "default", capabilities: ["set_option"] });
+    const c = client();
+    await c.connect();
+    // The app's agent feed reads the options again after each change (rust-agent-extras.ts).
+    const called: string[] = [];
+    const off = c.rustTopicSource().onCalled((method) => called.push(method));
+    await c.setAgentOptions("a1", { effort: "high" });
+    await c.setAgentThinkingOption("a1", "low");
+    expect(calls("agent.set_option").map((m) => m.params)).toEqual([
+      { id: "a1", key: "effort", value: "high" },
+      { id: "a1", key: "thought_level", value: "low" },
+    ]);
+    expect(called).toEqual(["agent.set_option", "agent.get", "agent.set_option"]);
+    off();
+    await expect(c.setAgentOptions("a1", { effort: null })).rejects.toThrow(/not supported/);
+  });
+});
+
+describe("projects", () => {
+  it("keys a project by the daemon's cross-host key so hosts group, else by its id", () => {
+    const base = { path: "/repo", name: "repo", jj: { colocated: true }, created_at: 1 };
+    expect(
+      toProjectDescriptor({
+        ...base,
+        id: "p1",
+        remote: "github.com/acme/repo",
+        key: "remote:github.com/acme/repo",
+      }).projectKey,
+    ).toBe("remote:github.com/acme/repo");
+    expect(toProjectDescriptor({ ...base, id: "p2", remote: "/srv/r.git" }).projectKey).toBe("p2");
+  });
+});
+
+// ---- provider subagents
+describe("provider subagents", () => {
+  const sub = {
+    id: "t1",
+    title: "Explore",
+    description: "Find the parser",
+    status: "running",
+    tool_call_id: "toolu_1",
+    subtitle: "sonnet · high",
+    created_at: 1000,
+    updated_at: 2000,
+  };
+  const items = [
+    { id: "t1:0", index: 0, kind: "user_message", data: { text: "go" }, created_at: 1000 },
+    { id: "t1:1", index: 1, kind: "thought", data: { text: "hmm" }, created_at: 1100 },
+    { id: "t1:2", index: 2, kind: "assistant_message", data: { text: "done" }, created_at: 1200 },
+  ];
+
+  function serve(list: { subagents: unknown[]; active: boolean }): void {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_subagents"],
+    }));
+    daemon.methods.set("agent.subagents", () => list);
+    daemon.methods.set("agent.subagent.timeline", (p) => {
+      const after = typeof p.after === "number" ? p.after : -1;
+      const before = typeof p.before === "number" ? p.before : Number.POSITIVE_INFINITY;
+      const inRange = items.filter((i) => i.index > after && i.index < before);
+      const limit = typeof p.limit === "number" ? p.limit : 200;
+      const page = typeof p.after === "number" ? inRange.slice(0, limit) : inRange.slice(-limit);
+      return {
+        items: page,
+        has_older: (page[0]?.index ?? 0) > 0,
+        has_newer: (page.at(-1)?.index ?? -1) < items.length - 1,
+      };
+    });
+    agents.upsert(agent("a1", "running"), { skipSend: true });
+  }
+
+  it("turns on the subagent features and maps the list", async () => {
+    serve({ subagents: [sub], active: false });
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSubagents === true);
+    expect(c.getLastServerInfoMessage()!.features).toMatchObject({
+      projectedSubagentTimeline: true,
+      providerSubagentNesting: true,
+    });
+    const listed = await c.listProviderSubagents("a1");
+    expect(calls("agent.subagents")[0].params).toMatchObject({ id: "a1" });
+    expect(listed.subagents).toEqual([
+      {
+        id: "t1",
+        parentAgentId: "a1",
+        parentSubagentId: null,
+        provider: "claude",
+        title: "Explore",
+        description: "Find the parser",
+        status: "running",
+        createdAt: new Date(1000).toISOString(),
+        updatedAt: new Date(2000).toISOString(),
+        toolCallId: "toolu_1",
+        cwd: "/repo",
+        subtitle: "sonnet · high",
+      },
+    ]);
+  });
+
+  it("pages a subagent timeline by seq cursors", async () => {
+    serve({ subagents: [sub], active: false });
+    const c = client();
+    await c.connect();
+    const tail = await c.fetchProviderSubagentTimeline("a1", "t1", { direction: "tail", limit: 2 });
+    expect(tail.rows.map((r) => [r.seq, r.item.type])).toEqual([
+      [2, "reasoning"],
+      [3, "assistant_message"],
+    ]);
+    expect(tail).toMatchObject({
+      epoch: "rs-transcript",
+      hasOlder: true,
+      hasNewer: false,
+      startCursor: { seq: 2 },
+      endCursor: { seq: 3 },
+    });
+    await c.fetchProviderSubagentTimeline("a1", "t1", {
+      direction: "before",
+      cursor: tail.startCursor!,
+    });
+    expect(calls("agent.subagent.timeline")[1].params).toMatchObject({ before: 1 });
+    const foreign = await c.fetchProviderSubagentTimeline("a1", "t1", {
+      direction: "after",
+      cursor: { epoch: "other", seq: 2 },
+    });
+    expect(foreign).toMatchObject({ staleCursor: true, reset: true, direction: "tail" });
+    expect(foreign.rows).toHaveLength(3);
+    expect(foreign.rows[0].item).toEqual({ type: "user_message", text: "go", messageId: "t1:0" });
+  });
+
+  it("polls an active parent and pushes changed subagents", async () => {
+    const list = { subagents: [sub] as unknown[], active: true };
+    serve(list);
+    const c = client();
+    const updates: unknown[] = [];
+    c.on("agent.provider_subagents.update", (m) => updates.push(m));
+    await c.connect();
+    await c.listProviderSubagents("a1");
+    list.subagents = [{ ...sub, status: "completed", updated_at: 3000 }];
+    await until(() => updates.length > 0, 5000);
+    expect(updates[0]).toMatchObject({
+      payload: { kind: "upsert", subagent: { id: "t1", status: "completed" } },
+    });
+  });
+});

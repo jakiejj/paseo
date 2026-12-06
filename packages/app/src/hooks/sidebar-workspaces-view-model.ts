@@ -25,6 +25,8 @@ export interface SidebarWorkspacePlacement {
   workspaceId: string;
   projectViewKey: string;
   projectAliases: readonly string[];
+  /** The project group has more than one placement, so rows name their host and folder. */
+  spansPlacements?: boolean;
   projectName: string;
   projectRootPath?: string;
   workspaceDirectory?: string;
@@ -151,6 +153,7 @@ export function createSidebarWorkspaceEntry(input: {
   projectViewKey?: string;
   /** The project group's saved-state aliases; a standalone entry is its own alias. */
   projectAliases?: readonly string[];
+  spansPlacements?: boolean;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
 }): SidebarWorkspaceEntry {
@@ -162,6 +165,7 @@ export function createSidebarWorkspaceEntry(input: {
     workspaceId: input.workspace.id,
     projectViewKey,
     projectAliases: input.projectAliases ?? [projectViewKey],
+    spansPlacements: input.spansPlacements ?? false,
     projectName: projectNameForWorkspace(input.workspace),
     projectRootPath: input.workspace.projectRootPath,
     workspaceDirectory: input.workspace.workspaceDirectory,
@@ -303,6 +307,7 @@ function createStructuralWorkspaceEntry(input: {
     workspaceId: identity.workspaceId,
     projectViewKey: input.project.viewKey,
     projectAliases: input.project.aliases,
+    spansPlacements: input.project.hosts.length > 1,
     projectName: input.project.projectName,
     projectRootPath: input.project.iconWorkingDir,
     workspaceDirectory: undefined,
@@ -383,6 +388,7 @@ export function buildSidebarWorkspaceEntries(input: {
       workspace,
       projectViewKey: placement.projectViewKey,
       projectAliases: placement.projectAliases,
+      spansPlacements: placement.spansPlacements,
       pendingCreateAttempts: input.pendingCreateAttempts,
       workspaceAgentActivity: session.workspaceAgentActivity,
     });

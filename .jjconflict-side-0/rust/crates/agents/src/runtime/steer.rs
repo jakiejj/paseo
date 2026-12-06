@@ -1,0 +1,208 @@
+//! Steering (V9): `agent.steer` and the steering form of
+//! `agent.queue.promote`, over the ACP steering extension
+//! ([`crate::acp::STEER_METHOD`]). An agent has the `steer` capability when
+//! its adapter advertised the extension in `initialize`.
+
+use super::*;
+use crate::acp::{STEER_METHOD, SteerOutcome, steer_outcome, steer_params};
+
+/// `agent.steer`'s result.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SteerResult {
+    /// True when the text went into the running turn.
+    pub steered: bool,
+    /// Set when no turn was running to steer: the text went out as a prompt
+    /// instead, next in line (a turn that was just starting or ending runs first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PromptResult>,
+}
+
+impl AgentRt {
+    fn can_steer(st: &State) -> bool {
+        st.agent.capabilities.iter().any(|c| c == "steer")
+    }
+
+    /// Send `p` into the running turn; with no turn running, send it as the
+    /// next prompt. `unsupported` when the agent lacks the `steer` capability.
+    pub async fn steer(self: &Arc<Self>, p: Prompt) -> ApiResult<SteerResult> {
+        {
+            let st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            if !Self::can_steer(&st) {
+                return Err(ApiError::unsupported(format!(
+                    "provider {} cannot steer a running turn; agent.prompt queues the text until the turn ends",
+                    st.agent.provider
+                )));
+            }
+        }
+        if self.try_steer(&p).await? {
+            return Ok(SteerResult {
+                steered: true,
+                prompt: None,
+            });
+        }
+        let q = Queued {
+            id: new_id("prm"),
+            created_at: now_ms(),
+            p,
+            steer: true,
+        };
+        let r = self.run_next(q).await?;
+        Ok(SteerResult {
+            steered: false,
+            prompt: Some(r),
+        })
+    }
+
+    /// `agent.queue.promote`: steer the prompt into the running turn when the
+    /// agent can steer, else (or when the turn ended meanwhile) move it to the
+    /// front and cancel the turn ([`AgentRt::promote_by_cancel`]).
+    pub async fn promote(self: &Arc<Self>, prompt: &str, by: &str) -> ApiResult<PromoteResult> {
+        let q = {
+            let mut st = self.st.lock().await;
+            if !st.busy || !Self::can_steer(&st) {
+                None
+            } else {
+                let i = st
+                    .queue
+                    .iter()
+                    .position(|q| q.id == prompt)
+                    .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
+                // A provider switch cannot go into the running turn.
+                if st.queue[i].p.switch.is_some() {
+                    None
+                } else {
+                    Some(Arc::unwrap_or_clone(
+                        self.remove_queue_at(&mut st, i).await?,
+                    ))
+                }
+            }
+        };
+        let Some(q) = q else {
+            return self.promote_by_cancel(prompt, by).await;
+        };
+        match self.try_steer(&q.p).await {
+            Ok(true) => {
+                tracing::info!(agent = %self.agent().id, by, "queued prompt steered into the turn");
+                return Ok(PromoteResult {
+                    cancelled: false,
+                    steered: true,
+                    queue: self.queue(),
+                });
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(agent = %self.agent().id, "steering a promoted prompt: {e}"),
+        }
+        let id = q.id.clone();
+        if !self.run_next(q).await?.queued {
+            // No turn left to cancel: it runs now.
+            return Ok(PromoteResult {
+                cancelled: false,
+                steered: false,
+                queue: self.queue(),
+            });
+        }
+        match self.promote_by_cancel(&id, by).await {
+            // The turn ended and took it from the queue in between.
+            Err(e) if e.code == "not_found" => Ok(PromoteResult {
+                cancelled: false,
+                steered: false,
+                queue: self.queue(),
+            }),
+            r => r,
+        }
+    }
+
+    /// Put `q` first in the queue while a turn runs, else start it now.
+    async fn run_next(self: &Arc<Self>, q: Queued) -> ApiResult<PromptResult> {
+        let mut st = self.st.lock().await;
+        if st.agent.archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        let id = q.id.clone();
+        if st.busy || self.draining() {
+            let mut queue = st.queue.clone();
+            // Steers that fell back earlier stay in front of this one, so the
+            // queue runs them in the order they were sent.
+            let at = queue.iter().take_while(|q| q.steer).count();
+            queue.insert(at, Arc::new(q));
+            self.replace_queue(&mut st, queue, None).await?;
+            return Ok(PromptResult {
+                prompt: id,
+                queued: true,
+                position: at + 1,
+            });
+        }
+        st.busy = true;
+        self.start_turn(&mut st, q.p).await;
+        Ok(PromptResult {
+            prompt: id,
+            queued: false,
+            position: 0,
+        })
+    }
+
+    /// Inject `p` into the running turn. `Ok(false)`: no turn to steer
+    /// (none running, cancelled, not yet sent to the adapter, or the adapter
+    /// says it already ended); the caller sends it as a prompt instead.
+    async fn try_steer(&self, p: &Prompt) -> ApiResult<bool> {
+        // A turn's prompt is written under the gate: steer after it.
+        let gate = self.send_gate.lock().await;
+        let live = {
+            let mut st = self.st.lock().await;
+            if !st.busy || st.cancelled {
+                return Ok(false);
+            }
+            let live = match st.live.clone().filter(|l| !l.conn.is_closed()) {
+                Some(l) => l,
+                None => return Ok(false),
+            };
+            // The steered reply starts its own item instead of continuing
+            // the text streamed so far.
+            let effects = st.tl.finish_open();
+            self.apply(&mut st, effects).await;
+            live
+        };
+        let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
+        let images_dropped = !p.images.is_empty() && !live.images;
+        if live.images {
+            blocks.extend(
+                p.images
+                    .iter()
+                    .map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.base64})),
+            );
+        }
+        let reply = live
+            .conn
+            .send_request(STEER_METHOD, steer_params(&live.session_id, blocks))
+            .await
+            .map_err(internal)?;
+        drop(gate);
+        // Never under `st`: the reader needs it for the updates ahead of the reply.
+        let res = reply.await.map_err(internal)?;
+        if steer_outcome(&res).map_err(internal)? == SteerOutcome::NoRunningTurn {
+            return Ok(false);
+        }
+        let mut st = self.st.lock().await;
+        let mut data = json!({"text": p.text, "sender": p.sender, "steered": true});
+        if let Some(src) = &p.source {
+            data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+        }
+        if !p.images.is_empty() && live.images {
+            data["images"] = json!(p.images.len());
+        }
+        self.push(&mut st, TimelineKind::UserMessage, data).await;
+        if images_dropped {
+            self.push(
+                &mut st,
+                TimelineKind::System,
+                text("This agent does not accept images; they were not sent."),
+            )
+            .await;
+        }
+        st.last_active = Instant::now();
+        Ok(true)
+    }
+}

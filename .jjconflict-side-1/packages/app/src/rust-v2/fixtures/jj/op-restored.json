@@ -1,0 +1,28 @@
+{
+  "op": {
+    "id": "f8751275617bd058c36c23ed6927b19d3a7865d69828263a7aee4b47d167d8f478d9708a831e009d810cbb88d2b316ea1efdc9a395e2af51670db2f3ed24e133",
+    "short_id": "f8751275617b",
+    "parents": [
+      "b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d"
+    ],
+    "description": "restore to operation c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957697,
+    "is_snapshot": false,
+    "args": "jj op restore c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f"
+  },
+  "before": {
+    "id": "b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d",
+    "short_id": "b4314dd67f2b",
+    "parents": [
+      "2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256"
+    ],
+    "description": "revert operation 2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957479,
+    "is_snapshot": false,
+    "args": "jj op revert 2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256"
+  }
+}

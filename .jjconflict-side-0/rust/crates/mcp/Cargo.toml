@@ -1,0 +1,25 @@
+[package]
+name = "paseo-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseo-core.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+paseo-agents.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

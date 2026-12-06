@@ -1,0 +1,384 @@
+//! A scripted `codex app-server` for the native Codex adapter tests: the
+//! app-server JSON-RPC (newline-delimited, no `jsonrpc` field), no model
+//! calls. What `turn/start` does depends on the input text:
+//! - contains "permission": asks `item/commandExecution/requestApproval`,
+//!   then says `decision: <decision>`
+//! - contains "question": asks `item/tool/requestUserInput` (one question
+//!   with options and "other", one free text), then says
+//!   `answers: <json>`
+//! - contains "hang": runs until `turn/interrupt` (status `interrupted`) or
+//!   a `turn/steer` whose text contains "finish"; every steer is echoed as
+//!   `steered: <text>`
+//! - contains "background": leaves a background terminal (`sleep 100`,
+//!   process id `bg1`) running, listed by `thread/backgroundTerminals/list`
+//!   until `thread/backgroundTerminals/terminate`
+//! - contains "fail": the turn fails with error "boom"
+//! - contains "crash": exits with "boom" on stderr
+//! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
+//!   with output, a file change and a plan
+//!
+//! `thread/resume` returns a thread with one past turn. `model/list` pages
+//! two models over two pages. Every message received is appended to
+//! `$FAKE_CODEX_LOG` when set.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{Receiver, channel};
+
+use serde_json::{Value, json};
+
+struct Fake {
+    rx: Receiver<Value>,
+    backlog: VecDeque<Value>,
+    next_id: u64,
+    thread: Option<String>,
+    turns: u64,
+    background: Vec<Value>,
+}
+
+fn send(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn notify(method: &str, params: Value) {
+    send(&json!({"method": method, "params": params}));
+}
+
+fn reply(id: &Value, result: Value) {
+    send(&json!({"id": id, "result": result}));
+}
+
+fn text_of(input: &Value) -> String {
+    input
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Fake {
+    fn next(&mut self) -> Option<Value> {
+        if let Some(m) = self.backlog.pop_front() {
+            return Some(m);
+        }
+        self.rx.recv().ok()
+    }
+
+    fn thread(&self) -> String {
+        self.thread.clone().unwrap_or_default()
+    }
+
+    /// Ask the client something and wait for its answer, handling what
+    /// comes meanwhile.
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        send(&json!({"id": id, "method": method, "params": params}));
+        loop {
+            let Some(m) = self.next() else {
+                return Value::Null;
+            };
+            if m.get("method").is_none() && m["id"] == id {
+                return m["result"].clone();
+            }
+            self.handle(m);
+        }
+    }
+
+    fn message(&self, turn: &str, id: &str, text: &str, stream: bool) {
+        let th = self.thread();
+        let item = json!({"type": "agentMessage", "id": id, "text": ""});
+        notify(
+            "item/started",
+            json!({"threadId": th, "turnId": turn, "item": item}),
+        );
+        if stream {
+            for part in [&text[..text.len() / 2], &text[text.len() / 2..]] {
+                notify(
+                    "item/agentMessage/delta",
+                    json!({"threadId": th, "turnId": turn, "itemId": id, "delta": part}),
+                );
+            }
+        }
+        let item = json!({"type": "agentMessage", "id": id, "text": text});
+        notify(
+            "item/completed",
+            json!({"threadId": th, "turnId": turn, "item": item}),
+        );
+    }
+
+    fn complete(&self, turn: &str, status: &str, error: Value) {
+        notify(
+            "turn/completed",
+            json!({"threadId": self.thread(), "turn": {"id": turn, "status": status, "items": [], "error": error}}),
+        );
+    }
+
+    fn turn(&mut self, id: &Value, params: &Value) {
+        self.turns += 1;
+        let turn = format!("turn-{}", self.turns);
+        let th = self.thread();
+        let text = text_of(&params["input"]);
+        reply(
+            id,
+            json!({"turn": {"id": turn, "status": "inProgress", "items": []}}),
+        );
+        notify(
+            "turn/started",
+            json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}}),
+        );
+        if text.contains("crash") {
+            eprintln!("boom");
+            std::process::exit(1);
+        }
+        if text.contains("permission") {
+            let r = self.ask(
+                "item/commandExecution/requestApproval",
+                json!({"threadId": th, "turnId": turn, "itemId": "cmd-perm",
+                       "command": "rm -rf build", "cwd": "/tmp", "reason": "clean"}),
+            );
+            let d = r["decision"].as_str().unwrap_or("none").to_string();
+            self.message(&turn, "m-perm", &format!("decision: {d}"), false);
+        } else if text.contains("question") {
+            let r = self.ask(
+                "item/tool/requestUserInput",
+                json!({"threadId": th, "turnId": turn, "itemId": "q-1", "questions": [
+                    {"id": "color", "header": "Color", "question": "Which color?", "isOther": true, "isSecret": false,
+                     "options": [{"label": "red", "description": "warm"}, {"label": "blue", "description": "cool"}]},
+                    {"id": "name", "header": "Name", "question": "Your name?", "isOther": false, "isSecret": false, "options": null},
+                ]}),
+            );
+            self.message(&turn, "m-q", &format!("answers: {}", r["answers"]), false);
+        } else if text.contains("hang") {
+            let mut n = 0;
+            loop {
+                let Some(m) = self.next() else { return };
+                match m["method"].as_str() {
+                    Some("turn/interrupt") => {
+                        reply(&m["id"], json!({}));
+                        self.complete(&turn, "interrupted", Value::Null);
+                        return;
+                    }
+                    Some("turn/steer") => {
+                        if m["params"]["expectedTurnId"] != turn.as_str() {
+                            send(
+                                &json!({"id": m["id"], "error": {"code": -32600, "message": "turn mismatch"}}),
+                            );
+                            continue;
+                        }
+                        reply(&m["id"], json!({"turnId": turn}));
+                        n += 1;
+                        let s = text_of(&m["params"]["input"]);
+                        self.message(
+                            &turn,
+                            &format!("m-steer-{n}"),
+                            &format!("steered: {s}"),
+                            true,
+                        );
+                        if s.contains("finish") {
+                            self.complete(&turn, "completed", Value::Null);
+                            return;
+                        }
+                    }
+                    _ => self.handle(m),
+                }
+            }
+        } else if text.contains("background") {
+            let item = json!({"type": "commandExecution", "id": "cmd-bg", "command": "sleep 100",
+                "cwd": "/tmp", "status": "inProgress", "processId": "bg1", "aggregatedOutput": null, "exitCode": null});
+            notify(
+                "item/started",
+                json!({"threadId": th, "turnId": turn, "item": item}),
+            );
+            let mut done = item.clone();
+            done["status"] = json!("completed");
+            notify(
+                "item/completed",
+                json!({"threadId": th, "turnId": turn, "item": done}),
+            );
+            self.background
+                .push(json!({"command": "sleep 100", "cwd": "/tmp",
+                "itemId": "cmd-bg", "processId": "bg1", "osPid": 4242}));
+            self.message(&turn, "m-bg", "started in the background", true);
+        } else if text.contains("fail") {
+            notify(
+                "error",
+                json!({"threadId": th, "turnId": turn, "willRetry": false, "error": {"message": "boom"}}),
+            );
+            self.complete(&turn, "failed", json!({"message": "boom"}));
+            return;
+        } else {
+            notify(
+                "item/started",
+                json!({"threadId": th, "turnId": turn,
+                "item": {"type": "reasoning", "id": "r-1", "summary": [], "content": []}}),
+            );
+            notify(
+                "item/reasoning/summaryTextDelta",
+                json!({"threadId": th, "turnId": turn,
+                "itemId": "r-1", "delta": "thinking", "summaryIndex": 0}),
+            );
+            notify(
+                "item/completed",
+                json!({"threadId": th, "turnId": turn,
+                "item": {"type": "reasoning", "id": "r-1", "summary": ["thinking"], "content": []}}),
+            );
+            self.message(&turn, "m-1", &format!("echo: {text}"), true);
+            let cmd = json!({"type": "commandExecution", "id": "cmd-1", "command": "ls", "cwd": "/tmp",
+                "status": "inProgress", "processId": "p-1", "aggregatedOutput": null, "exitCode": null});
+            notify(
+                "item/started",
+                json!({"threadId": th, "turnId": turn, "item": cmd}),
+            );
+            notify(
+                "item/commandExecution/outputDelta",
+                json!({"threadId": th, "turnId": turn,
+                "itemId": "cmd-1", "delta": "a.txt\n"}),
+            );
+            let mut cmd = cmd;
+            cmd["status"] = json!("completed");
+            cmd["aggregatedOutput"] = json!("a.txt\nb.txt\n");
+            cmd["exitCode"] = json!(0);
+            notify(
+                "item/completed",
+                json!({"threadId": th, "turnId": turn, "item": cmd}),
+            );
+            let fc = json!({"type": "fileChange", "id": "fc-1", "status": "completed", "changes": [
+                {"path": "/tmp/a.txt", "kind": {"type": "update", "move_path": null}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]});
+            notify(
+                "item/started",
+                json!({"threadId": th, "turnId": turn, "item": fc}),
+            );
+            notify(
+                "item/completed",
+                json!({"threadId": th, "turnId": turn, "item": fc}),
+            );
+            notify(
+                "turn/plan/updated",
+                json!({"threadId": th, "turnId": turn, "explanation": null,
+                "plan": [{"step": "look", "status": "completed"}, {"step": "edit", "status": "inProgress"}]}),
+            );
+        }
+        self.complete(&turn, "completed", Value::Null);
+    }
+
+    fn handle(&mut self, m: Value) {
+        let id = m["id"].clone();
+        let p = &m["params"];
+        match m["method"].as_str() {
+            Some("initialize") => reply(&id, json!({"userAgent": "fake-codex/0.0.0"})),
+            Some("model/list") => {
+                if p["cursor"].is_null() {
+                    reply(
+                        &id,
+                        json!({"data": [{"id": "gpt-fake", "model": "gpt-fake", "displayName": "GPT Fake",
+                        "description": "fast", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": "l"}, {"reasoningEffort": "medium", "description": "m"}]}],
+                        "nextCursor": "page2"}),
+                    );
+                } else {
+                    reply(
+                        &id,
+                        json!({"data": [{"id": "gpt-big", "model": "gpt-big", "displayName": "GPT Big",
+                        "description": "smart", "hidden": false, "isDefault": false, "defaultReasoningEffort": "high",
+                        "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "h"}]}],
+                        "nextCursor": null}),
+                    );
+                }
+            }
+            Some("thread/start") => {
+                self.thread = Some("thread-1".into());
+                let model = p["model"].as_str().unwrap_or("gpt-fake");
+                reply(
+                    &id,
+                    json!({"thread": {"id": "thread-1", "turns": []}, "model": model,
+                    "reasoningEffort": "medium", "cwd": p["cwd"]}),
+                );
+            }
+            // A rewind forks the thread (the original is left as it was), lists its turns,
+            // and reverts the fork before the rewound turn.
+            Some("thread/fork") => {
+                let fork = format!("{}-fork", p["threadId"].as_str().unwrap_or_default());
+                reply(
+                    &id,
+                    json!({"thread": {"id": fork, "turns": []}, "model": "gpt-fake",
+                    "reasoningEffort": "medium", "cwd": p["cwd"]}),
+                );
+            }
+            Some("thread/turns/list") => reply(
+                &id,
+                json!({"data": [{"id": "turn-a", "items": [], "status": "completed"},
+                    {"id": "turn-b", "items": [], "status": "completed"}]}),
+            ),
+            Some("thread/revert") => {
+                reply(&id, json!({"thread": {"id": p["threadId"], "turns": []}}))
+            }
+            Some("thread/resume") => {
+                self.thread = p["threadId"].as_str().map(String::from);
+                reply(
+                    &id,
+                    json!({"thread": {"id": p["threadId"], "turns": [{"id": "old", "status": "completed", "items": [
+                    {"type": "userMessage", "id": "u-old", "content": [{"type": "text", "text": "earlier"}]},
+                    {"type": "agentMessage", "id": "m-old", "text": "earlier reply"},
+                ]}]}, "model": "gpt-fake", "reasoningEffort": "low"}),
+                );
+            }
+            Some("turn/start") => self.turn(&id, p),
+            Some("turn/steer") => {
+                send(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}));
+            }
+            Some("turn/interrupt") => reply(&id, json!({})),
+            Some("thread/backgroundTerminals/list") => {
+                reply(&id, json!({"data": self.background, "nextCursor": null}));
+            }
+            Some("thread/backgroundTerminals/terminate") => {
+                let before = self.background.len();
+                self.background.retain(|t| t["processId"] != p["processId"]);
+                reply(&id, json!({"terminated": self.background.len() < before}));
+            }
+            Some(_) if !id.is_null() => {
+                send(&json!({"id": id, "error": {"code": -32601, "message": "method not found"}}));
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn main() {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let log = std::env::var("FAKE_CODEX_LOG").ok();
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(path) = &log
+                && let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if tx.send(v).is_err() {
+                break;
+            }
+        }
+    });
+    let mut fake = Fake {
+        rx,
+        backlog: VecDeque::new(),
+        next_id: 0,
+        thread: None,
+        turns: 0,
+        background: vec![],
+    };
+    while let Some(m) = fake.next() {
+        fake.handle(m);
+    }
+}

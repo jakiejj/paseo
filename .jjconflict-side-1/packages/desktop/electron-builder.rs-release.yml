@@ -1,0 +1,4 @@
+extends: ./electron-builder.rs.yml
+publish:
+  provider: generic
+  url: https://raw.githubusercontent.com/getpaseo/paseo/rs-update-feed

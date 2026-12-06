@@ -1,0 +1,52 @@
+# Paseo RS: the desktop app with the Rust daemon (rust/, binary `paseo`) in place of the
+# TypeScript one. Build it with `npm run build:desktop:rs` from the repo root, which stages
+# build-rs/bin/paseo and dist/main-rs.js first. Installs next to Paseo: its own app ID, name and
+# Electron user data; the daemon keeps its state in ~/.paseo-rs.
+npmRebuild: false
+appId: sh.paseo.rs
+productName: Paseo RS
+executableName: Paseo RS
+afterPack: ./scripts/after-pack-rs.js
+afterSign: ./scripts/after-sign-rs.js
+directories:
+  output: release-rs
+# main-rs.js carries the main process with its dependencies inlined, so no node_modules ship.
+extraMetadata:
+  main: dist/main-rs.js
+files:
+  - dist/main-rs.js
+  - dist/preload.js
+  - dist/features/browser-keyboard/guest-preload.js
+  - "!node_modules/**"
+extraResources:
+  - from: ../app/dist
+    to: app-dist
+  - from: assets/editor-targets
+    to: editor-target-icons
+  - from: build-rs/bin
+    to: bin
+  - from: assets/rs/icon.png # FORK(rs-icon)
+    to: icon.png
+mac:
+  artifactName: "Paseo-RS-${version}-${arch}.${ext}"
+  minimumSystemVersion: "13.0.0"
+  category: public.app-category.developer-tools
+  icon: assets/rs/icon.icns # FORK(rs-icon): blue RS icon, see scripts/generate-rs-icons.mjs
+  hardenedRuntime: true
+  notarize: false
+  binaries:
+    - Contents/Resources/bin/paseo
+  target:
+    - dmg
+    - zip
+linux:
+  # update-alternatives rejects spaces in its name; keep the binary/command identifier stable.
+  executableName: paseo-rs
+  category: Development
+  icon: assets/rs/icons # FORK(rs-icon)
+  artifactName: "Paseo-RS-${version}-${arch}.${ext}"
+  maintainer: "Mohamed Boudra <hello@moboudra.com>"
+  vendor: "Paseo"
+  target:
+    - AppImage
+    - deb

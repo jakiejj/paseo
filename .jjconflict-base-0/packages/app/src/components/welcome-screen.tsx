@@ -1,0 +1,312 @@
+import { useAddHost } from "@/hosts/add-host";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
+import { Pressable, Text, View, ScrollView } from "react-native";
+import { useRouter } from "expo-router";
+import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import {
+  Boxes,
+  QrCode,
+  Link2,
+  ClipboardPaste,
+  ExternalLink,
+  Settings,
+  Terminal,
+} from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
+import { Button } from "@/components/ui/button";
+import { resolveAppVersion } from "@/utils/app-version";
+import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
+import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { PaseoLogo } from "@/components/icons/paseo-logo";
+import { openExternalUrl } from "@/utils/open-external-url";
+import { isFdroidBuild } from "@/constants/build-profile";
+import { getSupportsDesktopEt, isWeb, isNative } from "@/constants/platform";
+import { isElectronRuntime } from "@/desktop/host";
+import { isNativeEtAvailable } from "@/hosts/native-et";
+import { openAddClusterSheet } from "@/clusters/cluster-form-sheet";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import {
+  resolveWelcomeActions,
+  type WelcomeActionKey,
+  type WelcomeActionSpec,
+} from "./welcome-actions";
+
+interface WelcomeAction extends WelcomeActionSpec {
+  label: string;
+  icon: typeof QrCode;
+  onPress: () => void;
+}
+
+const WELCOME_ACTION_ICONS: Record<WelcomeActionKey, typeof QrCode> = {
+  "add-cluster": Boxes,
+  "scan-qr": QrCode,
+  "direct-connection": Link2,
+  "remote-ssh": Terminal,
+  "remote-et": Terminal,
+  "paste-pairing-link": ClipboardPaste,
+};
+
+const styles = StyleSheet.create((theme) => ({
+  root: {
+    flex: 1,
+    backgroundColor: theme.colors.surface0,
+  },
+  scrollView: {
+    flex: 1,
+  },
+  container: {
+    flexGrow: 1,
+    padding: theme.spacing[6],
+    paddingBottom: 0,
+    alignItems: "center",
+  },
+  content: {
+    width: "100%",
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  title: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    textAlign: "center",
+  },
+  subtitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    textAlign: "center",
+  },
+  copyBlock: {
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginBottom: theme.spacing[12],
+  },
+  actions: {
+    width: "100%",
+    maxWidth: 420,
+    gap: theme.spacing[3],
+  },
+  actionButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[3],
+    paddingVertical: theme.spacing[4],
+    borderRadius: theme.borderRadius.xl,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  actionButtonPrimary: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  actionText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+  },
+  actionTextPrimary: {
+    color: theme.colors.accentForeground,
+  },
+  setupLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  setupLinkText: {
+    color: theme.colors.accent,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+  },
+  versionLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    textAlign: "center",
+    marginTop: theme.spacing[6],
+  },
+  settingsButton: {
+    alignSelf: "center",
+    marginTop: theme.spacing[6],
+  },
+}));
+
+function useAnyHostOnline(serverIds: string[]): string | null {
+  const runtime = getHostRuntimeStore();
+  return useSyncExternalStore(
+    (onStoreChange) => runtime.subscribeAll(onStoreChange),
+    () => {
+      let firstOnlineServerId: string | null = null;
+      let firstOnlineAt: string | null = null;
+      for (const serverId of serverIds) {
+        const snapshot = runtime.getSnapshot(serverId);
+        const lastOnlineAt = snapshot?.lastOnlineAt ?? null;
+        if (!isHostRuntimeConnected(snapshot) || !lastOnlineAt) {
+          continue;
+        }
+        if (!firstOnlineAt || lastOnlineAt < firstOnlineAt) {
+          firstOnlineAt = lastOnlineAt;
+          firstOnlineServerId = serverId;
+        }
+      }
+      return firstOnlineServerId;
+    },
+    () => {
+      let firstOnlineServerId: string | null = null;
+      let firstOnlineAt: string | null = null;
+      for (const serverId of serverIds) {
+        const snapshot = runtime.getSnapshot(serverId);
+        const lastOnlineAt = snapshot?.lastOnlineAt ?? null;
+        if (!isHostRuntimeConnected(snapshot) || !lastOnlineAt) {
+          continue;
+        }
+        if (!firstOnlineAt || lastOnlineAt < firstOnlineAt) {
+          firstOnlineAt = lastOnlineAt;
+          firstOnlineServerId = serverId;
+        }
+      }
+      return firstOnlineServerId;
+    },
+  );
+}
+
+export function WelcomeScreen() {
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const appVersion = resolveAppVersion();
+  const appVersionText = formatVersionWithPrefix(appVersion);
+  const hosts = useHosts();
+  const anyOnlineServerId = useAnyHostOnline(hosts.map((h) => h.serverId));
+
+  useEffect(() => {
+    if (!anyOnlineServerId) return;
+    router.replace(buildOpenProjectRoute());
+  }, [anyOnlineServerId, router]);
+
+  const finishOnboarding = useCallback(() => {
+    router.replace(buildOpenProjectRoute());
+  }, [router]);
+
+  const handleOpenPaseoSite = useCallback(() => {
+    void openExternalUrl("https://paseo.sh");
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    router.push("/settings");
+  }, [router]);
+
+  const handleOpenDirect = useAddHost({ method: "direct", onAdded: finishOnboarding });
+  const handleOpenRemoteSsh = useAddHost({ method: "ssh", onAdded: finishOnboarding });
+  const handleOpenRemoteEt = useAddHost({ method: "et", onAdded: finishOnboarding });
+  const handleOpenPasteLink = useAddHost({ method: "link", onAdded: finishOnboarding });
+  const handleScanQr = useAddHost({ method: "scan", onAdded: finishOnboarding });
+
+  const handlers: Record<WelcomeActionKey, () => void> = {
+    "add-cluster": openAddClusterSheet,
+    "scan-qr": handleScanQr,
+    "direct-connection": handleOpenDirect,
+    "remote-ssh": handleOpenRemoteSsh,
+    "remote-et": handleOpenRemoteEt,
+    "paste-pairing-link": handleOpenPasteLink,
+  };
+  const labels: Record<WelcomeActionKey, string> = {
+    "add-cluster": t("rustHost.clusters.addCluster"),
+    "scan-qr": t("pairing.connectionMethods.scanQr.title"),
+    "direct-connection": t("pairing.connectionMethods.direct.title"),
+    "remote-ssh": t("pairing.connectionMethods.remoteSsh.title"),
+    "remote-et": t("pairing.connectionMethods.remoteEt.title"),
+    "paste-pairing-link": t("pairing.connectionMethods.pasteLink.title"),
+  };
+  const actions: WelcomeAction[] = resolveWelcomeActions({
+    canScanQr: !(isWeb || isFdroidBuild),
+    isElectron: isElectronRuntime(),
+    canUseEt: getSupportsDesktopEt() || isNativeEtAvailable(),
+    isRustBuild: isRustDaemonAdapterBuild,
+  }).map((spec) => ({
+    key: spec.key,
+    testID: spec.testID,
+    primary: spec.primary,
+    label: labels[spec.key],
+    icon: WELCOME_ACTION_ICONS[spec.key],
+    onPress: handlers[spec.key],
+  }));
+
+  const scrollContentContainerStyle = useMemo(
+    () => [styles.container, { paddingBottom: theme.spacing[6] + insets.bottom }],
+    [theme.spacing, insets.bottom],
+  );
+
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={scrollContentContainerStyle}
+        showsVerticalScrollIndicator={false}
+        testID="welcome-screen"
+      >
+        <View style={styles.content}>
+          <PaseoLogo size={96} />
+          <View style={styles.copyBlock}>
+            <Text style={styles.title}>{t("onboarding.title")}</Text>
+            <Text style={styles.subtitle}>{t("onboarding.subtitle")}</Text>
+            {isNative ? (
+              <Pressable style={styles.setupLink} onPress={handleOpenPaseoSite}>
+                <Text style={styles.setupLinkText}>paseo.sh</Text>
+                <ExternalLink size={14} color={theme.colors.accent} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View style={styles.actions}>
+            {actions.map((action) => (
+              <WelcomeActionButton key={action.key} action={action} />
+            ))}
+          </View>
+
+          <Button
+            variant="ghost"
+            leftIcon={Settings}
+            onPress={handleOpenSettings}
+            style={styles.settingsButton}
+            testID="welcome-open-settings"
+          >
+            {t("onboarding.actions.settings")}
+          </Button>
+        </View>
+        <Text style={styles.versionLabel}>{appVersionText}</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+interface WelcomeActionButtonProps {
+  action: WelcomeAction;
+}
+
+function WelcomeActionButton({ action }: WelcomeActionButtonProps) {
+  const { theme } = useUnistyles();
+  const Icon = action.icon;
+  const buttonStyle = useMemo(
+    () => [styles.actionButton, action.primary ? styles.actionButtonPrimary : null],
+    [action.primary],
+  );
+  const textStyle = useMemo(
+    () => [styles.actionText, action.primary ? styles.actionTextPrimary : null],
+    [action.primary],
+  );
+  return (
+    <Pressable style={buttonStyle} onPress={action.onPress} testID={action.testID}>
+      <Icon
+        size={18}
+        color={action.primary ? theme.colors.accentForeground : theme.colors.foreground}
+      />
+      <Text style={textStyle}>{action.label}</Text>
+    </Pressable>
+  );
+}

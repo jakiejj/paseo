@@ -1,0 +1,245 @@
+// `agent.timeline {id}`: one agent's timeline items, ordered by `index`. The first open loads the
+// latest page (`agent.timeline.page`) and subscribes with `since_rev` past it, so a long history is
+// not sent whole; every later (re)send resumes from the largest `rev` held and merges by item id
+// (rust/API.md). The topic's seq repeats and has holes, so it never resumes with `from`.
+//
+// Streaming text arrives as `append` deltas. One that does not line up with the text held (a missed
+// upsert) is a `TopicParseError`: the store reopens the subscription, which resumes with
+// `since_rev` and gets the item's latest checkpoint.
+
+import { TopicParseError, type TopicDefinition } from "./store";
+import type { TopicSource } from "./source";
+import {
+  wireTimelineDelta,
+  wireTimelineItem,
+  wireTimelinePage,
+  type WireTimelineItem,
+  type WireTimelinePage,
+} from "./wire";
+import { z } from "zod";
+
+const TOPIC = "agent.timeline";
+/** Items per `agent.timeline.page` call: the first load and each older page. */
+export const TIMELINE_PAGE_LIMIT = 200;
+/** The daemon's cap on one page. */
+export const TIMELINE_PAGE_MAX = 1000;
+
+export interface AgentTimelineParams {
+  id: string;
+}
+
+export interface AgentTimeline {
+  /** Ordered by `index`; an unchanged item keeps its object identity across updates. */
+  items: readonly WireTimelineItem[];
+  /** Each item's position in `items`, by id. */
+  positions: ReadonlyMap<string, number>;
+  /** The largest `rev` held; the subscription resumes past it. */
+  maxRev: number;
+  /** Older items exist: page them with `before` = `items[0].index`. */
+  hasOlder: boolean;
+}
+
+export const EMPTY_TIMELINE: AgentTimeline = {
+  items: [],
+  positions: new Map(),
+  maxRev: 0,
+  hasOlder: false,
+};
+
+const snapshotSchema = z.array(wireTimelineItem);
+
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new TopicParseError(TOPIC, parsed.error.message);
+  return parsed.data;
+}
+
+function insertionPoint(items: readonly WireTimelineItem[], index: number): number {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if ((items[mid]?.index ?? 0) < index) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function positionsOf(items: readonly WireTimelineItem[]): Map<string, number> {
+  return new Map(items.map((item, position) => [item.id, position]));
+}
+
+/**
+ * Inserts a new item in index order and returns the positions: `own` when this merge already
+ * copied them, else a copy of `base`, which belongs to the previous state.
+ */
+function insertItem(
+  items: WireTimelineItem[],
+  own: Map<string, number> | null,
+  base: ReadonlyMap<string, number>,
+  item: WireTimelineItem,
+): Map<string, number> {
+  const point = insertionPoint(items, item.index);
+  items.splice(point, 0, item);
+  if (point < items.length - 1) return positionsOf(items);
+  const next = own ?? new Map(base);
+  next.set(item.id, point);
+  return next;
+}
+
+/**
+ * Upserts `incoming` by id. An item older than the oldest one held while older pages are still
+ * unloaded is skipped: its page brings its latest version.
+ */
+export function mergeTimelineItems(
+  state: AgentTimeline,
+  incoming: readonly WireTimelineItem[],
+  hasOlder = state.hasOlder,
+): AgentTimeline {
+  const merged = mergeItems(state, incoming, hasOlder);
+  // Rewind markers name the rows they retired (and the marker an undo retired): a client that
+  // missed the live removals drops them when the marker reaches it.
+  const drops = rewindDrops(incoming);
+  return drops.size > 0 ? removeTimelineItems(merged, drops) : merged;
+}
+
+/** The ids a rewind marker retired, or an undo marker dropped: the rows the conversation lost. */
+function rewindDrops(items: readonly WireTimelineItem[]): Set<string> {
+  const drops = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "system") continue;
+    const rewind = item.data.rewind as { retired?: unknown } | undefined;
+    const undone = item.data.rewind_undone as { dropped?: unknown } | undefined;
+    for (const id of [...arrayOfStrings(rewind?.retired), ...arrayOfStrings(undone?.dropped)]) {
+      drops.add(id);
+    }
+  }
+  return drops;
+}
+
+function arrayOfStrings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+}
+
+function mergeItems(
+  state: AgentTimeline,
+  incoming: readonly WireTimelineItem[],
+  hasOlder: boolean,
+): AgentTimeline {
+  let items: WireTimelineItem[] | null = null;
+  let positions: Map<string, number> | null = null;
+  let maxRev = state.maxRev;
+  const oldest = state.items[0]?.index;
+  for (const item of incoming) {
+    if (item.rev != null && item.rev > maxRev) maxRev = item.rev;
+    const at = (positions ?? state.positions).get(item.id);
+    if (at === undefined && state.hasOlder && oldest !== undefined && item.index < oldest) continue;
+    items ??= [...state.items];
+    if (at !== undefined) {
+      items[at] = item;
+      continue;
+    }
+    positions = insertItem(items, positions, state.positions, item);
+  }
+  if (!items && maxRev === state.maxRev && hasOlder === state.hasOlder) return state;
+  return {
+    items: items ?? state.items,
+    positions: positions ?? state.positions,
+    maxRev,
+    hasOlder,
+  };
+}
+
+/** An older page: its items go before what is held. */
+export function prependTimelinePage(state: AgentTimeline, page: WireTimelinePage): AgentTimeline {
+  // Merging below the oldest item held needs the skip rule off for this page's own items.
+  const opened = state.hasOlder ? { ...state, hasOlder: false } : state;
+  return mergeTimelineItems(opened, page.items, page.has_more && page.items.length > 0);
+}
+
+/** Drops the item `id` (a rewind retired it). The rows after it keep their order and positions. */
+export function removeTimelineItem(state: AgentTimeline, id: string): AgentTimeline {
+  return removeTimelineItems(state, new Set([id]));
+}
+
+function removeTimelineItems(state: AgentTimeline, ids: ReadonlySet<string>): AgentTimeline {
+  if (!state.items.some((item) => ids.has(item.id))) return state;
+  const items = state.items.filter((item) => !ids.has(item.id));
+  return { ...state, items, positions: positionsOf(items) };
+}
+
+function applyAppend(
+  state: AgentTimeline,
+  delta: { id: string; offset: number; text: string; rev?: number | null },
+): AgentTimeline {
+  const at = state.positions.get(delta.id);
+  const item = at === undefined ? undefined : state.items[at];
+  const text = item?.data.text;
+  if (!item || at === undefined || typeof text !== "string" || text.length < delta.offset) {
+    throw new TopicParseError(TOPIC, `append to ${delta.id} does not match the text held`);
+  }
+  const nextText = text.slice(0, delta.offset) + delta.text;
+  const rev = delta.rev ?? item.rev;
+  if (nextText === text && rev === item.rev) return state;
+  const items = [...state.items];
+  items[at] = { ...item, data: { ...item.data, text: nextText }, rev };
+  return {
+    ...state,
+    items,
+    maxRev: rev != null && rev > state.maxRev ? rev : state.maxRev,
+  };
+}
+
+/** The latest page, as the value the subscription starts from. */
+export async function loadLatestTimelinePage(
+  source: TopicSource,
+  agentId: string,
+): Promise<AgentTimeline> {
+  const page = parse(
+    wireTimelinePage,
+    await source.call("agent.timeline.page", { id: agentId, limit: TIMELINE_PAGE_LIMIT }),
+  );
+  return mergeTimelineItems(EMPTY_TIMELINE, page.items, page.has_more && page.items.length > 0);
+}
+
+/** The page of items before the oldest one held. */
+export async function loadOlderTimelinePage(
+  source: TopicSource,
+  agentId: string,
+  state: AgentTimeline,
+  limit = TIMELINE_PAGE_LIMIT,
+): Promise<WireTimelinePage | null> {
+  const oldest = state.items[0];
+  if (!state.hasOlder || !oldest) return null;
+  return parse(
+    wireTimelinePage,
+    await source.call("agent.timeline.page", {
+      id: agentId,
+      before: oldest.index,
+      limit: Math.min(TIMELINE_PAGE_MAX, Math.max(1, limit)),
+    }),
+  );
+}
+
+function agentIdOf(params: unknown): string {
+  const id = (params as Partial<AgentTimelineParams> | null)?.id;
+  if (typeof id !== "string") throw new Error(`${TOPIC} needs {id}`);
+  return id;
+}
+
+export const agentTimelineTopic: TopicDefinition<AgentTimeline> = {
+  topic: TOPIC,
+  snapshot: (value) => mergeTimelineItems(EMPTY_TIMELINE, parse(snapshotSchema, value)),
+  delta(state, value) {
+    const delta = parse(wireTimelineDelta, value);
+    if (delta.op === "upsert") return mergeTimelineItems(state, [delta.item]);
+    if (delta.op === "remove") return removeTimelineItem(state, delta.id);
+    return applyAppend(state, delta);
+  },
+  resume: {
+    load: (source, params) => loadLatestTimelinePage(source, agentIdOf(params)),
+    params: (params, state) =>
+      state && state.maxRev > 0 ? { id: agentIdOf(params), since_rev: state.maxRev } : params,
+    snapshot: (state, value) => mergeTimelineItems(state, parse(snapshotSchema, value)),
+  },
+};

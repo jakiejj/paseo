@@ -1,0 +1,368 @@
+[
+  {
+    "id": "8a2bc0ae93c14dcafba277f8bb42b3bb768fabeb16895323e7ae0366e374b054c183b8ba59a70b49c4062ddf61bb0cdc7383b7677a7e301870eaab92940a5e36",
+    "short_id": "8a2bc0ae93c1",
+    "parents": [
+      "69f053adb688b6685fe60bf01dbf7d440ae85a08029408e89b8db4aa315241e91c9ad1462b6109e29b67e7222a7f93d8a8f12444afe5dee9e64449b4234b1e21"
+    ],
+    "description": "push bookmark feature-x to git remote origin",
+    "workspace_name": "default",
+    "username": "paseo",
+    "at": 1796431077798,
+    "is_snapshot": false,
+    "args": "jj git push -b feature-x --allow-new"
+  },
+  {
+    "id": "69f053adb688b6685fe60bf01dbf7d440ae85a08029408e89b8db4aa315241e91c9ad1462b6109e29b67e7222a7f93d8a8f12444afe5dee9e64449b4234b1e21",
+    "short_id": "69f053adb688",
+    "parents": [
+      "1213225e39641b53e2fa06b1471013615fa6b7ad91a1dfbea21f77b2c28c09792b731efb33bd8fcd784eff27845bdef97f4066234f38f38551cd244dd81ec596"
+    ],
+    "description": "fetch from git remote(s) origin",
+    "workspace_name": "default",
+    "username": "paseo",
+    "at": 1796431017798,
+    "is_snapshot": false,
+    "args": "jj git fetch"
+  },
+  {
+    "id": "1213225e39641b53e2fa06b1471013615fa6b7ad91a1dfbea21f77b2c28c09792b731efb33bd8fcd784eff27845bdef97f4066234f38f38551cd244dd81ec596",
+    "short_id": "1213225e3964",
+    "parents": [
+      "f8751275617bd058c36c23ed6927b19d3a7865d69828263a7aee4b47d167d8f478d9708a831e009d810cbb88d2b316ea1efdc9a395e2af51670db2f3ed24e133"
+    ],
+    "description": "restore to operation b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957798,
+    "is_snapshot": false,
+    "args": "jj op restore b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d"
+  },
+  {
+    "id": "f8751275617bd058c36c23ed6927b19d3a7865d69828263a7aee4b47d167d8f478d9708a831e009d810cbb88d2b316ea1efdc9a395e2af51670db2f3ed24e133",
+    "short_id": "f8751275617b",
+    "parents": [
+      "b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d"
+    ],
+    "description": "restore to operation c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957697,
+    "is_snapshot": false,
+    "args": "jj op restore c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f"
+  },
+  {
+    "id": "b4314dd67f2b315f1f3560534519526421d7b488310f8fd6b3fcda29a9defca79e811e620f4635b36263e512d1b27fca22f84519b86b66330031d8032ef8c77d",
+    "short_id": "b4314dd67f2b",
+    "parents": [
+      "2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256"
+    ],
+    "description": "revert operation 2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957479,
+    "is_snapshot": false,
+    "args": "jj op revert 2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256"
+  },
+  {
+    "id": "2d268b05c628ea42909d1dd29d43a2e184e22bf1f2ddea0e4cdd26bfff7f416b69669de7de9faef36bb5cc6676d2e97a0b0eee989084882ccbe8b1d9e7bf9256",
+    "short_id": "2d268b05c628",
+    "parents": [
+      "d03776a9b2e9560f13a0686c49e0851e7972c76e3a0559fc17d502f9df9a28c1ca577167dcb7bdf14662bfbc8298c67d4910fcb883c7c0611a20936ec02b51d1"
+    ],
+    "description": "create bookmark tmp-scratch pointing to commit a3ef83ff349c777cfc8e7fade3c68507eaf5788d",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957290,
+    "is_snapshot": false,
+    "args": "jj bookmark create tmp-scratch -r main"
+  },
+  {
+    "id": "d03776a9b2e9560f13a0686c49e0851e7972c76e3a0559fc17d502f9df9a28c1ca577167dcb7bdf14662bfbc8298c67d4910fcb883c7c0611a20936ec02b51d1",
+    "short_id": "d03776a9b2e9",
+    "parents": [
+      "003cc1ebc47260327db12b772bd687f6a70c2b0c69ba91fce085ccc34c6c747855c61649fc1e0616dfcfbda23f99461bc7d87f13dd0b7282378a7c0121292d86"
+    ],
+    "description": "create bookmark feature-x pointing to commit ebdddd8aaa5b935ca1fa709beb5c39dc11535166",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430957210,
+    "is_snapshot": false,
+    "args": "jj bookmark create feature-x -r wprnvpnzzooylvwuuvuwvqkzkmrzsrxt"
+  },
+  {
+    "id": "003cc1ebc47260327db12b772bd687f6a70c2b0c69ba91fce085ccc34c6c747855c61649fc1e0616dfcfbda23f99461bc7d87f13dd0b7282378a7c0121292d86",
+    "short_id": "003cc1ebc472",
+    "parents": [
+      "3d1c5c90dce4234e462770d5c1f6eed41de4b35752b93bde25ec601398ba8e5598837b05c846a29c04ccccac18d74c9ef4390641205383a17ddcb37d01b6ef4d"
+    ],
+    "description": "describe commit 248fa04ae846e770a465091870926d3d441c12cf",
+    "workspace_name": "paseo-alpha",
+    "username": "dev",
+    "at": 1796430956834,
+    "is_snapshot": false,
+    "args": "jj -R /tmp/jjfx-build/alpha describe -m 'Alpha work'"
+  },
+  {
+    "id": "3d1c5c90dce4234e462770d5c1f6eed41de4b35752b93bde25ec601398ba8e5598837b05c846a29c04ccccac18d74c9ef4390641205383a17ddcb37d01b6ef4d",
+    "short_id": "3d1c5c90dce4",
+    "parents": [
+      "07db37878f098f88297aea8fe9883fd07ebcbdaa9ad6d23583ef4ccca0ff54ba608058525e6a78486eb22a8567017d4d4cc9422f4f78bceff94eb01cb28c6db6"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "paseo-alpha",
+    "username": "dev",
+    "at": 1796430956812,
+    "is_snapshot": true,
+    "args": "jj -R /tmp/jjfx-build/alpha describe -m 'Alpha work'"
+  },
+  {
+    "id": "07db37878f098f88297aea8fe9883fd07ebcbdaa9ad6d23583ef4ccca0ff54ba608058525e6a78486eb22a8567017d4d4cc9422f4f78bceff94eb01cb28c6db6",
+    "short_id": "07db37878f09",
+    "parents": [
+      "c0c551bcb32a0cf0f1e1b5058b9a1543e3396beda0070fe918444e0f4a3df27c9f1160b034326d8c968d27d49eb422ce295ec11888052b9b8952d0eb129a2c1d"
+    ],
+    "description": "new empty commit",
+    "workspace_name": "paseo-alpha",
+    "username": "dev",
+    "at": 1796430956631,
+    "is_snapshot": false,
+    "args": "jj -R /tmp/jjfx-build/alpha new main"
+  },
+  {
+    "id": "c0c551bcb32a0cf0f1e1b5058b9a1543e3396beda0070fe918444e0f4a3df27c9f1160b034326d8c968d27d49eb422ce295ec11888052b9b8952d0eb129a2c1d",
+    "short_id": "c0c551bcb32a",
+    "parents": [
+      "3ce673a30c15f9a9a65124d98a831eccbfaaec4726ef366c3dcc5db0ad9e499efb05b419309d63d5612994d821223179dea8c33b4a46dd0259655967aca47994"
+    ],
+    "description": "create initial working-copy commit in workspace paseo-alpha",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956534,
+    "is_snapshot": false,
+    "args": "jj workspace add --no-colocate --name paseo-alpha /tmp/jjfx-build/alpha"
+  },
+  {
+    "id": "3ce673a30c15f9a9a65124d98a831eccbfaaec4726ef366c3dcc5db0ad9e499efb05b419309d63d5612994d821223179dea8c33b4a46dd0259655967aca47994",
+    "short_id": "3ce673a30c15",
+    "parents": [
+      "92cfff1c2260a998784b3bd98db9dec20a74ecd20fcb133cb3700a05b092eebdf31e49c391dbf521cfbc9cc348bbe9983b4a14b1b613969cda2ee0906e498f38"
+    ],
+    "description": "add workspace 'paseo-alpha'",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956502,
+    "is_snapshot": false
+  },
+  {
+    "id": "92cfff1c2260a998784b3bd98db9dec20a74ecd20fcb133cb3700a05b092eebdf31e49c391dbf521cfbc9cc348bbe9983b4a14b1b613969cda2ee0906e498f38",
+    "short_id": "92cfff1c2260",
+    "parents": [
+      "589163669309bf759d7cb3b4090b3a761c157cab9216050689df19a69257499db365a8d193866670cded025e9a0716009a122644d65d07370159d41c5fc8a7ac"
+    ],
+    "description": "rebase commit a754ad06f0cde5180dd9d3beb4f06d02eebac7bc and descendants",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956311,
+    "is_snapshot": false,
+    "args": "jj rebase -b @ -o main"
+  },
+  {
+    "id": "589163669309bf759d7cb3b4090b3a761c157cab9216050689df19a69257499db365a8d193866670cded025e9a0716009a122644d65d07370159d41c5fc8a7ac",
+    "short_id": "589163669309",
+    "parents": [
+      "3f7f21620c93e8f123f222a39c8b87878e86ebfeaf3afb324972302ce4a6c8c1b3c223b54bd7fe1bd50772383a999f9466817f609f78422f07c2590cc50c5cf6"
+    ],
+    "description": "edit commit 6d7e755448e7fa7c07f5c706eea176881c66411f",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956202,
+    "is_snapshot": false,
+    "args": "jj edit oxuwzxqwxrrkuqlmrzvvywpvqltqknxt"
+  },
+  {
+    "id": "3f7f21620c93e8f123f222a39c8b87878e86ebfeaf3afb324972302ce4a6c8c1b3c223b54bd7fe1bd50772383a999f9466817f609f78422f07c2590cc50c5cf6",
+    "short_id": "3f7f21620c93",
+    "parents": [
+      "7ca4972ccdb010537909663008776f7c5fd17e33a7c6254a272daa03210f9368242d4405a17e01e44597ec4db254452e856c1267fe4d40a2aa338004ad6dd6bf"
+    ],
+    "description": "point bookmark main to commit a3ef83ff349c777cfc8e7fade3c68507eaf5788d",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956088,
+    "is_snapshot": false,
+    "args": "jj bookmark set main -r @"
+  },
+  {
+    "id": "7ca4972ccdb010537909663008776f7c5fd17e33a7c6254a272daa03210f9368242d4405a17e01e44597ec4db254452e856c1267fe4d40a2aa338004ad6dd6bf",
+    "short_id": "7ca4972ccdb0",
+    "parents": [
+      "d451509c54709a4f39cd6848622ccf03161559f89def0997e7b464071c857e14b66cf411fdce389bd91c72b63bdfa8ee9c0c5955900876618072c3dea15852d6"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430956065,
+    "is_snapshot": true,
+    "args": "jj bookmark set main -r @"
+  },
+  {
+    "id": "d451509c54709a4f39cd6848622ccf03161559f89def0997e7b464071c857e14b66cf411fdce389bd91c72b63bdfa8ee9c0c5955900876618072c3dea15852d6",
+    "short_id": "d451509c5470",
+    "parents": [
+      "939ccf079cb17dbd3ef07945ab4df7b5a6d0fb34aefdcb290efaf080799ed970eb02ec0771e335904bf806bac4cd3537824af0e3b78755530aa5d178eca579ed"
+    ],
+    "description": "new empty commit",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955925,
+    "is_snapshot": false,
+    "args": "jj new main -m 'Change b to X on trunk'"
+  },
+  {
+    "id": "939ccf079cb17dbd3ef07945ab4df7b5a6d0fb34aefdcb290efaf080799ed970eb02ec0771e335904bf806bac4cd3537824af0e3b78755530aa5d178eca579ed",
+    "short_id": "939ccf079cb1",
+    "parents": [
+      "3fe43898d756c8f5ef37c27a9ff9429f8eb77e73c3c6813d2e83579b426b29108b56c7b4cd08009c40b07eebede5980effe633f0cd82b758191d867d8dcaca66"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "default",
+    "username": "paseo",
+    "at": 1796430955797,
+    "is_snapshot": true,
+    "args": "jj log --no-graph -r @ -T change_id",
+    "label": "Before refactor",
+    "kind": "manual"
+  },
+  {
+    "id": "3fe43898d756c8f5ef37c27a9ff9429f8eb77e73c3c6813d2e83579b426b29108b56c7b4cd08009c40b07eebede5980effe633f0cd82b758191d867d8dcaca66",
+    "short_id": "3fe43898d756",
+    "parents": [
+      "d641c9767a50273176a46350f9d6a06d00868f678393e7f97a482ebcc84c1891c9eb6d1c31ea91ff445ccbb61e3bf0579773d10ec835cb05e6ed981a4b140139"
+    ],
+    "description": "new empty commit",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955711,
+    "is_snapshot": false,
+    "args": "jj new"
+  },
+  {
+    "id": "d641c9767a50273176a46350f9d6a06d00868f678393e7f97a482ebcc84c1891c9eb6d1c31ea91ff445ccbb61e3bf0579773d10ec835cb05e6ed981a4b140139",
+    "short_id": "d641c9767a50",
+    "parents": [
+      "49f723f240132a8aae438ec927e24fc3a36d11cb809549f67d689f737578d65fca19b94fc93ed465b0164d3ec66fbd9bce7d9065348660e6715ff2c551ec6f8a"
+    ],
+    "description": "describe commit 52dcf049867bb1e77f51eaaf69eb6feffb926f85",
+    "workspace_name": "default",
+    "username": "agt_0f3a9c2e",
+    "at": 1796430955615,
+    "is_snapshot": false,
+    "args": "jj describe -m 'Update README'",
+    "agent_id": "agt_0f3a9c2e"
+  },
+  {
+    "id": "49f723f240132a8aae438ec927e24fc3a36d11cb809549f67d689f737578d65fca19b94fc93ed465b0164d3ec66fbd9bce7d9065348660e6715ff2c551ec6f8a",
+    "short_id": "49f723f24013",
+    "parents": [
+      "334c4c5caf2ecf649e2225a0ad0699743d6305e9627d0819056fa388c8c711621f279a5367aa690098b82012c36594764edc9e13879dec31511be7049e15871d"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955593,
+    "is_snapshot": true,
+    "args": "jj describe -m 'Update README'"
+  },
+  {
+    "id": "334c4c5caf2ecf649e2225a0ad0699743d6305e9627d0819056fa388c8c711621f279a5367aa690098b82012c36594764edc9e13879dec31511be7049e15871d",
+    "short_id": "334c4c5caf2e",
+    "parents": [
+      "1cd5ba43cbc913d5a4c7b95547a741616f873b7006e610b3c312750b6aa02730d3283b1ef128903ac0dad5ece07a113ab54cd3ecdfdb8f7a6671324d7a6280e0"
+    ],
+    "description": "commit c492498d0c26c2010786d3dc0312e0d45a591251",
+    "workspace_name": "default",
+    "username": "agt_0f3a9c2e",
+    "at": 1796430955522,
+    "is_snapshot": false,
+    "args": "jj commit -m 'Fix flaky test'",
+    "agent_id": "agt_0f3a9c2e"
+  },
+  {
+    "id": "1cd5ba43cbc913d5a4c7b95547a741616f873b7006e610b3c312750b6aa02730d3283b1ef128903ac0dad5ece07a113ab54cd3ecdfdb8f7a6671324d7a6280e0",
+    "short_id": "1cd5ba43cbc9",
+    "parents": [
+      "7e9a05768973ddf004c41b9c729511bed388c83aeceda7dce58efb00d9672111a3e1400011b01d5577b089578b4a3f9d9f6b1c6c011b57c23a0ae93c8f0c3e94"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955499,
+    "is_snapshot": true,
+    "args": "jj commit -m 'Fix flaky test'",
+    "kind": "turn"
+  },
+  {
+    "id": "7e9a05768973ddf004c41b9c729511bed388c83aeceda7dce58efb00d9672111a3e1400011b01d5577b089578b4a3f9d9f6b1c6c011b57c23a0ae93c8f0c3e94",
+    "short_id": "7e9a05768973",
+    "parents": [
+      "e53466cdf20142aaa424103f4ce43600bdac7891269d12c24ef485967c2c2f6395b4798aaf1272979d64fdc58961e37e98c4c43d7a7767d0ab8399fe278d8809"
+    ],
+    "description": "new empty commit",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955437,
+    "is_snapshot": false,
+    "args": "jj new main -m 'Fix flaky test'"
+  },
+  {
+    "id": "e53466cdf20142aaa424103f4ce43600bdac7891269d12c24ef485967c2c2f6395b4798aaf1272979d64fdc58961e37e98c4c43d7a7767d0ab8399fe278d8809",
+    "short_id": "e53466cdf201",
+    "parents": [
+      "c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f"
+    ],
+    "description": "create bookmark main pointing to commit 573cb77dded8ce7b8a0c2d25018f22b5c225bb45",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955377,
+    "is_snapshot": false,
+    "args": "jj bookmark create main -r @-"
+  },
+  {
+    "id": "c7f847ab291844685c9cb0dbc84c243bda6da35f364d847429e1e032b2e58d6f98ed6dd3eb0834997515a39858e47b8873871eaeea950a1fd1a21cd9b420a51f",
+    "short_id": "c7f847ab2918",
+    "parents": [
+      "f09b1402fff632b040e0c50d138cdd218796ae32dd4da69f07de0e3ac6887f47706646bd6742c6457e06b2f7c51e775a4da6d67f4468ef45ec0b803d3e89cbc5"
+    ],
+    "description": "commit e2b9d8d13269585ac9b72c4362e75e88f23268ba",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955308,
+    "is_snapshot": false,
+    "args": "jj commit -m 'Initial commit'"
+  },
+  {
+    "id": "f09b1402fff632b040e0c50d138cdd218796ae32dd4da69f07de0e3ac6887f47706646bd6742c6457e06b2f7c51e775a4da6d67f4468ef45ec0b803d3e89cbc5",
+    "short_id": "f09b1402fff6",
+    "parents": [
+      "d8fce067c8dc5db78ea807b107b945d6ab4cb2e8f1b44f4d90b9ff8f2461f7d018f3476e1ef995ec714212df1ecee6ec190253e9b15c6913682f83eb1e6ba8ba"
+    ],
+    "description": "snapshot working copy",
+    "workspace_name": "default",
+    "username": "dev",
+    "at": 1796430955285,
+    "is_snapshot": true,
+    "args": "jj commit -m 'Initial commit'"
+  },
+  {
+    "id": "d8fce067c8dc5db78ea807b107b945d6ab4cb2e8f1b44f4d90b9ff8f2461f7d018f3476e1ef995ec714212df1ecee6ec190253e9b15c6913682f83eb1e6ba8ba",
+    "short_id": "d8fce067c8dc",
+    "parents": [
+      "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "description": "add workspace 'default'",
+    "username": "dev",
+    "at": 1796430955083,
+    "is_snapshot": false
+  }
+]

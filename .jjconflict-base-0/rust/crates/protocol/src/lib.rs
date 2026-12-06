@@ -1,0 +1,103 @@
+//! Wire protocol (DESIGN.md D1).
+//!
+//! One connection carries two primitives: calls and subscriptions. Control
+//! messages are JSON. Binary data (terminal output, file chunks, audio) rides on
+//! numbered channels. When `hello` negotiates a codec (`zstd`, else
+//! `deflate`), every server frame, control included, is a binary WebSocket
+//! frame compressed with a per-channel stream (channel 0 carries control JSON).
+
+pub mod codec;
+pub mod envelope;
+pub mod error;
+pub mod frame;
+pub mod types;
+
+pub use envelope::*;
+pub use error::*;
+pub use frame::*;
+
+/// Bumped on any breaking wire change. Every host in a cluster runs the same
+/// build; a mismatch is refused (D7).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The build version. A cluster member on another version shows
+/// `update_required` until `cluster.update` brings it level (V3 W3).
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The short commit the build came from (build.rs), or empty when unknown.
+pub const BUILD_REVISION: &str = env!("PASEO_BUILD_REVISION");
+
+/// The one version string shown to people: `0.1.0-<revision>`, or the plain version when the
+/// build has no revision. Every display (CLI, `host.info`, `daemon.status`, logs) reads this;
+/// comparisons keep using [`BUILD_VERSION`] because `-suffix` sorts as a prerelease.
+pub fn version_label(version: &str, revision: &str) -> String {
+    if revision.is_empty() {
+        version.to_string()
+    } else {
+        format!("{version}-{revision}")
+    }
+}
+
+/// [`version_label`] for this binary.
+pub fn build_label() -> String {
+    version_label(BUILD_VERSION, BUILD_REVISION)
+}
+
+/// Order two versions like semver: dotted numbers compare numerically, a
+/// `-pre` suffix sorts before the same version without one, and anything not
+/// numeric compares as text.
+pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn split(v: &str) -> (&str, Option<&str>) {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (v, None),
+        }
+    }
+    let ((ca, pa), (cb, pb)) = (split(a), split(b));
+    let mut xs = ca.split('.');
+    let mut ys = cb.split('.');
+    loop {
+        let ord = match (xs.next(), ys.next()) {
+            (None, None) => break,
+            (x, y) => {
+                let (x, y) = (x.unwrap_or("0"), y.unwrap_or("0"));
+                match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(x), Ok(y)) => x.cmp(&y),
+                    _ => x.cmp(y),
+                }
+            }
+        };
+        if ord.is_ne() {
+            return ord;
+        }
+    }
+    match (pa, pb) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{version_cmp, version_label};
+    use std::cmp::Ordering::*;
+
+    #[test]
+    fn versions_order_like_semver() {
+        assert_eq!(version_cmp("0.1.0", "0.1.0"), Equal);
+        assert_eq!(version_cmp("0.2.0", "0.10.0"), Less);
+        assert_eq!(version_cmp("1.0.0-beta.1", "1.0.0"), Less);
+        assert_eq!(version_cmp("v1.2", "1.2.0"), Equal);
+        assert_eq!(version_cmp("1.2.1", "1.2.0"), Greater);
+    }
+
+    #[test]
+    fn version_label_appends_revision_only_when_known() {
+        assert_eq!(version_label("0.1.0", "abc123def"), "0.1.0-abc123def");
+        assert_eq!(version_label("0.1.0", ""), "0.1.0");
+    }
+}

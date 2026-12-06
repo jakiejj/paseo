@@ -1,0 +1,747 @@
+//! The `jj` and `git` shims agents get first on their `PATH` (docs/jj.md,
+//! "Shims"). Both are links to this binary, which dispatches on `argv[0]`
+//! before anything else starts.
+//!
+//! - `jj` takes the working-copy lock (`.jj/paseo.lock`), refuses the
+//!   commands Paseo owns, and in a shared working copy the ones that move or
+//!   swallow `@` for everyone. Then it becomes the real jj (`exec`), with the
+//!   agent as `operation.username` and the real git as
+//!   `git.executable-path`, still holding the lock.
+//! - `git` runs read-only commands with the real git and refuses the rest
+//!   with the jj equivalent, inside jj workspaces only.
+//!
+//! The shims are guidance, not a sandbox: an agent can run `/usr/bin/git`.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use paseo_jj::WcLock;
+use paseo_jj::agents::{
+    AGENTS_FILE, ENV_AGENT, ENV_GIT, ENV_JJ, SHIM_DIR, is_shared, workspace_root,
+};
+
+/// How long a jj command waits for the working-copy lock before giving up.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// When it says that it is waiting.
+const LOCK_NOTICE: Duration = Duration::from_secs(2);
+
+/// Run as a shim when invoked as `jj` or `git`; `None` for anything else.
+/// Returns the exit code (an `exec` that works never returns).
+pub fn dispatch() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let argv0 = PathBuf::from(args.next()?);
+    let name = argv0.file_stem()?.to_str()?.to_ascii_lowercase();
+    let args: Vec<OsString> = args.collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match name.as_str() {
+        "jj" => Some(jj_main(&args, &cwd)),
+        "git" => Some(git_main(&args, &cwd)),
+        _ => None,
+    }
+}
+
+/// Link `jj` and `git` in `<home>/shims` to `exe` (the daemon binary). Run
+/// at every daemon start, so the links follow the binary.
+pub fn install(home: &Path, exe: &Path) -> std::io::Result<PathBuf> {
+    let dir = home.join(SHIM_DIR);
+    std::fs::create_dir_all(&dir)?;
+    for name in ["jj", "git"] {
+        let file = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        let dest = dir.join(&file);
+        let tmp = dir.join(format!(".{file}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(exe, &tmp)?;
+        // Windows symlinks need a privilege; a hard link (same volume) or a
+        // copy does the job, since dispatch reads argv[0], not the target.
+        #[cfg(not(unix))]
+        if std::fs::hard_link(exe, &tmp).is_err() {
+            std::fs::copy(exe, &tmp)?;
+        }
+        std::fs::rename(&tmp, &dest)?;
+    }
+    Ok(dir)
+}
+
+// ------------------------------------------------------------------ jj
+
+fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
+    let Some(real) = real_tool("jj", ENV_JJ) else {
+        eprintln!("paseo jj shim: no real jj found on PATH");
+        return 127;
+    };
+    let strs = lossy(args);
+    let parsed = JjArgs::parse(&strs);
+    let start = parsed
+        .repository
+        .as_deref()
+        .map_or_else(|| cwd.to_path_buf(), |r| cwd.join(r));
+    let root = workspace_root(&start);
+    let agent = std::env::var(ENV_AGENT).ok().filter(|a| !a.is_empty());
+    if let Some(root) = &root {
+        let shared = is_shared(root);
+        if let Err(msg) = jj_verdict(&parsed, shared) {
+            eprintln!("{msg}");
+            return 1;
+        }
+        if parsed.command() == Some("undo")
+            && let Err(msg) = check_undo(&real, root, agent.as_deref())
+        {
+            eprintln!("{msg}");
+            return 1;
+        }
+    }
+    let mut cmd = Command::new(&real);
+    cmd.args(jj_prefix(
+        agent.as_deref(),
+        real_tool("git", ENV_GIT).as_deref(),
+    ))
+    .args(args);
+    // Reads that skip the working copy can't race a snapshot.
+    let lock = match &root {
+        Some(root) if !parsed.ignore_working_copy => {
+            match WcLock::acquire_blocking(root, LOCK_TIMEOUT, LOCK_NOTICE, || {
+                eprintln!("Waiting for another jj command in this workspace...");
+            }) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    eprintln!("paseo jj shim: {}", e.message);
+                    return 1;
+                }
+            }
+        }
+        _ => None,
+    };
+    exec_holding(cmd, lock)
+}
+
+/// `--config` options the shim puts ahead of the agent's own.
+pub fn jj_prefix(agent: Option<&str>, git: Option<&Path>) -> Vec<OsString> {
+    let mut out = Vec::new();
+    if let Some(a) = agent {
+        out.push("--config".into());
+        out.push(format!("operation.username={a}").into());
+    }
+    // jj's own fetch and push would otherwise find the git shim on PATH.
+    if let Some(g) = git {
+        out.push("--config".into());
+        let mut kv = OsString::from("git.executable-path=");
+        kv.push(toml_string(g));
+        out.push(kv);
+    }
+    out
+}
+
+/// A path as a TOML string, so backslashes on Windows survive jj's parse.
+fn toml_string(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `jj undo` only undoes this agent's own newest operation.
+fn check_undo(real: &Path, root: &Path, agent: Option<&str>) -> Result<(), String> {
+    let Some(agent) = agent else { return Ok(()) };
+    let out = Command::new(real)
+        .arg("-R")
+        .arg(root)
+        .args([
+            "--no-pager",
+            "--color=never",
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--no-graph",
+            "--limit=1",
+            "--template",
+            paseo_jj::template::OPERATION,
+        ])
+        .output()
+        .map_err(|e| format!("paseo jj shim: {e}"))?;
+    let ops = paseo_jj::template::parse_operations(&String::from_utf8_lossy(&out.stdout))
+        .unwrap_or_default();
+    match ops.first() {
+        Some(op) if op.username != agent => Err(format!(
+            "Paseo refused `jj undo`: the newest operation ({}) was made by {}, not by you. \
+             Ask the user instead.",
+            op.description,
+            if op.username.is_empty() {
+                "someone else"
+            } else {
+                &op.username
+            }
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A jj command line, split enough to classify it. Global options can come
+/// anywhere (clap globals), so options are recognised wherever they are.
+#[derive(Debug, Default)]
+pub struct JjArgs {
+    /// Words that are neither options nor option values: the command,
+    /// subcommand, then revsets or paths.
+    pub positional: Vec<String>,
+    /// Options as given, with their values.
+    pub options: Vec<(String, Option<String>)>,
+    pub repository: Option<String>,
+    pub ignore_working_copy: bool,
+}
+
+/// Options that take a value, global and per command. A wrong guess only
+/// matters for the commands classified below.
+const JJ_VALUE_OPTS: &[&str] = &[
+    "-R",
+    "--repository",
+    "--at-operation",
+    "--at-op",
+    "--color",
+    "--config",
+    "--config-file",
+    "--config-toml",
+    "-m",
+    "--message",
+    "-r",
+    "--revision",
+    "--revisions",
+    "-s",
+    "--source",
+    "-b",
+    "--branch",
+    "-o",
+    "--onto",
+    "-d",
+    "--destination",
+    "-A",
+    "--insert-after",
+    "--after",
+    "-B",
+    "--insert-before",
+    "--before",
+    "-f",
+    "--from",
+    "-t",
+    "--to",
+    "--into",
+    "--tool",
+    "--author",
+    "-T",
+    "--template",
+    "-n",
+    "--limit",
+    "--remote",
+    "--context",
+];
+
+impl JjArgs {
+    pub fn parse<S: AsRef<str>>(args: &[S]) -> JjArgs {
+        let mut out = JjArgs::default();
+        let mut it = args.iter().map(AsRef::as_ref);
+        while let Some(a) = it.next() {
+            if a == "--" {
+                out.positional.extend(it.by_ref().map(String::from));
+                break;
+            }
+            if !a.starts_with('-') || a == "-" {
+                out.positional.push(a.to_string());
+                continue;
+            }
+            let (name, value) = if let Some((n, v)) = a.split_once('=')
+                && n.starts_with("--")
+            {
+                (n.to_string(), Some(v.to_string()))
+            } else if JJ_VALUE_OPTS.contains(&a) {
+                (a.to_string(), it.next().map(String::from))
+            } else if !a.starts_with("--")
+                && let (Some(short), Some(v)) = (a.get(..2), a.get(2..))
+                && !v.is_empty()
+                && JJ_VALUE_OPTS.contains(&short)
+            {
+                (
+                    short.to_string(),
+                    Some(v.trim_start_matches('=').to_string()),
+                )
+            } else {
+                (a.to_string(), None)
+            };
+            match name.as_str() {
+                "-R" | "--repository" => out.repository = value.clone(),
+                "--ignore-working-copy" => out.ignore_working_copy = true,
+                _ => {}
+            }
+            out.options.push((name, value));
+        }
+        out
+    }
+
+    /// The command, with jj's built-in aliases resolved.
+    pub fn command(&self) -> Option<&str> {
+        self.positional.first().map(|c| match c.as_str() {
+            "ci" => "commit",
+            "desc" => "describe",
+            "op" => "operation",
+            "st" => "status",
+            "b" => "bookmark",
+            other => other,
+        })
+    }
+
+    fn sub(&self) -> Option<&str> {
+        self.positional.get(1).map(String::as_str)
+    }
+
+    /// Everything after the command word.
+    fn rest(&self) -> &[String] {
+        self.positional.get(1..).unwrap_or_default()
+    }
+
+    fn values(&self, names: &[&str]) -> Vec<&str> {
+        self.options
+            .iter()
+            .filter(|(n, _)| names.contains(&n.as_str()))
+            .filter_map(|(_, v)| v.as_deref())
+            .collect()
+    }
+
+    fn has(&self, names: &[&str]) -> bool {
+        self.options
+            .iter()
+            .any(|(n, _)| names.contains(&n.as_str()))
+    }
+
+    fn is_help(&self) -> bool {
+        self.has(&["-h", "--help"]) || self.command() == Some("help")
+    }
+}
+
+/// Whether the shim lets `args` through in a jj workspace. `Err` is the
+/// message for the agent.
+pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
+    if args.is_help() {
+        return Ok(());
+    }
+    let Some(cmd) = args.command() else {
+        return Ok(());
+    };
+    let owned = match (cmd, args.sub()) {
+        ("operation", Some(s @ ("restore" | "abandon"))) => Some(format!("jj op {s}")),
+        ("util", Some("gc")) => Some("jj util gc".into()),
+        ("workspace", Some(s @ ("add" | "forget" | "rename" | "update-stale"))) => {
+            Some(format!("jj workspace {s}"))
+        }
+        ("git", Some(s @ ("init" | "clone"))) => Some(format!("jj git {s}")),
+        _ => None,
+    };
+    if let Some(what) = owned {
+        return Err(format!(
+            "Paseo refused `{what}`: Paseo manages that for this workspace. Ask the user instead."
+        ));
+    }
+    if !shared {
+        return Ok(());
+    }
+    let at = |v: &str| v.trim() == "@";
+    let moves_at = match cmd {
+        "new" | "edit" | "next" | "prev" => true,
+        // Default revision: @.
+        "abandon" => {
+            let revs: Vec<&str> = args
+                .rest()
+                .iter()
+                .map(String::as_str)
+                .chain(args.values(&["-r", "--revision", "--revisions"]))
+                .collect();
+            revs.is_empty() || revs.into_iter().any(at)
+        }
+        // Default: `-b @`.
+        "rebase" => {
+            let revs = args.values(&[
+                "-r",
+                "--revision",
+                "--revisions",
+                "-s",
+                "--source",
+                "-b",
+                "--branch",
+            ]);
+            revs.is_empty() || revs.into_iter().any(at)
+        }
+        "commit" => args.rest().is_empty(),
+        "squash" | "split" => {
+            let src = args.values(&["-r", "--revision", "--from", "-f"]);
+            let from_at = src.is_empty() || src.into_iter().any(at);
+            from_at && args.rest().is_empty()
+        }
+        _ => false,
+    };
+    if moves_at {
+        return Err(format!(
+            "Paseo refused `jj {cmd}`: another agent works in this same working copy, and this \
+             would move or take @ for both of you. Pass the paths you changed \
+             (`jj commit -m \"...\" <paths>`, `jj squash <paths>`), or ask the user for a \
+             workspace of your own. (Shared while .jj/{AGENTS_FILE} lists more than one agent.)"
+        ));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ git
+
+fn git_main(args: &[OsString], cwd: &Path) -> i32 {
+    let Some(real) = real_tool("git", ENV_GIT) else {
+        eprintln!("paseo git shim: no real git found on PATH");
+        return 127;
+    };
+    let strs = lossy(args);
+    let parsed = GitArgs::parse(&strs);
+    let start = parsed
+        .dir
+        .as_deref()
+        .map_or_else(|| cwd.to_path_buf(), |d| cwd.join(d));
+    let mut cmd = Command::new(&real);
+    cmd.args(args);
+    if workspace_root(&start).is_some() {
+        if let Err(msg) = git_verdict(&parsed) {
+            eprintln!("{msg}");
+            return 1;
+        }
+        // `git status` refreshes the index otherwise; leave jj's checkout alone.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    exec_holding(cmd, None)
+}
+
+/// A git command line: global options, the subcommand and its arguments.
+#[derive(Debug, Default)]
+pub struct GitArgs {
+    pub dir: Option<String>,
+    pub sub: Option<String>,
+    pub rest: Vec<String>,
+}
+
+impl GitArgs {
+    pub fn parse<S: AsRef<str>>(args: &[S]) -> GitArgs {
+        let mut out = GitArgs::default();
+        let mut it = args.iter().map(AsRef::as_ref);
+        while let Some(a) = it.next() {
+            match a {
+                "-C" => out.dir = it.next().map(String::from),
+                "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+                | "--exec-path" => {
+                    if a != "--exec-path" {
+                        it.next();
+                    }
+                }
+                _ if a.starts_with('-') => {}
+                _ => {
+                    out.sub = Some(a.to_string());
+                    out.rest = it.map(String::from).collect();
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// git subcommands that never write, in any form.
+const GIT_READ_ONLY: &[&str] = &[
+    "status",
+    "diff",
+    "log",
+    "show",
+    "blame",
+    "grep",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+    "ls-tree",
+    "cat-file",
+    "merge-base",
+    "for-each-ref",
+    "show-ref",
+    "describe",
+    "name-rev",
+    "shortlog",
+    "check-ignore",
+    "var",
+    "version",
+    "help",
+];
+
+/// Whether the git shim runs `args` in a jj workspace. `Err` is the one-line
+/// refusal with the jj equivalent.
+pub fn git_verdict(args: &GitArgs) -> Result<(), String> {
+    let Some(sub) = args.sub.as_deref() else {
+        return Ok(());
+    };
+    let rest: Vec<&str> = args.rest.iter().map(String::as_str).collect();
+    let positional: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    let allowed = GIT_READ_ONLY.contains(&sub)
+        || match sub {
+            "remote" => {
+                rest.is_empty()
+                    || rest.iter().all(|a| matches!(*a, "-v" | "--verbose"))
+                    || positional.first() == Some(&"get-url")
+            }
+            "config" => {
+                const WRITES: &[&str] = &[
+                    "--unset",
+                    "--unset-all",
+                    "--add",
+                    "--replace-all",
+                    "--rename-section",
+                    "--remove-section",
+                    "-e",
+                    "--edit",
+                ];
+                let reads = rest.iter().any(|a| {
+                    matches!(
+                        *a,
+                        "--get" | "--get-all" | "--get-regexp" | "--get-urlmatch" | "--list" | "-l"
+                    )
+                }) || matches!(positional.first(), Some(&("get" | "list")));
+                reads || (positional.len() == 1 && !rest.iter().any(|a| WRITES.contains(a)))
+            }
+            "worktree" => positional.first() == Some(&"list"),
+            "symbolic-ref" => {
+                positional.len() <= 1 && !rest.iter().any(|a| matches!(*a, "-d" | "--delete"))
+            }
+            _ => false,
+        };
+    if allowed {
+        return Ok(());
+    }
+    let instead = match sub {
+        "commit" => "Use `jj commit -m \"<message>\" <paths>` (or `jj describe -m` for @)",
+        "add" | "rm" | "mv" | "restore" => {
+            "jj has no staging area: files you change are already in @. Use `jj restore <paths>` to discard"
+        }
+        "checkout" | "switch" => "Use `jj new <change>` to start work on top of a change",
+        "reset" => "Use `jj restore` to discard changes, or `jj undo`",
+        "stash" => "Use `jj new` to park work in its own change",
+        "rebase" => "Use `jj rebase -o <destination>`",
+        "merge" => "Use `jj new <change-a> <change-b>` to make a merge change",
+        "cherry-pick" => "Use `jj duplicate <change> -o @`",
+        "revert" => "Use `jj revert -r <change> -B @`",
+        "pull" | "fetch" => "Use `jj git fetch`, then `jj rebase -o 'trunk()'`",
+        "push" => "Use `jj git push -b <bookmark>`",
+        "branch" => "Use `jj bookmark list` / `jj bookmark set <name> -r <change>`",
+        "tag" => "Use `jj tag list`",
+        "clean" => "Use `jj restore` to drop changes to tracked files",
+        "init" | "clone" | "worktree" => "Paseo manages repositories and workspaces; ask the user",
+        _ => "Use the jj equivalent, or ask the user",
+    };
+    Err(format!(
+        "Paseo refused `git {sub}` in this jj workspace. {instead}."
+    ))
+}
+
+// ------------------------------------------------------------------ common
+
+fn lossy(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The real tool: `$env` from the daemon, else the first `name` on `PATH`
+/// that is not this binary.
+fn real_tool(name: &str, env: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let me = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let p = paseo_jj::version::which(name, dir.as_os_str(), None)?;
+        (p.canonicalize().ok()? != me).then_some(p)
+    })
+}
+
+/// Become `cmd`, keeping `lock` held by it. Exit code on failure.
+#[cfg(unix)]
+fn exec_holding(mut cmd: Command, lock: Option<WcLock>) -> i32 {
+    use std::os::unix::process::CommandExt;
+    if let Some(l) = &lock
+        && let Err(e) = l.keep_across_exec()
+    {
+        eprintln!("paseo jj shim: {e}");
+        return 1;
+    }
+    let err = cmd.exec();
+    eprintln!("paseo shim: {}: {err}", program(&cmd).to_string_lossy());
+    127
+}
+
+/// No `exec` on Windows: run it, holding the lock until it ends.
+#[cfg(not(unix))]
+fn exec_holding(mut cmd: Command, lock: Option<WcLock>) -> i32 {
+    let status = cmd.status();
+    drop(lock);
+    match status {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("paseo shim: {}: {e}", program(&cmd).to_string_lossy());
+            127
+        }
+    }
+}
+
+fn program(cmd: &Command) -> &OsStr {
+    cmd.get_program()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jj(line: &str, shared: bool) -> Result<(), String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        jj_verdict(&JjArgs::parse(&words), shared)
+    }
+
+    fn git(line: &str) -> Result<(), String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        git_verdict(&GitArgs::parse(&words))
+    }
+
+    #[test]
+    fn jj_refuses_what_paseo_owns_in_any_mode() {
+        for line in [
+            "op restore abc",
+            "operation abandon ..abc",
+            "--no-pager op restore abc",
+            "util gc",
+            "workspace add ../x",
+            "workspace forget paseo-x",
+            "workspace rename y",
+            "workspace update-stale",
+            "git init",
+            "-R . git clone https://x",
+        ] {
+            assert!(jj(line, false).is_err(), "{line} should be refused");
+        }
+        for line in [
+            "st",
+            "log -r ::@",
+            "op log",
+            "op revert abc",
+            "workspace list",
+            "git fetch",
+            "git push -b feat",
+            "util snapshot",
+            "new",
+            "commit -m wip",
+            "op restore --help",
+            "--version",
+        ] {
+            assert_eq!(jj(line, false), Ok(()), "{line} should pass");
+        }
+    }
+
+    #[test]
+    fn a_shared_working_copy_refuses_what_moves_at() {
+        for line in [
+            "new",
+            "new -m next",
+            "edit abc",
+            "next",
+            "prev",
+            "abandon",
+            "abandon @",
+            "abandon -r @",
+            "rebase -o trunk()",
+            "rebase -b @ -o main",
+            "rebase -r=@ -d main",
+            "commit -m wip",
+            "ci -m wip",
+            "squash",
+            "squash -m msg",
+            "squash --from @ --into abc",
+            "split -m first",
+        ] {
+            assert!(jj(line, true).is_err(), "{line} should be refused");
+            assert!(jj(line, false).is_ok(), "{line} is fine alone");
+        }
+        for line in [
+            "commit -m wip src/a.rs",
+            "commit -mwip src/a.rs",
+            "squash src/a.rs",
+            "squash -r abc",
+            "split -m first src/a.rs",
+            "abandon xyz",
+            "rebase -s xyz -o main",
+            "describe -m hi",
+            "st",
+            "diff",
+            "git push -b feat",
+        ] {
+            assert_eq!(jj(line, true), Ok(()), "{line} should pass shared");
+        }
+    }
+
+    #[test]
+    fn git_runs_reads_and_refuses_writes_with_the_jj_way() {
+        for line in [
+            "status",
+            "-C sub diff --stat",
+            "--no-pager log -5",
+            "rev-parse --show-toplevel",
+            "remote",
+            "remote -v",
+            "remote get-url origin",
+            "config --get user.name",
+            "config user.name",
+            "config get user.name",
+            "config --list",
+            "worktree list",
+            "version",
+            "--version",
+            "symbolic-ref --quiet HEAD",
+        ] {
+            assert_eq!(git(line), Ok(()), "{line} should pass");
+        }
+        for (line, hint) in [
+            ("commit -m x", "jj commit"),
+            ("add .", "no staging area"),
+            ("push origin main", "jj git push -b"),
+            ("pull", "jj git fetch"),
+            ("checkout -b x", "jj new"),
+            ("stash", "jj new"),
+            ("-c x=y branch feature", "jj bookmark"),
+            ("remote add o url", "jj equivalent"),
+            ("config user.name me", "jj equivalent"),
+            ("config --unset user.name", "jj equivalent"),
+            ("worktree add ../x", "ask the user"),
+            ("symbolic-ref HEAD refs/heads/x", "jj equivalent"),
+        ] {
+            let err = git(line).expect_err(line);
+            assert!(err.contains(hint), "{line}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_prefix_names_the_agent_and_the_real_git() {
+        let p = jj_prefix(Some("agt_1"), Some(Path::new("/usr/bin/git")));
+        assert_eq!(
+            p,
+            vec![
+                OsString::from("--config"),
+                "operation.username=agt_1".into(),
+                "--config".into(),
+                "git.executable-path=\"/usr/bin/git\"".into(),
+            ]
+        );
+        assert!(jj_prefix(None, None).is_empty());
+    }
+}

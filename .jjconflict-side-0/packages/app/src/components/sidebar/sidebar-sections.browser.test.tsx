@@ -1,0 +1,395 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { I18nextProvider } from "react-i18next";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+
+// The sections are a Rust-build layout; the TypeScript build keeps plain project groups.
+vi.mock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+vi.mock("expo-router", () => ({
+  router: { dismissTo: vi.fn(), navigate: vi.fn(), push: vi.fn(), replace: vi.fn() },
+  useLocalSearchParams: () => ({}),
+  usePathname: () => "/",
+}));
+
+import { SidebarModelProvider, useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
+import { ToastProvider } from "@/contexts/toast-context";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import { i18n } from "@/i18n/i18next";
+import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
+import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { createProjectViewKey } from "@/projects/workspace-structure";
+import { seedRuntimeWorkspaces } from "@/test/seed-session";
+import type { HostProfile } from "@/types/host-connection";
+
+// The star writes workspace.update to a Rust host, which these tests do not run; record the toggles.
+const starToggles = vi.hoisted(() => ({ workspaceIds: [] as string[] }));
+vi.mock("@/rust-v2/favorite", () => ({
+  useWorkspaceFavoriteAction: (_serverId: string | undefined, workspaceId: string | undefined) =>
+    workspaceId
+      ? {
+          isFavorite: workspaceId === "starred",
+          toggle: () => {
+            starToggles.workspaceIds.push(workspaceId);
+          },
+        }
+      : null,
+}));
+
+vi.stubGlobal("React", React);
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const SERVER_ID = "sections-host";
+const viewKeyOf = (projectId: string) =>
+  createProjectViewKey({ kind: "placement", serverId: SERVER_ID, projectId });
+function byTestId(id: string): HTMLElement | null {
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>("[data-testid]")).find(
+      (el) => el.dataset.testid === id,
+    ) ?? null
+  );
+}
+const HOUR = 60 * 60 * 1000;
+const NOW = Date.parse("2026-12-04T12:00:00.000Z");
+
+function workspace(
+  id: string,
+  projectId: string,
+  overrides: Partial<WorkspaceDescriptor> = {},
+): WorkspaceDescriptor {
+  return {
+    createdAt: null,
+    lastUserMessageAt: null,
+    id,
+    projectId,
+    projectDisplayName: projectId,
+    projectRootPath: `/repo/${projectId}`,
+    workspaceDirectory: `/repo/${projectId}/${id}`,
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: id,
+    status: "done",
+    statusEnteredAt: new Date(NOW - 72 * HOUR),
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    ...overrides,
+  };
+}
+
+const workspaces = new Map<string, WorkspaceDescriptor>();
+
+function seed(next: WorkspaceDescriptor[]) {
+  act(() => {
+    for (const entry of next) workspaces.set(entry.id, entry);
+    seedRuntimeWorkspaces(SERVER_ID, new Map(workspaces));
+  });
+}
+
+/** A later host update to some workspaces. */
+function update(next: WorkspaceDescriptor[]) {
+  act(() => {
+    // The directory owns rows it already has, so replace each one the way a delta does.
+    const runtime = getHostRuntimeStore();
+    for (const entry of next) {
+      workspaces.set(entry.id, entry);
+      runtime.removeWorkspaceSnapshot(SERVER_ID, entry.id);
+    }
+    runtime.acceptWorkspaceSnapshots(SERVER_ID, next);
+  });
+  // The sidebar coalesces store updates on a timer; the clock is fake here.
+  act(() => vi.advanceTimersByTime(100));
+}
+
+function makeHost(): HostProfile {
+  const at = "2026-12-01T00:00:00.000Z";
+  return {
+    serverId: SERVER_ID,
+    label: "Sections host",
+    appearance: defaultHostAppearance(),
+    lifecycle: {},
+    connections: [],
+    preferredConnectionId: null,
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+function setHosts(hosts: HostProfile[]) {
+  (
+    getHostRuntimeStore() as unknown as { setHostsAndSync: (h: HostProfile[]) => void }
+  ).setHostsAndSync(hosts);
+}
+
+function ModelList() {
+  const model = useSidebarModel();
+  return (
+    <SidebarWorkspaceList
+      workspaceGroups={model.workspaceGroups}
+      projectIconTargets={model.projectIconTargets}
+      pinnedGroups={model.pinnedGroups}
+      sections={model.sections}
+      projects={model.projects}
+      hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
+      hasActiveProjectFilter={false}
+      workspaceEntriesByKey={model.workspaceEntriesByKey}
+      collapsedProjectKeys={model.collapsedProjectKeys}
+      onToggleProjectCollapsed={model.toggleProjectCollapsed}
+      shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
+      groupMode={model.groupMode}
+    />
+  );
+}
+
+/**
+ * Section markers, project groups and workspace rows, in document order. A project group inside
+ * Favorites or Recent reads as "group", so the tests say where a row sits without its project name.
+ */
+function layout(): string[] {
+  const nodes = document.querySelectorAll<HTMLElement>(
+    '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-favorites-section-project-"], [data-testid^="sidebar-recent-section-project-"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
+  );
+  // A project header inside a section is that section's, not the Show more project list's.
+  const inSection = (node: HTMLElement) =>
+    node.closest(
+      '[data-testid^="sidebar-favorites-section"], [data-testid^="sidebar-recent-section"]',
+    ) !== null;
+  return Array.from(nodes)
+    .filter((node) => !(node.dataset.testid?.startsWith("sidebar-project-row-") && inSection(node)))
+    .map((node) => {
+      const id = node.dataset.testid ?? "";
+      if (id.startsWith("sidebar-workspace-row-"))
+        return id.slice(`sidebar-workspace-row-${SERVER_ID}:`.length);
+      if (id.startsWith("sidebar-project-row-")) return "project";
+      if (id.includes("-project-")) return "group";
+      return id.replace("sidebar-", "");
+    });
+}
+
+function click(testId: string) {
+  const node = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  expect(node, testId).not.toBeNull();
+  act(() => node!.click());
+}
+
+const SHOW_MORE = "projects-show-more";
+
+let root: Root | null = null;
+let container: HTMLElement | null = null;
+
+describe("sidebar sections", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
+    workspaces.clear();
+    // Projects default to folded: expand them so the layout under test is the one the fixture describes.
+    useCollapsedStore.setState({
+      expandedProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
+      expandedFavoriteProjectKeys: new Set([viewKeyOf("alpha")]),
+      expandedRecentProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
+    });
+    act(() => {
+      setHosts([makeHost()]);
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+      useSidebarOrderStore.setState({ projectOrder: [] });
+      useSidebarCollapsedSectionsStore.setState({ showAllProjects: false });
+      useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
+    });
+    seed([
+      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
+      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
+      workspace("old-a", "alpha"),
+      workspace("old-b", "beta"),
+    ]);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    const created = createRoot(container);
+    root = created;
+    act(() =>
+      created.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider>
+              <KeyboardActionDispatcherProvider>
+                <ToastProvider>
+                  <SidebarModelProvider active>
+                    <ModelList />
+                  </SidebarModelProvider>
+                </ToastProvider>
+              </KeyboardActionDispatcherProvider>
+            </SafeAreaProvider>
+          </I18nextProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  });
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+      useSessionStore.getState().clearSession(SERVER_ID);
+      setHosts([]);
+    });
+    container?.remove();
+    root = null;
+    container = null;
+    vi.useRealTimers();
+  });
+
+  it("renders Favorites, then Recent, then the project groups behind Show more", () => {
+    expect(layout()).toEqual([
+      "favorites-section",
+      "group",
+      "starred",
+      "recent-section",
+      "group",
+      "busy",
+      "group",
+      "touched",
+      SHOW_MORE,
+    ]);
+
+    click("sidebar-projects-show-more");
+    expect(layout().slice(9)).toEqual(["project", "old-a", "project", "old-b"]);
+  });
+
+  it("moves a row up when it gets busy and back under Show more once the window passes", async () => {
+    click("sidebar-projects-show-more");
+    update([
+      workspace("old-b", "beta", { status: "running", statusEnteredAt: new Date(NOW - 72 * HOUR) }),
+    ]);
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
+    );
+
+    // Idle again: going idle stamps it, so it stays in Recent.
+    update([workspace("old-b", "beta")]);
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
+    );
+
+    // 23 hours on, "touched" (2h old then) has aged out; "old-b", stamped just now, has not.
+    act(() => vi.advanceTimersByTime(23 * HOUR));
+    await vi.waitFor(() =>
+      expect(layout().slice(0, 8)).toEqual([
+        "favorites-section",
+        "group",
+        "starred",
+        "recent-section",
+        "group",
+        "busy",
+        "old-b",
+        SHOW_MORE,
+      ]),
+    );
+    // "touched" aged out back into its project; the order inside that project is not the point.
+    expect(
+      layout()
+        .slice(8)
+        .filter((item) => item !== "project")
+        .sort(),
+    ).toEqual(["old-a", "touched"]);
+
+    act(() => vi.advanceTimersByTime(2 * HOUR));
+    // Aged out: "old-b" is back in its project, below Show more.
+    await vi.waitFor(() =>
+      expect(layout().indexOf("old-b")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
+    );
+  });
+
+  it("moves a row to Favorites when starred and back by its activity when unstarred", async () => {
+    update([workspace("old-a", "alpha", { favorite: true })]);
+    await vi.waitFor(() =>
+      expect(layout().slice(0, 4)).toEqual(["favorites-section", "group", "starred", "old-a"]),
+    );
+
+    // Its last activity is days old, so unstarring drops it under Show more.
+    update([workspace("old-a", "alpha")]);
+    await vi.waitFor(() => expect(layout()).not.toContain("old-a"));
+
+    // Active just now, so unstarring drops "starred" to Recent, into its project's group.
+    update([
+      workspace("starred", "alpha", { favorite: false, statusEnteredAt: new Date(Date.now()) }),
+    ]);
+    await vi.waitFor(() =>
+      expect(layout()).toEqual([
+        "recent-section",
+        "group",
+        "busy",
+        "group",
+        "starred",
+        "touched",
+        SHOW_MORE,
+      ]),
+    );
+  });
+
+  it("gives every row a star that reports its state and toggles that workspace", () => {
+    const starOf = (id: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-favorite-button-${SERVER_ID}:${id}"]`,
+      );
+    expect(starOf("busy")).not.toBeNull();
+    expect(starOf("starred")?.getAttribute("aria-label")).toBe("Remove from favorites");
+    expect(starOf("busy")?.getAttribute("aria-label")).toBe("Add to favorites");
+
+    act(() => starOf("busy")!.click());
+    expect(starToggles.workspaceIds).toEqual(["busy"]);
+  });
+
+  it("every project header shows its latest workspace's indicator, folded or expanded", async () => {
+    const groups = document.querySelectorAll<HTMLElement>(
+      '[data-testid^="sidebar-favorites-section-project-"]',
+    );
+    expect(groups.length).toBeGreaterThan(0);
+    const viewKey = groups[0]!.dataset.testid!.slice("sidebar-favorites-section-project-".length);
+    const dotId = `sidebar-project-idle-${viewKey}`;
+    // Folded by default: the header still carries the indicator.
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+    });
+    await vi.waitFor(() => expect(byTestId(dotId)).not.toBeNull());
+    // The project's latest workspace is "touched", two hours ago: the label carries that time.
+    expect(byTestId(dotId)?.getAttribute("aria-label")).toMatch(/2h/);
+    // Expanded: the workspaces show their own status, so the header drops its dot.
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
+    });
+    await vi.waitFor(() => expect(byTestId(dotId)).toBeNull());
+  });
+
+  it("enables Fold all and Unfold all once the menu opens over listed projects", async () => {
+    const menu = "sidebar-favorites-section-fold-menu";
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+    });
+    await act(async () => {
+      byTestId(menu)!.click();
+    });
+    await vi.waitFor(() => expect(byTestId(`${menu}-unfold`)).not.toBeNull());
+    expect(byTestId(`${menu}-unfold`)?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(byTestId(`${menu}-fold`)?.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("every section header carries the kebab, as Show more's headers do", () => {
+    const groups = document.querySelectorAll<HTMLElement>(
+      '[data-testid^="sidebar-favorites-section-header-project-"]',
+    );
+    expect(groups.length).toBeGreaterThan(0);
+    for (const header of Array.from(groups)) {
+      const viewKey = header.dataset.testid!.slice(
+        "sidebar-favorites-section-header-project-".length,
+      );
+      expect(byTestId(`sidebar-project-kebab-${viewKey}`)).not.toBeNull();
+    }
+  });
+});
