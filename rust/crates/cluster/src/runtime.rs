@@ -37,6 +37,15 @@ pub const MAX_HOPS: u32 = 8;
 const ANTI_ENTROPY: Duration = Duration::from_secs(300);
 const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Longest one dial attempt may take: the SSH step (20s) plus the ET open (30s) plus a margin. An
+/// attempt past this is failed, so a hung dial cannot stall the link loop.
+const DIAL_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long the link loop waits before its next dial: the back-off, capped. Never longer than
+/// [`BACKOFF_MAX`], so a member is redialed at least that often.
+fn retry_wait(backoff: Duration, cap: Duration) -> Duration {
+    backoff.min(cap)
+}
 /// Backoff cap while the link was up within [`RECENTLY_UP`]: a host that was
 /// healthy a moment ago (dropped by load, a restart) comes back quickly.
 const BACKOFF_RECENT_MAX: Duration = Duration::from_secs(5);
@@ -948,7 +957,13 @@ impl Cluster {
         let secret = self
             .link_secret()
             .ok_or_else(|| ApiError::internal("this host has no link token"))?;
-        let client = dial_link(&self.ctx.config.home, &slot.address, &secret).await?;
+        let client = bounded(
+            &slot.stop,
+            DIAL_BUDGET,
+            "dial",
+            dial_link(&self.ctx.config.home, &slot.address, &secret),
+        )
+        .await?;
         if client.welcome.host != slot.peer {
             return Err(ApiError::conflict(format!(
                 "{} answers as host {}, expected {}",
@@ -968,9 +983,13 @@ impl Cluster {
         let mut backoff = BACKOFF_MIN;
         // When the link was last up, for the backoff cap.
         let mut last_up: Option<Instant> = None;
+        // Dials that failed in a row; logged so an outage leaves a trail.
+        let mut attempt: u32 = 0;
         while !slot.stop.is_cancelled() {
+            attempt += 1;
             match self.connect_link(&slot).await {
                 Ok(conn) => {
+                    attempt = 0;
                     if let Some(since) = self.session(&slot, conn, &mut flood).await {
                         if since.elapsed() >= STABLE_UP {
                             backoff = BACKOFF_MIN;
@@ -992,7 +1011,12 @@ impl Cluster {
                         }
                         break;
                     }
-                    tracing::debug!(peer = slot.peer, "cluster link: {e}");
+                    tracing::info!(
+                        peer = slot.peer,
+                        attempt,
+                        error = %e.message,
+                        "cluster link dial failed; retrying"
+                    );
                     slot.set_error(Some(e.message));
                 }
             }
@@ -1002,11 +1026,11 @@ impl Cluster {
             } else {
                 BACKOFF_MAX
             };
-            backoff = backoff.min(cap);
+            let wait = retry_wait(backoff, cap);
             tokio::select! {
                 _ = slot.stop.cancelled() => break,
                 _ = slot.wake.notified() => {}
-                _ = tokio::time::sleep(backoff) => {}
+                _ = tokio::time::sleep(wait) => {}
             }
             backoff = (backoff * 2).min(cap);
         }
@@ -1719,6 +1743,51 @@ async fn bounded<T>(
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
+
+    /// The loop's dial-and-retry sequence with the real budget and back-off, the dial injected: the
+    /// first dial hangs, the second succeeds. Times are scaled down so the test runs in real time.
+    #[tokio::test]
+    async fn hung_dial_fails_within_budget_and_the_next_dial_succeeds() {
+        let stop = CancellationToken::new();
+        let budget = Duration::from_millis(60);
+        let cap = Duration::from_millis(30);
+        let mut backoff = Duration::from_millis(5);
+        let mut attempt = 0u32;
+        let started = std::time::Instant::now();
+        let connected = loop {
+            attempt += 1;
+            let dial = async move {
+                if attempt == 1 {
+                    std::future::pending::<ApiResult<u32>>().await
+                } else {
+                    Ok(attempt)
+                }
+            };
+            match bounded(&stop, budget, "dial", dial).await {
+                Ok(n) => break n,
+                Err(_) => {
+                    tokio::time::sleep(retry_wait(backoff, cap)).await;
+                    backoff *= 2;
+                }
+            }
+        };
+        assert_eq!(connected, 2);
+        // One hung attempt costs its budget, not more; the retry waits at most the cap.
+        assert!(started.elapsed() < budget + cap + Duration::from_millis(100));
+    }
+
+    #[test]
+    fn retry_wait_is_capped() {
+        assert_eq!(
+            retry_wait(Duration::from_secs(16), BACKOFF_MAX),
+            Duration::from_secs(16)
+        );
+        assert_eq!(
+            retry_wait(Duration::from_secs(480), BACKOFF_MAX),
+            BACKOFF_MAX
+        );
+        assert!(BACKOFF_MAX <= Duration::from_secs(30));
+    }
 
     #[tokio::test]
     async fn stalled_call_times_out() {
