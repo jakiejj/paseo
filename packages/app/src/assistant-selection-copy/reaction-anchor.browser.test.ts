@@ -76,3 +76,23 @@ describe("occurrenceOfSelection", () => {
     expect(occurrenceOfSelection(range, "Use the cache")).toBeUndefined();
   });
 });
+
+describe("locateQuoteRange with emoji", () => {
+  it("finds a quote whose emoji sit inside inline markup, at every emoji form", () => {
+    const root = mountReply("<p>Nice <strong>👍</strong> work 🤔 ok ❤️ and 👍🏽 with 👨‍👩‍👧 family</p>");
+    expect(locateQuoteRange(root, "👍 work 🤔", 0)?.toString()).toBe("👍 work 🤔");
+    expect(locateQuoteRange(root, "❤️ and 👍🏽", 0)?.toString()).toBe("❤️ and 👍🏽");
+    expect(locateQuoteRange(root, "with 👨‍👩‍👧 family", 0)?.toString()).toBe("with 👨‍👩‍👧 family");
+  });
+
+  it("counts emoji occurrences in a reply the way the selection does", () => {
+    const root = mountReply("<p>👍 yes</p><p>👍 yes</p>");
+    const range = document.createRange();
+    const target = textNode(root, "👍 yes");
+    const second = root.querySelectorAll("p")[1]?.firstChild as Text;
+    range.setStart(second ?? target, 0);
+    range.setEnd(second ?? target, 6);
+    expect(range.toString()).toBe("👍 yes");
+    expect(occurrenceOfSelection(range, "👍 yes")).toBe(1);
+  });
+});
