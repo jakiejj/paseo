@@ -1,7 +1,20 @@
+import { normalizeDirectEndpoint } from "@/types/host-connection";
+
 interface PageLocation {
   protocol: string;
   hostname: string;
   port: string;
+}
+
+export function pageDaemonDialEndpoint(
+  endpoint: string,
+  useTls: boolean,
+  page: ReturnType<typeof pageDaemonConnectionHint>,
+): string {
+  // Saved loopback routes use localhost as their identity. Cookies use the page's actual host.
+  return page && page.useTls === useTls && normalizeDirectEndpoint(page.listen) === endpoint
+    ? page.listen
+    : endpoint;
 }
 
 /**

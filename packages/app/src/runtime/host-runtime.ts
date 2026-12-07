@@ -63,7 +63,7 @@ import { HostConfirmations, type HostConfirmationRequest } from "./host-confirma
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { getIsElectron, isDev, isWeb } from "@/constants/platform";
 import { isRustDaemonAdapterBuild } from "@/rust-host/client";
-import { pageDaemonConnectionHint } from "@/rust-host/initial-connection";
+import { pageDaemonConnectionHint, pageDaemonDialEndpoint } from "@/rust-host/initial-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { acquireProbeSlot, isLimitExceededError, limitRetryDelayMs } from "./host-probe-limits";
 
@@ -661,8 +661,14 @@ function networkClientConfig(
   serverId: string,
 ): Pick<DaemonClientConfig, "url" | "e2ee"> {
   if (connection.type === "directTcp") {
+    const useTls = connection.useTls ?? false;
+    const endpoint = pageDaemonDialEndpoint(
+      connection.endpoint,
+      useTls,
+      readPageDaemonConnectionHint(),
+    );
     return {
-      url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
+      url: buildDaemonWebSocketUrl(endpoint, { useTls }),
     };
   }
   return {
@@ -818,7 +824,18 @@ function createDefaultDeps(
           throw error;
         }
       }
-      return connectToDaemon(connection, {
+      const dialConnection =
+        connection.type === "directTcp"
+          ? {
+              ...connection,
+              endpoint: pageDaemonDialEndpoint(
+                connection.endpoint,
+                connection.useTls ?? false,
+                readPageDaemonConnectionHint(),
+              ),
+            }
+          : connection;
+      return connectToDaemon(dialConnection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(host.password ? { password: host.password } : {}),
         localCredential: () =>
@@ -2132,6 +2149,10 @@ export function readInitialDaemonConnectionHint(input?: {
   if (result.success) {
     return result.data;
   }
+  return readPageDaemonConnectionHint(isWebRuntime);
+}
+
+function readPageDaemonConnectionHint(isWebRuntime = isWeb) {
   return pageDaemonConnectionHint({
     isRustAdapter: isRustDaemonAdapterBuild,
     isWeb: isWebRuntime,

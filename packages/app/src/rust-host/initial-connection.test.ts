@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { pageDaemonConnectionHint } from "./initial-connection";
+import { connectionFromListen } from "@/types/host-connection";
+import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
+import { pageDaemonConnectionHint, pageDaemonDialEndpoint } from "./initial-connection";
 
 const page = { isRustAdapter: true, isWeb: true, isElectron: false, isDev: false };
 
@@ -13,14 +15,29 @@ describe("pageDaemonConnectionHint", () => {
     ).toEqual({ listen: "box.local:7767", useTls: false });
   });
 
-  it("keeps the WebSocket host identical to the page host for loopback cookie sign-in", () => {
-    expect(
-      pageDaemonConnectionHint({
+  it.each(["127.0.0.1", "[::1]"])(
+    "dials %s for cookie sign-in after endpoint normalization",
+    (hostname) => {
+      const hint = pageDaemonConnectionHint({
         ...page,
-        location: { protocol: "http:", hostname: "127.0.0.1", port: "7767" },
-      }),
-    ).toEqual({ listen: "127.0.0.1:7767", useTls: false });
-  });
+        location: { protocol: "http:", hostname, port: "49621" },
+      });
+      const connection = connectionFromListen(hint!.listen);
+      expect(connection).toEqual({
+        id: "direct:localhost:49621",
+        type: "directTcp",
+        endpoint: "localhost:49621",
+      });
+      if (connection?.type !== "directTcp") throw new Error("Expected a direct TCP connection");
+      const endpoint = pageDaemonDialEndpoint(connection.endpoint, false, hint);
+      expect(buildDaemonWebSocketUrl(endpoint, { useTls: false })).toBe(
+        `ws://${hostname}:49621/ws`,
+      );
+      expect(pageDaemonDialEndpoint(connection.endpoint, false, null)).toBe("localhost:49621");
+      expect(pageDaemonDialEndpoint("localhost:49622", false, hint)).toBe("localhost:49622");
+      expect(pageDaemonDialEndpoint(connection.endpoint, true, hint)).toBe("localhost:49621");
+    },
+  );
 
   it("uses TLS and the default port for https pages", () => {
     expect(
