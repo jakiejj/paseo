@@ -226,4 +226,34 @@ describe("EditingTextInputNative", () => {
 
     expect(handleRef.current?.getText()).toBe("world");
   });
+
+  it("writes replaced text and its cursor position into the native editing surface", () => {
+    const handleRef = createRef<EditingTextInputHandle>();
+
+    act(() => {
+      root?.render(<EditingTextInput ref={handleRef} initialValue="typed reply" multiline />);
+    });
+    const input = container?.querySelector("textarea");
+    if (!input) throw new Error("Expected native editing surface");
+    Object.assign(input, {
+      setNativeProps: ({
+        text,
+        selection,
+      }: {
+        text?: string;
+        selection?: { start: number; end: number };
+      }) => {
+        if (text !== undefined) input.value = text;
+        if (selection) input.setSelectionRange(selection.start, selection.end);
+      },
+    });
+
+    act(() => {
+      handleRef.current?.replaceText("typed reply spoken words", { start: 24, end: 24 });
+    });
+
+    expect(input.value).toBe("typed reply spoken words");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([24, 24]);
+    expect(handleRef.current?.getText()).toBe("typed reply spoken words");
+  });
 });

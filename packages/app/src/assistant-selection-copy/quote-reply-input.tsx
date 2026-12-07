@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -43,15 +43,20 @@ export function QuoteReplyInput({
   onTouchStart,
   onKeyPress,
 }: QuoteReplyInputProps) {
-  const [reply, setReply] = useState("");
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const replyRef = useRef("");
+  const transcriptRevisionRef = useRef(0);
   const dictationActiveRef = useRef(false);
   const toast = useToast();
   const { t } = useTranslation();
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const unavailableMessage = resolveVoiceUnavailableMessage({ serverInfo, mode: "dictation" });
   const handleTranscript = useCallback((text: string) => {
-    setReply((current) => appendDictatedReplyText(current, text));
+    const current = inputRef.current?.getText() ?? replyRef.current;
+    const next = appendDictatedReplyText(current, text);
+    replyRef.current = next;
+    inputRef.current?.replaceText(next, { start: next.length, end: next.length });
+    transcriptRevisionRef.current += 1;
     requestAnimationFrame(() => inputRef.current?.focus());
   }, []);
   const {
@@ -98,10 +103,23 @@ export function QuoteReplyInput({
     },
     [onSubmit],
   );
-  const submitEditing = useCallback(() => submit(reply), [reply, submit]);
+  const acceptAndSubmit = useCallback(async () => {
+    const transcriptRevision = transcriptRevisionRef.current;
+    await confirmDictation();
+    if (transcriptRevision === transcriptRevisionRef.current) return;
+    submit(inputRef.current?.getText() ?? replyRef.current);
+  }, [confirmDictation, submit]);
+  const handleChangeText = useCallback((text: string) => {
+    replyRef.current = text;
+  }, []);
+  const submitEditing = useCallback(
+    () => submit(inputRef.current?.getText() ?? replyRef.current),
+    [submit],
+  );
   const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent) => onKeyPress?.(event, reply, submit),
-    [onKeyPress, reply, submit],
+    (event: TextInputKeyPressEvent) =>
+      onKeyPress?.(event, inputRef.current?.getText() ?? replyRef.current, submit),
+    [onKeyPress, submit],
   );
   return (
     <View style={[styles.row, style]} onTouchStart={onTouchStart}>
@@ -112,7 +130,7 @@ export function QuoteReplyInput({
         initialValue=""
         autoFocus
         submitBehavior="submit"
-        onChangeText={setReply}
+        onChangeText={handleChangeText}
         onSubmitEditing={submitEditing}
         onKeyPress={handleKeyPress}
         onBlur={handleBlur}
@@ -131,7 +149,7 @@ export function QuoteReplyInput({
           onStart={startRecording}
           onCancel={cancel}
           onAccept={accept}
-          onAcceptAndSend={accept}
+          onAcceptAndSend={acceptAndSubmit}
           onRetry={retry}
           onDiscard={discardFailedDictation}
           disabled={isRecording || isProcessing || status === "failed"}
@@ -150,7 +168,7 @@ export function QuoteReplyInput({
             errorText={status === "failed" ? (error ?? undefined) : undefined}
             onCancel={cancel}
             onAccept={accept}
-            onAcceptAndSend={accept}
+            onAcceptAndSend={acceptAndSubmit}
             onRetry={retry}
             onDiscard={discardFailedDictation}
           />
