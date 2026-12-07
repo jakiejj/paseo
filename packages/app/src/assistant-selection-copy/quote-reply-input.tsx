@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   Text,
   View,
@@ -10,6 +10,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { DictationControls, DictationOverlay } from "@/components/dictation-controls";
 import { useDictation } from "@/hooks/use-dictation";
@@ -26,14 +27,16 @@ const styles = StyleSheet.create((theme) => ({
   input: { flex: 1, minWidth: 0 },
   controls: { marginLeft: 4 },
   activeOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
-  startError: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+  errorText: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+  submitError: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  pending: { color: theme.colors.foregroundMuted },
 }));
 
 interface QuoteReplyInputProps {
   client: DaemonClient | null;
   serverId: string;
   style?: StyleProp<ViewStyle>;
-  onSubmit: (reply: string) => void;
+  onSubmit: (reply: string) => void | Promise<void>;
   onCancel: () => void;
   onTouchStart?: () => void;
   onKeyPress?: (
@@ -56,6 +59,9 @@ export function QuoteReplyInput({
   const replyRef = useRef("");
   const transcriptRevisionRef = useRef(0);
   const dictationActiveRef = useRef(false);
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState(false);
   const toast = useToast();
   const { t } = useTranslation();
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
@@ -100,16 +106,27 @@ export function QuoteReplyInput({
     await startDictation();
   }, [startDictation, toast, unavailableMessage]);
   const handleBlur = useCallback(() => {
-    if (!dictationActiveRef.current) onCancel();
-  }, [onCancel]);
+    if (!dictationActiveRef.current && !submittingRef.current && !submitError) onCancel();
+  }, [onCancel, submitError]);
   const accept = useCallback(() => confirmDictation(), [confirmDictation]);
   const cancel = useCallback(() => void cancelDictation(), [cancelDictation]);
   const retry = useCallback(() => void retryFailedDictation(), [retryFailedDictation]);
   const startRecording = useCallback(() => void start(), [start]);
   const submit = useCallback(
-    (text: string) => {
+    async (text: string) => {
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setSubmitting(true);
+      setSubmitError(false);
       recordFeatureUse("composer.quoteReply");
-      onSubmit(text);
+      try {
+        await onSubmit(text);
+      } catch {
+        setSubmitError(true);
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     },
     [onSubmit],
   );
@@ -140,6 +157,7 @@ export function QuoteReplyInput({
           numberOfLines={1}
           initialValue=""
           autoFocus
+          editable={!submitting}
           submitBehavior="submit"
           onChangeText={handleChangeText}
           onSubmitEditing={submitEditing}
@@ -165,7 +183,7 @@ export function QuoteReplyInput({
             onAcceptAndSend={acceptAndSubmit}
             onRetry={retry}
             onDiscard={discardFailedDictation}
-            disabled={isRecording || isProcessing || status === "failed"}
+            disabled={submitting || isRecording || isProcessing || status === "failed"}
             focusable={false}
           />
         </View>
@@ -188,8 +206,23 @@ export function QuoteReplyInput({
           </View>
         ) : null}
       </View>
+      {submitting ? (
+        <Text accessibilityRole="progressbar" style={styles.pending}>
+          {t("common.loading")}
+        </Text>
+      ) : null}
+      {submitError ? (
+        <View style={styles.submitError}>
+          <Text accessibilityRole="alert" style={styles.errorText}>
+            {t("composer.errors.failedToSend")}
+          </Text>
+          <Button size="sm" variant="ghost" onPress={submitEditing} disabled={submitting}>
+            {t("common.actions.retry")}
+          </Button>
+        </View>
+      ) : null}
       {startError ? (
-        <Text accessibilityRole="alert" style={styles.startError}>
+        <Text accessibilityRole="alert" style={styles.errorText}>
           {t(`message.dictation.${startError}`)}
         </Text>
       ) : null}

@@ -23,7 +23,7 @@ export const AssistantSelectionActionsContext = createContext<AssistantSelection
 export interface AssistantQuoteDraftValue {
   draft: QuoteDraft | null;
   /** Append the quote and `reply` to the composer; an empty reply appends the bare quote. */
-  submit: (reply: string) => void;
+  submit: (reply: string) => void | Promise<void>;
   /** Close the draft without appending. Called on a tap outside the input and on scroll-begin. */
   cancel: () => void;
   /** Called from the draft's input on touch-start so the surface knows the tap was inside it. */

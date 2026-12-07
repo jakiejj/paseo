@@ -169,13 +169,15 @@ export function openQuoteDraft(markdown: string, messageId: string): QuoteDraft 
 export type QuoteDraftAction =
   | { type: "open"; markdown: string; messageId: string }
   /** A tap outside the draft's input, or the chat list starting to scroll. Appends nothing. */
-  | { type: "close" };
+  | { type: "close" }
+  | { type: "submitted"; draft: QuoteDraft };
 
 /** The draft after `action`. Closing drops the draft; the composer is never written to here. */
 export function reduceQuoteDraft(
-  _draft: QuoteDraft | null,
+  draft: QuoteDraft | null,
   action: QuoteDraftAction,
 ): QuoteDraft | null {
   if (action.type === "open") return openQuoteDraft(action.markdown, action.messageId);
+  if (action.type === "submitted" && action.draft !== draft) return draft;
   return null;
 }

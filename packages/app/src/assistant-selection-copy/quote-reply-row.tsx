@@ -15,7 +15,7 @@ const styles = StyleSheet.create((theme) => ({
 interface QuoteReplyRowProps {
   client: DaemonClient | null;
   serverId: string;
-  onSubmit: (reply: string) => void;
+  onSubmit: (reply: string) => void | Promise<void>;
   onCancel: () => void;
   /** Marks a touch on the row as inside the draft, so the surface does not close it. */
   onTouchStart: () => void;

@@ -17,7 +17,7 @@ interface AssistantSelectionCopySurfaceProps {
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
    * quote (empty for a bare quote). Without it no Quote action shows.
    */
-  onQuote?: (markdown: string, reply?: string) => void;
+  onQuote?: (markdown: string, reply?: string) => void | Promise<void>;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
   onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
@@ -53,10 +53,10 @@ export function AssistantSelectionCopySurface({
     touchInsideDraftRef.current = true;
   }, []);
   const submit = useCallback(
-    (reply: string) => {
+    async (reply: string) => {
       if (!draft || !onQuote) return;
-      onQuote(draft.markdown, reply);
-      dispatch({ type: "close" });
+      await onQuote(draft.markdown, reply);
+      dispatch({ type: "submitted", draft });
     },
     [draft, onQuote],
   );

@@ -42,8 +42,13 @@ vi.mock("react-native", async (importOriginal) => {
     ...actual,
     View: ({ children, onTouchStart }: { children?: React.ReactNode; onTouchStart?: () => void }) =>
       ReactModule.createElement("div", { onTouchStart }, children),
-    Text: ({ children }: { children?: React.ReactNode }) =>
-      ReactModule.createElement("span", null, children),
+    Text: ({
+      children,
+      accessibilityRole,
+    }: {
+      children?: React.ReactNode;
+      accessibilityRole?: string;
+    }) => ReactModule.createElement("span", { role: accessibilityRole }, children),
     Pressable,
   };
 });
@@ -98,6 +103,17 @@ vi.mock("lucide-react-native", async () => {
   const Icon = () => ReactModule.createElement("span");
   return { ArrowUp: Icon, Check: Icon, Mic: Icon, Pencil: Icon, RefreshCcw: Icon, X: Icon };
 });
+vi.mock("@/components/ui/button", () => ({
+  Button: ({
+    children,
+    disabled,
+    onPress,
+  }: {
+    children: React.ReactNode;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => React.createElement("button", { type: "button", onClick: onPress, disabled }, children),
+}));
 vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
 vi.mock("@/components/volume-meter", () => ({ VolumeMeter: () => null }));
 vi.mock("@/components/ui/form-field", async () => {
@@ -130,6 +146,10 @@ vi.mock("@/components/ui/form-field", async () => {
           defaultValue: props.initialValue,
           autoFocus: props.autoFocus,
           onBlur: props.onBlur,
+          readOnly: props.editable === false,
+          onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+            if (event.key === "Enter") (props.onSubmitEditing as () => void)();
+          },
           onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) =>
             (props.onChangeText as ((text: string) => void) | undefined)?.(event.target.value),
         });
@@ -214,4 +234,30 @@ describe("quoted-reply dictation input", () => {
     await waitFor(() => expect(input.value).toBe("typed reply retried words"));
     expect(view.onSubmit).not.toHaveBeenCalled();
   });
+});
+
+it("keeps a rejected reply editable and prevents duplicate submissions while pending", async () => {
+  const pending = Promise.withResolvers<void>();
+  const submit = vi
+    .fn<(text: string) => Promise<void>>()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(undefined);
+  const view = renderQuoteReplyInput(submit);
+  const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "keep this draft" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(submit).toHaveBeenCalledOnce();
+  expect(input.readOnly).toBe(true);
+
+  await act(async () => pending.reject(new Error("send failed")));
+  expect(input.value).toBe("keep this draft");
+  expect(input.readOnly).toBe(false);
+  expect(view.getByRole("alert").textContent).toBe("composer.errors.failedToSend");
+
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "common.actions.retry" })),
+  );
+  expect(submit.mock.calls).toEqual([["keep this draft"], ["keep this draft"]]);
+  expect(view.queryByRole("alert")).toBeNull();
 });

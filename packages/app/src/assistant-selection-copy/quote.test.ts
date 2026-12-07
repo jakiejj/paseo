@@ -117,6 +117,14 @@ describe("closing a quote draft", () => {
   const openDraft = () =>
     reduceQuoteDraft(null, { type: "open", markdown: "Hello", messageId: "m1" });
 
+  it("keeps a replacement draft open when the previous send completes", () => {
+    const first = openQuoteDraft("Same quote", "m1");
+    const next = openQuoteDraft("Same quote", "m1");
+    if (!first || !next) throw new Error("Expected both quote drafts to open");
+    expect(reduceQuoteDraft(next, { type: "submitted", draft: first })).toBe(next);
+    expect(reduceQuoteDraft(next, { type: "submitted", draft: next })).toBeNull();
+  });
+
   it("an outside tap closes the open draft", () => {
     const draft = openDraft();
     expect(draft).toEqual({ messageId: "m1", markdown: "Hello" });
