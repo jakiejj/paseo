@@ -709,12 +709,30 @@ impl Cluster {
     }
 
     /// `peer`'s own half of the link to this host is up (it just synced): if
-    /// ours is down, redial now rather than after the backoff. Right after a
-    /// join the inviter's first dials fail until the joiner has the record.
+    /// neither our outbound nor reverse half is up, redial now rather than
+    /// after the backoff. Right after a join the inviter's first dials fail
+    /// until the joiner has the record.
     pub fn wake_link(&self, peer: &str) {
+        // A live reverse half already carries this peer's link. Syncs arriving on
+        // that half must not wake a retry loop for an unreachable advertised address.
+        if self.reverse_is_up(peer) {
+            return;
+        }
         if let Some(slot) = lock(&self.links).get(peer)
             && slot.conn().is_none()
         {
+            slot.wake.notify_one();
+        }
+    }
+
+    fn reverse_is_up(&self, peer: &str) -> bool {
+        lock(&self.reverse)
+            .get(peer)
+            .is_some_and(|slot| slot.is_up())
+    }
+
+    fn wake_outbound(&self, peer: &str) {
+        if let Some(slot) = lock(&self.links).get(peer) {
             slot.wake.notify_one();
         }
     }
@@ -885,9 +903,9 @@ impl Cluster {
         }
     }
 
-    /// Start or stop link tasks so there is one outbound half per live
-    /// neighbour with an address, and drop reverse halves of former neighbours.
-    /// A neighbour without an address is never dialed: it dials in.
+    /// Start or stop outbound link tasks for live neighbours with addresses,
+    /// and drop reverse halves of former neighbours. A neighbour without an
+    /// address is never dialed: it dials in.
     fn reconcile(self: &Arc<Self>, state: &ClusterState) {
         let neighbours = self.linkable(state);
         let desired: HashMap<String, String> = neighbours
@@ -985,7 +1003,23 @@ impl Cluster {
         let mut last_up: Option<Instant> = None;
         // Dials that failed in a row; logged so an outage leaves a trail.
         let mut attempt: u32 = 0;
+        // Try every newly advertised address once, even when the peer's
+        // reverse half comes up first. Later failures pause until it closes.
+        let mut tried_address = false;
         while !slot.stop.is_cancelled() {
+            // If this peer's dial already supplies our link, do not retry our
+            // own failed dial until its reverse half goes away. Keep attempting
+            // peers that have no reverse link, including real loopback tunnels.
+            while tried_address && self.reverse_is_up(&slot.peer) && !slot.is_up() {
+                tokio::select! {
+                    _ = slot.stop.cancelled() => break,
+                    _ = slot.wake.notified() => {}
+                }
+            }
+            if slot.stop.is_cancelled() {
+                break;
+            }
+            tried_address = true;
             attempt += 1;
             match self.connect_link(&slot).await {
                 Ok(conn) => {
@@ -1198,6 +1232,7 @@ impl Cluster {
             old.stop.cancel();
         }
         tokio::spawn(self.clone().run_reverse(slot, flood_rx, near));
+        self.wake_outbound(peer);
 
         let bytes = futures::stream::unfold(out_rx, |mut rx| async move {
             rx.recv().await.map(|b| (SubEvent::Bytes(b), rx))
@@ -1274,6 +1309,7 @@ impl Cluster {
                 reverse.remove(&slot.peer);
             }
         }
+        self.wake_outbound(&slot.peer);
         self.hosts_dirty.notify_one();
     }
 

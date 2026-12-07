@@ -1,6 +1,7 @@
 //! In-process hosts on random ports: chain A - B - C.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1881,6 +1882,69 @@ async fn undialable_host_links_over_its_own_dial() -> anyhow::Result<()> {
     }
     assert!(reaches(&a, &c_id).await);
     assert!(reaches(&c, &b_id).await);
+    Ok(())
+}
+
+/// A peer whose advertised loopback is not reachable from this daemon still links by dialing
+/// this daemon. Once that reverse half is up, this daemon must not keep dialing the peer's local
+/// loopback address.
+#[tokio::test]
+async fn reverse_connected_peer_is_not_redialed_at_advertised_loopback_address()
+-> anyhow::Result<()> {
+    let (a, b) = (host("alpha").await?, host("beta").await?);
+    create(&a).await?;
+
+    // This listener stands in for B's 127.0.0.1, which is a different machine's loopback. It
+    // accepts and immediately closes any mistaken forward dial from A.
+    let sink = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = sink.local_addr()?;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let sink_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = sink.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let code = invite(&a).await?;
+    call(
+        &b,
+        "cluster.join",
+        json!({"code": code, "self_address": format!("ws://{address}")}),
+    )
+    .await?;
+    let b_id = b.id();
+    for h in [&a, &b] {
+        eventually("the reverse link makes both hosts reachable", || {
+            all_reachable(h, 2)
+        })
+        .await?;
+    }
+
+    let before = attempts.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = attempts.load(Ordering::SeqCst);
+    assert_eq!(
+        after, before,
+        "A kept dialing B's advertised loopback address"
+    );
+    assert!(
+        reaches(&a, &b_id).await,
+        "routing must keep using the reverse link"
+    );
+
+    // The peer owns reconnect while the reverse half is up. Once it closes,
+    // A resumes its configured outbound retries.
+    drop(b);
+    let resumed = within(
+        Duration::from_secs(3),
+        "outbound retry after reverse close",
+        || async { attempts.load(Ordering::SeqCst) > after },
+    )
+    .await;
+    sink_task.abort();
+    resumed?;
     Ok(())
 }
 
