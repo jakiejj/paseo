@@ -160,8 +160,10 @@ case "$COMMAND" in
     }
     mkdir -p "$(slot_dir "$slot")"
     slot_app="$(slot_dir "$slot")/PaseoRS.app"
-    staged_app="$(slot_dir "$slot")/PaseoRS.app.stage.$REVISION"
-    rm -rf "$staged_app"
+    stage_dir="$(slot_dir "$slot")/stage.$REVISION"
+    staged_app="$stage_dir/PaseoRS.app"
+    rm -rf "$stage_dir"
+    mkdir -p "$stage_dir"
     "$SIGN_INSTALL" "$profile_uuid" "$UDID_IFIRST" "$REVISION" "$archive_sha" "$slot" \
       --save-app "$staged_app" --stage-only
     build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged_app/Info.plist")
@@ -171,6 +173,7 @@ case "$COMMAND" in
     xcrun devicectl device install app --device "$UDID_IFIRST" "$staged_app"
     rm -rf "$slot_app"
     mv "$staged_app" "$slot_app"
+    rmdir "$stage_dir"
     cat > "$(slot_dir "$slot")/manifest.tmp" <<EOF
 slot=$slot
 bundle_id=$(bundle_id "$slot")
