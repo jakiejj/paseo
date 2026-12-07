@@ -42,6 +42,7 @@ import {
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
+import { resolveOutputScroll, OUTPUT_SCROLL_EPSILON } from "./output-follow";
 
 interface CreateWebStreamStrategyInput {
   isMobileBreakpoint: boolean;
@@ -50,10 +51,8 @@ interface CreateWebStreamStrategyInput {
 type ScrollBehaviorLike = "auto" | "smooth";
 
 const WEB_BOTTOM_SETTLE_TIMEOUT_MS = 200;
-const USER_SCROLL_DELTA_EPSILON = 1;
 const BOTTOM_OVERSCROLL_TOLERANCE_PX = 2;
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 64;
-const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
@@ -103,7 +102,7 @@ function isScrollContainerNearBottom(
 function isScrollContainerAtBottom(
   scrollContainer: Pick<HTMLElement, "scrollTop" | "clientHeight" | "scrollHeight">,
 ): boolean {
-  return isScrollContainerNearBottom(scrollContainer, AUTO_SCROLL_RESUME_THRESHOLD_PX);
+  return isScrollContainerNearBottom(scrollContainer, OUTPUT_SCROLL_EPSILON);
 }
 
 function isScrollContainerMeasurable(
@@ -1145,17 +1144,17 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
 
     const currentScrollTop = scrollContainer.scrollTop;
-    const isAtBottom = isScrollContainerAtBottom(scrollContainer);
-    const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
-    const scrolledDown =
-      currentScrollTop > lastKnownScrollTopRef.current + USER_SCROLL_DELTA_EPSILON;
-    const userScrolledUp = scrolledUp && hasUpwardInputEvidence();
-
-    if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
+    const scroll = resolveOutputScroll({
+      following: followOutputRef.current,
+      delta: currentScrollTop - lastKnownScrollTopRef.current,
+      userIntent: hasUpwardInputEvidence(),
+      canResume: isScrollContainerAtBottom(scrollContainer) && !isJumpSettling(),
+    });
+    if (!followOutputRef.current && scroll.following) {
       setFollowOutput(true);
-    } else if (followOutputRef.current && userScrolledUp) {
+    } else if (followOutputRef.current && !scroll.following) {
       stopFollowingOutputFromUserIntent();
-    } else if (userScrolledUp) {
+    } else if (scroll.userScrolledUp) {
       // Wheel listeners can run before or after the browser applies the scroll, so the
       // upward scroll itself re-arms loading when it reaches the start.
       rearmHistoryStartFromUserIntent();
@@ -1163,7 +1162,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
     lastKnownScrollTopRef.current = currentScrollTop;
     lastClampedBaselineScrollTopRef.current = currentScrollTop;
-    if (!followOutputRef.current && !isJumpSettling() && (scrolledUp || scrolledDown)) {
+    if (!followOutputRef.current && !isJumpSettling() && scroll.moved) {
       readingAnchor.scroll(currentScrollTop);
     }
     updateScrollMetrics();
@@ -1386,7 +1385,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
     const markUpwardViewportInput = () => {
       markUpwardInputEvidence();
-      if (scrollContainer.scrollTop <= USER_SCROLL_DELTA_EPSILON) {
+      if (scrollContainer.scrollTop <= OUTPUT_SCROLL_EPSILON) {
         rearmHistoryStartFromUserIntent();
       }
     };
@@ -1437,7 +1436,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       if (!gesture || gesture.kind !== "autoscroll" || gesture.pointerId !== event.pointerId) {
         return;
       }
-      if (event.clientY < gesture.lastClientY - USER_SCROLL_DELTA_EPSILON) {
+      if (event.clientY < gesture.lastClientY - OUTPUT_SCROLL_EPSILON) {
         gesture.hasUpwardEvidence = true;
         if (gesture.evidenceExpiryFrame !== null) {
           window.cancelAnimationFrame(gesture.evidenceExpiryFrame);

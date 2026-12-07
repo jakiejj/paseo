@@ -7,10 +7,11 @@ import { useMutation } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Text, type TextInputKeyPressEvent, View } from "react-native";
+import { Text, type TextInputKeyPressEvent, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { z } from "zod";
 import { create } from "zustand";
+import { FollowOutputScrollView } from "@/agent-stream/follow-output-scroll-view";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -305,7 +306,10 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
   return (
     <>
       <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
-      <ScrollView style={styles.messages} contentContainerStyle={styles.messagesContent}>
+      <FollowOutputScrollView
+        style={styles.messages}
+        contentContainerStyle={styles.messagesContent}
+      >
         {chat.messages.map((message, index) => (
           <SideMessageView
             // Messages are append-only; the index is their identity.
@@ -315,7 +319,7 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
             streaming={chat.busy && index === chat.messages.length - 1}
           />
         ))}
-      </ScrollView>
+      </FollowOutputScrollView>
       {chat.closed ? null : (
         <View style={styles.inputRow}>
           <View style={styles.grow}>
