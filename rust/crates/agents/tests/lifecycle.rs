@@ -3614,6 +3614,95 @@ async fn timeline_resumes_from_a_rev_across_restarts() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn answered_question_stays_on_the_saved_tool_call_after_reopen() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx1 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let agent: Agent = serde_json::from_value(
+        call_as(
+            &ctx1,
+            &phone(),
+            "agent.create",
+            json!({
+                "workspace_id": WS, "provider": "fake", "prompt": "ask a question"
+            }),
+        )
+        .await?,
+    )?;
+    let mut pending = None;
+    for _ in 0..200 {
+        let rows: Vec<TimelineItem> = serde_json::from_value(
+            call_as(
+                &ctx1,
+                &phone(),
+                "agent.timeline.get",
+                json!({"id": agent.id}),
+            )
+            .await?,
+        )?;
+        if let Some(permission) = of_kind(&rows, TimelineKind::Permission).first() {
+            pending = Some((*permission).clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let permission = pending.ok_or_else(|| anyhow::anyhow!("fake question did not arrive"))?;
+    let request_id = permission.data["request_id"].as_str().unwrap_or_default();
+    call_as(
+        &ctx1,
+        &phone(),
+        "agent.permission.respond",
+        json!({"id": agent.id, "request_id": request_id, "option_id": "submit", "answers": {
+            "Which path should we take?": "Wide",
+            "Which languages?": "Rust",
+            "DB": "DuckDB",
+        }}),
+    )
+    .await?;
+    call_as(&ctx1, &phone(), "agent.wait", json!({"id": agent.id})).await?;
+    let saved: Vec<TimelineItem> = serde_json::from_value(
+        call_as(
+            &ctx1,
+            &phone(),
+            "agent.timeline.get",
+            json!({"id": agent.id}),
+        )
+        .await?,
+    )?;
+    let call = of_kind(&saved, TimelineKind::ToolCall)
+        .into_iter()
+        .find(|item| item.data["tool_call_id"] == "q1")
+        .ok_or_else(|| anyhow::anyhow!("missing answered question tool call before reopen"))?;
+    assert_eq!(call.data["detail"]["questions"][0]["answer"], "Wide");
+    assert_eq!(call.data["detail"]["questions"][2]["answer"], "DuckDB");
+
+    ctx1.cancel.cancel();
+    paseo_agents::shutdown(&ctx1).await;
+    drop(ctx1);
+
+    let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let reopened: Vec<TimelineItem> = serde_json::from_value(
+        call_as(
+            &ctx2,
+            &phone(),
+            "agent.timeline.get",
+            json!({"id": agent.id}),
+        )
+        .await?,
+    )?;
+    let call = of_kind(&reopened, TimelineKind::ToolCall)
+        .into_iter()
+        .find(|item| item.data["tool_call_id"] == "q1")
+        .ok_or_else(|| anyhow::anyhow!("missing answered question tool call after reopen"))?;
+    assert_eq!(call.data["detail"]["questions"][0]["answer"], "Wide");
+    assert_eq!(call.data["detail"]["questions"][2]["answer"], "DuckDB");
+    ctx2.cancel.cancel();
+    paseo_agents::shutdown(&ctx2).await;
+    Ok(())
+}
+
 async fn call_as(ctx: &Ctx, who: &Caller, method: &str, params: Value) -> ApiResult<Value> {
     ctx.call_local(who.clone(), method, params, None, None)
         .await
