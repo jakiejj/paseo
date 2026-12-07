@@ -3762,6 +3762,7 @@ export const DictationStreamPartialMessageSchema = z.object({
   payload: z.object({
     dictationId: z.string(),
     text: z.string(),
+    previewOnly: z.boolean().optional(),
   }),
 });
 

@@ -189,6 +189,10 @@ struct ConnUploads {
 }
 
 impl ConnHandle {
+    pub fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// This handle, for a call whose events go to `sink`.
     pub fn for_call(&self, sink: EventSink) -> Self {
         Self {

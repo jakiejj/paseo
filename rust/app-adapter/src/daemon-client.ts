@@ -539,9 +539,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-interface DictationSession {
-  chain: Promise<{ session: string; channel: number }>;
+interface DictationStartResult {
+  session: string;
+  channel: number;
+  preview?: boolean;
 }
+
+interface DictationSession {
+  chain: Promise<DictationStartResult>;
+  previewTimer?: ReturnType<typeof setTimeout>;
+  previewAbort: AbortController;
+}
+
+const DICTATION_PREVIEW_INTERVAL_MS = 4_000;
 
 let nextRequestId = 0;
 
@@ -658,6 +668,7 @@ class AdapterDaemonClient {
   async close(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    for (const id of this.dictation.keys()) this.cancelDictationStream(id);
     for (const stop of Array.from(this.live)) stop();
     for (const d of this.detach) d();
     if (this.ownsConnection) this.conn.close();
@@ -2758,13 +2769,60 @@ class AdapterDaemonClient {
   // ---------------------------------------------------------------- dictation
 
   async startDictationStream(dictationId: string, format: string): Promise<void> {
-    const started = this.callEntry<{ session: string; channel: number }>("dictation.start", {
+    const started = this.callEntry<DictationStartResult>("dictation.start", {
       mime: format,
+      preview: true,
     });
     // Chunks are chained on this promise so uploads keep their order.
     started.catch(() => undefined);
-    this.dictation.set(dictationId, { chain: started });
-    await started;
+    const stream: DictationSession = { chain: started, previewAbort: new AbortController() };
+    this.dictation.set(dictationId, stream);
+    try {
+      const result = await started;
+      if (result.preview) this.scheduleDictationPreview(dictationId, stream, result.session, 2_500);
+    } catch (error) {
+      if (this.dictation.get(dictationId) === stream) this.dictation.delete(dictationId);
+      throw error;
+    }
+  }
+
+  private scheduleDictationPreview(
+    dictationId: string,
+    stream: DictationSession,
+    session: string,
+    delay: number,
+  ): void {
+    if (this.dictation.get(dictationId) !== stream) return;
+    stream.previewTimer = setTimeout(async () => {
+      // The sender opens a new upload and replays its audio after reconnecting.
+      if (this.conn.getState().status !== "connected") return;
+      try {
+        const { text } = await this.conn.call<{ text: string | null }>(
+          "dictation.preview",
+          { session },
+          { signal: stream.previewAbort.signal, timeoutMs: 8_000 },
+        );
+        if (text && this.dictation.get(dictationId) === stream) {
+          this.dispatch({
+            type: "dictation_stream_partial",
+            payload: { dictationId, text, previewOnly: true },
+          });
+        }
+      } catch (error) {
+        if (isCode(error, "not_found")) return;
+        // Preview failures do not block the final transcription.
+      }
+      this.scheduleDictationPreview(dictationId, stream, session, DICTATION_PREVIEW_INTERVAL_MS);
+    }, delay);
+  }
+
+  private takeDictationStream(dictationId: string): DictationSession | undefined {
+    const stream = this.dictation.get(dictationId);
+    if (!stream) return;
+    this.dictation.delete(dictationId);
+    clearTimeout(stream.previewTimer);
+    stream.previewAbort.abort();
+    return stream;
   }
 
   sendDictationStreamChunk(dictationId: string, seq: number, audio: string, _format: string): void {
@@ -2782,9 +2840,8 @@ class AdapterDaemonClient {
     dictationId: string,
     _finalSeq: number,
   ): Promise<{ dictationId: string; text: string }> {
-    const s = this.dictation.get(dictationId);
+    const s = this.takeDictationStream(dictationId);
     if (!s) throw new DaemonRpcError("not_found", `No dictation stream ${dictationId}`);
-    this.dictation.delete(dictationId);
     const started = await s.chain;
     this.conn.upload(started.channel, new Uint8Array(0), true);
     const r = await this.callEntry<{ text: string }>("dictation.finish", {
@@ -2794,9 +2851,8 @@ class AdapterDaemonClient {
   }
 
   cancelDictationStream(dictationId: string): void {
-    const s = this.dictation.get(dictationId);
+    const s = this.takeDictationStream(dictationId);
     if (!s) return;
-    this.dictation.delete(dictationId);
     s.chain
       .then((started) => this.callEntry("dictation.cancel", { session: started.session }))
       .catch((error) => this.logger.warn({ err: error }, "dictation cancel failed"));

@@ -77,6 +77,7 @@ export function QuoteReplyInput({
   const {
     isRecording,
     isProcessing,
+    partialTranscript,
     volume,
     duration,
     error,
@@ -193,6 +194,7 @@ export function QuoteReplyInput({
               compact
               volume={volume}
               duration={duration}
+              transcript={partialTranscript}
               isRecording={isRecording}
               isProcessing={isProcessing}
               status={status}

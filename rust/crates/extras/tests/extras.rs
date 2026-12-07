@@ -235,6 +235,88 @@ async fn dictation_without_key_or_connection() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn dictation_preview_keeps_the_upload_open_and_final_uses_the_whole_clip()
+-> anyhow::Result<()> {
+    let (url, hits) = mock().await?;
+    let cfg =
+        format!("[dictation]\nurl = \"{url}/audio/transcriptions\"\napi_key = \"gsk_test\"\n");
+    let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let url = format!("ws://{addr}/ws");
+    let client = Client::connect(&url, &token).await?;
+    let other = Client::connect(&url, &token).await?;
+    let started = client
+        .call(
+            "dictation.start",
+            json!({"mime": "audio/pcm;rate=16000;bits=16", "preview": true}),
+            None,
+        )
+        .await?;
+    assert_eq!(started["preview"], true);
+    let channel = serde_json::from_value(started["channel"].clone())?;
+    let params = json!({"session": started["session"]});
+
+    let idle = client
+        .call("dictation.preview", params.clone(), None)
+        .await?;
+    assert_eq!(idle, json!({"text": null}));
+    let err = other
+        .call("dictation.preview", params.clone(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "not_found");
+    assert!(hits_of(&hits).is_empty());
+
+    client
+        .upload(channel, Bytes::from(vec![42; 2 * 32_000]), false)
+        .await?;
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let preview = client
+                .call("dictation.preview", params.clone(), None)
+                .await?;
+            if !preview["text"].is_null() {
+                break Ok::<_, paseo_core::ApiError>(preview);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+    assert_eq!(preview, json!({"text": "hello world"}));
+    let throttled = client
+        .call("dictation.preview", params.clone(), None)
+        .await?;
+    assert_eq!(throttled, json!({"text": null}));
+    assert_eq!(hits_of(&hits).len(), 1);
+
+    let tail = b"audio uploaded after the preview";
+    client
+        .upload(channel, Bytes::from_static(tail), true)
+        .await?;
+    let final_text = client
+        .call("dictation.finish", params.clone(), None)
+        .await?;
+    assert_eq!(final_text, json!({"text": "hello world"}));
+    let hits = hits_of(&hits);
+    assert_eq!(hits.len(), 2);
+    assert!(!hits[0].body.windows(tail.len()).any(|bytes| bytes == tail));
+    assert!(hits[1].body.windows(tail.len()).any(|bytes| bytes == tail));
+    assert_eq!(
+        client
+            .call("dictation.preview", params, None)
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
 async fn llm_generate_json() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;
     let cfg = format!(

@@ -1,5 +1,5 @@
-//! Dictation (spec 7.1): the app streams one Opus/Ogg clip on an upload
-//! channel; on finish the whole clip goes to an OpenAI-compatible
+//! Dictation (spec 7.1): the app streams one clip on an upload channel.
+//! PCM clients can request a rolling preview; on finish the whole clip goes to an OpenAI-compatible
 //! transcription endpoint (Groq by default). A host without a key forwards
 //! the clip to a cluster host that has one, and advertises `dictation` while
 //! such a host exists (or `via_host` is set). The key is read per clip, so one
@@ -33,11 +33,56 @@ const SESSION_TTL: Duration = Duration::from_secs(600);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const INTERRUPTED: &str = "upload interrupted (connection closed before END); record again";
 const DEFAULT_MIME: &str = "audio/ogg";
+const PREVIEW_MIME: &str = "audio/pcm;rate=16000;bits=16";
+const PCM_BYTES_PER_SECOND: usize = 16_000 * 2;
+const PREVIEW_MIN_NEW_BYTES: usize = PCM_BYTES_PER_SECOND * 2;
+const PREVIEW_WINDOW_BYTES: usize = PCM_BYTES_PER_SECOND * 12;
+const PREVIEW_INTERVAL: Duration = Duration::from_secs(4);
 
 struct Session {
     mime: String,
     started: Instant,
     audio: JoinHandle<Result<Vec<u8>, String>>,
+    preview: Option<Arc<Preview>>,
+}
+
+struct Preview {
+    owner: ConnHandle,
+    audio: Arc<Mutex<Vec<u8>>>,
+    collecting: tokio::sync::watch::Receiver<()>,
+    last_request: tokio::sync::Mutex<Option<(Instant, usize)>>,
+}
+
+impl Preview {
+    async fn transcribe(&self, st: &Dictation, ctx: &Ctx) -> ApiResult<Option<String>> {
+        // Hold this lock through transcription so a slow preview cannot pile up more work.
+        let Ok(mut last_request) = self.last_request.try_lock() else {
+            return Ok(None);
+        };
+        let mut collecting = self.collecting.clone();
+        if collecting.has_changed().is_err() {
+            return Ok(None);
+        }
+        let snapshot = {
+            let audio = paseo_core::lock(&self.audio);
+            let end = audio.len() & !1; // Whole PCM16 samples, even if an upload split a sample.
+            let (since, previous_end) = last_request
+                .map(|(at, end)| (at.elapsed(), end))
+                .unwrap_or((PREVIEW_INTERVAL, 0));
+            if since < PREVIEW_INTERVAL || end.saturating_sub(previous_end) < PREVIEW_MIN_NEW_BYTES
+            {
+                return Ok(None);
+            }
+            *last_request = Some((Instant::now(), end));
+            audio[end.saturating_sub(PREVIEW_WINDOW_BYTES)..end].to_vec()
+        };
+        // END, cancellation and a disconnected socket all close the collector's sender.
+        tokio::select! {
+            biased;
+            _ = collecting.changed() => Ok(None),
+            text = st.transcribe(ctx, snapshot, PREVIEW_MIME) => text.map(Some),
+        }
+    }
 }
 
 struct Dictation {
@@ -54,6 +99,8 @@ struct StartParams {
     /// Audio MIME type; defaults to `audio/ogg` (Opus).
     #[serde(default)]
     mime: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -61,6 +108,8 @@ struct StartResult {
     session: String,
     /// Upload channel: send binary frames on it, the last with the END flag.
     channel: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -71,6 +120,11 @@ struct SessionParams {
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct TextResult {
     text: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PreviewResult {
+    text: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -166,18 +220,22 @@ async fn collect(
     conn: ConnHandle,
     mut rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
     mut canary: tokio::sync::mpsc::Receiver<bytes::Bytes>,
+    audio: Arc<Mutex<Vec<u8>>>,
+    _collecting: tokio::sync::watch::Sender<()>,
 ) -> Result<Vec<u8>, String> {
-    let mut buf = Vec::new();
     while let Some(b) = rx.recv().await {
+        let mut buf = paseo_core::lock(&audio);
         if buf.len() + b.len() > MAX_AUDIO {
+            *buf = Vec::new();
             return Err(format!("clip exceeds {} MiB", MAX_AUDIO >> 20));
         }
         buf.extend_from_slice(&b);
     }
+    let audio = std::mem::take(&mut *paseo_core::lock(&audio));
     drop(conn.open_upload());
     match canary.try_recv() {
         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Err(INTERRUPTED.into()),
-        _ => Ok(buf),
+        _ => Ok(audio),
     }
 }
 
@@ -285,12 +343,23 @@ pub fn register(
                 })?;
                 let (channel, rx) = conn.open_upload();
                 let (_, canary) = conn.open_upload();
-                let audio = tokio::spawn(collect(conn, rx, canary));
                 let session = paseo_core::ids::new_id("dct");
                 let mime = p
                     .mime
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| DEFAULT_MIME.into());
+                let audio = Arc::new(Mutex::new(Vec::new()));
+                let (collecting, status) = tokio::sync::watch::channel(());
+                let preview = (p.preview && mime == PREVIEW_MIME).then(|| {
+                    Arc::new(Preview {
+                        owner: conn.clone(),
+                        audio: audio.clone(),
+                        collecting: status,
+                        last_request: tokio::sync::Mutex::new(None),
+                    })
+                });
+                let preview_enabled = preview.as_ref().map(|_| true);
+                let audio = tokio::spawn(collect(conn, rx, canary, audio, collecting));
                 st.prune();
                 tracing::info!(session = %session, mime = %mime, "dictation started");
                 let mut sessions = st.sessions();
@@ -300,9 +369,37 @@ pub fn register(
                         mime,
                         started: Instant::now(),
                         audio,
+                        preview,
                     },
                 );
-                Ok(StartResult { session, channel })
+                Ok(StartResult {
+                    session,
+                    channel,
+                    preview: preview_enabled,
+                })
+            }
+        },
+    );
+
+    let st = d.clone();
+    reg.method(
+        "dictation.preview",
+        MethodOpts::client("Transcribe the recent audio of an active dictation clip"),
+        move |req, p: SessionParams| {
+            let st = st.clone();
+            async move {
+                let preview = st
+                    .sessions()
+                    .get(&p.session)
+                    .and_then(|session| session.preview.clone())
+                    .filter(|preview| {
+                        req.conn
+                            .as_ref()
+                            .is_some_and(|conn| preview.owner.same_connection(conn))
+                    })
+                    .ok_or_else(|| ApiError::not_found("no active dictation preview"))?;
+                let text = preview.transcribe(&st, &req.ctx).await?;
+                Ok(PreviewResult { text })
             }
         },
     );

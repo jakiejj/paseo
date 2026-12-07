@@ -199,8 +199,10 @@ export class DictationStreamSender {
     this.startGeneration += 1;
     const generation = this.startGeneration;
 
+    const previousId = this.dictationId;
     const dictationId = this.createDictationId();
     this.dictationId = dictationId;
+    if (previousId) client.cancelDictationStream(previousId);
     this.sendSeq = 0;
     this.acknowledgedSeq = -1;
     this.streamReady = false;

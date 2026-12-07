@@ -28,6 +28,7 @@ test.use({ channel: "chromium", launchOptions: { args: ["--use-fake-device-for-m
 type WebSocketMessage = string | Buffer;
 
 const TRANSCRIPT = "Keep this spoken prompt visible while creating the workspace";
+const PREVIEW = "Keep this spoken prompt";
 const CREATE_FAILURE = "Synthetic workspace creation failure";
 
 function parseEnvelope(message: WebSocketMessage): {
@@ -119,6 +120,12 @@ async function installDictationFailureHarness(page: Page, options?: { offerSideC
           type: "dictation_stream_ack",
           payload: { dictationId, ackSeq: seq },
         });
+        if (seq === 0) {
+          sendSessionMessage(ws, {
+            type: "dictation_stream_partial",
+            payload: { dictationId, text: PREVIEW, previewOnly: true },
+          });
+        }
         resolveAudioChunk();
         return;
       }
@@ -279,6 +286,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await expectComposerFullscreenControls(page);
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
+    await expect(page.getByTestId("dictation-transcript-preview")).toHaveText(PREVIEW);
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(
@@ -288,6 +296,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
       page.getByRole("button", { name: "Insert transcription and send", exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+    await expect(page.getByTestId("dictation-transcript-preview")).toHaveCount(0);
     await expect(composerLocator(page)).toBeEditable();
     await expect(composerLocator(page)).toHaveValue(draft);
     await resizeComposerViewport(page, "portrait");

@@ -928,7 +928,28 @@ describe("terminals and uploads", () => {
       [0, 7, "def"],
       [2, 7, ""],
     ]);
-    expect(calls("dictation.start")[0].params).toEqual({ mime: "audio/webm" });
+    expect(calls("dictation.start")[0].params).toEqual({ mime: "audio/webm", preview: true });
+    expect(calls("dictation.preview")).toHaveLength(0);
+  });
+
+  it("delivers a negotiated dictation preview before final transcription", async () => {
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7, preview: true }));
+    daemon.methods.set("dictation.preview", () => ({ text: "hello" }));
+    daemon.methods.set("dictation.finish", () => ({ text: "hello world" }));
+    const c = client();
+    await c.connect();
+    const previews: unknown[] = [];
+    c.on("dictation_stream_partial", (message) => previews.push(message.payload));
+
+    await c.startDictationStream("x", "audio/pcm;rate=16000;bits=16");
+    await until(() => previews.length === 1, 4_000);
+    expect(previews).toEqual([{ dictationId: "x", text: "hello", previewOnly: true }]);
+    expect(calls("dictation.preview")[0].params).toEqual({ session: "d1" });
+    expect(calls("dictation.finish")).toHaveLength(0);
+    await expect(c.finishDictationStream("x", 0)).resolves.toEqual({
+      dictationId: "x",
+      text: "hello world",
+    });
   });
 
   // The app waits for an ack per chunk before it finishes the clip.

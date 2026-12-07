@@ -154,6 +154,7 @@ export function DictationControls({
 export function DictationOverlay({
   volume,
   duration,
+  transcript,
   isRecording,
   isProcessing,
   status,
@@ -164,7 +165,7 @@ export function DictationOverlay({
   onRetry,
   onDiscard,
   compact = false,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript" | "focusable"> & {
+}: Omit<DictationControlsProps, "onStart" | "disabled" | "focusable"> & {
   errorText?: string;
   compact?: boolean;
 }) {
@@ -174,14 +175,16 @@ export function DictationOverlay({
   const showActiveState = isRecording || isProcessing || isFailed;
   const actionsDisabled = isProcessing;
   const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
+  const preview = isFailed || status === "paused" ? undefined : transcript;
 
   const containerStyle = useMemo(
     () => [
       overlayStyles.container,
       optionalCompactStyle(compact, overlayStyles.compactContainer),
+      optionalCompactStyle(Boolean(preview) && !compact, overlayStyles.previewContainer),
       { backgroundColor: theme.colors.accent },
     ],
-    [compact, theme.colors.accent],
+    [compact, preview, theme.colors.accent],
   );
   const overlayCancelButtonStyle = useMemo(
     () => [
@@ -190,14 +193,6 @@ export function DictationOverlay({
       actionsDisabled && !isFailed && overlayStyles.buttonDisabled,
     ],
     [actionsDisabled, compact, isFailed],
-  );
-  const overlayTimerTextStyle = useMemo(
-    () => [
-      overlayStyles.timerText,
-      optionalCompactStyle(compact, overlayStyles.compactTimerText),
-      { color: theme.colors.accentForeground },
-    ],
-    [compact, theme.colors.accentForeground],
   );
   const overlayTranscriptTextStyle = useMemo(
     () => [overlayStyles.transcriptText, { color: theme.colors.accentForeground, opacity: 0.95 }],
@@ -226,16 +221,13 @@ export function DictationOverlay({
       </Pressable>
 
       <View style={centerContainerStyle(compact)}>
-        <View style={overlayStyles.meterRow}>
-          <VolumeMeter
-            volume={volume}
-            isMuted={false}
-            isSpeaking={false}
-            orientation="horizontal"
-            color={theme.colors.accentForeground}
-          />
-          <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
-        </View>
+        <DictationReadout
+          compact={compact}
+          duration={duration}
+          volume={volume}
+          meterColor={theme.colors.accentForeground}
+          transcript={preview}
+        />
         {status === "paused" ? (
           <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
             {t("message.dictation.paused")}
@@ -312,6 +304,53 @@ export function DictationOverlay({
         ) : null}
       </View>
     </View>
+  );
+}
+
+function DictationReadout({
+  compact,
+  duration,
+  volume,
+  meterColor,
+  transcript,
+}: Pick<DictationControlsProps, "duration" | "volume" | "transcript"> & {
+  compact: boolean;
+  meterColor: string;
+}) {
+  return (
+    <>
+      {transcript ? (
+        <View
+          style={[
+            overlayStyles.previewViewport,
+            optionalCompactStyle(compact, overlayStyles.compactPreviewViewport),
+          ]}
+        >
+          <Text testID="dictation-transcript-preview" style={overlayStyles.previewText}>
+            {transcript}
+          </Text>
+        </View>
+      ) : null}
+      <View style={overlayStyles.meterRow}>
+        {compact && transcript ? null : (
+          <VolumeMeter
+            volume={volume}
+            isMuted={false}
+            isSpeaking={false}
+            orientation="horizontal"
+            color={meterColor}
+          />
+        )}
+        <Text
+          style={[
+            overlayStyles.timerText,
+            optionalCompactStyle(compact, overlayStyles.compactTimerText),
+          ]}
+        >
+          {formatDuration(duration)}
+        </Text>
+      </View>
+    </>
   );
 }
 
@@ -428,6 +467,28 @@ const overlayStyles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     gap: theme.spacing[1],
   },
+  previewContainer: {
+    paddingVertical: theme.spacing[1],
+  },
+  previewViewport: {
+    alignSelf: "stretch",
+    height: Math.ceil(theme.fontSize.base * 1.25) * 2,
+    justifyContent: "flex-end",
+    overflow: "hidden",
+  },
+  compactPreviewViewport: {
+    alignSelf: "center",
+    flex: 1,
+    height: Math.ceil(theme.fontSize.base * 1.25),
+  },
+  previewText: {
+    flexShrink: 0,
+    color: theme.colors.accentForeground,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.ceil(theme.fontSize.base * 1.25),
+    paddingHorizontal: theme.spacing[2],
+    textAlign: "center",
+  },
   meterRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -436,6 +497,7 @@ const overlayStyles = StyleSheet.create((theme) => ({
   },
   timerText: {
     fontSize: theme.fontSize.lg,
+    color: theme.colors.accentForeground,
     fontWeight: theme.fontWeight.semibold,
     fontVariant: ["tabular-nums"],
   },

@@ -155,6 +155,7 @@ describe("DictationStreamSender", () => {
 
     await sender.restartStream("reconnect");
 
+    expect(client.cancels).toEqual(["d1"]);
     expect(client.starts.map((s) => s.dictationId)).toEqual(["d1", "d2"]);
     const d2Chunks = client.chunks.filter((c) => c.dictationId === "d2");
     expect(d2Chunks.map((c) => [c.seq, c.audio])).toEqual([

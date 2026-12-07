@@ -182,7 +182,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         return;
       }
       const next = message.payload.text ?? "";
-      latestPartialTranscriptRef.current = next;
+      if (!message.payload.previewOnly) latestPartialTranscriptRef.current = next;
       setPartialTranscript(next);
       onPartialTranscriptRef.current?.(next, { requestId: generateMessageId() });
     });

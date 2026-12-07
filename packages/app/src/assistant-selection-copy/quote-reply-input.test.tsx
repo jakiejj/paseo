@@ -72,6 +72,7 @@ vi.mock("@/hooks/use-dictation", async () => {
       });
       return {
         ...view,
+        partialTranscript: view.isRecording ? "draft preview" : "",
         volume: 0.5,
         duration: 2,
         error: view.status === "failed" ? "transcription failed" : null,
@@ -198,11 +199,14 @@ describe("quoted-reply dictation input", () => {
     );
     await startDictation(view);
 
+    expect(view.getByText("draft preview")).toBeTruthy();
+    expect(input.value).toBe("typed reply");
     fireEvent.blur(input);
     expect(view.onCancel).not.toHaveBeenCalled();
     clickLast(view, "message.dictation.insert");
 
     await waitFor(() => expect(input.value).toBe("typed reply spoken words"));
+    expect(view.queryByText("draft preview")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(view.onSubmit).not.toHaveBeenCalled();
   });
