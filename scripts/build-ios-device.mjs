@@ -108,7 +108,17 @@ run("pod", ["install", "--repo-update"], ios);
 const nodeBinary = execFileSync("sh", ["-c", "command -v node"], {
   encoding: "utf8",
 }).trim();
-writeFileSync(path.join(ios, ".xcode.env.local"), `export NODE_BINARY=${nodeBinary}\n`);
+writeFileSync(
+  path.join(ios, ".xcode.env.local"),
+  [
+    `export NODE_BINARY=${nodeBinary}`,
+    "export APP_VARIANT=rust",
+    "export PASEO_RS_ADAPTER=1",
+    `export EXPO_PUBLIC_SNAPSHOT_REVISION='${revision.replaceAll("'", "'\\''")}'`,
+    ...(slot ? [`export EXPO_PUBLIC_IOS_SLOT=${slot}`] : []),
+    "",
+  ].join("\n"),
+);
 
 const workspace = readdirSync(ios).find((name) => name.endsWith(".xcworkspace"));
 if (!workspace) throw new Error(`No .xcworkspace in ${ios}`);

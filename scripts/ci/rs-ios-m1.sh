@@ -11,6 +11,12 @@ SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
 SDK_SOURCE=${RS_CI_ET_SDK_SOURCE:-$HOME/github/et-tunnel-sdk}
 SDK_ROOT=${ET_TUNNEL_SDK:-$HOME/.cache/paseo-rs/et-sdk-$SDK_REVISION}
 XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
+MODE=${RS_CI_IOS_MODE:-ab}
+case "$MODE" in
+  ab) slots=(A B); signer_mode=candidate ;;
+  ifirst-a) slots=(A); signer_mode=ifirst-a ;;
+  *) echo "invalid RS_CI_IOS_MODE: $MODE" >&2; exit 2 ;;
+esac
 DRY_RUN=0
 [[ "${4:-}" = "--dry-run" ]] && DRY_RUN=1
 [[ "$SDK_REVISION" =~ ^[A-Fa-f0-9]{7,40}$ ]] || { echo "invalid ET SDK revision" >&2; exit 2; }
@@ -84,14 +90,17 @@ TARGET=$("$JJ" -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)')
 log "target is $TARGET"
 if [[ "$DRY_RUN" = 1 ]]; then
   next=$(next_build_number)
-  (( next < 999999999 )) || { log "iOS build counter has room for only one slot"; exit 1; }
-  log "DRY RUN: if rebuilding $TARGET, slot A gets build $next and slot B gets build $((next + 1))"
-  log "DRY RUN: publish both slots, then ask M2 to install the inactive slot on iFirst"
+  for slot in "${slots[@]}"; do
+    (( next <= 999999999 )) || { log "iOS build counter exhausted"; exit 1; }
+    log "DRY RUN: if rebuilding $TARGET, slot $slot gets build $next"
+    next=$((next + 1))
+  done
+  log "DRY RUN: hand off to M2 $signer_mode for iFirst only"
   exit 0
 fi
 
 need_build=0
-for slot in A B; do
+for slot in "${slots[@]}"; do
   remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
     "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta" 2>/dev/null || true)
   remote_slot=$(sed -n 's/^slot=//p' <<<"$remote_meta" | head -1)
@@ -107,7 +116,7 @@ for slot in A B; do
 done
 
 if [[ "$need_build" = 1 ]]; then
-  log "building unsigned Paseo RS A and B apps for $TARGET"
+  log "building unsigned Paseo RS slot(s) ${slots[*]} for $TARGET"
 
   # Keep one build checkout so node_modules and the npm lockfile cache are reused. The main
   # checkout is shared by agents, so advance only this dedicated jj clone.
@@ -179,7 +188,7 @@ if [[ "$need_build" = 1 ]]; then
   }
 
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
-  for slot in A B; do
+  for slot in "${slots[@]}"; do
     build_number=$(next_build_number)
     # Reserve under ios.lock before building so even a failed attempt never reuses a number.
     printf '%s\n' "$build_number" > "$BUILD_COUNTER.tmp"
@@ -191,17 +200,18 @@ if [[ "$need_build" = 1 ]]; then
         PASEO_RS_IOS_BUILD_NUMBER="$build_number" IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
     )
     products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
-    [[ -d "$products/PaseoRS.app" ]] || { log "unsigned slot $slot PaseoRS.app was not built"; exit 1; }
-    built_slot=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$products/PaseoRS.app/Info.plist")
+    app="PaseoRS$slot.app"
+    [[ -d "$products/$app" ]] || { log "unsigned slot $slot PaseoRS.app was not built"; exit 1; }
+    built_slot=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$products/$app/Info.plist")
     expected_slot=sh.paseo.rs
     [[ "$slot" != B ]] || expected_slot=sh.paseo.rs.b
     [[ "$built_slot" = "$expected_slot" ]] || { log "slot $slot built bundle ID $built_slot, expected $expected_slot"; exit 1; }
-    built_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$products/PaseoRS.app/Info.plist")
+    built_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$products/$app/Info.plist")
     [[ "$built_number" = "$build_number" ]] || {
       log "slot $slot built CFBundleVersion $built_number, expected $build_number"; exit 1;
     }
     tmp=$(mktemp "${TMPDIR:-/tmp}/PaseoRS-$slot.app.XXXXXXXX")
-    (cd "$products" && tar czf "$tmp" PaseoRS.app)
+    (cd "$products" && tar -s ",^$app,PaseoRS.app," -czf "$tmp" "$app")
     local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
     remote_part="$XFER_DIR/PaseoRS-$slot.app.tgz.part.$TARGET"
     scp -q "$tmp" "$BAKERY:$remote_part"
@@ -216,7 +226,7 @@ if [[ "$need_build" = 1 ]]; then
     log "published slot $slot revision $TARGET ($local_sha) to bakery"
   done
 else
-  log "bakery already has both unsigned slots for $TARGET"
+  log "bakery already has unsigned slot(s) ${slots[*]} for $TARGET"
 fi
 
 run_m2_signer() {
@@ -224,7 +234,7 @@ run_m2_signer() {
   [[ -x "$PASEO_CLI" ]] || { log "Paseo CLI not found: $PASEO_CLI"; return 1; }
 
   # codesign needs the M2 login keychain, which is available in its GUI session but not over SSH.
-  remote_command="RS_CI_BAKERY='$BAKERY' ~/.local/bin/paseo-rs-ios-sign-m2 candidate '$TARGET'; rc=\$?; echo EXIT=\$rc; exit 0"
+  remote_command="RS_CI_BAKERY='$BAKERY' RS_CI_XFER_DIR='$XFER_DIR' ~/.local/bin/paseo-rs-ios-sign-m2 '$signer_mode' '$TARGET'; rc=\$?; echo EXIT=\$rc; exit 0"
   if ! create_output=$("$PASEO_CLI" --host "$M2_PASEO_HOST" terminal create --json \
     --cwd /Users/macuser --title "iOS A/B $TARGET" -- /bin/zsh -lc "$remote_command"); then
     log "could not start the M2 signer through Paseo; will retry on the next CI run"

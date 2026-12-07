@@ -70,14 +70,19 @@ profile_for_slot() {
 }
 
 case "$COMMAND" in
-  candidate)
-    [[ "$REVISION" =~ ^[A-Fa-f0-9]{9}$ ]] || { echo "usage: $0 [candidate] <9-char-revision> [--dry-run]" >&2; exit 2; }
+  candidate|ifirst-a)
+    if [[ "$COMMAND" = ifirst-a && "$UDID_IFIRST" != 00008110-00163D522E13601E ]]; then
+      echo "ifirst-a requires the exact iFirst UDID" >&2; exit 2
+    fi
+    [[ "$REVISION" =~ ^[A-Fa-f0-9]{9}$ ]] || { echo "usage: $0 [candidate|ifirst-a] <9-char-revision> [--dry-run]" >&2; exit 2; }
     if [[ "$DRY_RUN" != 1 ]]; then
       mkdir -p "$HOME/.ios-xfer"
       if ! mkdir "$LOCK" 2>/dev/null; then
         owner=$(cat "$LOCK/pid" 2>/dev/null || true)
         if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-          echo "another RS signing/install run is active"; exit 0
+          echo "another RS signing/install run is active"
+          [[ "$COMMAND" != ifirst-a ]] || exit 1
+          exit 0
         fi
         rm -rf "$LOCK"
         mkdir "$LOCK"
@@ -89,11 +94,11 @@ case "$COMMAND" in
     good=$(known_good)
     is_slot "$good" || { echo "known-good slot record is invalid: $good" >&2; exit 1; }
     good_revision=$(slot_field "$good" revision)
-    if [[ "$good_revision" = "$REVISION" ]]; then
+    if [[ "$COMMAND" = candidate && "$good_revision" = "$REVISION" ]]; then
       log "revision $REVISION is already known-good in slot $good; no install needed"
       exit 0
     fi
-    slot=$(inactive_slot)
+    if [[ "$COMMAND" = ifirst-a ]]; then slot=A; else slot=$(inactive_slot); fi
     meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
       "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta") || {
       echo "cannot read bakery metadata for slot $slot" >&2; exit 1;
@@ -111,8 +116,15 @@ case "$COMMAND" in
       log "slot $slot already contains revision $REVISION; it remains pending until marked good"
       exit 0
     fi
+    if [[ "$COMMAND" = ifirst-a ]]; then
+      installed_build=$(slot_field A build_number)
+      if [[ "$installed_build" =~ ^[1-9][0-9]{0,8}$ ]] && (( expected_build <= installed_build )); then
+        echo "slot A build $expected_build is not newer than installed build $installed_build" >&2
+        exit 1
+      fi
+    fi
     if [[ "$DRY_RUN" = 1 ]]; then
-      log "DRY RUN: known-good slot $good (${good_revision:-unknown}); install revision $REVISION (build $expected_build) into slot $slot ($(bundle_id "$slot")) on iFirst only"
+      log "DRY RUN ($COMMAND): known-good slot $good (${good_revision:-unknown}); install revision $REVISION (build $expected_build) into slot $slot ($(bundle_id "$slot")) on iFirst only"
       exit 0
     fi
     [[ -x "$SIGN_INSTALL" ]] || { echo "missing signer: $SIGN_INSTALL" >&2; exit 1; }
@@ -193,5 +205,5 @@ EOF
       printf 'slot %s (%s): %s (build %s)\n' "$slot" "$(bundle_id "$slot")" "${revision:-empty}" "${build_number:-unknown}"
     done
     ;;
-  *) echo "usage: $0 [candidate] <revision> [--dry-run] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
+  *) echo "usage: $0 [candidate|ifirst-a] <revision> [--dry-run] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
 esac

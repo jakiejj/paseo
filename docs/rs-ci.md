@@ -21,6 +21,14 @@ The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). 
 
 The iOS pipeline retries every timer tick. It reuses one checkout at `~/.paseo-rs/ci/ios-build`, keeping `node_modules` and skipping `npm ci` while the lockfile is unchanged. It rebuilds only when either bakery slot does not match the current `fork/main` revision. Once a slot has that revision and build number installed, later timer ticks skip it. The M2 never installs to another phone. Each app bundle ID has its own iOS data container, preferences and host list; the app has no shared App Group entitlement. A first install of slot B starts fresh and needs pairing. To set it up, open a host's **Pair devices** panel in the working slot, copy its pairing link, switch to the new slot, and use **Paste pairing link** from Welcome. The M1 never holds the signing identity or provisioning profiles. The About version label appends `(A)` or `(B)` after the version and commit revision.
 
+Until the iFirst slot B profile is available, install the matching M2 signer first and use
+`RS_CI_IOS_MODE=ifirst-a` when installing the M1 launchd job. Wait for any manual install to
+finish before loading the job. This uses the existing timer and build counter, stages only
+slot A, and sends the explicit `ifirst-a` command to the signer. The signer validates the exact
+iFirst device, skips an already installed candidate, and refuses a build older than or equal to
+a different recorded slot A build. This mode replaces slot A in place and leaves the known-good
+selection alone. Omit the mode (or set it to `ab`) to return to the default A/B policy.
+
 The M2 stores a `known-good` slot and one manifest plus signed `.app` per slot in `~/.ios-xfer/ab-slots/`. Each manifest records the slot, bundle ID, source revision, build number and signed app path. A new build installs into the other slot on iFirst only; the known-good app stays installed. Mark a slot known-good after you have checked it in the M2 GUI session:
 
 ```sh
