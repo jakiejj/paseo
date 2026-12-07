@@ -397,6 +397,7 @@ export const ru: TranslationResources = {
       copyQuote: "Копировать цитату",
       quote: "Цитировать",
       quoteReplyPlaceholder: "Ответ на цитату",
+      showReactionQuote: "Показать цитату для {{reactions}}",
       copyCode: "Скопировать код",
       copyTurn: "Скопировать ответ",
       copyMessage: "Копировать сообщение",

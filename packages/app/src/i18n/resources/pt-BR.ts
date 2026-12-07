@@ -397,6 +397,7 @@ export const ptBR: TranslationResources = {
       copyQuote: "Copiar citação",
       quote: "Citar",
       quoteReplyPlaceholder: "Responder à citação",
+      showReactionQuote: "Mostrar a citação de {{reactions}}",
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensagem",

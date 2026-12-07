@@ -5,6 +5,8 @@ import type { View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { AnchoredReaction } from "./anchored-reaction";
 import { locateQuoteRange } from "@/assistant-selection-copy/reaction-anchor.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -42,16 +44,11 @@ function Reply({ reactions }: { reactions: ReplyReaction[] }) {
       md4cFlags: { latexMath: false, admonitions: true },
     }),
     anchored.groups.map((group) =>
-      h(
-        "div",
-        {
-          key: group.key,
-          "data-testid": "assistant-reaction-anchor",
-          "data-left": String(group.left),
-          style: { position: "absolute", left: group.left, top: group.top },
-        },
-        group.emojis.join(""),
-      ),
+      h(AnchoredReaction, {
+        key: group.key,
+        group,
+        children: group.emojis.join(""),
+      }),
     ),
     anchored.unplaced.length > 0
       ? h(
@@ -109,10 +106,32 @@ describe("useAnchoredReactions", () => {
     const spanEnd = span?.getClientRects()[span.getClientRects().length - 1]?.right ?? NaN;
     const replyLeft = reply?.getBoundingClientRect().left ?? NaN;
     expect(thumbsDown?.textContent).toBe("👎");
-    const chipLeft = Number(thumbsDown?.dataset.left);
+    const chipLeft = (thumbsDown?.getBoundingClientRect().left ?? NaN) - replyLeft;
     expect(chipLeft).toBeGreaterThanOrEqual(spanEnd - replyLeft);
     expect(chipLeft).toBeLessThan(spanEnd - replyLeft + 8);
     expect(rendered.querySelector('[data-testid="assistant-reactions"]')?.textContent).toBe("❓");
+  });
+
+  it("underlines a wrapped quote once and highlights it when its reactions receive focus", async () => {
+    const anchor = {
+      quote: "the cache first, and a miss falls back to the database, and then the cache",
+      occurrence: 0,
+    };
+    renderReply([
+      { emoji: "👍", anchor },
+      { emoji: "👎", anchor },
+    ]);
+    const chip = page.getByRole("button", { name: "Show quote for 👍 👎" });
+    await expect.element(chip).toBeVisible();
+    const underlines = page.getByTestId("assistant-reaction-underline");
+    expect(underlines.elements().length).toBeGreaterThan(1);
+    const highlights = page.getByTestId("assistant-reaction-highlight");
+    await expect.element(highlights).toHaveLength(0);
+
+    (chip.element() as HTMLElement).focus();
+    await expect.element(highlights).toHaveLength(underlines.elements().length);
+    (chip.element() as HTMLElement).blur();
+    await expect.element(highlights).toHaveLength(0);
   });
 
   it("falls back to the row for a quote the reply no longer has", async () => {

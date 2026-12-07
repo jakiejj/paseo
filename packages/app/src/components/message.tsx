@@ -6,6 +6,7 @@ import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-con
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { ReplyReaction } from "@/types/stream";
 import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
+import { AnchoredReaction } from "@/components/anchored-reaction";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
@@ -872,15 +873,8 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   containerCompactTop: {
     paddingTop: 0,
   },
-  quoteHighlight: {
-    position: "absolute",
-    zIndex: -1,
-    backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.sm,
-  },
   // Only the background takes the alpha: the emoji and border stay opaque.
   anchoredChips: (backgroundOpacity: number) => ({
-    position: "absolute",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
@@ -1264,42 +1258,23 @@ export const AssistantMessage = memo(function AssistantMessage({
         />
       ) : null}
       {anchored.groups.map((group) => (
-        <React.Fragment key={group.key}>
-          {group.highlights.map((rect) => (
+        <AnchoredReaction
+          key={group.key}
+          group={group}
+          style={assistantMessageStylesheet.anchoredChips(reactionChipOpacity)}
+        >
+          {group.emojis.map((emoji) => (
             <View
-              key={`${rect.left}:${rect.top}`}
-              pointerEvents="none"
+              key={emoji}
               style={[
-                assistantMessageStylesheet.quoteHighlight,
-                {
-                  left: rect.left,
-                  top: rect.top,
-                  width: rect.width,
-                  height: rect.height,
-                },
+                assistantMessageStylesheet.reactionChip,
+                !isWeb && assistantMessageStylesheet.nativeAnchoredChip,
               ]}
-            />
+            >
+              <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
+            </View>
           ))}
-          <View
-            testID="assistant-reaction-anchor"
-            style={[
-              assistantMessageStylesheet.anchoredChips(reactionChipOpacity),
-              { left: group.left, top: group.top },
-            ]}
-          >
-            {group.emojis.map((emoji) => (
-              <View
-                key={emoji}
-                style={[
-                  assistantMessageStylesheet.reactionChip,
-                  !isWeb && assistantMessageStylesheet.nativeAnchoredChip,
-                ]}
-              >
-                <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
-              </View>
-            ))}
-          </View>
-        </React.Fragment>
+        </AnchoredReaction>
       ))}
       {anchored.unplaced.length > 0 ? (
         <ReactionChips emojis={[...new Set(anchored.unplaced.map((r) => r.emoji))]} />

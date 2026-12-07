@@ -392,6 +392,7 @@ export const en = {
       copyQuote: "Copy quote",
       quote: "Quote",
       quoteReplyPlaceholder: "Reply to the quote",
+      showReactionQuote: "Show quote for {{reactions}}",
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",
