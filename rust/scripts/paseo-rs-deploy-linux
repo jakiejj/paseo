@@ -80,8 +80,10 @@ if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean && echo "$pl
 rm -f .paseo-appdeps-key node_modules/.paseo-deps-key.tmp
 APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
 log "timing: app deps $((SECONDS-T0))s (rebuilt: protocol=$redo_pr client=$redo_cl highlight/plugin as stale)"
-# Web bundle: reused when the app and the app deps are the same as the bundle it was built from.
-WEB_KEY=$(git rev-parse "$C:packages/app" | hash_of)$APPDEPS_KEY
+# Metro bundles the Rust adapter directly; it can change without an app dependency rebuild.
+WEB_INPUTS=$(git rev-parse "$C:packages/app" "$C:rust/app-adapter/src" \
+  "$C:scripts/apply-rs-web-icons.mjs" "$C:scripts/generate-rs-icons.mjs")
+WEB_KEY=$(printf '%s\n' "$WEB_INPUTS" | hash_of)$APPDEPS_KEY
 WEB_CACHE=$H/upgrade/web-cache/$WEB_KEY
 WEB=$H/upgrade/web-$C
 T0=$SECONDS

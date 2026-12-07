@@ -43,6 +43,8 @@ The next build then targets the slot opposite the recorded known-good one. Other
 
 The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`. The daemon label is `0.1.0-<revision>`; the iOS app label is `<app version>-<revision> (A|B)`. Deploy verdicts and wrappers carry the same revision.
 
+The Linux web and Mac renderer caches must track the Rust adapter source separately from the app dependency builds. Metro bundles it directly, so an adapter update can leave every dependency build up to date while invalidating the export. Refresh the installed deploy wrappers when their cache inputs change.
+
 Upstream iOS releases derive their build number from the package version and beta number, with a reserved stable value. The RS device CI uses a separate counter so multiple builds of the same app version are distinguishable on the phone. It reserves one number per slot build, starting above `19002999`. Keep `~/.paseo-rs/ci/ios-last-build-number` when migrating or cleaning the M1 CI state. If you lose it, restore the highest number previously reserved before resuming builds. Failed builds can leave gaps. `CFBundleShortVersionString` remains the app version, and the About label carries the revision and slot.
 
 Rules:

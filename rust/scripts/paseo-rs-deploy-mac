@@ -99,8 +99,10 @@ else
     APPDEPS_KEY=$(app_deps) || exit 1
     # The app deps were just brought up to date: the packaging script skips its own rebuild.
     export PASEO_RS_SKIP_APP_DEPS=1
-    # The web export is reused when the app and its deps match an earlier export (same as the Linux host).
-    WEB_KEY=$(git rev-parse "$C:packages/app" | hash_of)$APPDEPS_KEY
+    # Metro bundles the Rust adapter directly; it can change without an app dependency rebuild.
+    WEB_INPUTS=$(git rev-parse "$C:packages/app" "$C:rust/app-adapter/src" \
+      "$C:scripts/apply-rs-web-icons.mjs" "$C:scripts/generate-rs-icons.mjs")
+    WEB_KEY=$(printf '%s\n' "$WEB_INPUTS" | hash_of)$APPDEPS_KEY
     if [ -f "$WEB_CACHE_ROOT/$WEB_KEY/index.html" ]; then
       rm -rf packages/app/dist && cp -R "$WEB_CACHE_ROOT/$WEB_KEY" packages/app/dist
       export PASEO_RS_SKIP_WEB=1
