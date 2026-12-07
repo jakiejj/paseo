@@ -1,5 +1,11 @@
 import { useCallback, useRef } from "react";
-import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
+import {
+  Text,
+  View,
+  type StyleProp,
+  type TextInputKeyPressEvent,
+  type ViewStyle,
+} from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -9,16 +15,19 @@ import { DictationControls, DictationOverlay } from "@/components/dictation-cont
 import { useDictation } from "@/hooks/use-dictation";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
+import { isWeb } from "@/constants/platform";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import { recordFeatureUse } from "@/feature-usage";
 import { appendDictatedReplyText } from "./quote";
 
-const styles = StyleSheet.create({
-  row: { position: "relative", width: "100%", flexDirection: "row", alignItems: "center" },
+const styles = StyleSheet.create((theme) => ({
+  container: { width: "100%" },
+  row: { position: "relative", flexDirection: "row", alignItems: "center" },
   input: { flex: 1, minWidth: 0 },
   controls: { marginLeft: 4 },
   activeOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
-});
+  startError: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+}));
 
 interface QuoteReplyInputProps {
   client: DaemonClient | null;
@@ -65,6 +74,7 @@ export function QuoteReplyInput({
     volume,
     duration,
     error,
+    startError,
     status,
     startDictation,
     cancelDictation,
@@ -122,57 +132,66 @@ export function QuoteReplyInput({
     [onKeyPress, submit],
   );
   return (
-    <View style={[styles.row, style]} onTouchStart={onTouchStart}>
-      <FormTextInput
-        ref={inputRef}
-        multiline
-        numberOfLines={1}
-        initialValue=""
-        autoFocus
-        submitBehavior="submit"
-        onChangeText={handleChangeText}
-        onSubmitEditing={submitEditing}
-        onKeyPress={handleKeyPress}
-        onBlur={handleBlur}
-        style={styles.input}
-        placeholder={t("message.actions.quoteReplyPlaceholder")}
-        accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
-        testID="assistant-quote-reply-input"
-      />
-      <View style={styles.controls}>
-        <DictationControls
-          volume={volume}
-          duration={duration}
-          isRecording={isRecording}
-          isProcessing={isProcessing}
-          status={status}
-          onStart={startRecording}
-          onCancel={cancel}
-          onAccept={accept}
-          onAcceptAndSend={acceptAndSubmit}
-          onRetry={retry}
-          onDiscard={discardFailedDictation}
-          disabled={isRecording || isProcessing || status === "failed"}
-          focusable={false}
+    <View style={[styles.container, style]} onTouchStart={onTouchStart}>
+      <View style={styles.row}>
+        <FormTextInput
+          ref={inputRef}
+          multiline
+          numberOfLines={1}
+          initialValue=""
+          autoFocus
+          submitBehavior="submit"
+          onChangeText={handleChangeText}
+          onSubmitEditing={submitEditing}
+          onKeyPress={handleKeyPress}
+          // The positioned web draft handles clicks outside. A mic click can blur this field
+          // before the button receives its press.
+          onBlur={isWeb ? undefined : handleBlur}
+          style={styles.input}
+          placeholder={t("message.actions.quoteReplyPlaceholder")}
+          accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
+          testID="assistant-quote-reply-input"
         />
-      </View>
-      {isRecording || isProcessing || status === "failed" ? (
-        <View style={styles.activeOverlay}>
-          <DictationOverlay
-            compact
+        <View style={styles.controls}>
+          <DictationControls
             volume={volume}
             duration={duration}
             isRecording={isRecording}
             isProcessing={isProcessing}
             status={status}
-            errorText={status === "failed" ? (error ?? undefined) : undefined}
+            onStart={startRecording}
             onCancel={cancel}
             onAccept={accept}
             onAcceptAndSend={acceptAndSubmit}
             onRetry={retry}
             onDiscard={discardFailedDictation}
+            disabled={isRecording || isProcessing || status === "failed"}
+            focusable={false}
           />
         </View>
+        {isRecording || isProcessing || status === "failed" ? (
+          <View style={styles.activeOverlay}>
+            <DictationOverlay
+              compact
+              volume={volume}
+              duration={duration}
+              isRecording={isRecording}
+              isProcessing={isProcessing}
+              status={status}
+              errorText={status === "failed" ? (error ?? undefined) : undefined}
+              onCancel={cancel}
+              onAccept={accept}
+              onAcceptAndSend={acceptAndSubmit}
+              onRetry={retry}
+              onDiscard={discardFailedDictation}
+            />
+          </View>
+        ) : null}
+      </View>
+      {startError ? (
+        <Text accessibilityRole="alert" style={styles.startError}>
+          {t(`message.dictation.${startError}`)}
+        </Text>
       ) : null}
     </View>
   );
