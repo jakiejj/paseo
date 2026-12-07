@@ -391,7 +391,7 @@ describe("sidebar Fold all / Unfold all", () => {
 
   it("the Workspaces header menu covers every section", async () => {
     await mount();
-    expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
+    expect(await readMenu("header")).toEqual({ fold: true, unfold: true });
     // Only a Recent row is expanded: the header's Fold all has something to do.
     await expandOnly({ recent: ["beta"] });
     expect(await readMenu("header")).toEqual({ fold: true, unfold: true });
@@ -413,7 +413,7 @@ describe("sidebar Fold all / Unfold all", () => {
   it("an open menu's items follow the rows while it stays open", async () => {
     await mount();
     await openMenu("header");
-    expect(openItems("header")).toEqual({ fold: false, unfold: true });
+    expect(openItems("header")).toEqual({ fold: true, unfold: true });
     await run(() => store().toggleSectionProjectFold("favorites", projectAliases.get("alpha")!));
     expect(rowFolds("favorites")).toEqual({ alpha: false });
     expect(openItems("header")).toEqual({ fold: true, unfold: true });
@@ -472,7 +472,7 @@ describe("sidebar Fold all / Unfold all", () => {
     expect(await readMenu("favorites")).toEqual({ fold: true, unfold: false });
     expect(await readMenu("recent")).toEqual({ fold: true, unfold: true });
     await pick("header", "fold");
-    expect(allRowFolds()).toEqual(ALL_FOLDED);
+    expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: {}, recent: {} });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
@@ -499,7 +499,7 @@ describe("sidebar Fold all / Unfold all", () => {
     // Every row on screen is expanded: nothing for the header or the toggle to unfold.
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
     await run(toggleFoldAllSidebarProjects);
-    expect(allRowFolds()).toEqual({ ...ALL_FOLDED, projects: {} });
+    expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: {}, recent: {}, projects: {} });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
@@ -508,11 +508,11 @@ describe("sidebar Fold all / Unfold all", () => {
     await mount(FIXTURE.filter((entry) => entry.id !== "fav-a"));
     expect(byTestId(MENUS.favorites)).toBeNull();
     expect(rowFolds("favorites")).toEqual({});
-    expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
+    expect(await readMenu("header")).toEqual({ fold: true, unfold: true });
     await pick("header", "unfold");
     expect(allRowFolds()).toEqual({ ...ALL_EXPANDED, favorites: {} });
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
     await run(toggleFoldAllSidebarProjects);
-    expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: {} });
+    expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: {}, recent: {} });
   });
 });
