@@ -87,7 +87,7 @@ async function installSyntheticMicrophone(page: Page): Promise<void> {
   });
 }
 
-async function installDictationFailureHarness(page: Page) {
+async function installDictationFailureHarness(page: Page, options?: { offerSideChat?: boolean }) {
   let resolveAudioChunk!: () => void;
   let resolveCreateRequest!: () => void;
   const audioChunk = new Promise<void>((resolve) => {
@@ -153,7 +153,26 @@ async function installDictationFailureHarness(page: Page) {
       server.send(message);
     });
 
-    server.onMessage((message) => ws.send(enableDictationCapability(message)));
+    server.onMessage((message) => {
+      const envelope = options?.offerSideChat ? parseEnvelope(message) : null;
+      const payload = envelope?.message?.payload;
+      if (
+        envelope?.message?.type === "list_commands_response" &&
+        payload &&
+        typeof payload === "object"
+      ) {
+        envelope.message.payload = {
+          ...payload,
+          commands: [
+            { name: "btw", description: "Ask a side question", argumentHint: "<question>" },
+          ],
+          error: null,
+        };
+        ws.send(JSON.stringify(envelope));
+        return;
+      }
+      ws.send(enableDictationCapability(message));
+    });
   });
 
   return {
@@ -212,6 +231,33 @@ test.describe("New Workspace dictation submit", () => {
 async function startDictationWithShortcut(page: Page): Promise<void> {
   await composerLocator(page).press("Control+d");
 }
+
+test("dictating a slash command argument dismisses suggestions and keeps the command", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "side-question-dictation-",
+    title: "Dictate a side question",
+  });
+  await installSyntheticMicrophone(page);
+  const harness = await installDictationFailureHarness(page, { offerSideChat: true });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "/btw");
+    const suggestions = page.getByTestId("composer-autocomplete-popover");
+    await expect(suggestions.getByText("/btw", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Start dictation", exact: true }).click();
+    await harness.waitForAudio();
+    await expect(suggestions).toHaveCount(0);
+    await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(`/btw ${TRANSCRIPT}`);
+    await expect(suggestions).toHaveCount(0);
+  } finally {
+    await agent.cleanup();
+  }
+});
 
 test("dictation shortcut leaves retained fullscreen and exposes recording controls", async ({
   page,

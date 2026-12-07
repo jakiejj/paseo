@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveSideChatQuestion } from "@/client-slash-commands";
 import {
   applyDictationTranscript,
   computeCanStartDictation,
@@ -172,6 +173,33 @@ describe("dictation keyboard behavior", () => {
 });
 
 describe("dictation transcript behavior", () => {
+  it("submits a dictated side question through the client command path even while queueing", () => {
+    const onQueue = vi.fn();
+    const onSubmit = vi.fn();
+
+    applyDictationTranscript("what did that test cover?", {
+      value: "/btw",
+      defaultSendBehavior: "queue",
+      isAgentRunning: true,
+      onQueue,
+      onSubmit,
+      replaceText: vi.fn(),
+      attachments: [],
+      cwd: "/repo",
+      autoSend: true,
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onQueue).toHaveBeenCalledExactlyOnceWith({
+      text: "/btw what did that test cover?",
+      attachments: [],
+      cwd: "/repo",
+    });
+    expect(
+      resolveSideChatQuestion({ text: onQueue.mock.calls[0][0].text, hasAttachments: false }),
+    ).toBe("what did that test cover?");
+  });
+
   it("publishes an auto-sent transcript to the composer before submitting it", () => {
     const actions: string[] = [];
 
