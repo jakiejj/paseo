@@ -1091,6 +1091,37 @@ describe("cluster", () => {
 });
 
 describe("cluster member reachability", () => {
+  it("preserves routed reachability when the hosts subscription resumes without a snapshot", async () => {
+    const hosts = new Map<string, Json>([
+      ["host-a", { id: "host-a", name: "laptop", reachable: true }],
+      ["host-b", { id: "host-b", name: "desktop", reachable: true }],
+    ]);
+    daemon.topics.set("hosts", { snapshot: () => [...hosts.values()] });
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    expect(routed.isConnected).toBe(true);
+
+    const helloCount = () => daemon.received.filter((message) => message.hello).length;
+    daemon.dropClients();
+    await until(
+      () =>
+        helloCount() >= 2 &&
+        origin.getConnectionState().status === "connected" &&
+        daemon.subscribers("hosts") === 1,
+    );
+
+    // The fake daemon replies to a valid `from` with an ack that has no snapshot value.
+    // The route cache must retain its last hosts snapshot until deltas arrive.
+    expect(routed.isConnected).toBe(true);
+    expect(routed.lastError).toBeNull();
+    await routed.close();
+    await origin.close();
+  });
+
   it("reports a routed member disconnected while the origin cannot reach it", async () => {
     const hosts = new Map<string, Json>([
       ["host-a", { id: "host-a", name: "laptop", reachable: true }],

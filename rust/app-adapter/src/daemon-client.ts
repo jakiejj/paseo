@@ -684,7 +684,11 @@ class AdapterDaemonClient {
       "hosts",
       {},
       {
-        snapshot: (value) => {
+        snapshot: (value, info) => {
+          // A resumed subscription with no snapshot preserves the daemon's previous state and
+          // continues with deltas. Treating its undefined ack as an empty collection makes every
+          // routed host look offline until the next host-directory change.
+          if (info.resumed) return;
           reachable.clear();
           for (const h of (Array.isArray(value) ? value : []) as HostInfo[])
             reachable.set(h.id, h.reachable);
