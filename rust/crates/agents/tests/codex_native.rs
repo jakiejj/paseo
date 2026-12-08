@@ -338,6 +338,59 @@ async fn creating_with_an_unoffered_codex_model_does_not_run_the_prompt() -> any
 }
 
 #[tokio::test]
+async fn bare_and_bracketed_codex_models_start_without_fallback() -> anyhow::Result<()> {
+    for (input, expected_model, expected_effort) in [
+        ("gpt-6-luna", "gpt-6-luna", "medium"),
+        ("gpt-6-luna[low]", "gpt-6-luna", "low"),
+    ] {
+        let e = env().await?;
+        let a: Agent = serde_json::from_value(
+            e.call(
+                "agent.create",
+                json!({"workspace_id": WS, "provider": "codex", "model": input, "prompt": "hello"}),
+            )
+            .await?,
+        )?;
+        let done = e.wait(&a.id).await?;
+        assert_eq!(done.status, AgentStatus::Idle, "{input}: {done:?}");
+        let normalized_model = format!("{expected_model}[{expected_effort}]");
+        assert_eq!(
+            done.model.as_deref(),
+            Some(normalized_model.as_str()),
+            "{input}: {done:?}"
+        );
+        let starts: Vec<Value> = e
+            .log()
+            .into_iter()
+            .filter(|m| m["method"] == "turn/start")
+            .collect();
+        assert_eq!(starts.len(), 1, "{input}: {:?}", e.log());
+        assert_eq!(
+            starts[0]["params"]["model"], expected_model,
+            "{input}: {:?}",
+            starts[0]
+        );
+        assert_eq!(
+            starts[0]["params"]["effort"], expected_effort,
+            "{input}: {:?}",
+            starts[0]
+        );
+        let options = e.call("agent.options.list", json!({"id": a.id})).await?;
+        let selected = options["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["id"] == "model")
+            .expect("model option");
+        assert_eq!(
+            selected["current"],
+            format!("{expected_model}[{expected_effort}]")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_interrupts_the_turn() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("hang here").await?;
