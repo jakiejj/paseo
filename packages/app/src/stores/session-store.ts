@@ -83,6 +83,8 @@ export interface WorkspaceDescriptor {
   metadata?: Record<string, JsonValue>;
   status: WorkspaceDescriptorPayload["status"];
   statusEnteredAt: Date | null;
+  /** What the workspace's agents wait on in total. Absent from older daemons. */
+  waitingOn?: number;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -136,6 +138,7 @@ export function normalizeWorkspaceDescriptor(
     metadata: payload.metadata ?? {},
     status: payload.status,
     statusEnteredAt,
+    waitingOn: payload.waitingOn,
     latestTab: payload.latestTab,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,

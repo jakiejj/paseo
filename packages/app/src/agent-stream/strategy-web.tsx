@@ -335,6 +335,7 @@ interface ActiveFollowOutputLayout {
   activationKey: string;
   isActivationReady: boolean;
   renderLiveAuxiliary: StreamRenderInput["renderers"]["renderLiveAuxiliary"];
+  pluginFooters: StreamRenderInput["pluginFooters"];
   historyMounted: StreamRenderInput["segments"]["historyMounted"];
   historyVirtualized: StreamRenderInput["segments"]["historyVirtualized"];
   liveHead: StreamRenderInput["segments"]["liveHead"];
@@ -352,6 +353,7 @@ function activeFollowOutputLayoutsEqual(
     previous.activationKey === next.activationKey &&
     previous.isActivationReady === next.isActivationReady &&
     previous.renderLiveAuxiliary === next.renderLiveAuxiliary &&
+    previous.pluginFooters === next.pluginFooters &&
     previous.historyMounted === next.historyMounted &&
     previous.historyVirtualized === next.historyVirtualized &&
     previous.liveHead === next.liveHead &&
@@ -424,6 +426,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     boundary,
     renderers,
     listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
@@ -1234,6 +1237,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       activationKey,
       isActivationReady,
       renderLiveAuxiliary,
+      pluginFooters,
       historyMounted: segments.historyMounted,
       historyVirtualized: segments.historyVirtualized,
       liveHead: segments.liveHead,
@@ -1264,6 +1268,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isActive,
     isActivationReady,
     reconcileProjectedRange,
+    pluginFooters,
     renderLiveAuxiliary,
     scrollMessagesToBottom,
     segments.historyMounted,
@@ -1741,10 +1746,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
               ...mountedRows,
             ]}
           </div>
+          {shouldRenderEmpty ? listEmptyComponent : null}
           <div ref={auxiliaryRef} style={streamRowStyle}>
+            {pluginFooters}
             {liveAuxiliary}
           </div>
-          {shouldRenderEmpty ? listEmptyComponent : null}
         </div>
       </div>
       {scrollEnabled && !isMobileBreakpoint ? (

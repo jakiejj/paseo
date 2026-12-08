@@ -47,6 +47,8 @@ export interface Agent {
   provider: AgentProvider;
   status: AgentLifecycleStatus;
   backgroundWork?: AgentBackgroundWorkSummary;
+  /** Everything the agent waits on once its turn ends. Absent from older daemons. */
+  waitingOn?: number;
   turn: TurnLiveness;
   createdAt: Date;
   updatedAt: Date;

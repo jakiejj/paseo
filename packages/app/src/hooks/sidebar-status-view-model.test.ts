@@ -28,6 +28,7 @@ function ws(
     currentBranch: input.currentBranch ?? null,
     statusBucket: input.statusBucket ?? "done",
     statusEnteredAt: input.statusEnteredAt ?? null,
+    waitingOn: 0,
     archivingAt: null,
     diffStat: null,
     prHint: null,
@@ -63,6 +64,42 @@ describe("buildStatusGroups", () => {
     expect(groups[0]?.label).toBe("Needs input");
     expect(groups[1]?.label).toBe("Working");
     expect(groups[2]?.label).toBe("Done");
+  });
+
+  it("gives waiting workspaces their own Waiting group between Working and Done", () => {
+    const workspaces = [
+      ws({ workspaceKey: "srv:done-ws", statusBucket: "done", name: "done-ws" }),
+      ws({ workspaceKey: "srv:waiting-ws", statusBucket: "waiting", name: "waiting-ws" }),
+      ws({ workspaceKey: "srv:running-ws", statusBucket: "running", name: "running-ws" }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t);
+
+    expect(groups.map((g) => g.bucket)).toEqual(["running", "waiting", "done"]);
+    expect(groups.map((g) => g.label)).toEqual(["Working", "Waiting", "Done"]);
+    expect(groups[0]?.rows.map((w) => w.name)).toEqual(["running-ws"]);
+    expect(groups[1]?.rows.map((w) => w.name)).toEqual(["waiting-ws"]);
+  });
+
+  it("orders waiting rows like every other group, newest entry first", () => {
+    const workspaces = [
+      ws({
+        workspaceKey: "srv:older",
+        statusBucket: "waiting",
+        name: "older",
+        statusEnteredAt: d("2026-01-01T10:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:newer",
+        statusBucket: "waiting",
+        name: "newer",
+        statusEnteredAt: d("2026-01-01T11:00:00Z"),
+      }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t);
+
+    expect(groups[0]?.rows.map((w) => w.name)).toEqual(["newer", "older"]);
   });
 
   it("omits empty buckets", () => {
@@ -179,6 +216,11 @@ describe("buildStatusGroups", () => {
         statusBucket: "running",
         statusEnteredAt: d("2026-01-01T00:00:00Z"),
       }),
+      ws({
+        workspaceKey: "srv:wait",
+        statusBucket: "waiting",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
       ws({ workspaceKey: "srv:dn", statusBucket: "done", statusEnteredAt: null }),
     ];
 
@@ -242,6 +284,7 @@ describe("getStatusBucketLabel", () => {
         "Échec",
         "À relire",
         "En cours",
+        "En attente",
         "Terminé",
       ]);
     } finally {

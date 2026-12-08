@@ -26,6 +26,8 @@ import {
   type SidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -37,6 +39,7 @@ import {
 } from "@/utils/status-indicator-geometry";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
 import { StatusRing } from "@/components/status-ring";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
 import { resolveSidebarRowTitle } from "@/components/sidebar/sidebar-workspace-title";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SCRIM_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
@@ -237,7 +240,12 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
                 {workspaceLabel}
               </Text>
             )}
-            <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
+            <WorkspaceTitleTrailing
+              workspaceKey={workspace.workspaceKey}
+              waitingOn={workspace.waitingOn}
+            >
+              {children}
+            </WorkspaceTitleTrailing>
           </View>
           <View style={metaWrapperStyle}>
             <WorkspaceMetaRow
@@ -261,6 +269,30 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </View>
   );
 });
+
+/** The right end of the title line: the waiting count, then the slot for the time or diff. */
+function WorkspaceTitleTrailing({
+  workspaceKey,
+  waitingOn,
+  children,
+}: {
+  workspaceKey: string;
+  waitingOn: number;
+  children?: ReactNode;
+}) {
+  const { waitingCount: showWaitingCount } = useSidebarRowItems();
+  return (
+    <View style={styles.workspaceTitleTrailing}>
+      {showWaitingCount && waitingOn > 0 ? (
+        <WorkspaceWaitingCount
+          count={waitingOn}
+          testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
+        />
+      ) : null}
+      <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
+    </View>
+  );
+}
 
 function WorkspaceSelectionCheckbox({
   checked,
@@ -329,6 +361,14 @@ function WorkspaceStatusIndicator({
     );
   }
 
+  if (bucket === "waiting") {
+    return (
+      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-waiting">
+        <StatusWaitingRing />
+      </View>
+    );
+  }
+
   if (bucket === "needs_input") {
     return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-needs_input">
@@ -382,6 +422,7 @@ function getStatusDotColorStyle(bucket: SidebarStateBucket) {
     case "failed":
       return styles.statusDotFailed;
     case "running":
+    case "waiting":
       return styles.statusDotRunning;
     case "attention":
       return styles.statusDotAttention;
@@ -702,6 +743,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "flex-start",
     justifyContent: "space-between",
     gap: theme.spacing[2],
+  },
+  // The waiting count and the slot for the time or diff, six pixels apart.
+  workspaceTitleTrailing: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+    flexShrink: 0,
   },
   shortcutBadgeOverlay: {
     position: "absolute",

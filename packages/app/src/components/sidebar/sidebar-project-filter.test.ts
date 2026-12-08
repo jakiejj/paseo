@@ -22,6 +22,7 @@ function workspace(workspaceId: string, projectViewKey: string): SidebarWorkspac
     currentBranch: "main",
     statusBucket: "done",
     statusEnteredAt: null,
+    waitingOn: 0,
     archivingAt: null,
     diffStat: null,
     prHint: null,

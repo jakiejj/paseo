@@ -219,6 +219,16 @@ describe("splitSidebarSections", () => {
       expect(idle.recent).toEqual(["a:w1"]);
     });
 
+    it("does not promote an old workspace just because it is waiting", () => {
+      const entries = {
+        "a:w1": entry({ statusBucket: "waiting", statusEnteredAt: hoursAgo(72) }),
+        "a:w2": entry(),
+      };
+      const result = split(projects, entries);
+      expect(result.recent).toEqual([]);
+      expect(result.projects).toEqual([["p1", ["a:w1", "a:w2"]]]);
+    });
+
     it("stars from anywhere and unstars by activity", () => {
       const recentEntry = entry({ statusEnteredAt: hoursAgo(1) });
       const oldEntry = entry({ statusEnteredAt: hoursAgo(72) });
