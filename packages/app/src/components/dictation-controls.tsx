@@ -1,7 +1,12 @@
-import { appendDictationTranscript } from "@/dictation/draft";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useCallback, useMemo, useRef } from "react";
-import { View, Text, Pressable, ScrollView } from "react-native";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Portal } from "@gorhom/portal";
+import { KeyboardTranslateView, useKeyboardAnchor } from "@/keyboard/shift";
+import {
+  measureFloatingPanelPortalHost,
+  useFloatingPanelPortalHostName,
+} from "@/components/ui/floating-panel-portal";
+import { Platform, View, Text, Pressable, useWindowDimensions, type ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { X, ArrowUp, RefreshCcw, Mic, Pencil } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -11,7 +16,6 @@ import type { DictationStatus } from "@/hooks/use-dictation";
 interface DictationOverlayProps {
   volume: number;
   duration: number;
-  transcript?: string;
   isRecording: boolean;
   isProcessing: boolean;
   status: DictationStatus;
@@ -21,8 +25,8 @@ interface DictationOverlayProps {
   onRetry?: () => void;
   onDiscard?: () => void;
   errorText?: string;
-  draft?: string;
   compact?: boolean;
+  above?: boolean;
 }
 
 function formatDuration(seconds: number): string {
@@ -63,13 +67,11 @@ export function DictationMicButton({
 }
 
 /**
- * Replaces the editor visually while leaving its draft intact.
+ * Recording controls float above the existing editor.
  */
 export function DictationOverlay({
   volume,
   duration,
-  transcript,
-  draft = "",
   isRecording,
   isProcessing,
   status,
@@ -80,6 +82,7 @@ export function DictationOverlay({
   onRetry,
   onDiscard,
   compact = false,
+  above = true,
 }: DictationOverlayProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -103,169 +106,186 @@ export function DictationOverlay({
   }
 
   return (
-    <View
-      style={[overlayStyles.container, compact && overlayStyles.compactContainer]}
-      testID="dictation-editor-overlay"
-    >
-      <View style={[overlayStyles.toolbar, compact && overlayStyles.compactToolbar]}>
-        <View pointerEvents="none" style={overlayStyles.recordingTint} />
-        <Pressable
-          onPress={handleCancel}
-          disabled={actionsDisabled && !isFailed}
-          accessibilityRole="button"
-          accessibilityLabel={t("message.dictation.cancel")}
-          style={overlayCancelButtonStyle}
-        >
-          <X size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
-        </Pressable>
+    <RecordingOverlayFrame above={above}>
+      <View
+        style={[overlayStyles.container, compact && overlayStyles.compactContainer]}
+        testID="dictation-editor-overlay"
+      >
+        <View style={[overlayStyles.toolbar, compact && overlayStyles.compactToolbar]}>
+          <View pointerEvents="none" style={overlayStyles.recordingTint} />
+          <Pressable
+            onPress={handleCancel}
+            disabled={actionsDisabled && !isFailed}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.cancel")}
+            style={overlayCancelButtonStyle}
+          >
+            <X size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
+          </Pressable>
 
-        <View style={overlayStyles.meterRow}>
-          <VolumeMeter
-            volume={volume}
-            isMuted={false}
-            isSpeaking={false}
-            orientation="horizontal"
-            variant="compact"
-            color={theme.colors.foreground}
-          />
-          <Text style={overlayStyles.timerText}>{formatDuration(duration)}</Text>
-        </View>
+          <View style={overlayStyles.meterRow}>
+            <VolumeMeter
+              volume={volume}
+              isMuted={false}
+              isSpeaking={false}
+              orientation="horizontal"
+              variant="compact"
+              color={theme.colors.foreground}
+            />
+            <Text style={overlayStyles.timerText}>{formatDuration(duration)}</Text>
+          </View>
 
-        <View
-          style={[
-            overlayStyles.actionButtonsContainer,
-            optionalCompactStyle(compact, overlayStyles.compactActionButtonsContainer),
-          ]}
-        >
-          {actionsDisabled ? (
-            <View
-              style={[
-                overlayStyles.loadingContainer,
-                optionalCompactStyle(compact, overlayStyles.compactButton),
-              ]}
-            >
-              <LoadingSpinner size="small" color={theme.colors.foreground} />
-            </View>
-          ) : null}
-          {!actionsDisabled && isFailed ? (
-            <Pressable
-              onPress={onRetry}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.retry")}
-              style={[
-                overlayRetryButtonStyle,
-                optionalCompactStyle(compact, overlayStyles.compactButton),
-              ]}
-            >
-              <RefreshCcw
-                size={theme.iconSize.lg}
-                color={theme.colors.accentForeground}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-          ) : null}
-          {!actionsDisabled && !isFailed ? (
-            <>
-              <Pressable
-                onPress={onAccept}
-                accessibilityRole="button"
-                accessibilityLabel={t("message.dictation.insert")}
+          <View
+            style={[
+              overlayStyles.actionButtonsContainer,
+              optionalCompactStyle(compact, overlayStyles.compactActionButtonsContainer),
+            ]}
+          >
+            {actionsDisabled ? (
+              <View
                 style={[
-                  overlayStyles.actionButton,
-                  optionalCompactStyle(compact, overlayStyles.compactButton),
-                  OVERLAY_ACCEPT_BUTTON_BG,
-                ]}
-              >
-                <Pencil
-                  size={theme.iconSize.lg}
-                  color={theme.colors.foreground}
-                  strokeWidth={2.5}
-                />
-              </Pressable>
-              <Pressable
-                onPress={onAcceptAndSend}
-                accessibilityRole="button"
-                accessibilityLabel={t("message.dictation.insertAndSend")}
-                style={[
-                  overlayConfirmButtonStyle,
+                  overlayStyles.loadingContainer,
                   optionalCompactStyle(compact, overlayStyles.compactButton),
                 ]}
               >
-                <ArrowUp
+                <LoadingSpinner size="small" color={theme.colors.foreground} />
+              </View>
+            ) : null}
+            {!actionsDisabled && isFailed ? (
+              <Pressable
+                onPress={onRetry}
+                accessibilityRole="button"
+                accessibilityLabel={t("message.dictation.retry")}
+                style={[
+                  overlayRetryButtonStyle,
+                  optionalCompactStyle(compact, overlayStyles.compactButton),
+                ]}
+              >
+                <RefreshCcw
                   size={theme.iconSize.lg}
                   color={theme.colors.accentForeground}
                   strokeWidth={2.5}
                 />
               </Pressable>
-            </>
-          ) : null}
+            ) : null}
+            {!actionsDisabled && !isFailed ? (
+              <>
+                <Pressable
+                  onPress={onAccept}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("message.dictation.insert")}
+                  style={[
+                    overlayStyles.actionButton,
+                    optionalCompactStyle(compact, overlayStyles.compactButton),
+                    OVERLAY_ACCEPT_BUTTON_BG,
+                  ]}
+                >
+                  <Pencil
+                    size={theme.iconSize.lg}
+                    color={theme.colors.foreground}
+                    strokeWidth={2.5}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={onAcceptAndSend}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("message.dictation.insertAndSend")}
+                  style={[
+                    overlayConfirmButtonStyle,
+                    optionalCompactStyle(compact, overlayStyles.compactButton),
+                  ]}
+                >
+                  <ArrowUp
+                    size={theme.iconSize.lg}
+                    color={theme.colors.accentForeground}
+                    strokeWidth={2.5}
+                  />
+                </Pressable>
+              </>
+            ) : null}
+          </View>
         </View>
+        {status === "paused" || isFailed ? (
+          <Text accessibilityRole="alert" style={overlayStyles.statusText}>
+            {dictationStatusText(status, errorText, t)}
+          </Text>
+        ) : null}
       </View>
-      <DictationEditorPreview
-        draft={draft}
-        transcript={transcript}
-        status={status}
-        errorText={errorText}
-        isProcessing={isProcessing}
-      />
+    </RecordingOverlayFrame>
+  );
+}
+
+function RecordingOverlayFrame({ above, children }: { above: boolean; children: ReactNode }) {
+  if (above && Platform.OS === "android") {
+    return <AndroidRecordingOverlay>{children}</AndroidRecordingOverlay>;
+  }
+  return (
+    <View style={[overlayStyles.frame, above && overlayStyles.above]} pointerEvents="box-none">
+      {children}
     </View>
   );
 }
 
-function DictationEditorPreview({
-  draft,
-  transcript,
-  status,
-  errorText,
-  isProcessing,
-}: Pick<DictationOverlayProps, "transcript" | "status" | "isProcessing"> & {
-  draft: string;
-  errorText?: string;
-}) {
-  const { t } = useTranslation();
-  const previewRef = useRef<ScrollView>(null);
-  const scrollPreviewToEnd = useCallback(
-    () => previewRef.current?.scrollToEnd({ animated: false }),
-    [],
-  );
-  const preview = status === "failed" || status === "paused" ? undefined : transcript;
-  const editorText = appendDictationTranscript(draft, preview ?? "");
-  const previewText =
-    editorText ||
-    (isProcessing
-      ? t("common.loading")
-      : t("message.dictation.listening", { defaultValue: "Listening…" }));
+// Android needs a portal for touches above the anchor's bounds.
+function AndroidRecordingOverlay({ children }: { children: ReactNode }) {
+  const anchorRef = useRef<View>(null);
+  const hostName = useFloatingPanelPortalHostName();
+  const { measureAtRest, translation } = useKeyboardAnchor();
+  const { width, height } = useWindowDimensions();
+  const [frame, setFrame] = useState<ViewStyle>();
+  const measure = useCallback(async () => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const [rect, host] = await Promise.all([
+      measureAtRest(anchor),
+      measureFloatingPanelPortalHost(hostName),
+    ]);
+    if (anchorRef.current !== anchor || !rect || !host) return;
+    setFrame({
+      position: "absolute",
+      left: rect.x - host.x,
+      bottom: host.height + host.y - rect.y,
+      width: rect.width,
+    });
+  }, [hostName, measureAtRest]);
+  useLayoutEffect(() => {
+    const request = requestAnimationFrame(() => void measure());
+    return () => cancelAnimationFrame(request);
+  }, [width, height, measure]);
+
   return (
-    <ScrollView
-      ref={previewRef}
-      style={overlayStyles.previewViewport}
-      contentContainerStyle={overlayStyles.previewContent}
-      keyboardShouldPersistTaps="handled"
-      onContentSizeChange={scrollPreviewToEnd}
-    >
-      <Text
-        testID={preview ? "dictation-transcript-preview" : undefined}
-        style={[overlayStyles.previewText, !editorText && overlayStyles.placeholder]}
-      >
-        {dictationEditorText(status, errorText, previewText, t)}
-      </Text>
-    </ScrollView>
+    <>
+      <View
+        ref={anchorRef}
+        collapsable={false}
+        pointerEvents="none"
+        onLayout={measure}
+        style={[overlayStyles.frame, overlayStyles.above]}
+      />
+      {frame ? (
+        <Portal hostName={hostName}>
+          <KeyboardTranslateView
+            {...translation}
+            style={overlayStyles.portal}
+            pointerEvents="box-none"
+          >
+            <View style={frame}>{children}</View>
+          </KeyboardTranslateView>
+        </Portal>
+      ) : null}
+    </>
   );
 }
 
-function dictationEditorText(
+function dictationStatusText(
   status: DictationStatus,
   errorText: string | undefined,
-  preview: string,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
   if (status === "paused") return t("message.dictation.paused");
-  if (status === "failed") {
-    return errorText
-      ? t("message.dictation.failed", { error: errorText })
-      : t("message.dictation.failedRetry");
-  }
-  return preview;
+  return errorText
+    ? t("message.dictation.failed", { error: errorText })
+    : t("message.dictation.failedRetry");
 }
 
 const BUTTON_SIZE = 32;
@@ -287,13 +307,13 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const OVERLAY_BUTTON_SIZE = 36;
-export const DICTATION_EDITOR_MIN_HEIGHT = 112;
-export const COMPACT_DICTATION_EDITOR_MIN_HEIGHT = 86;
 
 const overlayStyles = StyleSheet.create((theme) => ({
+  frame: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 1 },
+  above: { bottom: "100%" },
+  portal: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 },
   container: {
     width: "100%",
-    height: "100%",
     borderRadius: theme.borderRadius["2xl"],
     overflow: "hidden",
   },
@@ -331,19 +351,12 @@ const overlayStyles = StyleSheet.create((theme) => ({
     width: 30,
     height: 30,
   },
-  previewViewport: { flex: 1 },
-  previewContent: {
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-  },
-  previewText: {
-    flexShrink: 0,
+  statusText: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.content,
-    lineHeight: Math.ceil(theme.fontSize.content * 1.4),
-  },
-  placeholder: {
-    color: theme.colors.foregroundMuted,
+    backgroundColor: theme.colors.surface0,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    fontSize: theme.fontSize.sm,
   },
   meterRow: {
     flexDirection: "row",

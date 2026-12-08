@@ -266,9 +266,7 @@ test("dictating a slash command argument dismisses suggestions and keeps the com
   }
 });
 
-test("dictation shortcut leaves retained fullscreen and exposes recording controls", async ({
-  page,
-}) => {
+test("dictation previews in the existing fullscreen editor", async ({ page }) => {
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "fullscreen-dictation-",
     title: "Fullscreen dictation shortcut",
@@ -284,19 +282,14 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await enterComposerFullscreen(page);
     await resizeComposerViewport(page, "landscape");
     await expectComposerFullscreenControls(page);
+    const input = composerLocator(page);
+    const editorBox = await input.boundingBox();
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
-    const preview = page.getByTestId("dictation-transcript-preview");
-    await expect(preview).toHaveText(`${draft} ${PREVIEW}`);
-    const overlay = page.getByTestId("dictation-editor-overlay");
-    const previewBox = (await preview.boundingBox())!;
-    const overlayBox = (await overlay.boundingBox())!;
-    const cancelBox = (await overlay
-      .getByRole("button", { name: "Cancel dictation" })
-      .boundingBox())!;
-    expect(previewBox.width).toBeGreaterThan(overlayBox.width * 0.85);
-    expect(previewBox.y).toBeGreaterThanOrEqual(cancelBox.y + cancelBox.height);
-    await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
+    await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
+    await expect(page.getByTestId("dictation-editor-overlay")).toBeVisible();
+    expect(await input.boundingBox()).toEqual(editorBox);
+    await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Insert transcription", exact: true }),
@@ -305,12 +298,9 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
       page.getByRole("button", { name: "Insert transcription and send", exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
-    await expect(page.getByTestId("dictation-transcript-preview")).toHaveCount(0);
+    await expect(page.getByTestId("dictation-editor-overlay")).toHaveCount(0);
     await expect(composerLocator(page)).toBeEditable();
     await expect(composerLocator(page)).toHaveValue(draft);
-    await resizeComposerViewport(page, "portrait");
-    await enterComposerFullscreen(page);
-    await resizeComposerViewport(page, "landscape");
     await composerLocator(page).press("Control+Shift+d");
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
     await expect(

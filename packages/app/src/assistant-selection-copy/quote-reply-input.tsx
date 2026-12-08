@@ -12,11 +12,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import {
-  COMPACT_DICTATION_EDITOR_MIN_HEIGHT,
-  DictationMicButton,
-  DictationOverlay,
-} from "@/components/dictation-controls";
+import { DictationMicButton, DictationOverlay } from "@/components/dictation-controls";
+import { useDictationPreview } from "@/dictation/use-dictation-preview";
 import { useDictation } from "@/hooks/use-dictation";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -29,10 +26,7 @@ const styles = StyleSheet.create((theme) => ({
   container: { width: "100%" },
   row: { position: "relative", flexDirection: "row", alignItems: "center" },
   input: { flex: 1, minWidth: 0 },
-  inputDuringDictation: { opacity: 0 },
   controls: { marginLeft: 4 },
-  dictationEditor: { minHeight: COMPACT_DICTATION_EDITOR_MIN_HEIGHT },
-  activeOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   errorText: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   submitError: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   pending: { color: theme.colors.foregroundMuted },
@@ -73,8 +67,7 @@ export function QuoteReplyInput({
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const unavailableMessage = resolveVoiceUnavailableMessage({ serverInfo, mode: "dictation" });
   const handleTranscript = useCallback((text: string) => {
-    const current = inputRef.current?.getText() ?? replyRef.current;
-    const next = appendDictatedReplyText(current, text);
+    const next = appendDictatedReplyText(replyRef.current, text);
     replyRef.current = next;
     inputRef.current?.replaceText(next, { start: next.length, end: next.length });
     transcriptRevisionRef.current += 1;
@@ -104,6 +97,7 @@ export function QuoteReplyInput({
   });
   const dictationActive = isRecording || isProcessing || status === "failed";
   dictationActiveRef.current = dictationActive;
+  useDictationPreview(inputRef, replyRef, dictationActive, status, partialTranscript);
 
   const start = useCallback(async () => {
     recordFeatureUse("composer.quoteReplyDictation");
@@ -147,18 +141,20 @@ export function QuoteReplyInput({
   const handleChangeText = useCallback((text: string) => {
     replyRef.current = text;
   }, []);
-  const submitEditing = useCallback(
-    () => submit(inputRef.current?.getText() ?? replyRef.current),
-    [submit],
-  );
+  const submitEditing = useCallback(() => {
+    if (!dictationActiveRef.current) void submit(inputRef.current?.getText() ?? replyRef.current);
+  }, [submit]);
   const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent) =>
-      onKeyPress?.(event, inputRef.current?.getText() ?? replyRef.current, submit),
+    (event: TextInputKeyPressEvent) => {
+      if (!dictationActiveRef.current) {
+        onKeyPress?.(event, inputRef.current?.getText() ?? replyRef.current, submit);
+      }
+    },
     [onKeyPress, submit],
   );
   return (
     <View style={[styles.container, style]} onTouchStart={onTouchStart}>
-      <View style={[styles.row, dictationActive && styles.dictationEditor]}>
+      <View style={styles.row}>
         <FormTextInput
           ref={inputRef}
           multiline
@@ -173,35 +169,30 @@ export function QuoteReplyInput({
           // The positioned web draft handles clicks outside. A mic click can blur this field
           // before the button receives its press.
           onBlur={isWeb ? undefined : handleBlur}
-          style={[styles.input, dictationActive && styles.inputDuringDictation]}
+          style={styles.input}
           placeholder={t("message.actions.quoteReplyPlaceholder")}
           accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
           testID="assistant-quote-reply-input"
         />
+        <View style={styles.controls}>
+          <DictationMicButton onPress={startRecording} disabled={submitting || dictationActive} />
+        </View>
         {dictationActive ? (
-          <View style={styles.activeOverlay}>
-            <DictationOverlay
-              compact
-              volume={volume}
-              duration={duration}
-              transcript={partialTranscript}
-              draft={replyRef.current}
-              isRecording={isRecording}
-              isProcessing={isProcessing}
-              status={status}
-              errorText={status === "failed" ? (error ?? undefined) : undefined}
-              onCancel={cancel}
-              onAccept={accept}
-              onAcceptAndSend={acceptAndSubmit}
-              onRetry={retry}
-              onDiscard={discardFailedDictation}
-            />
-          </View>
-        ) : (
-          <View style={styles.controls}>
-            <DictationMicButton onPress={startRecording} disabled={submitting} />
-          </View>
-        )}
+          <DictationOverlay
+            compact
+            volume={volume}
+            duration={duration}
+            isRecording={isRecording}
+            isProcessing={isProcessing}
+            status={status}
+            errorText={status === "failed" ? (error ?? undefined) : undefined}
+            onCancel={cancel}
+            onAccept={accept}
+            onAcceptAndSend={acceptAndSubmit}
+            onRetry={retry}
+            onDiscard={discardFailedDictation}
+          />
+        ) : null}
       </View>
       {submitting ? (
         <Text accessibilityRole="progressbar" style={styles.pending}>

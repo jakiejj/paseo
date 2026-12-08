@@ -194,15 +194,13 @@ describe("quoted-reply dictation input", () => {
     );
     await startDictation(view);
 
-    expect(view.getByText("typed reply draft preview")).toBeTruthy();
     expect(view.getAllByLabelText("message.dictation.insert")).toHaveLength(1);
-    expect(input.value).toBe("typed reply");
+    expect(input.value).toBe("typed reply draft preview");
     fireEvent.blur(input);
     expect(view.onCancel).not.toHaveBeenCalled();
     fireEvent.click(view.getByLabelText("message.dictation.insert"));
 
     await waitFor(() => expect(input.value).toBe("typed reply spoken words"));
-    expect(view.queryByText("typed reply draft preview")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(view.onSubmit).not.toHaveBeenCalled();
   });
