@@ -168,6 +168,7 @@ export interface MessageInputProps {
   allowEmptySubmit?: boolean;
   /** Optional accessibility label for the primary submit button. */
   submitButtonAccessibilityLabel?: string;
+  inputTestID?: string;
   /** Optional testID for the primary submit button. */
   submitButtonTestID?: string;
   submitIcon?: "arrow" | "return";
@@ -649,11 +650,13 @@ interface ComposerTextSurfaceProps {
   editable: boolean;
   scrollEnabled: boolean;
   autoFocus: boolean;
+  testID?: string;
   submitBehavior?: EditingTextInputProps["submitBehavior"];
+  onSubmitEditing?: () => void;
   onKeyPress: ((event: WebTextInputKeyPressEvent) => void) | undefined;
   onSelectionChange: (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => void;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
-  onPasteError: (message: string) => void;
+  onPasteError?: (message: string) => void;
   fullscreen: boolean;
   compact: boolean;
   onRenderedLinesChange: (lines: number) => void;
@@ -735,6 +738,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
       <EditingTextInput
         ref={props.textInputRef}
         dataSet={COMPOSER_INPUT_DATASET}
+        testID={props.testID}
         initialValue={props.value}
         placeholderTone="extraMuted"
         onChangeText={handleTextChange}
@@ -745,6 +749,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         style={textInputStyle}
         multiline
         submitBehavior={props.submitBehavior}
+        onSubmitEditing={props.onSubmitEditing}
         scrollEnabled={props.scrollEnabled}
         editable={props.editable}
         onKeyPress={props.onKeyPress}
@@ -1086,6 +1091,16 @@ function computeIsVoiceButtonEnabled({
   return (isDictating || canStart) && !isDictationProcessing && dictationStatus !== "failed";
 }
 
+function resolveEnterHandling(isSideChat: boolean, isCompact: boolean) {
+  if (isSideChat) {
+    return { shouldHandleKeyPress: isWeb, shouldSubmitOnEnter: true };
+  }
+  return {
+    shouldHandleKeyPress: supportsConfigurableComposerSendKeys,
+    shouldSubmitOnEnter: supportsConfigurableComposerSendKeys && !isCompact,
+  };
+}
+
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
   if (compact) return DEFAULT_MAX_INPUT_HEIGHT;
   if (!Number.isFinite(windowHeight) || windowHeight <= 0) return DEFAULT_MAX_INPUT_HEIGHT;
@@ -1327,6 +1342,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
+    const isSideChat = inputMode === "side-chat";
+    const { inputTestID } = props;
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
     const { height: windowHeight } = useWindowDimensions();
@@ -1897,8 +1914,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onSelectionChangeCallback],
     );
 
-    const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
-    const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
+    const { shouldHandleKeyPress, shouldSubmitOnEnter } = resolveEnterHandling(
+      isSideChat,
+      isCompact,
+    );
     const composerSubmitBehavior = resolveComposerSubmitBehavior(
       shouldSubmitOnEnter,
       sendShortcut,
@@ -2222,15 +2241,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             editable={!showDictationControls && !isRealtimeVoiceForCurrentAgent && !disabled}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
+            testID={inputTestID}
             submitBehavior={composerSubmitBehavior}
+            onSubmitEditing={isSideChat && !isWeb ? handleDefaultSendAction : undefined}
             onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
             onPasteImages={onPasteImages}
-            onPasteError={handlePasteError}
+            onPasteError={isSideChat ? undefined : handlePasteError}
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
             focusHintVisible={
+              !isSideChat &&
               !isFullscreen &&
               supportsConfigurableComposerSendKeys &&
               !isInputFocused &&
@@ -2244,6 +2266,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         </RenderProfile>
       ),
       [
+        handleDefaultSendAction,
+        inputTestID,
+        isSideChat,
         readOnly,
         textReplacement,
         assignTextInput,
@@ -2301,12 +2326,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           voiceTooltipText={isDictating ? voiceButtonAccessibilityLabel : voiceTooltipText}
           isRealtimeVoiceForCurrentAgent={isRealtimeVoiceForCurrentAgent}
           voiceMuteToggleKeys={voiceMuteToggleKeys}
-          dictationToggleKeys={isDictating ? null : dictationToggleKeys}
+          dictationToggleKeys={isDictating || isSideChat ? null : dictationToggleKeys}
         />
       ),
       [
         mode.showVoice,
         isDictating,
+        isSideChat,
         handleVoicePress,
         voiceButtonEnabled,
         voiceButtonAccessibilityLabel,

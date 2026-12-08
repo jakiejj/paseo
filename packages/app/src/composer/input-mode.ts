@@ -10,11 +10,11 @@
  * Callers pick a mode and nothing else. What a mode implies lives here, so the
  * presentations cannot drift apart one prop at a time.
  */
-export type ComposerInputMode = "chat" | "message" | "terminal";
+export type ComposerInputMode = "chat" | "message" | "side-chat" | "terminal";
 
 export interface ComposerInputModePresentation {
   /** Attachments, dictation/voice, slash-and-@ autocomplete, and the model/mode
-   * chips are all chat-agent affordances. A terminal prompt becomes argv. */
+   * chips are enabled by the composer mode. A terminal prompt becomes argv. */
   showAttachments: boolean;
   showVoice: boolean;
   showAutocomplete: boolean;
@@ -30,6 +30,17 @@ export interface ComposerInputModePresentation {
   accessibilityLabelKey: string;
 }
 
+const MESSAGE_PRESENTATION: ComposerInputModePresentation = {
+  showAttachments: false,
+  showVoice: false,
+  showAutocomplete: false,
+  showAgentControls: false,
+  showUsage: false,
+  runsClientCommands: false,
+  isMonospace: false,
+  accessibilityLabelKey: "composer.input.accessibilityLabel",
+};
+
 const PRESENTATION_BY_MODE: Record<ComposerInputMode, ComposerInputModePresentation> = {
   chat: {
     showAttachments: true,
@@ -41,15 +52,11 @@ const PRESENTATION_BY_MODE: Record<ComposerInputMode, ComposerInputModePresentat
     isMonospace: false,
     accessibilityLabelKey: "composer.input.accessibilityLabel",
   },
-  message: {
-    showAttachments: false,
-    showVoice: false,
-    showAutocomplete: false,
-    showAgentControls: false,
-    showUsage: false,
-    runsClientCommands: false,
-    isMonospace: false,
-    accessibilityLabelKey: "composer.input.accessibilityLabel",
+  message: MESSAGE_PRESENTATION,
+  "side-chat": {
+    ...MESSAGE_PRESENTATION,
+    showVoice: true,
+    accessibilityLabelKey: "rustV2.sideChat.placeholder",
   },
   terminal: {
     showAttachments: false,

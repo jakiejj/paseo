@@ -3,18 +3,16 @@ import { recordFeatureUse } from "@/feature-usage";
 // the agent's history. The daemon owns the conversations (`agent.btw.*`, rust/API.md); the app
 // keeps their cards (side-chat-state.ts) and closes one when the user does.
 
-import { useMutation } from "@tanstack/react-query";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, type TextInputKeyPressEvent, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { z } from "zod";
 import { create } from "zustand";
 import { FollowOutputScrollView } from "@/agent-stream/follow-output-scroll-view";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
-import { FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
@@ -35,6 +33,7 @@ import {
   toggledSideChat,
   type AgentSideChats,
 } from "./side-chat-state";
+import { SideChatInput } from "./side-chat-input";
 import { callRust, toRustCallError, useRustSource } from "./source";
 import { MutedSpinner } from "./spinner";
 import { agentBtwTopic } from "./topics";
@@ -255,7 +254,13 @@ function SideChatCard({ source, serverId, sideId, cardsKey, expanded, unread }: 
         </Button>
       </View>
       {expanded && chat ? (
-        <SideChatBody source={source} sideId={sideId} chat={chat} onError={onError} />
+        <SideChatBody
+          source={source}
+          serverId={serverId}
+          sideId={sideId}
+          chat={chat}
+          onError={onError}
+        />
       ) : null}
     </View>
   );
@@ -268,41 +273,14 @@ function firstQuestion(chat: SideChat | null): string | null {
 
 interface SideChatBodyProps {
   source: TopicSource;
+  serverId: string;
   sideId: string;
   chat: SideChat;
   onError: (error: unknown) => void;
 }
 
-function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
+function SideChatBody({ source, serverId, sideId, chat, onError }: SideChatBodyProps) {
   const { t } = useTranslation();
-  const [text, setText] = useState("");
-  const [textKey, setTextKey] = useState(0);
-  const send = useMutation({
-    mutationFn: (question: string) =>
-      callRust(source, "agent.btw.send", { side_id: sideId, text: question }, sideChatSchema),
-    onSuccess: () => {
-      setText("");
-      setTextKey((value) => value + 1);
-    },
-    onError,
-  });
-  const question = text.trim();
-  const handleSend = useCallback(() => {
-    if (question && !chat.busy && !send.isPending) send.mutate(question);
-  }, [chat.busy, question, send]);
-  // A multiline input never submits on Enter by itself, so Enter sends and Shift+Enter adds a line.
-  const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent) => {
-      const native = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
-        shiftKey?: boolean;
-        isComposing?: boolean;
-      };
-      if (native.key !== "Enter" || native.shiftKey || native.isComposing) return;
-      event.preventDefault();
-      handleSend();
-    },
-    [handleSend],
-  );
   return (
     <>
       <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
@@ -322,34 +300,13 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
         ))}
       </FollowOutputScrollView>
       {chat.closed ? null : (
-        <View style={styles.inputRow}>
-          <View style={styles.grow}>
-            <FormTextInput
-              key={textKey}
-              multiline
-              // One line to start; the field grows with what is typed (form-field.tsx).
-              numberOfLines={1}
-              initialValue=""
-              onChangeText={setText}
-              autoFocus={textKey > 0}
-              onKeyPress={isWeb ? handleKeyPress : undefined}
-              submitBehavior={isWeb ? undefined : "submit"}
-              onSubmitEditing={handleSend}
-              placeholder={t("rustV2.sideChat.placeholder")}
-              testID="rust-side-chat-input"
-            />
-          </View>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={handleSend}
-            loading={send.isPending}
-            disabled={chat.busy || send.isPending || !question}
-            testID="rust-side-chat-send"
-          >
-            {t("rustV2.sideChat.send")}
-          </Button>
-        </View>
+        <SideChatInput
+          source={source}
+          serverId={serverId}
+          sideId={sideId}
+          busy={chat.busy}
+          onError={onError}
+        />
       )}
     </>
   );
@@ -446,13 +403,5 @@ const styles = StyleSheet.create((theme) => ({
   error: {
     color: theme.colors.destructive,
     fontSize: theme.fontSize.sm,
-  },
-  inputRow: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: theme.spacing[2],
-  },
-  grow: {
-    flex: 1,
   },
 }));
