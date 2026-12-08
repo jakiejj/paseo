@@ -21,9 +21,9 @@ use tokio::process::{Child, Command};
 
 pub const OWNER: &str = "PASEO_E2E_HOLDER_OWNER";
 pub const FAKE_CODEX: &str = "PASEO_E2E_HOLDER_CODEX";
-const STORE: &str = "agent-runtime/paseo.db";
-const WS: &str = "wks_holder_fixture";
-const TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const STORE: &str = "agent-runtime/paseo.db";
+pub(super) const WS: &str = "wks_holder_fixture";
+pub(super) const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct FixtureWorkspace(PathBuf);
 
@@ -124,7 +124,7 @@ pub async fn run_owner() -> anyhow::Result<()> {
     run
 }
 
-fn daemon(home: &Path, attach: bool) -> anyhow::Result<Child> {
+pub(super) fn daemon(home: &Path, attach: bool) -> anyhow::Result<Child> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paseo"));
     command
         .args(["daemon", "run"])
@@ -141,7 +141,7 @@ fn daemon(home: &Path, attach: bool) -> anyhow::Result<Child> {
     Ok(command.spawn()?)
 }
 
-async fn unix_client(home: &Path, child: &mut Child) -> anyhow::Result<Client> {
+pub(super) async fn unix_client(home: &Path, child: &mut Child) -> anyhow::Result<Client> {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             if let Some(status) = child.try_wait()? {
@@ -160,7 +160,7 @@ async fn unix_client(home: &Path, child: &mut Child) -> anyhow::Result<Client> {
     .await?
 }
 
-fn provider_pid(store: &Path, agent: &Agent) -> anyhow::Result<u32> {
+pub(super) fn provider_pid(store: &Path, agent: &Agent) -> anyhow::Result<u32> {
     let db =
         rusqlite::Connection::open_with_flags(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(db.query_row(
@@ -170,7 +170,7 @@ fn provider_pid(store: &Path, agent: &Agent) -> anyhow::Result<u32> {
     )?)
 }
 
-fn provider_requests(home: &Path) -> anyhow::Result<Vec<Value>> {
+pub(super) fn provider_requests(home: &Path) -> anyhow::Result<Vec<Value>> {
     Ok(std::fs::read_to_string(home.join("codex.log"))?
         .lines()
         .map(serde_json::from_str::<Value>)

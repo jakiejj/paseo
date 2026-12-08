@@ -16,6 +16,9 @@ mod fake_acp;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_boot.rs"]
 mod holder_boot;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_prompt.rs"]
+mod holder_prompt;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -67,6 +70,8 @@ fn main() -> ExitCode {
         ("rollback_finishes_after_the_cli_is_killed", 4),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_boots_and_reattaches", 5),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_forwards_prompts", 6),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -79,6 +84,8 @@ fn main() -> ExitCode {
                 3 => interrupted_turn_resumes_on_the_next_daemon().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 5 => holder_boot::boots_and_reattaches().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                6 => holder_prompt::forwards_prompts().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
-use paseo_agents::holder::{Controller, RespondParams};
+use paseo_agents::holder::{Controller, Image, RespondParams};
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
 use schemars::JsonSchema;
@@ -26,6 +26,19 @@ struct ListParams {
 #[derive(Deserialize, JsonSchema)]
 struct IdParams {
     id: String,
+}
+
+/// `agent.prompt`'s parameters, as the in-process daemon takes them.
+#[derive(Deserialize, JsonSchema)]
+struct PromptParams {
+    id: String,
+    text: String,
+    #[serde(default)]
+    images: Vec<Image>,
+    /// Idempotency key: a retried prompt with the same `op` returns the
+    /// first call's result instead of sending again.
+    #[serde(default)]
+    op: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -167,6 +180,29 @@ impl Front {
                         .controller()
                         .await?
                         .respond(p, req.caller.name())
+                        .await
+                        .map_err(holder_error)
+                }
+            },
+        );
+        let holder = self.clone();
+        reg.method(
+            "agent.prompt",
+            MethodOpts::agent("Send a prompt; queued while a turn runs").mcp(),
+            move |req, p: PromptParams| {
+                let holder = holder.clone();
+                async move {
+                    if p.text.trim().is_empty() && p.images.is_empty() {
+                        return Err(ApiError::bad_request("empty prompt"));
+                    }
+                    // The daemon authorizes the workspace; the holder owns
+                    // lineage, attribution and the op record, and is the only
+                    // provider owner for this home.
+                    holder.scoped_get(&req, &p.id).await?;
+                    holder
+                        .controller()
+                        .await?
+                        .prompt(&p.id, p.text, p.images, p.op, &req.caller)
                         .await
                         .map_err(holder_error)
                 }

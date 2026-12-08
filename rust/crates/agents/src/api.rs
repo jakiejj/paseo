@@ -381,6 +381,29 @@ pub(crate) async fn scoped(
     Ok(agent)
 }
 
+/// `agent.prompt` after the caller's workspace scope check: the lineage
+/// check, the sender and source, then the runtime's op-keyed admission. The
+/// holder runs this for a marked daemon, so both routes keep one order.
+pub(crate) async fn prompt_as(
+    ctx: &Ctx,
+    agents: &Agents,
+    caller: &Caller,
+    id: &str,
+    text: String,
+    images: Vec<Image>,
+    op: Option<String>,
+) -> ApiResult<crate::PromptResult> {
+    check_descendant(ctx, caller, id).await?;
+    let prompt = Prompt {
+        text,
+        images,
+        sender: caller.name().to_string(),
+        source: source(ctx, agents, caller).await,
+        switch: None,
+    };
+    agents.prompt(id, prompt, op.as_deref()).await
+}
+
 /// Where a prompt comes from: another agent's prompts go in an envelope.
 async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     let Caller::Agent { agent_id, host, .. } = caller else {
@@ -918,15 +941,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
                 scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                let prompt = Prompt {
-                    text: p.text,
-                    images: p.images,
-                    sender: req.caller.name().to_string(),
-                    source: source(&req.ctx, &a, &req.caller).await,
-                    switch: None,
-                };
-                a.prompt(&p.id, prompt, p.op.as_deref()).await
+                prompt_as(&req.ctx, &a, &req.caller, &p.id, p.text, p.images, p.op).await
             }
         },
     );

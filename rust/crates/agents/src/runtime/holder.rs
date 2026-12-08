@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use paseo_core::{ApiResult, fsutil, ids};
+use paseo_core::{ApiResult, Caller, fsutil, ids};
 use paseo_protocol::types::{Agent, TimelineItem};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
@@ -18,14 +18,17 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::{Agents, QueuedPrompt};
-pub use super::{PendingPermission, RespondParams};
+pub use super::{Image, PendingPermission, RespondParams};
+use crate::PromptResult;
 
 const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_REQUEST: usize = 8 * 1024;
+const MAX_HELLO: usize = 8 * 1024;
+/// After authentication: a prompt carries its images, as on the client socket.
+const MAX_REQUEST: usize = 64 << 20;
 const MAX_RESPONSE: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +64,16 @@ enum Request {
         params: RespondParams,
         actor: String,
     },
+    /// `agent.prompt` after the daemon's workspace scope check. The runtime
+    /// checks lineage, attributes the caller and applies `op` once.
+    Prompt {
+        id: String,
+        text: String,
+        images: Vec<Image>,
+        /// `agent.prompt`'s `op`; `op` itself tags the request.
+        op_key: Option<String>,
+        caller: Caller,
+    },
 }
 
 #[derive(Serialize)]
@@ -71,6 +84,7 @@ enum Response {
     Permissions(ApiResult<Vec<PendingPermission>>),
     Queue(ApiResult<Vec<QueuedPrompt>>),
     Answered(ApiResult<TimelineItem>),
+    Prompted(ApiResult<PromptResult>),
 }
 
 struct EndpointDirectory(PathBuf);
@@ -153,8 +167,7 @@ impl Listener {
             }
 
             let hello =
-                tokio::time::timeout(IO_TIMEOUT, read_frame::<Hello>(&mut stream, MAX_REQUEST))
-                    .await;
+                tokio::time::timeout(IO_TIMEOUT, read_frame::<Hello>(&mut stream, MAX_HELLO)).await;
             let Ok(Ok(hello)) = hello else { continue };
             if hello.protocol != PROTOCOL
                 || hello.store != self.hello.store
@@ -207,6 +220,16 @@ async fn serve_controller(
                     )
                     .await,
             ),
+            Request::Prompt {
+                id,
+                text,
+                images,
+                op_key,
+                caller,
+            } => Response::Prompted(
+                crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
+                    .await,
+            ),
         };
         tokio::select! {
             biased;
@@ -254,7 +277,7 @@ impl Controller {
                 stream.peer_cred()?.uid() == owner,
                 "agent holder peer does not own the endpoint"
             );
-            write_frame(&mut stream, &hello, MAX_REQUEST).await?;
+            write_frame(&mut stream, &hello, MAX_HELLO).await?;
             let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
             ensure!(
                 ack.protocol == PROTOCOL,
@@ -298,6 +321,26 @@ impl Controller {
         self.exchange(Request::Respond {
             params,
             actor: actor.into(),
+        })
+        .await
+    }
+
+    /// Forward `agent.prompt` for `caller`, whose workspace scope the daemon
+    /// has checked. A retry with the same `op` returns the stored result.
+    pub async fn prompt(
+        &mut self,
+        id: &str,
+        text: String,
+        images: Vec<Image>,
+        op: Option<String>,
+        caller: &Caller,
+    ) -> anyhow::Result<PromptResult> {
+        self.exchange(Request::Prompt {
+            id: id.into(),
+            text,
+            images,
+            op_key: op,
+            caller: caller.clone(),
         })
         .await
     }
