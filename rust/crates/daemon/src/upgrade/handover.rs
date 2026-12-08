@@ -747,24 +747,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handback_refuses_writable_start_after_agent_store_cutover() -> anyhow::Result<()> {
+    async fn handback_preserves_holder_queue_and_fences_legacy_start() -> anyhow::Result<()> {
+        use paseo_core::db::Db;
+
+        const LEGACY_QUEUE: &str =
+            r#"[{"id":"prm_before","created_at":1,"p":{"text":"Before handback","images":[]}}]"#;
+        const HOLDER_QUEUE: &str = r#"[{"id":"prm_before","created_at":1,"p":{"text":"Before handback","images":[]}},{"id":"prm_holder_only","created_at":2,"p":{"text":"Written by the holder during trial","images":[]}}]"#;
+
         let dir_ = tempfile::tempdir()?;
         let home = dir_.path();
         std::fs::create_dir_all(dir(home))?;
         let db_path = home.join("paseo.db");
+        let holder_home = home.join("holder");
+        std::fs::create_dir_all(&holder_home)?;
+        let holder_path = holder_home.join("paseo.db");
         let config = paseo_core::config::Config::load(home)?;
         let process = super::super::Process {
             sandbox: true,
             ..Default::default()
         };
         let ctx = crate::build_with(config.clone(), process.clone()).await?;
+        seed_handback_agent(&ctx.db, LEGACY_QUEUE)?;
         crate::shutdown(&ctx).await;
         drop(ctx);
 
+        let holder = Db::open(&holder_path)?;
+        holder.migrate(&[&paseo_agents::MIGRATIONS])?;
+        seed_handback_agent(&holder, LEGACY_QUEUE)?;
+        let marker = home.join(crate::AGENT_STORE_OWNER_FILE);
+        // Removing the fixture store leaves its ownership marker dangling.
+        std::os::unix::fs::symlink(&holder_path, &marker)?;
         let snap = snapshot(home, "upg_cutover")?;
         let expected = std::fs::read(&snap)?;
-        let marker = home.join("agent-store.owner");
-        std::fs::write(&marker, [])?;
+        holder.with(|c| {
+            assert_eq!(
+                c.execute(
+                    "UPDATE agents SET prompt_queue=?1 WHERE id='agt_fixture'",
+                    [HOLDER_QUEUE],
+                )?,
+                1
+            );
+            Ok(())
+        })?;
+        drop(holder);
         let c = rusqlite::Connection::open(&db_path)?;
         assert_eq!(
             c.execute(
@@ -776,6 +801,49 @@ mod tests {
         drop(c);
 
         assert!(hand_back_db(home, "upg_cutover", &snap)?);
+        assert_legacy_start_fenced(config.clone(), process.clone(), &marker).await;
+        assert_eq!(handback_queue(&db_path)?, LEGACY_QUEUE);
+        assert_eq!(handback_queue(&holder_path)?, HOLDER_QUEUE);
+        assert_eq!(std::fs::read(&db_path)?, expected);
+
+        std::fs::remove_file(&holder_path)?;
+        assert_eq!(std::fs::read_link(&marker)?, holder_path);
+        assert_legacy_start_fenced(config, process, &marker).await;
+        assert!(!holder_path.exists());
+        assert_eq!(std::fs::read(&db_path)?, expected);
+        Ok(())
+    }
+
+    fn seed_handback_agent(db: &paseo_core::db::Db, queue: &str) -> anyhow::Result<()> {
+        db.with(|c| {
+            c.execute(
+                r#"INSERT INTO agents (id, workspace_id, status, archived, json, created_at, prompt_queue)
+                   VALUES ('agt_fixture', 'wks_fixture', 'idle', 0,
+                     '{"id":"agt_fixture","workspace_id":"wks_fixture","status":"idle","archived":false,
+                       "title":"Fixture","provider":"codex","created_at":1,"updated_at":1}', 1, ?1)"#,
+                [queue],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn handback_queue(path: &Path) -> anyhow::Result<String> {
+        let c = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        Ok(c.query_row(
+            "SELECT prompt_queue FROM agents WHERE id='agt_fixture'",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    async fn assert_legacy_start_fenced(
+        config: paseo_core::config::Config,
+        process: super::super::Process,
+        marker: &Path,
+    ) {
         let error = match crate::build_with(config, process).await {
             Ok(ctx) => {
                 crate::shutdown(&ctx).await;
@@ -790,7 +858,5 @@ mod tests {
                 marker.display()
             )
         );
-        assert_eq!(std::fs::read(&db_path)?, expected);
-        Ok(())
     }
 }
