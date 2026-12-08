@@ -54,7 +54,7 @@ import { ArrowUp, Mic, MicOff, CornerDownLeft, Plus, Square } from "lucide-react
 import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
-import { DictationOverlay } from "@/components/dictation-controls";
+import { DICTATION_EDITOR_MIN_HEIGHT, DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
@@ -634,6 +634,7 @@ function MessageInputOverlay({
   dictationVolume,
   dictationDuration,
   dictationPartialTranscript,
+  dictationDraft,
   isDictating,
   isDictationProcessing,
   dictationStatus,
@@ -658,6 +659,7 @@ function MessageInputOverlay({
   dictationVolume: number;
   dictationDuration: number;
   dictationPartialTranscript: string;
+  dictationDraft: string;
   isDictating: boolean;
   isDictationProcessing: boolean;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
@@ -675,6 +677,7 @@ function MessageInputOverlay({
         volume={dictationVolume}
         duration={dictationDuration}
         transcript={dictationPartialTranscript}
+        draft={dictationDraft}
         isRecording={isDictating}
         isProcessing={isDictationProcessing}
         status={dictationStatus}
@@ -1698,6 +1701,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onDictationOverlayChange?.(showDictationOverlay);
     }, [onDictationOverlayChange, showDictationOverlay]);
 
+    const dictationDraft = valueRef.current;
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
@@ -2082,6 +2086,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         showFocusBorder && styles.inputWrapperFocused,
         inputWrapperStyle,
+        showDictationOverlay && styles.dictationEditor,
         { opacity: surfacePresentation.input.opacity },
       ],
       [
@@ -2090,6 +2095,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isFullscreen,
         readOnly,
         showFocusBorder,
+        showDictationOverlay,
         surfacePresentation.input.opacity,
       ],
     );
@@ -2386,6 +2392,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             dictationVolume={dictationVolume}
             dictationDuration={dictationDuration}
             dictationPartialTranscript={dictationPartialTranscript}
+            dictationDraft={dictationDraft}
             isDictating={isDictating}
             isDictationProcessing={isDictationProcessing}
             dictationStatus={dictationStatus}
@@ -2408,6 +2415,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationVolume,
         dictationDuration,
         dictationPartialTranscript,
+        dictationDraft,
         isDictating,
         isDictationProcessing,
         dictationStatus,
@@ -2677,6 +2685,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   buttonDisabled: {
     opacity: 0.5,
   },
+  dictationEditor: { minHeight: DICTATION_EDITOR_MIN_HEIGHT },
   overlayContainer: {
     position: "absolute",
     display: "flex",

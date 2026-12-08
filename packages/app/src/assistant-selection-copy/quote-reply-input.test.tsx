@@ -184,11 +184,6 @@ async function startDictation(view: ReturnType<typeof renderQuoteReplyInput>) {
   });
 }
 
-function clickLast(view: ReturnType<typeof renderQuoteReplyInput>, label: string) {
-  const buttons = view.getAllByLabelText(label);
-  fireEvent.click(buttons[buttons.length - 1]!);
-}
-
 describe("quoted-reply dictation input", () => {
   it("inserts into the editable field and keeps the row open when recording blurs it", async () => {
     const view = renderQuoteReplyInput();
@@ -199,14 +194,15 @@ describe("quoted-reply dictation input", () => {
     );
     await startDictation(view);
 
-    expect(view.getByText("draft preview")).toBeTruthy();
+    expect(view.getByText("typed reply draft preview")).toBeTruthy();
+    expect(view.getAllByLabelText("message.dictation.insert")).toHaveLength(1);
     expect(input.value).toBe("typed reply");
     fireEvent.blur(input);
     expect(view.onCancel).not.toHaveBeenCalled();
-    clickLast(view, "message.dictation.insert");
+    fireEvent.click(view.getByLabelText("message.dictation.insert"));
 
     await waitFor(() => expect(input.value).toBe("typed reply spoken words"));
-    expect(view.queryByText("draft preview")).toBeNull();
+    expect(view.queryByText("typed reply draft preview")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(view.onSubmit).not.toHaveBeenCalled();
   });
@@ -216,7 +212,7 @@ describe("quoted-reply dictation input", () => {
     const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "typed reply" } });
     await startDictation(view);
-    clickLast(view, "message.dictation.insertAndSend");
+    fireEvent.click(view.getByLabelText("message.dictation.insertAndSend"));
 
     await waitFor(() => expect(view.onSubmit).toHaveBeenCalledOnce());
     expect(view.onSubmit).toHaveBeenCalledWith("typed reply spoken words");
@@ -229,11 +225,11 @@ describe("quoted-reply dictation input", () => {
     const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "typed reply" } });
     await startDictation(view);
-    clickLast(view, "message.dictation.insertAndSend");
+    fireEvent.click(view.getByLabelText("message.dictation.insertAndSend"));
 
-    await waitFor(() => expect(view.getAllByLabelText("message.dictation.retry").length).toBe(2));
+    const retry = await view.findByLabelText("message.dictation.retry");
     expect(view.onSubmit).not.toHaveBeenCalled();
-    clickLast(view, "message.dictation.retry");
+    fireEvent.click(retry);
 
     await waitFor(() => expect(input.value).toBe("typed reply retried words"));
     expect(view.onSubmit).not.toHaveBeenCalled();

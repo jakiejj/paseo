@@ -12,7 +12,11 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { DictationControls, DictationOverlay } from "@/components/dictation-controls";
+import {
+  COMPACT_DICTATION_EDITOR_MIN_HEIGHT,
+  DictationMicButton,
+  DictationOverlay,
+} from "@/components/dictation-controls";
 import { useDictation } from "@/hooks/use-dictation";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -26,6 +30,7 @@ const styles = StyleSheet.create((theme) => ({
   row: { position: "relative", flexDirection: "row", alignItems: "center" },
   input: { flex: 1, minWidth: 0 },
   controls: { marginLeft: 4 },
+  dictationEditor: { minHeight: COMPACT_DICTATION_EDITOR_MIN_HEIGHT },
   activeOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   errorText: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   submitError: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
@@ -96,7 +101,8 @@ export function QuoteReplyInput({
     canConfirm: () => client?.isConnected ?? false,
     enableDuration: true,
   });
-  dictationActiveRef.current = isRecording || isProcessing || status === "failed";
+  const dictationActive = isRecording || isProcessing || status === "failed";
+  dictationActiveRef.current = dictationActive;
 
   const start = useCallback(async () => {
     recordFeatureUse("composer.quoteReplyDictation");
@@ -151,7 +157,7 @@ export function QuoteReplyInput({
   );
   return (
     <View style={[styles.container, style]} onTouchStart={onTouchStart}>
-      <View style={styles.row}>
+      <View style={[styles.row, dictationActive && styles.dictationEditor]}>
         <FormTextInput
           ref={inputRef}
           multiline
@@ -171,30 +177,14 @@ export function QuoteReplyInput({
           accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
           testID="assistant-quote-reply-input"
         />
-        <View style={styles.controls}>
-          <DictationControls
-            volume={volume}
-            duration={duration}
-            isRecording={isRecording}
-            isProcessing={isProcessing}
-            status={status}
-            onStart={startRecording}
-            onCancel={cancel}
-            onAccept={accept}
-            onAcceptAndSend={acceptAndSubmit}
-            onRetry={retry}
-            onDiscard={discardFailedDictation}
-            disabled={submitting || isRecording || isProcessing || status === "failed"}
-            focusable={false}
-          />
-        </View>
-        {isRecording || isProcessing || status === "failed" ? (
+        {dictationActive ? (
           <View style={styles.activeOverlay}>
             <DictationOverlay
               compact
               volume={volume}
               duration={duration}
               transcript={partialTranscript}
+              draft={replyRef.current}
               isRecording={isRecording}
               isProcessing={isProcessing}
               status={status}
@@ -206,7 +196,11 @@ export function QuoteReplyInput({
               onDiscard={discardFailedDictation}
             />
           </View>
-        ) : null}
+        ) : (
+          <View style={styles.controls}>
+            <DictationMicButton onPress={startRecording} disabled={submitting} />
+          </View>
+        )}
       </View>
       {submitting ? (
         <Text accessibilityRole="progressbar" style={styles.pending}>

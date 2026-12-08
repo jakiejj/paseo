@@ -1,3 +1,5 @@
+import { appendDictationTranscript } from "@/dictation/draft";
+
 /** The selection's Markdown as a blockquote: `> ` before every line, `>` alone on a blank one. */
 export function formatQuote(markdown: string): string {
   const text = markdown.replace(/\r\n?/g, "\n").trim();
@@ -32,10 +34,7 @@ export function appendQuoteReply(prompt: string, markdown: string, reply: string
 }
 
 export function appendDictatedReplyText(reply: string, transcript: string): string {
-  const text = transcript.trim();
-  if (!text) return reply;
-  if (!reply) return text;
-  return `${reply}${reply.endsWith(" ") || reply.endsWith("\n") ? "" : " "}${text}`;
+  return appendDictationTranscript(reply, transcript.trim());
 }
 
 /** The part of the composer a quote is appended to. */

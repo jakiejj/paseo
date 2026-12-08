@@ -286,7 +286,16 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await expectComposerFullscreenControls(page);
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
-    await expect(page.getByTestId("dictation-transcript-preview")).toHaveText(PREVIEW);
+    const preview = page.getByTestId("dictation-transcript-preview");
+    await expect(preview).toHaveText(`${draft} ${PREVIEW}`);
+    const overlay = page.getByTestId("dictation-editor-overlay");
+    const previewBox = (await preview.boundingBox())!;
+    const overlayBox = (await overlay.boundingBox())!;
+    const cancelBox = (await overlay
+      .getByRole("button", { name: "Cancel dictation" })
+      .boundingBox())!;
+    expect(previewBox.width).toBeGreaterThan(overlayBox.width * 0.85);
+    expect(previewBox.y).toBeGreaterThanOrEqual(cancelBox.y + cancelBox.height);
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(
