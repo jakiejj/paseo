@@ -4779,7 +4779,7 @@ describe("compact workspace sheet", () => {
     );
   }
 
-  it("opens a subagent as a tab when a deferred request asks for one", () => {
+  it("opens a subagent as a tab when a deferred reveal is consumed", () => {
     const store = createCompactStore();
     seedAgents([
       { id: "parent", parentAgentId: null, workspaceId: "sheet-ws" },
@@ -4790,12 +4790,12 @@ describe("compact workspace sheet", () => {
       workspaceKey,
       target: { kind: "agent", agentId: "child" },
       intent: "reveal",
-      asTab: true,
     });
     store.getState().consumePendingOpen(workspaceKey);
 
     expect(topSheet(store)).toBeUndefined();
-    expect(tabKinds(store)).toContain("agent");
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")?.focusedTabId).toBe("agent_child");
   });
   it("reveals a file in the sheet and leaves the tab strip unchanged", () => {
     const store = createCompactStore();
@@ -4987,7 +4987,7 @@ describe("compact workspace sheet", () => {
     expect(findPaneContainingTab(layout.root, sheetTabId ?? "")?.focusedTabId).toBe(sheetTabId);
   });
 
-  it("opens subagents and provider subagents in the sheet but keeps root agents as tabs", () => {
+  it("opens managed subagents as tabs and provider subagents in the sheet", () => {
     seedAgents([
       { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
       { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
@@ -5000,10 +5000,9 @@ describe("compact workspace sheet", () => {
       target: { kind: "agent", agentId: "child" },
       intent: "reveal",
     });
-    expect(topSheet(store)).toMatchObject({
-      tab: { target: { kind: "agent", agentId: "child" } },
-      policy: { openAsTab: true },
-    });
+    expect(topSheet(store)).toBeUndefined();
+    const layout = store.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")?.focusedTabId).toBe("agent_child");
 
     store.getState().openTab({
       workspaceKey,
@@ -5021,14 +5020,10 @@ describe("compact workspace sheet", () => {
         .openTab({ workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" });
     }
     expect(topSheet(store)).toBeUndefined();
-    expect(tabKinds(store)).toEqual(["terminal", "agent", "agent"]);
+    expect(tabKinds(store)).toEqual(["terminal", "agent", "agent", "agent"]);
   });
 
   it("describes the sheet a reveal would show without opening it, and opens it as a tab", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
     const store = createCompactStore();
     const rootTabId = store
       .getState()
@@ -5036,7 +5031,7 @@ describe("compact workspace sheet", () => {
 
     const sheet = selectSheetTab(store.getState(), {
       workspaceKey,
-      target: { kind: "agent", agentId: "child" },
+      target: { kind: "side_chat", serverId: "server-1", agentId: "root" },
       parentTabId: rootTabId ?? undefined,
     });
     expect(sheet?.parentTabId).toBe(rootTabId);
@@ -5059,17 +5054,13 @@ describe("compact workspace sheet", () => {
   });
 
   it("gives a sheet target opened from inside the sheet the sheet's own parent", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
     const store = createCompactStore();
     const rootTabId = store
       .getState()
       .openTab({ workspaceKey, target: { kind: "agent", agentId: "root" }, intent: "reveal" });
     const childSheetTabId = store.getState().openTab({
       workspaceKey,
-      target: { kind: "agent", agentId: "child" },
+      target: { kind: "side_chat", serverId: "server-1", agentId: "root" },
       intent: "reveal",
       parentTabId: rootTabId ?? undefined,
     });
@@ -5088,11 +5079,6 @@ describe("compact workspace sheet", () => {
   });
 
   it("closes the sheet and reveals the tab when a tab target is opened from inside the sheet", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-      { id: "second-root", parentAgentId: null, workspaceId: "sheet-ws" },
-    ]);
     const store = createCompactStore();
     const rootTabId = store
       .getState()
@@ -5100,7 +5086,7 @@ describe("compact workspace sheet", () => {
     const openChildSheet = () =>
       store.getState().openTab({
         workspaceKey,
-        target: { kind: "agent", agentId: "child" },
+        target: { kind: "side_chat", serverId: "server-1", agentId: "root" },
         intent: "reveal",
         parentTabId: rootTabId ?? undefined,
       }) ?? undefined;
@@ -5265,149 +5251,7 @@ describe("compact workspace sheet", () => {
     });
   });
 
-  it("closes the sheet when its agent leaves the workspace", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
-    const store = createCompactStore();
-    store.getState().openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "child" },
-      intent: "reveal",
-    });
-    const snapshot = {
-      terminalsHydrated: false,
-      activeAgentIds: ["root"],
-      autoOpenAgentIds: [],
-      knownTerminalIds: ["term-1"],
-      standaloneTerminalIds: ["term-1"],
-      hasActivePendingTerminalCreate: false,
-    };
-
-    store.getState().reconcileTabs(workspaceKey, { ...snapshot, agentsHydrated: false });
-    expect(topSheet(store)).toBeDefined();
-
-    store.getState().reconcileTabs(workspaceKey, { ...snapshot, agentsHydrated: true });
-    expect(topSheet(store)).toBeUndefined();
-  });
-
-  it("drops a departed agent's sheet from the middle of the stack", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
-    const store = createCompactStore();
-    const nextTarget = { kind: "file" as const, path: "src/other.ts" };
-    store.getState().openTab({ workspaceKey, target: fileTarget, intent: "reveal" });
-    store.getState().openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "child" },
-      intent: "reveal",
-    });
-    store.getState().openTab({ workspaceKey, target: nextTarget, intent: "reveal" });
-
-    store.getState().reconcileTabs(workspaceKey, {
-      agentsHydrated: true,
-      terminalsHydrated: false,
-      activeAgentIds: ["root"],
-      autoOpenAgentIds: [],
-      knownTerminalIds: ["term-1"],
-      standaloneTerminalIds: ["term-1"],
-      hasActivePendingTerminalCreate: false,
-    });
-
-    expect(sheetTargets(store)).toEqual([fileTarget, nextTarget]);
-  });
-
-  it("reserves a retargeted sheet's id when reconciling a new root agent tab", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child-a", parentAgentId: "root", workspaceId: "sheet-ws" },
-      { id: "child-b", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
-    const store = createCompactStore();
-    store.getState().openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "child-a" },
-      intent: "reveal",
-    });
-    const sheetId = requireTopSheet(store).tab.tabId;
-    store.getState().replaceTab(workspaceKey, sheetId, { kind: "agent", agentId: "child-b" });
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child-a", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child-b", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
-
-    store.getState().reconcileTabs(workspaceKey, {
-      agentsHydrated: true,
-      terminalsHydrated: true,
-      activeAgentIds: ["root", "child-a", "child-b"],
-      autoOpenAgentIds: ["child-a"],
-      knownTerminalIds: ["term-1"],
-      standaloneTerminalIds: ["term-1"],
-    });
-    const tab = collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root).find(
-      (candidate) => candidate.target.kind === "agent" && candidate.target.agentId === "child-a",
-    );
-    if (!tab) throw new Error("Expected the root agent's tab");
-    expect(tab.tabId).not.toBe(sheetId);
-
-    store.getState().closeTab(workspaceKey, tab.tabId);
-    expect(requireTopSheet(store).tab).toMatchObject({
-      tabId: sheetId,
-      target: { kind: "agent", agentId: "child-b" },
-    });
-    expect(
-      collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root),
-    ).not.toContainEqual(tab);
-  });
-
-  it("closes the sheet when its agent stops being a subagent, leaving one tab for it", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
-    const store = createCompactStore();
-    const sheetTabId = store.getState().openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "child" },
-      intent: "reveal",
-    });
-    const snapshot = {
-      agentsHydrated: true,
-      terminalsHydrated: false,
-      activeAgentIds: ["root", "child"],
-      autoOpenAgentIds: ["child"],
-      knownTerminalIds: ["term-1"],
-      standaloneTerminalIds: ["term-1"],
-      hasActivePendingTerminalCreate: false,
-    };
-
-    store.getState().reconcileTabs(workspaceKey, { ...snapshot, autoOpenAgentIds: [] });
-    expect(topSheet(store)?.tab.tabId).toBe(sheetTabId);
-
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: null, workspaceId: "sheet-ws" },
-    ]);
-    store.getState().reconcileTabs(workspaceKey, snapshot);
-
-    expect(topSheet(store)).toBeUndefined();
-    const layout = store.getState().layoutByWorkspace[workspaceKey];
-    expect(
-      collectAllTabs(layout.root).filter(
-        (tab) => tab.target.kind === "agent" && tab.target.agentId === "child",
-      ),
-    ).toHaveLength(1);
-  });
-
   it("re-resolves the sheet policy when the sheet tab gets another target", () => {
-    seedAgents([
-      { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
-      { id: "child", parentAgentId: "root", workspaceId: "sheet-ws" },
-    ]);
     const store = createCompactStore();
     const sheetTabId = store.getState().openTab({
       workspaceKey,
@@ -5415,13 +5259,18 @@ describe("compact workspace sheet", () => {
       intent: "reveal",
     });
 
-    const replacedTabId = store
-      .getState()
-      .replaceTab(workspaceKey, sheetTabId ?? "", { kind: "agent", agentId: "child" });
+    const replacedTabId = store.getState().replaceTab(workspaceKey, sheetTabId ?? "", {
+      kind: "side_chat",
+      serverId: "server-1",
+      agentId: "root",
+    });
 
     expect(replacedTabId).toBe(sheetTabId);
     expect(topSheet(store)).toMatchObject({
-      tab: { tabId: sheetTabId, target: { kind: "agent", agentId: "child" } },
+      tab: {
+        tabId: sheetTabId,
+        target: { kind: "side_chat", serverId: "server-1", agentId: "root" },
+      },
       policy: { openAsTab: true },
     });
   });
@@ -5459,7 +5308,7 @@ describe("compact workspace sheet", () => {
     ).toBe(tabId);
   });
 
-  it("keeps a chat shown in the sheet open for timeline sync until the sheet closes", () => {
+  it("keeps a managed child open for timeline sync until its tab closes", () => {
     const store = createCompactStore();
     seedAgents([
       { id: "root", parentAgentId: null, workspaceId: "sheet-ws" },
@@ -5468,12 +5317,12 @@ describe("compact workspace sheet", () => {
     const received: string[][] = [];
     const stop = observeOpenWorkspaceAgentIds("server-1", (ids) => received.push(ids), store);
 
-    const sheetTabId = store.getState().openTab({
+    const tabId = store.getState().openTab({
       workspaceKey,
       target: { kind: "agent", agentId: "child" },
       intent: "reveal",
     });
-    store.getState().closeTab(workspaceKey, sheetTabId ?? "");
+    store.getState().closeTab(workspaceKey, tabId ?? "");
     stop();
 
     expect(received).toEqual([[], ["child"], []]);

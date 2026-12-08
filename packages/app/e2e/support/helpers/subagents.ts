@@ -69,7 +69,7 @@ export async function seedParentWithSubagent(
 /** Seeds an idle Paseo subagent of an existing agent in the same workspace. */
 export async function seedSubagent(
   workspace: Pick<SeededWorkspace, "client" | "repoPath" | "workspaceId">,
-  input: { parentId: string; title: string },
+  input: { parentId: string; title: string; model?: string },
 ): Promise<{ id: string; title: string }> {
   const child = await workspace.client.createAgent({
     provider: "mock",
@@ -77,7 +77,7 @@ export async function seedSubagent(
     workspaceId: workspace.workspaceId,
     title: input.title,
     modeId: "load-test",
-    model: "ten-second-stream",
+    model: input.model ?? "ten-second-stream",
     labels: {
       [PARENT_AGENT_ID_LABEL]: input.parentId,
     },
@@ -153,8 +153,8 @@ export async function openSubagentsTrack(page: Page): Promise<void> {
 }
 
 /**
- * On compact the track opens as a sheet, and the chosen row opens in its place. `track` is the
- * pane whose track to open, for when a subagent's sheet shows a track of its own.
+ * Tap a compact subagent row from its parent's track. The track can belong to a workspace tab
+ * or a provider subagent sheet.
  */
 export async function openSubagentFromCompactTrack(
   page: Page,

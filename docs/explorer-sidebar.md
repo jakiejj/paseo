@@ -28,8 +28,8 @@ can remount. Native retained content stays live, while web chat uses its existin
 
 ## Sheets
 
-On compact layouts, files and subagents open in a sheet over the workspace, so the tab switcher
-keeps only agents and terminals. A panel kind opts in with `compactSheet` in its manifest
+On compact layouts, files and provider subagents open in a sheet over the workspace. Managed
+Paseo agents and subagents open as chat tabs with a composer. A panel kind opts in with `compactSheet` in its manifest
 (`packages/app/src/panels/panel-manifest.ts`), and the layout store's `openTab` decides between
 sheet and tab, so callers open targets the same way on every layout. Each such sheet holds one
 ordinary `WorkspaceTab` (`SheetTab` in the store) and is an `IsolatedBottomSheetModal` like every
@@ -40,7 +40,7 @@ Because that stack is app-wide and hidden workspace screens stay mounted, a shee
 until its workspace has been on screen. A target opened in a workspace before the user gets there
 waits in the store and appears on arrival.
 
-A subagent chosen from the subagents list is the exception. It opens as a page of the list's own
+A provider subagent chosen from the subagents list is the exception. It opens as a page of the list's own
 sheet and replaces the list in place: Back returns to the list, Close ends both, and Open parent
 closes the list, landing on the pane the list was opened from. The store's `selectSheetTab` describes
 the `SheetTab` a reveal would show without opening it, so the page never enters `sheetsByWorkspace`.
@@ -128,7 +128,7 @@ narrow columns; widening restores navigation without changing its saved open sta
 
 Compact panel gestures own overlay visibility; the workspace layout owns its tab selection and
 contents on every platform. Explicit pane destinations bypass compact sheet placement, so choosing
-a panel in Explorer's + menu keeps it there. Ordinary compact file and subagent look-ups still use
+a panel in Explorer's + menu keeps it there. Ordinary compact file and provider subagent look-ups still use
 the sheet policy. Resolving an existing main tab reveals center immediately; a new file sheet
 keeps Explorer underneath and closing the sheet uncovers it. Semantic navigation resolves the
 actual destination before revealing it, including deduplicated targets.

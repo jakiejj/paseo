@@ -10,7 +10,7 @@ import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snap
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useSubagentSheetTab } from "./sheet-tab";
-import { selectSubagentsForParent, type SubagentRow } from "./select";
+import { selectSubagentsForParent, type ProviderSubagentRow, type SubagentRow } from "./select";
 
 vi.mock("@react-native-async-storage/async-storage", () => {
   const storage = new Map<string, string>();
@@ -115,19 +115,51 @@ afterEach(() => {
   });
 });
 
+const providerChild: ProviderSubagentRow = {
+  kind: "provider",
+  id: "provider-child",
+  parentAgentId: "parent",
+  provider: "codex",
+  title: "Provider child",
+  description: null,
+  subtitle: null,
+  status: "running",
+  requiresAttention: false,
+  createdAt: AGENT_TIMESTAMP,
+};
+const providerTarget = {
+  kind: "provider_subagent",
+  parentAgentId: providerChild.parentAgentId,
+  subagentId: providerChild.id,
+} as const;
+
 describe("useSubagentSheetTab", () => {
-  it("re-renders the row's sheet as the child's tab opens and closes", () => {
+  it("leaves the managed child's row to open a normal tab on compact layouts", () => {
     const row = seedParentWithChild();
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
+
+    const { result } = renderHook(() => useSubagentSheetTab(workspaceKey, "parent-tab")(row));
+    expect(result.current).toBeNull();
+  });
+
+  it("re-renders a provider child's sheet as its existing tab opens and closes", () => {
     const store = useWorkspaceLayoutStore.getState();
     store.setLayoutMode("compact");
-
-    // The row renders its answer, as the track does, so a stale render is a stale answer.
-    const { result } = renderHook(() => useSubagentSheetTab(workspaceKey, "parent-tab")(row));
-    expect(result.current?.tab.target).toEqual({ kind: "agent", agentId: "child" });
+    const { result } = renderHook(() =>
+      useSubagentSheetTab(workspaceKey, "parent-tab")(providerChild),
+    );
+    const sheet = result.current;
+    expect(sheet?.tab.target).toEqual(providerTarget);
+    expect(sheet?.policy.openAsTab).toBe(false);
 
     let tabId: string | null = null;
     act(() => {
-      tabId = result.current ? store.openTabInFront(workspaceKey, result.current) : null;
+      tabId = store.openTab({
+        workspaceKey,
+        target: providerTarget,
+        intent: "reveal",
+        asTab: true,
+      });
     });
     expect(tabId).not.toBeNull();
     expect(result.current).toBeNull();
@@ -135,97 +167,13 @@ describe("useSubagentSheetTab", () => {
     act(() => {
       store.closeTab(workspaceKey, tabId ?? "");
     });
-    expect(result.current?.tab.tabId).toBe(tabId);
+    expect(result.current?.tab.tabId).toBe(sheet?.tab.tabId);
   });
 
-  it("keeps an open menu sheet's id when an unrelated reused tab disappears", () => {
-    const row = seedParentWithChild();
-    const store = useWorkspaceLayoutStore.getState();
-    const reusedId = store.openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId: "child" },
-      intent: "reveal",
-      asTab: true,
-    });
-    if (!reusedId) throw new Error("Expected a child tab");
-    store.replaceTab(workspaceKey, reusedId, { kind: "agent", agentId: "other" });
-    store.setLayoutMode("compact");
-    const { result } = renderHook(() => useSubagentSheetTab(workspaceKey, "parent-tab")(row));
-    const sheetId = result.current?.tab.tabId;
-    expect(result.current?.tab.target).toEqual({ kind: "agent", agentId: "child" });
-    expect(sheetId).not.toBe(reusedId);
-
-    act(() => {
-      store.reconcileTabs(workspaceKey, {
-        agentsHydrated: true,
-        terminalsHydrated: true,
-        activeAgentIds: ["parent", "child"],
-        autoOpenAgentIds: [],
-        knownTerminalIds: [],
-        standaloneTerminalIds: [],
-      });
-    });
-    expect(store.getWorkspaceTabs(workspaceKey).map((tab) => tab.tabId)).not.toContain(reusedId);
-    expect(result.current?.tab.tabId).toBe(sheetId);
-    expect(result.current?.tab.target).toEqual({ kind: "agent", agentId: "child" });
-  });
-
-  it("promotes a menu sheet to the subagent's own tab", () => {
-    const row = seedParentWithChild();
-    const store = useWorkspaceLayoutStore.getState();
-    store.setLayoutMode("compact");
-    const { result } = renderHook(() => useSubagentSheetTab(workspaceKey, "parent-tab")(row));
-    const sheet = result.current;
-    if (!sheet) throw new Error("Expected a menu sheet");
-
-    let promotedId: string | null = null;
-    act(() => {
-      promotedId = store.openTabInFront(workspaceKey, sheet);
-    });
-    expect(promotedId).toBe("agent_child");
-    expect(
-      store.getWorkspaceTabs(workspaceKey).filter((tab) => tab.target.kind === "agent"),
-    ).toEqual([
-      expect.objectContaining({
-        tabId: "agent_child",
-        target: { kind: "agent", agentId: "child" },
-      }),
-    ]);
-  });
-
-  it("does not reuse a menu id retained by a promoted tab showing another target", () => {
-    const row = seedParentWithChild();
-    const store = useWorkspaceLayoutStore.getState();
-    store.setLayoutMode("compact");
-    const { result } = renderHook(() => useSubagentSheetTab(workspaceKey, "parent-tab")(row));
-    const sheet = result.current;
-    if (!sheet) throw new Error("Expected a menu sheet");
-    act(() => {
-      store.openTabInFront(workspaceKey, sheet);
-    });
-    expect(result.current).toBeNull();
-
-    act(() => {
-      store.replaceTab(workspaceKey, sheet.tab.tabId, { kind: "agent", agentId: "other" });
-    });
-    expect(result.current?.tab.target).toEqual({ kind: "agent", agentId: "child" });
-    expect(result.current?.tab.tabId).not.toBe(sheet.tab.tabId);
-    expect(
-      store.getWorkspaceTabs(workspaceKey).filter((tab) => tab.target.kind === "agent"),
-    ).toEqual([
-      expect.objectContaining({
-        tabId: sheet.tab.tabId,
-        target: { kind: "agent", agentId: "other" },
-      }),
-    ]);
-  });
-
-  it("hands a re-rendered row the same sheet", () => {
-    const row = seedParentWithChild();
+  it("hands a re-rendered provider child's row the same sheet", () => {
     useWorkspaceLayoutStore.getState().setLayoutMode("compact");
-
     const { result, rerender } = renderHook(() =>
-      useSubagentSheetTab(workspaceKey, "parent-tab")(row),
+      useSubagentSheetTab(workspaceKey, "parent-tab")(providerChild),
     );
     const first = result.current;
     rerender();

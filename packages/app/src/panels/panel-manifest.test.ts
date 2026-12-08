@@ -20,7 +20,7 @@ describe("panel manifest", () => {
 
   it("supports the sheet exactly for kinds with a compact sheet rule", () => {
     expect(panelSupportsHost("file", "sheet")).toBe(true);
-    expect(panelSupportsHost("agent", "sheet")).toBe(true);
+    expect(panelSupportsHost("agent", "sheet")).toBe(false);
     expect(panelSupportsHost("provider_subagent", "sheet")).toBe(true);
     expect(panelSupportsHost("terminal", "sheet")).toBe(false);
     expect(panelSupportsHost("plugin", "sheet")).toBe(false);

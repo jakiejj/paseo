@@ -69,8 +69,12 @@ import {
   buildDeterministicWorkspaceTabId,
   normalizeWorkspaceTabTarget,
 } from "@/workspace-tabs/identity";
-import { isSheetTabModified, resolveCompactSheetPolicy } from "@/workspace-tabs/compact-sheet";
-import { panelResourceKey, type CompactSheetPolicy } from "@/panels/panel-manifest";
+import { isSheetTabModified } from "@/workspace-tabs/compact-sheet";
+import {
+  panelCompactSheetPolicy,
+  panelResourceKey,
+  type CompactSheetPolicy,
+} from "@/panels/panel-manifest";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { panelTargetSupportsHostForWorkspaceKey } from "@/plugins/workspace-panels/locations";
 import {
@@ -885,7 +889,7 @@ function resolveSheetPolicy(
   if (intent === "reveal" && isTargetOpenAsTab(state.layoutByWorkspace[workspaceKey], target)) {
     return null;
   }
-  return resolveCompactSheetPolicy(workspaceKey, target);
+  return panelCompactSheetPolicy(target);
 }
 
 /**
@@ -1041,21 +1045,6 @@ function openSheetTabInFront(
     tabId: promoted.tabId,
     patch: { ...promoted.patch, ...dismissSheets(next, workspaceKey) },
   };
-}
-
-/**
- * A sheet agent closes once the workspace no longer has it (archived or gone), like its tab would,
- * and once it stops being a subagent: as a root agent, reconcile gives it its own tab, and the sheet
- * would hold a second tab with the same id.
- */
-function sheetAgentNoLongerFits(
-  workspaceKey: string,
-  sheet: SheetTab,
-  snapshot: WorkspaceTabSnapshot,
-): boolean {
-  if (sheet.tab.target.kind !== "agent" || !snapshot.agentsHydrated) return false;
-  if (!new Set(snapshot.activeAgentIds).has(sheet.tab.target.agentId)) return true;
-  return resolveCompactSheetPolicy(workspaceKey, sheet.tab.target) === null;
 }
 
 /**
@@ -1653,7 +1642,7 @@ export function createWorkspaceLayoutStore(
           const normalizedTarget = normalizeWorkspaceTabTarget(target);
           if (!normalizedWorkspaceKey || !normalizedTabId || !normalizedTarget) return null;
           if (findSheet(get(), normalizedWorkspaceKey, normalizedTabId)) {
-            const policy = resolveCompactSheetPolicy(normalizedWorkspaceKey, normalizedTarget);
+            const policy = panelCompactSheetPolicy(normalizedTarget);
             const next: WorkspaceLayoutStore = {
               ...get(),
               ...withSheetTab(get(), normalizedWorkspaceKey, normalizedTabId, (sheet) => ({
@@ -1790,13 +1779,10 @@ export function createWorkspaceLayoutStore(
               rawLayout.focusedPaneId,
             );
             const sheets = getSheets(state, normalizedWorkspaceKey);
-            const fittingSheets = sheets.filter(
-              (sheet) => !sheetAgentNoLongerFits(normalizedWorkspaceKey, sheet, snapshot),
-            );
             const nextState = reconcileWorkspaceTabs(
               {
                 layout: currentLayout,
-                reservedTabIds: new Set(fittingSheets.map((sheet) => sheet.tab.tabId)),
+                reservedTabIds: new Set(sheets.map((sheet) => sheet.tab.tabId)),
                 pinnedAgentIds: state.pinnedAgentIdsByWorkspace[normalizedWorkspaceKey] ?? null,
                 hiddenAgentIds: state.hiddenAgentIdsByWorkspace[normalizedWorkspaceKey] ?? null,
                 explorerSidebarPaneId,
@@ -1818,18 +1804,15 @@ export function createWorkspaceLayoutStore(
                 );
               }
             }
-            const sheetAgentGone = fittingSheets.length !== sheets.length;
             if (
               state.layoutByWorkspace[normalizedWorkspaceKey] &&
               nextLayout === rawLayout &&
-              pinnedAgentIdsByWorkspace === state.pinnedAgentIdsByWorkspace &&
-              !sheetAgentGone
+              pinnedAgentIdsByWorkspace === state.pinnedAgentIdsByWorkspace
             ) {
               return state;
             }
 
             return {
-              ...(sheetAgentGone ? withSheets(state, normalizedWorkspaceKey, fittingSheets) : {}),
               pinnedAgentIdsByWorkspace,
               ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, nextLayout),
             };

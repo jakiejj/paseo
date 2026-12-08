@@ -13,19 +13,6 @@ export interface CompactSheetPolicy {
   openAsTab: boolean;
 }
 
-/** Facts about a target that live outside the layout, resolved lazily by the workspace. */
-export interface PanelTargetFacts {
-  isWorkspaceRootAgent(agentId: string): boolean;
-}
-
-type CompactSheetRule<K extends WorkspaceTabTarget["kind"]> =
-  | CompactSheetPolicy
-  | null
-  | ((
-      target: Extract<WorkspaceTabTarget, { kind: K }>,
-      facts: PanelTargetFacts,
-    ) => CompactSheetPolicy | null);
-
 /** What opening a panel by its public identity asks the workspace to do. */
 export interface PanelOpenRequest {
   target: WorkspaceTabTarget;
@@ -56,7 +43,7 @@ export interface PanelManifest<K extends WorkspaceTabTarget["kind"] = WorkspaceT
    * On compact layouts, revealing this target opens it in the workspace sheet over the current
    * tab instead of adding a tab. `null` keeps it in the tab strip.
    */
-  compactSheet: CompactSheetRule<K>;
+  compactSheet: CompactSheetPolicy | null;
   resourceKey(target: Extract<WorkspaceTabTarget, { kind: K }>): string;
   /** One instance, such as an agent's chat or a terminal, never has a second tab. */
   oneTabPerInstance: boolean;
@@ -137,8 +124,7 @@ const manifests = {
     showCloseButton: true,
     singleton: false,
     oneTabPerInstance: true,
-    compactSheet: (target, facts) =>
-      facts.isWorkspaceRootAgent(target.agentId) ? null : { openAsTab: true },
+    compactSheet: null,
     resourceKey: (target) => target.agentId,
     public: publicPanel<"agent", { agentId: string }>({
       publicId: "paseo/agent",
@@ -339,12 +325,8 @@ export function panelSupportsHost(kind: WorkspaceTabTarget["kind"], host: PaneHo
   return manifest.supportedHosts.includes(host);
 }
 
-export function panelCompactSheetPolicy(
-  target: WorkspaceTabTarget,
-  facts: PanelTargetFacts,
-): CompactSheetPolicy | null {
-  const rule = getPanelManifest(target.kind).compactSheet as CompactSheetRule<typeof target.kind>;
-  return typeof rule === "function" ? rule(target as never, facts) : rule;
+export function panelCompactSheetPolicy(target: WorkspaceTabTarget): CompactSheetPolicy | null {
+  return getPanelManifest(target.kind).compactSheet;
 }
 
 export function panelCanLaunchInPane(
