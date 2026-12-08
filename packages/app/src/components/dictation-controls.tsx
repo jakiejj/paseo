@@ -1,6 +1,7 @@
+import { TOOLBAR_DISC_SIZE } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { View, Text, Pressable } from "react-native";
-import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
 import Mic from "lucide-react-native/icons/mic";
@@ -9,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import { VolumeMeter } from "./volume-meter";
 import type { DictationStatus } from "@/hooks/use-dictation";
 
-interface DictationOverlayProps {
+interface DictationControlsProps {
   volume: number;
   duration: number;
   isRecording: boolean;
@@ -30,6 +31,22 @@ function formatDuration(seconds: number): string {
 
 const DictationMicIcon = withUnistyles(Mic, (theme) => ({
   size: theme.iconSize.md,
+  color: theme.colors.foreground,
+}));
+
+const CancelIcon = withUnistyles(X, (theme) => ({
+  size: theme.iconSize.lg,
+  color: theme.colors.destructiveForeground,
+}));
+const RetryIcon = withUnistyles(RefreshCcw, (theme) => ({
+  size: theme.iconSize.lg,
+  color: theme.colors.accentForeground,
+}));
+const InsertIcon = withUnistyles(Pencil, (theme) => ({
+  size: theme.iconSize.lg,
+  color: theme.colors.foreground,
+}));
+const RecordingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
   color: theme.colors.foreground,
 }));
 
@@ -55,10 +72,8 @@ export function DictationMicButton({
   );
 }
 
-/**
- * Recording controls overlay the existing input line.
- */
-export function DictationOverlay({
+/** Recording controls occupy the composer toolbar's existing control rail. */
+export function DictationControls({
   volume,
   duration,
   isRecording,
@@ -69,8 +84,7 @@ export function DictationOverlay({
   onAccept,
   onRetry,
   onDiscard,
-}: DictationOverlayProps) {
-  const { theme } = useUnistyles();
+}: DictationControlsProps) {
   const { t } = useTranslation();
   const isFailed = status === "failed";
   const showActiveState = isRecording || isProcessing || isFailed;
@@ -82,80 +96,63 @@ export function DictationOverlay({
   }
 
   return (
-    <View style={overlayStyles.frame} pointerEvents="box-none">
-      <View
-        style={overlayStyles.container}
-        pointerEvents="box-none"
-        testID="dictation-editor-overlay"
+    <View style={recordingStyles.toolbar} testID="dictation-recording-controls">
+      <Pressable
+        onPress={handleCancel}
+        disabled={actionsDisabled && !isFailed}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.dictation.cancel")}
+        style={[
+          recordingStyles.actionButton,
+          recordingStyles.cancelButton,
+          actionsDisabled && recordingStyles.buttonDisabled,
+        ]}
       >
-        <View style={overlayStyles.toolbar} pointerEvents="box-none">
-          <View pointerEvents="none" style={overlayStyles.recordingTint} />
-          <Pressable
-            onPress={handleCancel}
-            disabled={actionsDisabled && !isFailed}
-            accessibilityRole="button"
-            accessibilityLabel={t("message.dictation.cancel")}
-            style={[
-              overlayStyles.actionButton,
-              overlayStyles.cancelButton,
-              actionsDisabled && overlayStyles.buttonDisabled,
-            ]}
-          >
-            <X
-              size={theme.iconSize.lg}
-              color={theme.colors.destructiveForeground}
-              strokeWidth={2.5}
-            />
-          </Pressable>
+        <CancelIcon strokeWidth={2.5} />
+      </Pressable>
 
-          <View style={overlayStyles.meterRow} pointerEvents="none">
-            <VolumeMeter
-              volume={volume}
-              isMuted={false}
-              isSpeaking={false}
-              orientation="horizontal"
-              variant="compact"
-              color={theme.colors.foreground}
-            />
-            <Text style={overlayStyles.timerText}>{formatDuration(duration)}</Text>
-          </View>
-
-          {actionsDisabled ? (
-            <View style={[overlayStyles.loadingContainer]}>
-              <LoadingSpinner size="small" color={theme.colors.foreground} />
-            </View>
-          ) : null}
-          {!actionsDisabled && isFailed ? (
-            <Pressable
-              onPress={onRetry}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.retry")}
-              style={[overlayStyles.actionButton, overlayStyles.actionButtonPrimary]}
-            >
-              <RefreshCcw
-                size={theme.iconSize.lg}
-                color={theme.colors.accentForeground}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-          ) : null}
-          {canAccept ? (
-            <Pressable
-              onPress={onAccept}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
-            >
-              <Pencil size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
-            </Pressable>
-          ) : null}
+      {status === "paused" || isFailed ? (
+        <Text accessibilityRole="alert" numberOfLines={2} style={recordingStyles.statusText}>
+          {dictationStatusText(status, errorText, t)}
+        </Text>
+      ) : (
+        <View style={recordingStyles.meterRow} pointerEvents="none">
+          <VolumeMeter
+            volume={volume}
+            isMuted={false}
+            isSpeaking={false}
+            orientation="horizontal"
+            variant="compact"
+          />
+          <Text style={recordingStyles.timerText}>{formatDuration(duration)}</Text>
         </View>
-        {status === "paused" || isFailed ? (
-          <Text accessibilityRole="alert" style={overlayStyles.statusText}>
-            {dictationStatusText(status, errorText, t)}
-          </Text>
-        ) : null}
-      </View>
+      )}
+
+      {actionsDisabled ? (
+        <View style={recordingStyles.loadingContainer}>
+          <RecordingSpinner size="small" />
+        </View>
+      ) : null}
+      {!actionsDisabled && isFailed ? (
+        <Pressable
+          onPress={onRetry}
+          accessibilityRole="button"
+          accessibilityLabel={t("message.dictation.retry")}
+          style={[recordingStyles.actionButton, recordingStyles.actionButtonPrimary]}
+        >
+          <RetryIcon strokeWidth={2.5} />
+        </Pressable>
+      ) : null}
+      {canAccept ? (
+        <Pressable
+          onPress={onAccept}
+          accessibilityRole="button"
+          accessibilityLabel={t("message.dictation.insert")}
+          style={[recordingStyles.actionButton, INSERT_BUTTON_BG]}
+        >
+          <InsertIcon strokeWidth={2.5} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -189,37 +186,22 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-const OVERLAY_BUTTON_SIZE = 36;
-
-const overlayStyles = StyleSheet.create((theme) => ({
-  frame: { position: "absolute", left: 0, right: 0, top: 0, zIndex: 1 },
-  container: {
-    width: "100%",
-    borderRadius: theme.borderRadius["2xl"],
-    overflow: "hidden",
-  },
+const recordingStyles = StyleSheet.create((theme) => ({
   toolbar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-  },
-  recordingTint: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: theme.colors.accent,
-    opacity: 0.16,
+    height: TOOLBAR_DISC_SIZE,
+    marginRight: theme.spacing[1],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
   },
   cancelButton: { backgroundColor: theme.colors.destructive },
   statusText: {
+    flex: 1,
     color: theme.colors.foreground,
-    backgroundColor: theme.colors.surface0,
+    textAlign: "center",
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
     fontSize: theme.fontSize.sm,
   },
   meterRow: {
@@ -235,8 +217,8 @@ const overlayStyles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   actionButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
+    width: TOOLBAR_DISC_SIZE,
+    height: TOOLBAR_DISC_SIZE,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
@@ -246,11 +228,11 @@ const overlayStyles = StyleSheet.create((theme) => ({
     opacity: 0.5,
   },
   loadingContainer: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
+    width: TOOLBAR_DISC_SIZE,
+    height: TOOLBAR_DISC_SIZE,
     alignItems: "center",
     justifyContent: "center",
   },
 }));
 
-const OVERLAY_ACCEPT_BUTTON_BG = { backgroundColor: "rgba(127, 127, 127, 0.12)" };
+const INSERT_BUTTON_BG = { backgroundColor: "rgba(127, 127, 127, 0.12)" };

@@ -196,10 +196,22 @@ async function installDictationFailureHarness(page: Page, options?: { offerSideC
   };
 }
 
-async function dictateAndSend(page: Page, waitForAudio: () => Promise<void>): Promise<void> {
-  await page.getByRole("button", { name: "Start dictation" }).click();
-  await waitForAudio();
-  await page.getByRole("button", { name: "Insert transcription and send" }).click();
+async function expectRecordingControlsOnToolbar(page: Page) {
+  const editor = composerLocator(page);
+  const controls = page.getByTestId("dictation-recording-controls");
+  const send = page.getByRole("button", { name: "Insert transcription and send", exact: true });
+  await expect(editor).toBeVisible();
+  await expect(controls).toBeVisible();
+  await expect(controls).toHaveCSS("background-color", /^rgb\(/);
+  await expect(send).toBeVisible();
+
+  const editorBox = (await editor.boundingBox())!;
+  const controlsBox = (await controls.boundingBox())!;
+  const sendBox = (await send.boundingBox())!;
+  expect(controlsBox.y).toBeGreaterThanOrEqual(editorBox.y + editorBox.height);
+  expect(controlsBox.y + controlsBox.height / 2).toBeCloseTo(sendBox.y + sendBox.height / 2, 0);
+  expect(controlsBox.x + controlsBox.width).toBeLessThan(sendBox.x);
+  return { controls, send };
 }
 
 test.describe("New Workspace dictation submit", () => {
@@ -219,10 +231,18 @@ test.describe("New Workspace dictation submit", () => {
       });
       await selectWorkspaceIsolation(page, "local");
 
-      await dictateAndSend(page, harness.waitForAudio);
+      const composer = composerLocator(page);
+      const mic = page.getByRole("button", { name: "Start dictation", exact: true });
+      const editorBox = await composer.boundingBox();
+      const micBox = await mic.boundingBox();
+      await mic.click();
+      await harness.waitForAudio();
+      await expect(composer).toHaveValue(PREVIEW);
+      const { send } = await expectRecordingControlsOnToolbar(page);
+      expect(await composer.boundingBox()).toEqual(editorBox);
+      expect(await send.boundingBox()).toEqual(micBox);
+      await send.click();
       await harness.waitForCreateRequest();
-
-      const composer = page.getByRole("textbox", { name: "Message agent..." });
       await expect(composer).toHaveValue(TRANSCRIPT);
       await expect(composer).not.toBeEditable();
 
@@ -282,34 +302,34 @@ test("dictation previews in the existing fullscreen editor", async ({ page }) =>
     await expectComposerVisible(page);
     await fillComposerDraft(page, draft);
     await enterComposerFullscreen(page);
+    const input = composerLocator(page);
+    const compactEditorBox = await input.boundingBox();
+    await startDictationWithShortcut(page);
+    await harness.waitForAudio();
+    await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
+    const { controls: compactControls } = await expectRecordingControlsOnToolbar(page);
+    expect(await input.boundingBox()).toEqual(compactEditorBox);
+    await compactControls.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+    await expect(compactControls).toHaveCount(0);
+    await expect(input).toHaveValue(draft);
+
     await resizeComposerViewport(page, "landscape");
     await expectComposerFullscreenControls(page);
-    const input = composerLocator(page);
     const editorBox = await input.boundingBox();
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
     await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
-    const overlay = page.getByTestId("dictation-editor-overlay");
-    await expect(overlay).toBeVisible();
+    const { controls } = await expectRecordingControlsOnToolbar(page);
     expect(await input.boundingBox()).toEqual(editorBox);
-    const overlayBox = await overlay.boundingBox();
-    expect(overlayBox!.y).toBeCloseTo(editorBox!.y, 0);
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
-    const cancel = overlay.getByRole("button", { name: "Cancel dictation", exact: true });
-    const send = page.getByRole("button", {
-      name: "Insert transcription and send",
-      exact: true,
-    });
-    await expect(cancel).toBeVisible();
-    await expect(send).toBeVisible();
     await expect(
-      overlay.getByRole("button", { name: "Insert transcription", exact: true }),
+      controls.getByRole("button", { name: "Insert transcription", exact: true }),
     ).toBeVisible();
     await expect(
-      overlay.getByRole("button", { name: "Insert transcription and send" }),
+      controls.getByRole("button", { name: "Insert transcription and send" }),
     ).toHaveCount(0);
-    await cancel.click();
-    await expect(page.getByTestId("dictation-editor-overlay")).toHaveCount(0);
+    await controls.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+    await expect(controls).toHaveCount(0);
     await expect(composerLocator(page)).toBeEditable();
     await expect(composerLocator(page)).toHaveValue(draft);
     await composerLocator(page).press("Control+Shift+d");

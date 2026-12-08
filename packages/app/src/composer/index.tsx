@@ -1368,7 +1368,7 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [isDictationOverlayVisible, setIsDictationOverlayVisible] = useState(false);
+  const [areDictationControlsVisible, setAreDictationControlsVisible] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
   const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
@@ -2639,7 +2639,7 @@ function ComposerContentImpl({
         onKeyPress={handleCommandKeyPress}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
-        onDictationOverlayChange={setIsDictationOverlayVisible}
+        onDictationControlsChange={setAreDictationControlsVisible}
         onHeightChange={onComposerHeightChange}
         inputWrapperStyle={inputWrapperStyle}
         attachmentSlot={attachmentTray}
@@ -2700,7 +2700,7 @@ function ComposerContentImpl({
                   mode.showAutocomplete &&
                   !isFullscreen &&
                   !isComposerLocked &&
-                  !isDictationOverlayVisible
+                  !areDictationControlsVisible
                 }
                 ref={autocompleteRef}
                 configuration={autocompleteConfiguration}

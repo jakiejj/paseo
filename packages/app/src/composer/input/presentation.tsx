@@ -42,7 +42,7 @@ export function ComposerInputPresentation({
   attachmentSlot,
   showFullscreenButton,
   onEnter,
-  textOverlay,
+  dictationControls,
   overlay,
 }: {
   fullscreen: boolean;
@@ -59,7 +59,7 @@ export function ComposerInputPresentation({
   attachmentSlot: ReactNode;
   showFullscreenButton: boolean;
   onEnter: () => void;
-  textOverlay: ReactNode;
+  dictationControls: ReactNode;
   overlay: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -116,7 +116,6 @@ export function ComposerInputPresentation({
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
             {surface}
-            {textOverlay}
             {showFullscreenButton && !fullscreen ? (
               <Button
                 variant="ghost"
@@ -139,7 +138,10 @@ export function ComposerInputPresentation({
       {fullscreen ? (
         <ComposerFullscreenFooter style={styles.footer}>
           {error}
-          <View style={styles.sendRow}>{send}</View>
+          <View style={styles.sendRow}>
+            <View style={styles.footerLeading}>{dictationControls}</View>
+            {send}
+          </View>
         </ComposerFullscreenFooter>
       ) : null}
       {overlay}
@@ -177,5 +179,6 @@ const styles = StyleSheet.create((theme) => ({
   exitRow: { alignItems: "flex-end", flexShrink: 0 },
   // The send error rides the keyboard with Send; below the body it would sit behind it.
   footer: { flexShrink: 0, gap: theme.spacing[3] },
-  sendRow: { alignItems: "flex-end" },
+  sendRow: { flexDirection: "row" },
+  footerLeading: { flex: 1 },
 }));
