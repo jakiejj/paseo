@@ -59,6 +59,58 @@ it("skips unchanged reconciliations and immediately saves real layout changes", 
   );
 });
 
+it("keeps the saved agent tab order through restore, focus, and directory updates", async () => {
+  const workspaceKey = "server:workspace";
+  const initial = ["agent_c", "agent_a", "agent_b"];
+  const store = createWorkspaceLayoutStore(undefined, {
+    getItem: () =>
+      JSON.stringify({
+        version: 2,
+        state: {
+          layoutByWorkspace: {
+            [workspaceKey]: {
+              root: {
+                kind: "pane",
+                pane: {
+                  id: "main",
+                  tabIds: initial,
+                  focusedTabId: "agent_a",
+                  tabs: ["a", "b", "c"].map((agentId) => ({
+                    tabId: `agent_${agentId}`,
+                    target: { kind: "agent", agentId },
+                    createdAt: 1,
+                  })),
+                },
+              },
+              focusedPaneId: "main",
+            },
+          },
+        },
+      }),
+    setItem: () => undefined,
+    removeItem: () => undefined,
+  });
+  await store.persist.rehydrate();
+  const tabIds = () =>
+    collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root)
+      .filter(({ target }) => target.kind === "agent")
+      .map(({ tabId }) => tabId);
+  expect(tabIds()).toEqual(initial);
+
+  store.getState().focusTab(workspaceKey, "agent_b");
+  store.getState().reconcileTabs(workspaceKey, {
+    agentsHydrated: true,
+    terminalsHydrated: true,
+    activeAgentIds: ["d", "b", "a", "c"],
+    autoOpenAgentIds: ["d", "b", "a", "c"],
+    standaloneTerminalIds: [],
+  });
+  expect(tabIds()).toEqual([...initial, "agent_d"]);
+
+  store.getState().reorderTabs(workspaceKey, ["agent_d", ...initial]);
+  expect(tabIds()).toEqual(["agent_d", ...initial]);
+});
+
 it("hydrates a saved preview collision and persists the repaired identities", async () => {
   const workspaceKey = "server:workspace";
   const duplicateId = "file_a.ts";

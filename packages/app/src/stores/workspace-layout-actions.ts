@@ -687,9 +687,15 @@ function normalizePaneNode(rawPane: SplitPaneInternal | undefined): SplitNodeInt
   }
   const tabs = normalizeWorkspaceTabs(rawPane?.tabs);
   const tabIds = normalizeTabIds(rawPane?.tabIds);
+  // Restore the pane's saved strip order even if the persisted tab records arrived out of order.
+  const tabPositions = new Map(tabIds.map((tabId, index) => [tabId, index]));
   const mergedTabs =
     tabs.length > 0
-      ? tabs
+      ? tabs.sort(
+          (left, right) =>
+            (tabPositions.get(left.tabId) ?? tabIds.length) -
+            (tabPositions.get(right.tabId) ?? tabIds.length),
+        )
       : tabIds.map((tabId) => ({
           tabId,
           target: { kind: "draft", draftId: tabId } as WorkspaceTabTarget,
