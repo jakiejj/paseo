@@ -40,14 +40,23 @@ export function useParentAgentAddress(serverId: string, agentId: string): AgentA
 export function useParentAgent(parent: AgentAddress): ParentAgent {
   const { serverId, agentId: parentAgentId } = parent;
   const descriptor = useAgentDescriptor({ kind: "agent", agentId: parentAgentId }, { serverId });
+  const isArchived = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(parentAgentId) ?? session?.agentDetails.get(parentAgentId);
+    return agent?.archivedAt != null;
+  });
   const leaveSheet = useLeaveSheet();
   // Going back to the parent leaves the sheet the child is shown in. When the child was chosen
   // from the parent's list, closing the sheet already uncovers the parent; otherwise the parent
   // may live anywhere, even another workspace, and navigateToAgent opens it wherever it is.
   const open = useCallback(() => {
     if (leaveSheet({ kind: "agent", agentId: parentAgentId })) return;
-    navigateToAgent({ serverId, agentId: parentAgentId });
-  }, [leaveSheet, parentAgentId, serverId]);
+    navigateToAgent({
+      serverId,
+      agentId: parentAgentId,
+      ...(isArchived ? { pin: true } : {}),
+    });
+  }, [isArchived, leaveSheet, parentAgentId, serverId]);
   return {
     label: descriptor.label || null,
     icon: descriptor.icon,
