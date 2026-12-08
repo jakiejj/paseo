@@ -1,0 +1,234 @@
+//! Private Unix connection to an existing agent runtime owner.
+
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use paseo_core::{ApiResult, fsutil, ids};
+use paseo_protocol::types::Agent;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use subtle::ConstantTimeEq;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use super::Agents;
+
+const DIRECTORY: &str = "agent-holder";
+const RECORD: &str = "endpoint.json";
+const SOCKET: &str = "s";
+const PROTOCOL: u32 = 1;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REQUEST: usize = 8 * 1024;
+const MAX_RESPONSE: usize = 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Hello {
+    protocol: u32,
+    secret: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HelloAck {
+    protocol: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request {
+    Get { id: String },
+}
+
+struct EndpointDirectory(PathBuf);
+
+impl Drop for EndpointDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join(RECORD));
+        let _ = fs::remove_file(self.0.join(SOCKET));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+pub struct Listener {
+    listener: UnixListener,
+    owner: u32,
+    hello: Hello,
+    agents: Arc<Agents>,
+    _directory: EndpointDirectory,
+}
+
+impl Listener {
+    /// Publish the endpoint for the home that owns `agents`. An existing
+    /// directory fences startup, including after an unclean holder exit.
+    pub fn bind(agents: Arc<Agents>) -> anyhow::Result<Self> {
+        let home = &agents.ctx.config.home;
+        let owner = fs::metadata(home)?.uid();
+        let path = home.join(DIRECTORY);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .with_context(|| format!("claim agent holder endpoint at {}", path.display()))?;
+        let directory = EndpointDirectory(path);
+
+        let socket = directory.0.join(SOCKET);
+        let listener = UnixListener::bind(&socket)?;
+        fsutil::restrict(&socket, 0o600)?;
+        ensure!(
+            fs::metadata(&socket)?.uid() == owner,
+            "agent holder socket owner does not own the Paseo home"
+        );
+        let hello = Hello {
+            protocol: PROTOCOL,
+            secret: ids::secret(32),
+        };
+        fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
+        Ok(Self {
+            listener,
+            owner,
+            hello,
+            agents,
+            _directory: directory,
+        })
+    }
+
+    pub async fn serve(self) -> anyhow::Result<()> {
+        let mut controller = JoinSet::new();
+        let mut lease = CancellationToken::new();
+        loop {
+            let (mut stream, _) = self.listener.accept().await?;
+            if !matches!(stream.peer_cred(), Ok(peer) if peer.uid() == self.owner) {
+                continue;
+            }
+
+            let hello =
+                tokio::time::timeout(IO_TIMEOUT, read_frame::<Hello>(&mut stream, MAX_REQUEST))
+                    .await;
+            let Ok(Ok(hello)) = hello else { continue };
+            if hello.protocol != PROTOCOL
+                || !bool::from(hello.secret.as_bytes().ct_eq(self.hello.secret.as_bytes()))
+            {
+                continue;
+            }
+
+            // A live read can finish loading runtime state. Revoke the old
+            // connection and wait for it to stop before granting the lease.
+            lease.cancel();
+            let _ = controller.join_next().await;
+            lease = CancellationToken::new();
+            controller.spawn(serve_controller(self.agents.clone(), stream, lease.clone()));
+        }
+    }
+}
+
+async fn serve_controller(
+    agents: Arc<Agents>,
+    mut stream: UnixStream,
+    lease: CancellationToken,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(
+        IO_TIMEOUT,
+        write_frame(&mut stream, &HelloAck { protocol: PROTOCOL }, MAX_RESPONSE),
+    )
+    .await??;
+    loop {
+        let request = tokio::select! {
+            biased;
+            _ = lease.cancelled() => return Ok(()),
+            request = read_frame(&mut stream, MAX_REQUEST) => request?,
+        };
+        let result = match request {
+            Request::Get { id } => agents.get(&id).await,
+        };
+        tokio::select! {
+            biased;
+            _ = lease.cancelled() => return Ok(()),
+            written = tokio::time::timeout(
+                IO_TIMEOUT, write_frame(&mut stream, &result, MAX_RESPONSE)
+            ) => written??,
+        }
+    }
+}
+
+pub struct Controller(Option<UnixStream>);
+
+impl Controller {
+    pub async fn connect(home: &Path) -> anyhow::Result<Self> {
+        let directory = home.join(DIRECTORY);
+        let record = directory.join(RECORD);
+        let owner = fs::metadata(home)?.uid();
+        let metadata = fs::symlink_metadata(&record)?;
+        ensure!(
+            metadata.is_file() && metadata.uid() == owner && metadata.mode() & 0o077 == 0,
+            "agent holder endpoint is not a private file owned by the Paseo home owner"
+        );
+        let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
+        ensure!(
+            hello.protocol == PROTOCOL,
+            "incompatible agent holder protocol {}",
+            hello.protocol
+        );
+        let stream = tokio::time::timeout(IO_TIMEOUT, async {
+            let mut stream = UnixStream::connect(directory.join(SOCKET)).await?;
+            ensure!(
+                stream.peer_cred()?.uid() == owner,
+                "agent holder peer does not own the endpoint"
+            );
+            write_frame(&mut stream, &hello, MAX_REQUEST).await?;
+            let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
+            ensure!(
+                ack.protocol == PROTOCOL,
+                "incompatible agent holder protocol"
+            );
+            anyhow::Ok(stream)
+        })
+        .await??;
+        Ok(Self(Some(stream)))
+    }
+
+    pub async fn get(&mut self, id: &str) -> anyhow::Result<Agent> {
+        let mut stream = self.0.take().context("agent holder connection closed")?;
+        let result = tokio::time::timeout(IO_TIMEOUT, async {
+            write_frame(&mut stream, &Request::Get { id: id.into() }, MAX_REQUEST).await?;
+            read_frame::<ApiResult<Agent>>(&mut stream, MAX_RESPONSE).await
+        })
+        .await??;
+        // An interrupted exchange drops the stream so a later read cannot
+        // take the response for the previous request.
+        self.0 = Some(stream);
+        Ok(result?)
+    }
+}
+
+async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream, limit: usize) -> io::Result<T> {
+    let length = stream.read_u32().await? as usize;
+    if length > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "agent holder frame too large",
+        ));
+    }
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+async fn write_frame<T: Serialize>(
+    stream: &mut UnixStream,
+    frame: &T,
+    limit: usize,
+) -> io::Result<()> {
+    let payload = serde_json::to_vec(frame).map_err(io::Error::other)?;
+    if payload.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "agent holder frame too large",
+        ));
+    }
+    stream.write_u32(payload.len() as u32).await?;
+    stream.write_all(&payload).await
+}

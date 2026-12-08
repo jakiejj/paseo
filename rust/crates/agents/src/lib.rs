@@ -34,6 +34,8 @@ use std::sync::Arc;
 use paseo_core::{Ctx, Registry};
 
 pub use crate::providers::{AgentsConfig, ProviderConfig};
+#[cfg(unix)]
+pub use crate::runtime::holder;
 pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
 

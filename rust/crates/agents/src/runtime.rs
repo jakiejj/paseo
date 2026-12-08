@@ -43,6 +43,8 @@ use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 
 mod catalog;
 mod control;
+#[cfg(unix)]
+pub mod holder;
 mod steer;
 mod tasks;
 pub(crate) use control::Configuration;

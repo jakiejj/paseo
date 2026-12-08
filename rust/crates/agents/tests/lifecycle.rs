@@ -712,6 +712,92 @@ async fn results_are_objects() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn holder_reads_the_same_agent_after_controller_replacement() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use paseo_agents::{Agents, holder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let env = env().await?;
+    let agent = env.create(None).await?;
+    let agents = env.ctx.services.get::<Agents>().expect("agent runtime");
+    let listener = holder::Listener::bind(agents.clone())?;
+    assert!(holder::Listener::bind(agents).is_err());
+
+    let home = env.dir.path();
+    let endpoint = home.join("agent-holder");
+    let record = endpoint.join("endpoint.json");
+    let socket = endpoint.join("s");
+    let mode = |path: &Path| Ok::<_, std::io::Error>(path.metadata()?.permissions().mode() & 0o777);
+    assert_eq!(mode(&endpoint)?, 0o700);
+    assert_eq!(mode(&record)?, 0o600);
+    assert_eq!(mode(&socket)?, 0o600);
+
+    let serving = tokio::spawn(listener.serve());
+    let mut original = holder::Controller::connect(home).await?;
+    let expected = env.call("agent.get", json!({ "id": agent.id })).await?;
+    assert_eq!(
+        serde_json::to_value(original.get(&agent.id).await?)?,
+        expected
+    );
+    let missing = original
+        .get("agt_missing")
+        .await
+        .expect_err("unknown agent");
+    assert_eq!(
+        missing
+            .downcast_ref::<ApiError>()
+            .map(|error| error.code.as_str()),
+        Some("not_found")
+    );
+
+    let hello: Value = serde_json::from_slice(&std::fs::read(record)?)?;
+    for invalid in [
+        json!({ "op": "get", "id": agent.id }),
+        json!({ "protocol": hello["protocol"], "secret": "wrong" }),
+        json!({ "protocol": 0, "secret": hello["secret"] }),
+    ] {
+        let mut stream = UnixStream::connect(&socket).await?;
+        let payload = serde_json::to_vec(&invalid)?;
+        stream.write_u32(payload.len() as u32).await?;
+        stream.write_all(&payload).await?;
+        let closed = tokio::time::timeout(Duration::from_secs(2), stream.read_u8()).await?;
+        assert_eq!(
+            closed.expect_err("no unauthenticated response").kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+    assert_eq!(original.get(&agent.id).await?.id, agent.id);
+
+    let mut replacement = holder::Controller::connect(home).await?;
+    assert!(original.get(&agent.id).await.is_err());
+
+    env.call(
+        "agent.rename",
+        json!({ "id": agent.id, "title": "Renamed through the daemon" }),
+    )
+    .await?;
+    assert_eq!(
+        replacement.get(&agent.id).await?.title,
+        "Renamed through the daemon"
+    );
+
+    drop(replacement);
+    let mut reconnected = holder::Controller::connect(home).await?;
+    assert_eq!(
+        reconnected.get(&agent.id).await?.title,
+        "Renamed through the daemon"
+    );
+
+    serving.abort();
+    assert!(serving.await.expect_err("fixture stopped").is_cancelled());
+    assert!(!endpoint.exists());
+    Ok(())
+}
+
 async fn boot(home: &Path, db: Db) -> anyhow::Result<Ctx> {
     Ok(boot_watching(home, db).await?.0)
 }
