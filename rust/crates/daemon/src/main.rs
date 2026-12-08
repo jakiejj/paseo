@@ -290,6 +290,10 @@ enum DaemonCmd {
         #[cfg(all(unix, feature = "holder-fixture"))]
         #[arg(long, hide = true)]
         holder_fixture: bool,
+        /// Start the home's agent holder when none owns its store.
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[arg(long, hide = true, requires = "holder_fixture")]
+        holder_fixture_start: bool,
         /// UpgradeStarted by an upgrade handover: the control socket is stdin.
         #[arg(long, hide = true)]
         handover: bool,
@@ -348,6 +352,11 @@ enum DaemonCmd {
     #[cfg(all(unix, feature = "holder-fixture"))]
     #[command(hide = true)]
     HolderProbe,
+    /// Run the home's agent session holder (internal; the fixture daemon
+    /// starts it).
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[command(hide = true)]
+    HolderRun,
     /// Show daemon diagnostics (`daemon.status`).
     Status,
     /// Save a bug-report bundle (`daemon.diagnostics`): log tail, config
@@ -751,6 +760,8 @@ async fn daemon_run(
     args: Vec<String>,
 ) -> anyhow::Result<i32> {
     use paseo_daemon::RunEnd;
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    let mut process = process;
     #[cfg(unix)]
     let (mut link, received) = if handover {
         let (l, r) = paseo_daemon::upgrade::handover::Link::connect()?;
@@ -789,7 +800,13 @@ async fn daemon_run(
             #[cfg(unix)]
             link: link.take(),
         };
-        match paseo_daemon::run_with(config.clone(), opts).await? {
+        let end = paseo_daemon::run_with(config.clone(), opts).await?;
+        // Serving again after a handback attaches to the holder or fails closed.
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        {
+            process.holder_fixture_start = false;
+        }
+        match end {
             RunEnd::Stopped => {
                 tracing::info!("stopped");
                 listeners.remove_socket_file();
@@ -932,6 +949,13 @@ async fn real_main() -> anyhow::Result<i32> {
             println!("{}{protocol}", paseo_daemon::upgrade::HOLDER_PROBE_OK);
             return Ok(0);
         }
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderRun,
+        } => {
+            paseo_daemon::holder_run(config).await?;
+            return Ok(0);
+        }
         Cmd::Daemon {
             cmd:
                 DaemonCmd::Run {
@@ -940,6 +964,8 @@ async fn real_main() -> anyhow::Result<i32> {
                     sandbox,
                     #[cfg(all(unix, feature = "holder-fixture"))]
                     holder_fixture,
+                    #[cfg(all(unix, feature = "holder-fixture"))]
+                    holder_fixture_start,
                     handover,
                     child,
                     exe,
@@ -973,6 +999,10 @@ async fn real_main() -> anyhow::Result<i32> {
                 sandbox: *sandbox,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 holder_fixture: *holder_fixture,
+                // A handover candidate attaches to the running holder; only
+                // the service's own start may start one.
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                holder_fixture_start: *holder_fixture_start && !*handover,
             };
             return daemon_run(config, process, *handover, args).await;
         }

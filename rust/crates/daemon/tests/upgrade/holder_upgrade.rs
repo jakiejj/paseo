@@ -382,6 +382,9 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     client.shutdown().await;
 
     // The first process became the anchor; it exits with the daemon it follows.
+    // It polls the pid file every 500ms and judges a stop clean only for the
+    // owner it saw last, so let it see the standby that serves again.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     let anchor = tokio::time::timeout(TIMEOUT, service.wait())
         .await

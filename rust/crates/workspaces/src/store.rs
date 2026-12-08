@@ -581,6 +581,21 @@ pub async fn workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     found.ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
+/// One workspace read from the host database at `path` without taking a
+/// writer: for a process that does not own that database, such as the agent
+/// session holder, which keeps workspace references by stable id.
+pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(internal)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(internal)?;
+    let q = format!("SELECT {WS_COLS} FROM workspaces WHERE id=?1");
+    c.query_row(&q, [id], ws_row)
+        .optional()
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("no such workspace"))
+}
+
 /// Workspaces, optionally for one project. `archived = None` lists all.
 pub async fn workspaces(
     ctx: &Ctx,

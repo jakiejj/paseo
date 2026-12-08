@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use paseo_core::{ApiResult, Caller, fsutil, ids};
+use paseo_core::{ApiError, ApiResult, Caller, Ctx, fsutil, ids};
 use paseo_protocol::types::{Agent, TimelineItem};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
@@ -21,10 +21,11 @@ use super::{Agents, QueuedPrompt};
 pub use super::{Image, PendingPermission, RespondParams};
 use crate::PromptResult;
 
-const DIRECTORY: &str = "agent-holder";
+/// Under the home: the holder's socket and private endpoint record.
+pub const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 5;
+const PROTOCOL: u32 = 6;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -77,6 +78,12 @@ enum Request {
         images: Vec<Image>,
         /// `agent.prompt`'s `op`; `op` itself tags the request.
         op_key: Option<String>,
+        caller: Caller,
+    },
+    /// `agent.create`'s parameters after the daemon's workspace check
+    /// ([`authorize_create`]).
+    Create {
+        params: serde_json::Value,
         caller: Caller,
     },
 }
@@ -245,6 +252,14 @@ async fn serve_controller(
                 crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
                     .await,
             ),
+            Request::Create { params, caller } => {
+                Response::Agent(match serde_json::from_value(params) {
+                    Ok(params) => {
+                        crate::api::create_as(&agents.ctx, &agents, &caller, params).await
+                    }
+                    Err(e) => Err(ApiError::bad_request(format!("agent.create: {e}"))),
+                })
+            }
         };
         tokio::select! {
             biased;
@@ -334,6 +349,20 @@ impl Controller {
         .await
     }
 
+    /// Forward `agent.create` for `caller`, whose workspace the daemon
+    /// authorized with [`authorize_create`].
+    pub async fn create(
+        &mut self,
+        params: serde_json::Value,
+        caller: &Caller,
+    ) -> anyhow::Result<Agent> {
+        self.exchange(Request::Create {
+            params,
+            caller: caller.clone(),
+        })
+        .await
+    }
+
     async fn exchange<T: DeserializeOwned>(&mut self, request: Request) -> anyhow::Result<T> {
         let mut stream = self.0.take().context("agent holder connection closed")?;
         let result = tokio::time::timeout(IO_TIMEOUT, async {
@@ -346,6 +375,12 @@ impl Controller {
         self.0 = Some(stream);
         Ok(result?)
     }
+}
+
+/// The daemon's half of `agent.create`: may `caller` start an agent in
+/// `workspace_id`. The same rule the in-process handler applies.
+pub async fn authorize_create(ctx: &Ctx, caller: &Caller, workspace_id: &str) -> ApiResult<()> {
+    crate::api::check_child_workspace(ctx, caller, workspace_id).await
 }
 
 /// Authenticate to the holder endpoint of `home`; see [`Hello::probe`].

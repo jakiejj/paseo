@@ -20,6 +20,9 @@ mod holder_boot;
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_start.rs"]
+mod holder_start;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_upgrade.rs"]
 mod holder_upgrade;
 
@@ -77,6 +80,8 @@ fn main() -> ExitCode {
         ("holder_fixture_forwards_prompts", 6),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_upgrades_and_hands_back", 7),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_daemon_starts_holder", 8),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -93,6 +98,8 @@ fn main() -> ExitCode {
                 6 => holder_prompt::forwards_prompts().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 7 => holder_upgrade::upgrades_and_hands_back().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                8 => holder_start::daemon_starts_holder().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

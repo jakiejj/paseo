@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
-use paseo_agents::holder::{Controller, Image, RespondParams};
+use paseo_agents::holder::{Controller, DIRECTORY, Image, RespondParams, authorize_create};
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
 use schemars::JsonSchema;
@@ -53,7 +53,7 @@ fn holder_error(error: anyhow::Error) -> ApiError {
 }
 
 /// The home and the private store its ownership marker names.
-fn marked_store(home: &Path, marker: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
+pub(crate) fn marked_store(home: &Path, marker: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
     let home = home.canonicalize()?;
     let home_owner = std::fs::metadata(&home)?.uid();
     let store = home.join(STORE);
@@ -84,6 +84,71 @@ pub async fn probe(home: &Path) -> anyhow::Result<u32> {
     Controller::probe_store(&home, &store)
         .await
         .context("probe the marked agent holder")
+}
+
+/// How long a starting holder may take to publish its endpoint.
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `--holder-fixture-start`: make sure a holder owns the marked store
+/// before the daemon attaches. A published endpoint is left to
+/// [`Front::connect`], which fails closed when it does not answer: that
+/// holder may still run providers. Only a clean home, with no endpoint and
+/// no owner, gets a new holder (`paseo daemon holder-run`).
+pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
+    let (home, _) = marked_store(home, marker)?;
+    let endpoint = home.join(DIRECTORY);
+    if std::fs::symlink_metadata(&endpoint).is_ok() {
+        return Ok(());
+    }
+    if crate::holder_owner::claimed(&home)? {
+        // Starting: it publishes the endpoint right after taking the lock.
+        return wait_for_endpoint(&endpoint, None).await.context(
+            "an agent holder owns the store but published no endpoint; \
+             it may still run providers, so this daemon will not start another",
+        );
+    }
+    // The holder pins the store to this host id; a fresh home has none yet.
+    paseo_core::ctx::host_id(&paseo_core::db::Db::open(&home.join("paseo.db"))?)?;
+    let log = paseo_core::fsutil::private_options()
+        .create(true)
+        .append(true)
+        .open(home.join("agent-runtime/holder.log"))?;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["daemon", "holder-run"])
+        .env("PASEO_RS_HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+        .context("start the agent holder")?;
+    tracing::info!(pid = child.id(), "started the agent holder");
+    let ready = wait_for_endpoint(&endpoint, Some(&mut child)).await;
+    // Our child until this daemon exits; reap it if it exits first.
+    std::thread::spawn(move || drop(child.wait()));
+    ready.context("the agent holder did not start; see agent-runtime/holder.log")
+}
+
+async fn wait_for_endpoint(
+    endpoint: &Path,
+    mut child: Option<&mut std::process::Child>,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    loop {
+        if endpoint.join("endpoint.json").exists() {
+            return Ok(());
+        }
+        if let Some(child) = child.as_deref_mut()
+            && let Some(status) = child.try_wait()?
+        {
+            anyhow::bail!("the agent holder exited ({status})");
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "no agent holder endpoint after {}s",
+            START_TIMEOUT.as_secs()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 impl Front {
@@ -198,6 +263,29 @@ impl Front {
                         .controller()
                         .await?
                         .respond(p, req.caller.name())
+                        .await
+                        .map_err(holder_error)
+                }
+            },
+        );
+        let holder = self.clone();
+        reg.method(
+            "agent.create",
+            MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt")
+                .mcp(),
+            move |req, p: Value| {
+                let holder = holder.clone();
+                async move {
+                    let workspace = p["workspace_id"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::bad_request("workspace_id is required"))?;
+                    // The daemon authorizes the workspace; the holder applies
+                    // the profile, mode, parent and op rules.
+                    authorize_create(&req.ctx, &req.caller, workspace).await?;
+                    holder
+                        .controller()
+                        .await?
+                        .create(p, &req.caller)
                         .await
                         .map_err(holder_error)
                 }

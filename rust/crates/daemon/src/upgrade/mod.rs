@@ -251,6 +251,9 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 pub struct Process {
     #[cfg(all(unix, feature = "holder-fixture"))]
     pub holder_fixture: bool,
+    /// Start the home's agent holder first when none owns the store.
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    pub holder_fixture_start: bool,
     /// The stable path of this daemon's binary: where it stays after an
     /// upgrade installs it. Default: the running executable.
     pub exe: Option<PathBuf>,

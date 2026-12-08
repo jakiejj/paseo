@@ -38,7 +38,7 @@ pub use files::{Entry, FileContent};
 pub use remote::normalize as normalize_remote;
 pub use setup::{SetupCommand, SetupState, SetupSummary, WorkspaceSetup};
 pub use slug::slugify;
-pub use store::MIGRATIONS;
+pub use store::{MIGRATIONS, read_workspace};
 
 /// `[workspaces]` in the daemon config.
 #[derive(Debug, Clone, Default, Deserialize)]

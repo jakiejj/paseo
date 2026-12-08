@@ -20,6 +20,11 @@ mod holder_fixture;
 /// the candidate and the standby before the drain.
 #[cfg(all(unix, feature = "holder-fixture"))]
 pub use holder_fixture::probe as holder_probe;
+#[cfg(all(unix, feature = "holder-fixture"))]
+mod holder_owner;
+/// `paseo daemon holder-run`: the agent session holder of a marked home.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub use holder_owner::run as holder_run;
 pub mod listeners;
 pub mod logfile;
 pub mod pair;
@@ -103,6 +108,9 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
             marked && !sandbox,
             "the agent holder fixture requires a marked home"
         );
+        if process.holder_fixture_start {
+            holder_fixture::ensure_started(&config.home, &marker).await?;
+        }
         Some(holder_fixture::Front::connect(&config.home, &marker).await?)
     } else {
         None

@@ -50,6 +50,8 @@ sha2.workspace = true
 hex.workspace = true
 ring.workspace = true
 tempfile.workspace = true
+# Only for the holder-fixture feature (the holder's workspace resolver).
+async-trait = { workspace = true, optional = true }
 
 # Global allocator: returns freed memory to the OS (glibc malloc keeps it in arenas). macOS uses
 # the system allocator; see main.rs.
@@ -80,7 +82,7 @@ harness = false
 
 [features]
 # Isolated persistent-holder boot fixture. Keep out of packaged builds.
-holder-fixture = []
+holder-fixture = ["dep:async-trait"]
 default = ["portable", "et"]
 # Every feature except `et`: builds with a Rust toolchain alone (no protoc,
 # libsodium, OpenSSL or the private et-tunnel repo). CI and paseo-codegen use

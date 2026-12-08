@@ -58,7 +58,7 @@ struct ProviderListParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct CreateParams {
+pub(crate) struct CreateParams {
     workspace_id: String,
     provider: String,
     /// Sent as the first prompt right away.
@@ -404,6 +404,88 @@ pub(crate) async fn prompt_as(
     agents.prompt(id, prompt, op.as_deref()).await
 }
 
+/// `agent.create` after the caller's workspace check
+/// ([`check_child_workspace`]): profile, mode and parent rules, the first
+/// prompt's attribution, seeding and the runtime's op-keyed create. The
+/// holder runs this for a marked daemon, so both routes keep one order.
+pub(crate) async fn create_as(
+    ctx: &Ctx,
+    agents: &Agents,
+    caller: &Caller,
+    mut p: CreateParams,
+) -> ApiResult<Agent> {
+    if let Some(name) = p
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let prof = profiles::get(ctx, &p.provider, name)
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("no {} profile {name:?}", p.provider)))?;
+        if p.system_prompt.is_none() {
+            p.system_prompt = prof.details.system_prompt.clone();
+        }
+        let chosen = prof.apply(profiles::Chosen {
+            model: p.model.take(),
+            mode: p.mode.take(),
+            options: std::mem::take(&mut p.options),
+        });
+        (p.model, p.mode, p.options) = (chosen.model, chosen.mode, chosen.options);
+    }
+    if caller.is_agent() && p.options.contains_key("mode") {
+        return Err(ApiError::forbidden(
+            "agents may not set their children's mode through options",
+        ));
+    }
+    let mode = child_mode(ctx, agents, caller, &p.provider, p.mode).await?;
+    let parent = match caller.agent_ref() {
+        Some(me) => Some(me),
+        None => p.parent.map(|p| {
+            if p.contains('/') {
+                p
+            } else {
+                paseo_core::agent_ref(&ctx.host_id, &p)
+            }
+        }),
+    };
+    let first_prompt = match p.prompt.filter(|t| !t.trim().is_empty()) {
+        Some(text) => Some(Prompt {
+            text,
+            images: vec![],
+            sender: caller.name().to_string(),
+            source: source(ctx, agents, caller).await,
+            switch: None,
+        }),
+        None => None,
+    };
+    let seed = async {
+        match p.seed {
+            Some(s) => crate::seed::build(ctx, caller, s).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    agents
+        .create(
+            NewAgent {
+                workspace_id: p.workspace_id,
+                provider: p.provider,
+                title: p.title.filter(|t| !t.trim().is_empty()),
+                model: p.model,
+                mode,
+                parent,
+                session_id: None,
+                cwd: None,
+                options: p.options,
+                system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
+                create_op: p.op,
+            },
+            seed,
+            first_prompt,
+        )
+        .await
+}
+
 /// Where a prompt comes from: another agent's prompts go in an envelope.
 async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     let Caller::Agent { agent_id, host, .. } = caller else {
@@ -471,7 +553,11 @@ async fn child_mode(
 /// Where an agent may start a child: a workspace already in its scope, or,
 /// on its own host, any workspace of its own project. The child records the
 /// caller as parent, which keeps that workspace in the caller's scope.
-async fn check_child_workspace(ctx: &Ctx, caller: &Caller, workspace_id: &str) -> ApiResult<()> {
+pub(crate) async fn check_child_workspace(
+    ctx: &Ctx,
+    caller: &Caller,
+    workspace_id: &str,
+) -> ApiResult<()> {
     let Caller::Agent {
         workspace_id: own,
         host,
@@ -825,78 +911,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 check_child_workspace(&req.ctx, &req.caller, &p.workspace_id).await?;
-                let mut p = p;
-                if let Some(name) = p
-                    .profile
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                {
-                    let prof = profiles::get(&req.ctx, &p.provider, name)
-                        .await?
-                        .ok_or_else(|| {
-                            ApiError::not_found(format!("no {} profile {name:?}", p.provider))
-                        })?;
-                    if p.system_prompt.is_none() {
-                        p.system_prompt = prof.details.system_prompt.clone();
-                    }
-                    let chosen = prof.apply(profiles::Chosen {
-                        model: p.model.take(),
-                        mode: p.mode.take(),
-                        options: std::mem::take(&mut p.options),
-                    });
-                    (p.model, p.mode, p.options) = (chosen.model, chosen.mode, chosen.options);
-                }
-                if req.caller.is_agent() && p.options.contains_key("mode") {
-                    return Err(ApiError::forbidden(
-                        "agents may not set their children's mode through options",
-                    ));
-                }
-                let mode = child_mode(&req.ctx, &a, &req.caller, &p.provider, p.mode).await?;
-                let parent = match req.caller.agent_ref() {
-                    Some(me) => Some(me),
-                    None => p.parent.map(|p| {
-                        if p.contains('/') {
-                            p
-                        } else {
-                            paseo_core::agent_ref(&req.ctx.host_id, &p)
-                        }
-                    }),
-                };
-                let first_prompt = match p.prompt.filter(|t| !t.trim().is_empty()) {
-                    Some(text) => Some(Prompt {
-                        text,
-                        images: vec![],
-                        sender: req.caller.name().to_string(),
-                        source: source(&req.ctx, &a, &req.caller).await,
-                        switch: None,
-                    }),
-                    None => None,
-                };
-                let seed = async {
-                    match p.seed {
-                        Some(s) => crate::seed::build(&req.ctx, &req.caller, s).await.map(Some),
-                        None => Ok(None),
-                    }
-                };
-                a.create(
-                    NewAgent {
-                        workspace_id: p.workspace_id,
-                        provider: p.provider,
-                        title: p.title.filter(|t| !t.trim().is_empty()),
-                        model: p.model,
-                        mode,
-                        parent,
-                        session_id: None,
-                        cwd: None,
-                        options: p.options,
-                        system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
-                        create_op: p.op,
-                    },
-                    seed,
-                    first_prompt,
-                )
-                .await
+                create_as(&req.ctx, &a, &req.caller, p).await
             }
         },
     );
