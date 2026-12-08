@@ -23,7 +23,7 @@ pub use super::{PendingPermission, RespondParams};
 const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 2;
+const PROTOCOL: u32 = 3;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
@@ -32,6 +32,8 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 struct Hello {
     protocol: u32,
     secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +44,10 @@ struct HelloAck {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    List {
+        workspace_id: Option<String>,
+        archived: Option<bool>,
+    },
     Get {
         id: String,
     },
@@ -60,6 +66,7 @@ enum Request {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Response {
+    Agents(ApiResult<Vec<Agent>>),
     Agent(ApiResult<Agent>),
     Permissions(ApiResult<Vec<PendingPermission>>),
     Queue(ApiResult<Vec<QueuedPrompt>>),
@@ -88,6 +95,23 @@ impl Listener {
     /// Publish the endpoint for the home that owns `agents`. An existing
     /// directory fences startup, including after an unclean holder exit.
     pub fn bind(agents: Arc<Agents>) -> anyhow::Result<Self> {
+        Self::bind_endpoint(agents, None)
+    }
+
+    /// Bind a controller endpoint to the actual persistent runtime database.
+    pub fn bind_for_store(agents: Arc<Agents>, store: &Path) -> anyhow::Result<Self> {
+        let store = store.canonicalize()?;
+        let database = agents.ctx.db.with(|conn| {
+            Ok(conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2))?)
+        })?;
+        ensure!(
+            !database.is_empty() && Path::new(&database).canonicalize()? == store,
+            "agent holder runtime did not open the marked store"
+        );
+        Self::bind_endpoint(agents, Some(store))
+    }
+
+    fn bind_endpoint(agents: Arc<Agents>, store: Option<PathBuf>) -> anyhow::Result<Self> {
         let home = &agents.ctx.config.home;
         let owner = fs::metadata(home)?.uid();
         let path = home.join(DIRECTORY);
@@ -107,6 +131,7 @@ impl Listener {
         let hello = Hello {
             protocol: PROTOCOL,
             secret: ids::secret(32),
+            store,
         };
         fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
         Ok(Self {
@@ -132,6 +157,7 @@ impl Listener {
                     .await;
             let Ok(Ok(hello)) = hello else { continue };
             if hello.protocol != PROTOCOL
+                || hello.store != self.hello.store
                 || !bool::from(hello.secret.as_bytes().ct_eq(self.hello.secret.as_bytes()))
             {
                 continue;
@@ -163,6 +189,10 @@ async fn serve_controller(
             request = read_frame(&mut stream, MAX_REQUEST) => request?,
         };
         let result = match request {
+            Request::List {
+                workspace_id,
+                archived,
+            } => Response::Agents(agents.list(workspace_id, archived).await),
             Request::Get { id } => Response::Agent(agents.get(&id).await),
             Request::Permissions { id } => Response::Permissions(agents.permissions(&id).await),
             Request::Queue { id } => Response::Queue(agents.queue(&id).await),
@@ -192,6 +222,14 @@ pub struct Controller(Option<UnixStream>);
 
 impl Controller {
     pub async fn connect(home: &Path) -> anyhow::Result<Self> {
+        Self::connect_endpoint(home, None).await
+    }
+
+    pub async fn connect_to_store(home: &Path, store: &Path) -> anyhow::Result<Self> {
+        Self::connect_endpoint(home, Some(store)).await
+    }
+
+    async fn connect_endpoint(home: &Path, store: Option<&Path>) -> anyhow::Result<Self> {
         let directory = home.join(DIRECTORY);
         let record = directory.join(RECORD);
         let owner = fs::metadata(home)?.uid();
@@ -201,6 +239,10 @@ impl Controller {
             "agent holder endpoint is not a private file owned by the Paseo home owner"
         );
         let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
+        ensure!(
+            hello.store.as_deref() == store,
+            "agent holder endpoint does not own the marked store"
+        );
         ensure!(
             hello.protocol == PROTOCOL,
             "incompatible agent holder protocol {}",
@@ -222,6 +264,18 @@ impl Controller {
         })
         .await??;
         Ok(Self(Some(stream)))
+    }
+
+    pub async fn list(
+        &mut self,
+        workspace_id: Option<String>,
+        archived: Option<bool>,
+    ) -> anyhow::Result<Vec<Agent>> {
+        self.exchange(Request::List {
+            workspace_id,
+            archived,
+        })
+        .await
     }
 
     pub async fn get(&mut self, id: &str) -> anyhow::Result<Agent> {

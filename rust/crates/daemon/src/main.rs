@@ -287,6 +287,9 @@ enum DaemonCmd {
         /// agent resume, schedules, cluster, ET, forge polling or agent hooks).
         #[arg(long)]
         sandbox: bool,
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[arg(long, hide = true)]
+        holder_fixture: bool,
         /// UpgradeStarted by an upgrade handover: the control socket is stdin.
         #[arg(long, hide = true)]
         handover: bool,
@@ -922,6 +925,8 @@ async fn real_main() -> anyhow::Result<i32> {
                     listen,
                     allow_origin,
                     sandbox,
+                    #[cfg(all(unix, feature = "holder-fixture"))]
+                    holder_fixture,
                     handover,
                     child,
                     exe,
@@ -948,6 +953,8 @@ async fn real_main() -> anyhow::Result<i32> {
                 exe: exe.clone(),
                 child: *child,
                 sandbox: *sandbox,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                holder_fixture: *holder_fixture,
             };
             return daemon_run(config, process, *handover, args).await;
         }

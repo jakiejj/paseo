@@ -14,6 +14,8 @@ pub mod diagnostics;
 pub mod dump;
 #[cfg(feature = "cluster")]
 pub mod et;
+#[cfg(all(unix, feature = "holder-fixture"))]
+mod holder_fixture;
 pub mod listeners;
 pub mod logfile;
 pub mod pair;
@@ -81,34 +83,61 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     let sandbox = process.sandbox;
     // Any marker entry fences this build, even if its contents or target are unavailable.
     let marker = config.home.join(AGENT_STORE_OWNER_FILE);
-    match std::fs::symlink_metadata(&marker) {
-        Ok(_) => anyhow::bail!(
-            "agent store ownership marker {} requires a daemon that supports the agent session holder",
-            marker.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    let marked = match std::fs::symlink_metadata(&marker) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
             return Err(error).with_context(|| {
                 format!("checking agent store ownership marker {}", marker.display())
             });
         }
+    };
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    let fixture_boot = process.holder_fixture;
+    #[cfg(not(all(unix, feature = "holder-fixture")))]
+    let fixture_boot = false;
+    if marked && !fixture_boot {
+        anyhow::bail!(
+            "agent store ownership marker {} requires a daemon that supports the agent session holder",
+            marker.display()
+        );
     }
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    let holder = if fixture_boot {
+        anyhow::ensure!(
+            marked && !sandbox,
+            "the agent holder fixture requires a marked home"
+        );
+        Some(holder_fixture::Front::connect(&config.home, &marker).await?)
+    } else {
+        None
+    };
     let db = paseo_core::db::Db::open(&config.home.join("paseo.db"))?;
     // Every crate's missing steps in one transaction, before any crate
     // touches its tables; a database from a newer build fails here.
-    db.migrate(&migrations())?;
+    let mut schemas = migrations();
+    if marked {
+        schemas.retain(|schema| schema.owner != paseo_agents::MIGRATIONS.owner);
+    }
+    db.migrate(&schemas)?;
     let ctx = Ctx::with_db(config, db)?;
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    if let Some(holder) = holder {
+        ctx.services.put(std::sync::Arc::new(holder));
+    }
     let reg = registry_with(&ctx, process).await?;
     ctx.install_registry(reg);
     paseo_core::hooks::start(&ctx);
     paseo_terminals::start(&ctx).await?;
-    paseo_plugins::start(&ctx).await?;
-    if !sandbox {
+    if !marked {
+        paseo_plugins::start(&ctx).await?;
+    }
+    if !sandbox && !marked {
         paseo_agents::start(&ctx).await?;
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
     }
-    if !sandbox {
+    if !sandbox && !marked {
         // Writes the selected skills into the agents' real skill dirs.
         #[cfg(feature = "skills")]
         paseo_skills::start(&ctx).await?;
@@ -175,6 +204,13 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     ctx.services.put(std::sync::Arc::new(
         paseo_core::clients::ClientRegistry::default(),
     ));
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
+        paseo_workspaces::init(ctx, &mut reg).await?;
+        paseo_terminals::init(ctx, &mut reg).await?;
+        holder.register(&mut reg);
+        return Ok(reg);
+    }
     update::init(ctx, &mut reg);
     upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;
@@ -399,6 +435,10 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
 /// most [`SHUTDOWN_TIMEOUT`] for the agents.
 pub async fn shutdown(ctx: &Ctx) {
     ctx.cancel.cancel();
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
+        holder.disconnect().await;
+    }
     #[cfg(feature = "cluster")]
     paseo_cluster::shutdown(ctx).await;
     if let Some(m) = ctx.services.get::<paseo_terminals::Manager>() {

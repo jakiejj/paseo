@@ -13,6 +13,9 @@
 
 #[path = "../../agents/tests/fixtures/fake_acp.rs"]
 mod fake_acp;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_boot.rs"]
+mod holder_boot;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +28,11 @@ use serde_json::json;
 const FAKE_ENV: &str = "PASEO_E2E_FAKE_ACP";
 
 fn main() -> ExitCode {
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    if std::env::var_os(holder_boot::FAKE_CODEX).is_some() {
+        holder_boot::fake_codex::main();
+        return ExitCode::SUCCESS;
+    }
     if std::env::var_os(FAKE_ENV).is_some() {
         fake_acp::main();
         return ExitCode::SUCCESS;
@@ -39,6 +47,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    if std::env::var_os(holder_boot::OWNER).is_some() {
+        return match rt.block_on(holder_boot::run_owner()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("holder fixture owner: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let filter = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
     let mut ok = true;
     for (name, f) in [
@@ -47,6 +65,8 @@ fn main() -> ExitCode {
         ("a_stop_during_the_drain_stops", 2),
         ("interrupted_turn_resumes_on_the_next_daemon", 3),
         ("rollback_finishes_after_the_cli_is_killed", 4),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_boots_and_reattaches", 5),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -57,6 +77,8 @@ fn main() -> ExitCode {
                 1 => fails().await,
                 2 => stop_while_draining().await,
                 3 => interrupted_turn_resumes_on_the_next_daemon().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                5 => holder_boot::boots_and_reattaches().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

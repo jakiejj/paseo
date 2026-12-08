@@ -249,6 +249,8 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// How this process runs, from `daemon run`'s hidden flags.
 #[derive(Debug, Clone, Default)]
 pub struct Process {
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    pub holder_fixture: bool,
     /// The stable path of this daemon's binary: where it stays after an
     /// upgrade installs it. Default: the running executable.
     pub exe: Option<PathBuf>,

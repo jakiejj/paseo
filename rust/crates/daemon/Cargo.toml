@@ -79,6 +79,8 @@ path = "tests/upgrade.rs"
 harness = false
 
 [features]
+# Isolated persistent-holder boot fixture. Keep out of packaged builds.
+holder-fixture = []
 default = ["portable", "et"]
 # Every feature except `et`: builds with a Rust toolchain alone (no protoc,
 # libsodium, OpenSSL or the private et-tunnel repo). CI and paseo-codegen use
