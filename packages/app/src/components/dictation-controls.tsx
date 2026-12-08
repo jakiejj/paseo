@@ -7,6 +7,7 @@ import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
 import Mic from "lucide-react-native/icons/mic";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
+import { baseColors } from "@/styles/theme";
 import { VolumeMeter } from "./volume-meter";
 import type { DictationStatus } from "@/hooks/use-dictation";
 
@@ -44,10 +45,7 @@ const RetryIcon = withUnistyles(RefreshCcw, (theme) => ({
 }));
 const InsertIcon = withUnistyles(Pencil, (theme) => ({
   size: theme.iconSize.lg,
-  color: theme.colors.foreground,
-}));
-const RecordingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
-  color: theme.colors.foreground,
+  color: baseColors.blue[950],
 }));
 
 export function DictationMicButton({
@@ -123,6 +121,7 @@ export function DictationControls({
             isSpeaking={false}
             orientation="horizontal"
             variant="compact"
+            color={baseColors.blue[950]}
           />
           <Text style={recordingStyles.timerText}>{formatDuration(duration)}</Text>
         </View>
@@ -130,7 +129,7 @@ export function DictationControls({
 
       {actionsDisabled ? (
         <View style={recordingStyles.loadingContainer}>
-          <RecordingSpinner size="small" />
+          <LoadingSpinner size="small" color={baseColors.blue[950]} />
         </View>
       ) : null}
       {!actionsDisabled && isFailed ? (
@@ -194,12 +193,12 @@ const recordingStyles = StyleSheet.create((theme) => ({
     height: TOOLBAR_DISC_SIZE,
     marginRight: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: baseColors.blue[100],
   },
   cancelButton: { backgroundColor: theme.colors.destructive },
   statusText: {
     flex: 1,
-    color: theme.colors.foreground,
+    color: baseColors.blue[950],
     textAlign: "center",
     paddingHorizontal: theme.spacing[2],
     fontSize: theme.fontSize.sm,
@@ -212,7 +211,7 @@ const recordingStyles = StyleSheet.create((theme) => ({
   },
   timerText: {
     fontSize: theme.fontSize.sm,
-    color: theme.colors.foreground,
+    color: baseColors.blue[950],
     fontWeight: theme.fontWeight.semibold,
     fontVariant: ["tabular-nums"],
   },
