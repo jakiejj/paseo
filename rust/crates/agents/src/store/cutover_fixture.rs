@@ -1,74 +1,14 @@
-use std::path::Path;
-
 use anyhow::Context;
 use paseo_core::{Ctx, config::Config, db::Db};
-use rusqlite::Connection;
 use serde_json::json;
 
+use super::cutover::{COPIED_TABLES, EXCLUDED_TABLES, attach_legacy, copy_store};
 use super::{MIGRATIONS, Page, agent_by_op, init_schema, items, load_agent, positions, prompt_op};
-
-const COPIED_TABLES: &[&str] = &[
-    "agents",
-    "timeline_items",
-    "prompt_ops",
-    "timeline_retirements",
-    "external_sessions",
-    "agent_seeds",
-];
-
-const EXCLUDED_TABLES: &[&str] = &[
-    "agent_processes",
-    "provider_profiles",
-    "provider_cache",
-    "npx_bins",
-    "agent_commands",
-];
 
 const QUEUE: &str = r#"[
     {"id":"prm_first","created_at":11,"p":{"text":"first","images":[],"sender":"owner","source":null}},
     {"id":"prm_second","created_at":12,"p":{"text":"second","images":[],"sender":"worker","source":{"host":"host_a","agent_id":"agt_worker","title":null}}}
 ]"#;
-
-fn attach_legacy(c: &Connection, path: &Path) -> anyhow::Result<()> {
-    let uri_path = path
-        .to_str()
-        .context("fixture database path must be UTF-8")?
-        .replace('%', "%25")
-        .replace('?', "%3F")
-        .replace('#', "%23");
-    c.execute(
-        "ATTACH DATABASE ?1 AS legacy",
-        [format!("file:{uri_path}?mode=ro")],
-    )?;
-    Ok(())
-}
-
-// The fixture initializes both stores with the same schema. The daemon has
-// already drained and closed the source before opening this connection.
-fn copy_drained_fixture(source: &Path, target: &Db) -> anyhow::Result<()> {
-    target.with(|c| {
-        c.execute_batch("PRAGMA main.synchronous=FULL;")?;
-        attach_legacy(c, source)?;
-        let result = c.transaction().and_then(|tx| {
-            for table in COPIED_TABLES {
-                tx.execute_batch(&format!(
-                    "INSERT INTO main.{table} SELECT * FROM legacy.{table};"
-                ))?;
-            }
-            // Agent deletion can leave the retirement sequence above all surviving IDs.
-            tx.execute_batch(
-                "DELETE FROM main.sqlite_sequence WHERE name='timeline_retirements';
-                 INSERT INTO main.sqlite_sequence SELECT * FROM legacy.sqlite_sequence
-                 WHERE name='timeline_retirements';",
-            )?;
-            tx.commit()
-        });
-        let detach = c.execute_batch("DETACH DATABASE legacy;");
-        result?;
-        detach?;
-        Ok(())
-    })
-}
 
 fn seed_fixture(db: &Db) -> anyhow::Result<()> {
     db.migrate(&[&MIGRATIONS])?;
@@ -116,7 +56,7 @@ async fn drained_copy_reopens_with_exact_queue_retry_records_and_timeline_cursor
     seed_fixture(&Db::open(&source_path)?)?;
     let target = Db::open(&target_path)?;
     target.migrate(&[&MIGRATIONS])?;
-    copy_drained_fixture(&source_path, &target)?;
+    copy_store(&source_path, &target)?;
     drop(target);
 
     Db::check_readable(&target_path, &[&MIGRATIONS])?;

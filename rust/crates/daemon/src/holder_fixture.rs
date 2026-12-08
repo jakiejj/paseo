@@ -95,11 +95,12 @@ const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// holder may still run providers. Only a clean home, with no endpoint and
 /// no owner, gets a new holder (`paseo daemon holder-run`).
 pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
-    let (home, _) = marked_store(home, marker)?;
+    let (home, store) = marked_store(home, marker)?;
     let endpoint = home.join(DIRECTORY);
     if std::fs::symlink_metadata(&endpoint).is_ok() {
         return Ok(());
     }
+    crate::holder_owner::check_store(&store, None)?;
     if crate::holder_owner::claimed(&home)? {
         // Starting: it publishes the endpoint right after taking the lock.
         return wait_for_endpoint(&endpoint, None).await.context(

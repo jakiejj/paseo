@@ -21,6 +21,8 @@ mod holder_fixture;
 #[cfg(all(unix, feature = "holder-fixture"))]
 pub use holder_fixture::probe as holder_probe;
 #[cfg(all(unix, feature = "holder-fixture"))]
+pub mod holder_cutover;
+#[cfg(all(unix, feature = "holder-fixture"))]
 mod holder_owner;
 /// `paseo daemon holder-run`: the agent session holder of a marked home.
 #[cfg(all(unix, feature = "holder-fixture"))]

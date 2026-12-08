@@ -22,12 +22,12 @@ use super::holder_boot::{
 };
 use super::holder_prompt::{count, queue, turn_texts};
 
-const CLIENT: &str = "holder-start";
+pub(super) const CLIENT: &str = "holder-start";
 const QUEUED: &str = "queued for the started holder";
-const OWNER_LOCK: &str = "agent-runtime/owner.lock";
-const ENDPOINT: &str = "agent-holder/endpoint.json";
+pub(super) const OWNER_LOCK: &str = "agent-runtime/owner.lock";
+pub(super) const ENDPOINT: &str = "agent-holder/endpoint.json";
 
-fn command(home: &Path, args: &[&str]) -> Command {
+pub(super) fn command(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paseo"));
     command
         .args(args)
@@ -59,7 +59,7 @@ fn daemon(home: &Path, run: usize) -> anyhow::Result<Child> {
     .spawn()?)
 }
 
-async fn stop(home: &Path, mut daemon: Child) -> anyhow::Result<()> {
+pub(super) async fn stop(home: &Path, mut daemon: Child) -> anyhow::Result<()> {
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     ensure!(
         tokio::time::timeout(TIMEOUT, daemon.wait())
@@ -69,20 +69,20 @@ async fn stop(home: &Path, mut daemon: Child) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn holder_pid(home: &Path) -> anyhow::Result<u32> {
+pub(super) fn holder_pid(home: &Path) -> anyhow::Result<u32> {
     Ok(std::fs::read_to_string(home.join(OWNER_LOCK))?
         .trim()
         .parse()?)
 }
 
-fn endpoint(home: &Path) -> anyhow::Result<u64> {
+pub(super) fn endpoint(home: &Path) -> anyhow::Result<u64> {
     Ok(std::fs::metadata(home.join(ENDPOINT))
         .context("the holder endpoint")?
         .ino())
 }
 
 /// Running, and not a zombie.
-fn alive(pid: u32) -> bool {
+pub(super) fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| {
@@ -93,12 +93,12 @@ fn alive(pid: u32) -> bool {
 }
 
 /// Whether some process holds the store's owner lock.
-fn owned(home: &Path) -> anyhow::Result<bool> {
+pub(super) fn owned(home: &Path) -> anyhow::Result<bool> {
     let file = std::fs::File::open(home.join(OWNER_LOCK))?;
     Ok(file.try_lock_shared().is_err())
 }
 
-fn signal(pid: u32, signal: &str) -> anyhow::Result<()> {
+pub(super) fn signal(pid: u32, signal: &str) -> anyhow::Result<()> {
     let status = std::process::Command::new("kill")
         .args([signal, &pid.to_string()])
         .status()?;
@@ -106,7 +106,7 @@ fn signal(pid: u32, signal: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn until(what: &str, mut check: impl FnMut() -> bool) -> anyhow::Result<()> {
+pub(super) async fn until(what: &str, mut check: impl FnMut() -> bool) -> anyhow::Result<()> {
     tokio::time::timeout(TIMEOUT, async {
         while !check() {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -116,7 +116,7 @@ async fn until(what: &str, mut check: impl FnMut() -> bool) -> anyhow::Result<()
     .with_context(|| format!("timed out waiting for {what}"))
 }
 
-async fn get(client: &Client, id: &str) -> anyhow::Result<Agent> {
+pub(super) async fn get(client: &Client, id: &str) -> anyhow::Result<Agent> {
     Ok(serde_json::from_value(
         client.call("agent.get", json!({"id": id}), None).await?,
     )?)

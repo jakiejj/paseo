@@ -79,8 +79,50 @@ pub(crate) fn claimed(home: &Path) -> anyhow::Result<bool> {
     })
 }
 
+/// A marked store this build can own: a SQLite database that passes
+/// `quick_check`, whose schemas are not newer than this build's, and that is
+/// not pinned to another host. A store that fails stays fenced: no holder
+/// opens it and the daemon does not start.
+pub(crate) fn check_store(store: &Path, host: Option<&str>) -> anyhow::Result<()> {
+    let checked = (|| {
+        Db::check_readable(
+            store,
+            &[&paseo_core::ctx::MIGRATIONS, &paseo_agents::MIGRATIONS],
+        )?;
+        let db = rusqlite::Connection::open_with_flags(
+            store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        ensure!(check == "ok", "quick_check: {check}");
+        let meta: bool = db.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='meta'",
+            [],
+            |r| r.get(0),
+        )?;
+        if let (true, Some(host)) = (meta, host) {
+            let pinned: Option<String> = db
+                .query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| r.get(0))
+                .ok();
+            ensure!(
+                pinned.as_deref().is_none_or(|p| p == host),
+                "pinned to host {}, not {host}",
+                pinned.unwrap_or_default()
+            );
+        }
+        anyhow::Ok(())
+    })();
+    checked.with_context(|| {
+        format!(
+            "the marked agent store {} is not usable; agent writes stay fenced until it is recovered",
+            store.display()
+        )
+    })
+}
+
 /// The host id in the daemon's database.
-fn host_id(home: &Path) -> anyhow::Result<String> {
+pub(crate) fn host_id(home: &Path) -> anyhow::Result<String> {
     let db = rusqlite::Connection::open_with_flags(
         home.join("paseo.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -93,7 +135,7 @@ fn host_id(home: &Path) -> anyhow::Result<String> {
 
 /// The store keeps the host's id, so agent refs, lineage and sources agree
 /// with the daemon. A store pinned to another host is refused.
-fn pin_host_id(store: &Db, host: &str) -> anyhow::Result<()> {
+pub(crate) fn pin_host_id(store: &Db, host: &str) -> anyhow::Result<()> {
     store.migrate(&[&paseo_core::ctx::MIGRATIONS])?;
     store.with(|c| {
         c.execute(
@@ -119,6 +161,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let (home, store) = crate::holder_fixture::marked_store(&config.home, &marker)?;
     let _owner = claim(&home)?;
     let host = host_id(&home)?;
+    check_store(&store, Some(&host))?;
     let db = Db::open(&store)?;
     pin_host_id(&db, &host)?;
     let ctx = Ctx::with_db(config, db)?;

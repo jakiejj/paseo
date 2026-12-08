@@ -1,5 +1,6 @@
 //! SQLite tables `agents` and `timeline_items` (D3).
 
+pub mod cutover;
 #[cfg(test)]
 mod cutover_fixture;
 

@@ -38,6 +38,8 @@ pub use crate::providers::{AgentsConfig, ProviderConfig};
 pub use crate::runtime::holder;
 pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
+/// The storage cutover's copy into the agent session holder's store.
+pub use crate::store::cutover;
 
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let agents = Arc::new(Agents::new(ctx.clone())?);

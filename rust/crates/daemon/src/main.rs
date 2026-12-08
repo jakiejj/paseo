@@ -357,6 +357,15 @@ enum DaemonCmd {
     #[cfg(all(unix, feature = "holder-fixture"))]
     #[command(hide = true)]
     HolderRun,
+    /// Move this stopped home's agent store to the agent session holder
+    /// (internal; fixture builds only).
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[command(hide = true)]
+    HolderCutover {
+        /// Stop before publishing the ownership marker, as an interruption would.
+        #[arg(long)]
+        fail_before_marker: bool,
+    },
     /// Show daemon diagnostics (`daemon.status`).
     Status,
     /// Save a bug-report bundle (`daemon.diagnostics`): log tail, config
@@ -947,6 +956,14 @@ async fn real_main() -> anyhow::Result<i32> {
         } => {
             let protocol = paseo_daemon::holder_probe(&config.home).await?;
             println!("{}{protocol}", paseo_daemon::upgrade::HOLDER_PROBE_OK);
+            return Ok(0);
+        }
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderCutover { fail_before_marker },
+        } => {
+            let report = paseo_daemon::holder_cutover::run(&config.home, *fail_before_marker)?;
+            println!("holder-cutover {}", serde_json::to_string(&report)?);
             return Ok(0);
         }
         #[cfg(all(unix, feature = "holder-fixture"))]

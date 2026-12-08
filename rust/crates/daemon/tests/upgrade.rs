@@ -17,6 +17,9 @@ mod fake_acp;
 #[path = "upgrade/holder_boot.rs"]
 mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_cutover.rs"]
+mod holder_cutover;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -82,6 +85,8 @@ fn main() -> ExitCode {
         ("holder_fixture_upgrades_and_hands_back", 7),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_daemon_starts_holder", 8),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_cuts_over", 9),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -100,6 +105,8 @@ fn main() -> ExitCode {
                 7 => holder_upgrade::upgrades_and_hands_back().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 8 => holder_start::daemon_starts_holder().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                9 => holder_cutover::cuts_over().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });
