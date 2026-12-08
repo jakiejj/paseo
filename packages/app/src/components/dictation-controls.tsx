@@ -193,7 +193,7 @@ const recordingStyles = StyleSheet.create((theme) => ({
     height: TOOLBAR_DISC_SIZE,
     marginRight: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
-    backgroundColor: baseColors.blue[100],
+    backgroundColor: baseColors.blue[300],
   },
   cancelButton: { backgroundColor: theme.colors.destructive },
   statusText: {
