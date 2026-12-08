@@ -1,5 +1,8 @@
 //! SQLite tables `agents` and `timeline_items` (D3).
 
+#[cfg(test)]
+mod cutover_fixture;
+
 use std::collections::BTreeMap;
 
 use paseo_core::db::Migrations;
