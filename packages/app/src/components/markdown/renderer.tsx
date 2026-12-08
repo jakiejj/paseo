@@ -269,7 +269,7 @@ const MarkdownPart = memo(function MarkdownPart({
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
-    if (!external && isPairingLinkInMarkdown(pressed.url)) {
+    if (!httpsOnly && isPairingLinkInMarkdown(pressed.url)) {
       return { kind: "copy", url: pressed.url };
     }
     const link = readLink(pressed);

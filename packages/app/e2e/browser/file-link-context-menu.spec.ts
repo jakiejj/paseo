@@ -159,6 +159,13 @@ test("chat links classify internal, custom-scheme, and blocked URLs on web", asy
     await expect(internalLink).toBeVisible();
     await expect(internalLink).toHaveAttribute("href", "/settings/general");
 
+    // Exercise the shared menu callback without the browser global that masks native errors.
+    const hasExternal = await page.evaluate(() => {
+      Reflect.deleteProperty(window, "external");
+      return "external" in window;
+    });
+    expect(hasExternal).toBe(false);
+
     // Right-click menu labels match the unified link classification.
     await internalLink.click({ button: "right" });
     await expectMenuItems(page, ["Open in Paseo", "Copy link"]);
