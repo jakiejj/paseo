@@ -17,6 +17,10 @@ use paseo_protocol::types::{
 };
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+#[path = "lifecycle/holder_process.rs"]
+mod holder_process;
+
 const WS: &str = "wks_1";
 
 struct FakeWorkspaces(PathBuf);
