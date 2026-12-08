@@ -9,6 +9,12 @@ import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 
 export type { SidebarWorkspaceTrailing };
 
+function trailingTimestamp(workspace: SidebarWorkspaceEntry): Date | null {
+  return workspace.trailingTimestamp === undefined
+    ? workspace.statusEnteredAt
+    : workspace.trailingTimestamp;
+}
+
 /**
  * The slot to the right of a workspace title. Three renderers behind one preference, so
  * every row renderer asks the same question and the kebab overlay geometry stays identical
@@ -33,7 +39,7 @@ export function hasSidebarWorkspaceTrailing({
   trailing: SidebarWorkspaceTrailing;
 }): boolean {
   if (trailing === "diff") return workspace.diffStat !== null;
-  if (trailing === "timestamp") return workspace.statusEnteredAt !== null;
+  if (trailing === "timestamp") return trailingTimestamp(workspace) !== null;
   return false;
 }
 
@@ -51,8 +57,9 @@ export function SidebarWorkspaceTrailingContent({
       <DiffStat additions={workspace.diffStat.additions} deletions={workspace.diffStat.deletions} />
     );
   }
-  if (trailing === "timestamp" && workspace.statusEnteredAt) {
-    return <WorkspaceTimestamp enteredAt={workspace.statusEnteredAt} backdrop={backdrop} />;
+  const timestamp = trailingTimestamp(workspace);
+  if (trailing === "timestamp" && timestamp) {
+    return <WorkspaceTimestamp enteredAt={timestamp} backdrop={backdrop} />;
   }
   return null;
 }

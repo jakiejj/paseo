@@ -3,6 +3,7 @@
 // header. Pure, so the list and the keyboard shortcuts read the same split.
 
 import { isGroupMarked } from "@/projects/group-aliases";
+import { isSidebarWorkspaceBusy } from "@/utils/sidebar-agent-state";
 import type {
   SidebarProjectEntry,
   SidebarStateBucket,
@@ -64,11 +65,13 @@ export interface SidebarSections {
 export interface SidebarSectionsInput {
   projects: readonly SidebarProjectEntry[];
   entriesByKey: ReadonlyMap<string, SidebarSectionEntry>;
-  /** Per-device activity stamps (opened, went idle) by workspace key, epoch ms. */
+  /** Per-device activity stamps by workspace key, epoch ms. */
   localActivityAtByKey: Readonly<Record<string, number>>;
   /** The clock the window counts back from; the sidebar ticks it each minute. */
   now: number;
   recentWindowMs: number | null;
+  /** The selected row can stay in Recent past its cutoff if it was already there. */
+  retainedRecentWorkspaceKey?: string | null;
 }
 
 /** The later of the host's activity time and this device's stamp; -Infinity when neither. */
@@ -81,7 +84,7 @@ function activityAt(workspaceKey: string, input: SidebarSectionsInput): number {
 /** Busy workspaces rank above every idle one; idle ones by their latest activity. */
 function rank(workspace: SidebarWorkspacePlacement, input: SidebarSectionsInput): number {
   const entry = input.entriesByKey.get(workspace.workspaceKey);
-  if (entry && entry.statusBucket !== "done") return Number.POSITIVE_INFINITY;
+  if (isSidebarWorkspaceBusy(entry?.statusBucket)) return Number.POSITIVE_INFINITY;
   return activityAt(workspace.workspaceKey, input);
 }
 
@@ -91,8 +94,11 @@ function isRecent(
   input: SidebarSectionsInput,
 ): boolean {
   if (input.recentWindowMs === null) return false;
-  if (entry.statusBucket !== "done") return true;
-  return input.now - activityAt(workspaceKey, input) <= input.recentWindowMs;
+  return (
+    workspaceKey === input.retainedRecentWorkspaceKey ||
+    isSidebarWorkspaceBusy(entry.statusBucket) ||
+    input.now - activityAt(workspaceKey, input) <= input.recentWindowMs
+  );
 }
 
 /**
@@ -145,9 +151,11 @@ export function splitSidebarSections(input: SidebarSectionsInput): SidebarSectio
       }
       if (isRecent(workspace.workspaceKey, entry, input)) {
         recent.push(workspace);
-        if (entry.statusBucket === "done" && input.recentWindowMs !== null) {
+        if (!isSidebarWorkspaceBusy(entry.statusBucket) && input.recentWindowMs !== null) {
           const leavesAt = activityAt(workspace.workspaceKey, input) + input.recentWindowMs;
-          nextChangeAt = nextChangeAt === null ? leavesAt : Math.min(nextChangeAt, leavesAt);
+          if (leavesAt >= input.now) {
+            nextChangeAt = nextChangeAt === null ? leavesAt : Math.min(nextChangeAt, leavesAt);
+          }
         }
         return false;
       }

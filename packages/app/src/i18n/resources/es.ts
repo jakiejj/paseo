@@ -1394,6 +1394,7 @@ export const es: TranslationResources = {
         created: "Creación",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        lastTurn: "Último turno",
         updateHost: "Actualiza los hosts para ordenar los espacios de trabajo",
       },
       grouping: {

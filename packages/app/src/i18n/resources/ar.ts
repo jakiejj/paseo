@@ -1357,6 +1357,7 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        lastTurn: "آخر دور",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {

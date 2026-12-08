@@ -1368,6 +1368,7 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        lastTurn: "Last turn",
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {

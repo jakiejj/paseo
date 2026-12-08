@@ -23,6 +23,7 @@ import {
   type SidebarGroupMode,
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { buildSidebarProjection } from "./sidebar-projection";
@@ -184,6 +185,10 @@ export function SidebarModelProvider({
     modelActive && isRustDaemonAdapterBuild,
   );
   const [now, setNow] = useState(Date.now);
+  const selection = useActiveWorkspaceSelection();
+  const selectedKey = selection ? `${selection.serverId}:${selection.workspaceId}` : null;
+  const [recentSelectionKey, setRecentSelectionKey] = useState<string | null>(null);
+  const retainedRecentWorkspaceKey = recentSelectionKey === selectedKey ? recentSelectionKey : null;
   // Folded is the default: these are the projects the user has not expanded, by section.
   const collapsedProjectKeys = useMemo(
     () => foldedKeysFor(expandedProjectKeys, list.projects),
@@ -215,6 +220,7 @@ export function SidebarModelProvider({
       localActivityAtByKey,
       // Recent is a Rust-build section; TypeScript builds keep plain project groups.
       recentWindowMs: isRustDaemonAdapterBuild ? recentWindowMs(recentWindow) : null,
+      retainedRecentWorkspaceKey,
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       t,
@@ -226,6 +232,7 @@ export function SidebarModelProvider({
       foldedRecentProjectKeys,
       showAllProjects,
       recentWindow,
+      retainedRecentWorkspaceKey,
       now,
       localActivityAtByKey,
       collapsedProjectKeys,
@@ -241,6 +248,16 @@ export function SidebarModelProvider({
     ],
   );
   const projection = useMemo(() => buildSidebarProjection(projectionInput), [projectionInput]);
+  const recentGroups = projection.sections.recent;
+  useEffect(() => {
+    if (!modelActive) return;
+    const selectionInRecent =
+      selectedKey !== null &&
+      recentGroups.some((group) =>
+        group.workspaces.some((workspace) => workspace.workspaceKey === selectedKey),
+      );
+    setRecentSelectionKey(selectionInRecent ? selectedKey : null);
+  }, [modelActive, recentGroups, selectedKey]);
   const nextSectionChangeAt = projection.sections.nextChangeAt;
   useEffect(() => {
     if (nextSectionChangeAt === null) return;

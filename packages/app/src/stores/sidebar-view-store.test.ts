@@ -306,11 +306,12 @@ describe("sidebar view store", () => {
   });
 });
 
-it("defaults to Created and persists the Last prompt choice across migration", () => {
+it("defaults to Created and persists activity-based sort choices across migration", () => {
   expect(migrateSidebarViewState({}).workspaceSort).toBe("created");
   expect(
     migrateSidebarViewState({ workspaceSort: "lastPrompt", groupMode: "status" }),
   ).toMatchObject({ workspaceSort: "lastPrompt", groupMode: "status" });
+  expect(migrateSidebarViewState({ workspaceSort: "lastTurn" }).workspaceSort).toBe("lastTurn");
 });
 
 it("retains the manual sorting preference on reload", () => {

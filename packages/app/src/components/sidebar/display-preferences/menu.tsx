@@ -37,6 +37,7 @@ import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -329,7 +330,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
               id="sort"
               value={
                 workspaceSortSupported || preferences.workspaceSort === "manual"
-                  ? t(`sidebar.display.sort.${preferences.workspaceSort}`)
+                  ? t(`sidebar.display.sort.${visibleWorkspaceSort(preferences.workspaceSort)}`)
                   : undefined
               }
             >
@@ -414,6 +415,7 @@ function SortPage({
   const selectManual = useCallback(() => setWorkspaceSort("manual"), [setWorkspaceSort]);
   const selectCreated = useCallback(() => setWorkspaceSort("created"), [setWorkspaceSort]);
   const selectLastPrompt = useCallback(() => setWorkspaceSort("lastPrompt"), [setWorkspaceSort]);
+  const selectLastTurn = useCallback(() => setWorkspaceSort("lastTurn"), [setWorkspaceSort]);
   return (
     <>
       <MenuItem selected={preferences.workspaceSort === "manual"} onSelect={selectManual}>
@@ -421,7 +423,10 @@ function SortPage({
       </MenuItem>
       {automaticSortSupported ? (
         <>
-          <MenuItem selected={preferences.workspaceSort === "created"} onSelect={selectCreated}>
+          <MenuItem
+            selected={visibleWorkspaceSort(preferences.workspaceSort) === "created"}
+            onSelect={selectCreated}
+          >
             {t("sidebar.display.sort.created")}
           </MenuItem>
           <MenuItem
@@ -430,12 +435,21 @@ function SortPage({
           >
             {t("sidebar.display.sort.lastPrompt")}
           </MenuItem>
+          {isRustDaemonAdapterBuild ? (
+            <MenuItem selected={preferences.workspaceSort === "lastTurn"} onSelect={selectLastTurn}>
+              {t("sidebar.display.sort.lastTurn")}
+            </MenuItem>
+          ) : null}
         </>
       ) : (
         <MenuItem disabled>{t("sidebar.display.sort.updateHost")}</MenuItem>
       )}
     </>
   );
+}
+
+function visibleWorkspaceSort(sort: Preferences["workspaceSort"]): Preferences["workspaceSort"] {
+  return sort === "lastTurn" && !isRustDaemonAdapterBuild ? "created" : sort;
 }
 
 /**

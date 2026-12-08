@@ -1896,6 +1896,7 @@ function ProjectBlock({
   useNestable,
   dragGestureHostActive,
   manualSort,
+  showPromptTimestamp,
   onWorktreeCreated,
   drag,
   isDragging,
@@ -1929,6 +1930,7 @@ function ProjectBlock({
   useNestable: boolean;
   dragGestureHostActive?: boolean;
   manualSort: boolean;
+  showPromptTimestamp: boolean;
   onWorktreeCreated?: (workspaceId: string) => void;
   drag: () => void;
   isDragging: boolean;
@@ -1940,6 +1942,16 @@ function ProjectBlock({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
+  const promptTimestampEntries = useMemo(() => {
+    if (!showPromptTimestamp) return null;
+    const entries = new Map<string, SidebarWorkspaceEntry>();
+    for (const { workspaceKey } of project.workspaces) {
+      const entry = workspaceEntriesByKey.get(workspaceKey);
+      if (!entry) continue;
+      entries.set(workspaceKey, { ...entry, trailingTimestamp: entry.lastPromptSortAt ?? null });
+    }
+    return entries;
+  }, [project.workspaces, showPromptTimestamp, workspaceEntriesByKey]);
   const {
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
@@ -1980,7 +1992,9 @@ function ProjectBlock({
         <MemoWorkspaceRowItem
           key={item.workspaceKey}
           workspace={item}
-          workspaceEntry={workspaceEntriesByKey.get(item.workspaceKey) ?? null}
+          workspaceEntry={
+            (promptTimestampEntries ?? workspaceEntriesByKey).get(item.workspaceKey) ?? null
+          }
           hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
           shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
           showShortcutBadge={showShortcutBadges}
@@ -2009,6 +2023,7 @@ function ProjectBlock({
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
       workspaceEntriesByKey,
+      promptTimestampEntries,
     ],
   );
 
@@ -2167,6 +2182,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.useNestable === next.useNestable &&
     previous.dragGestureHostActive === next.dragGestureHostActive &&
     previous.manualSort === next.manualSort &&
+    previous.showPromptTimestamp === next.showPromptTimestamp &&
     previous.onWorktreeCreated === next.onWorktreeCreated &&
     previous.drag === next.drag &&
     previous.isDragging === next.isDragging &&
@@ -2712,6 +2728,7 @@ function ProjectModeList({
   const projectsHidden = isRustDaemonAdapterBuild && !showAllProjects;
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
+  const showPromptTimestamp = useSidebarViewStore((state) => state.workspaceSort === "lastPrompt");
   const getWorkspaceOrder = useSidebarOrderStore((state) => state.getWorkspaceOrder);
   const setWorkspaceOrder = useSidebarOrderStore((state) => state.setWorkspaceOrder);
   const getProjectOrder = useSidebarOrderStore((state) => state.getProjectOrder);
@@ -3075,6 +3092,7 @@ function ProjectModeList({
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
           manualSort={manualSort}
+          showPromptTimestamp={showPromptTimestamp}
           parentGestureRef={parentGestureRef}
           onWorkspaceReorder={handleWorkspaceReorder}
           useNestable={platformIsNative}
@@ -3100,6 +3118,7 @@ function ProjectModeList({
       activeWorkspaceSelection,
       handleWorktreeCreated,
       manualSort,
+      showPromptTimestamp,
       parentGestureRef,
       dragGestureHostActive,
       handleWorkspaceReorder,

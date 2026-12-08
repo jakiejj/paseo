@@ -42,7 +42,7 @@ interface WorkspaceStructureSession {
   workspaces: Iterable<WorkspaceDescriptor>;
 }
 
-export type WorkspaceSort = "manual" | "created" | "lastPrompt";
+export type WorkspaceSort = "manual" | "created" | "lastPrompt" | "lastTurn";
 
 interface WorkspaceSortItem {
   workspaceName: string;
@@ -191,11 +191,17 @@ function workspaceSortTime(
   sort: WorkspaceSort | undefined,
 ): number {
   if (!sort) return 0;
-  const time =
-    sort === "lastPrompt"
-      ? (workspace.lastUserMessageAt ?? workspace.createdAt)
-      : workspace.createdAt;
+  if (sort === "lastTurn") {
+    return workspace.statusEnteredAt?.getTime() ?? Number.NEGATIVE_INFINITY;
+  }
+  const time = sort === "lastPrompt" ? workspaceLastPromptSortAt(workspace) : workspace.createdAt;
   return time?.getTime() ?? 0;
+}
+
+export function workspaceLastPromptSortAt(
+  workspace: Pick<WorkspaceDescriptor, "lastUserMessageAt" | "createdAt">,
+): Date | null {
+  return workspace.lastUserMessageAt ?? workspace.createdAt;
 }
 
 function compareWorkspaceTimes(left: WorkspaceSortItem, right: WorkspaceSortItem): number {

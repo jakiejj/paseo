@@ -178,18 +178,20 @@ describe("buildWorkspaceStructureProjects", () => {
   });
 });
 
-test("sorts by creation or human prompt without changing picker name order", () => {
+test("sorts by creation, human prompt, or last turn without changing picker name order", () => {
   const old = {
     ...workspace("old", "p", "/p"),
     name: "A",
     createdAt: new Date("2026-01-01"),
     lastUserMessageAt: new Date("2026-03-01"),
+    statusEnteredAt: null,
   };
   const fresh = {
     ...workspace("fresh", "p", "/p"),
     name: "B",
     createdAt: new Date("2026-02-01"),
     lastUserMessageAt: null,
+    statusEnteredAt: new Date("2026-04-01"),
   };
   const sessions = [
     {
@@ -204,6 +206,9 @@ test("sorts by creation or human prompt without changing picker name order", () 
   expect(
     buildWorkspaceStructureProjects({ sessions, workspaceSort: "lastPrompt" })[0].workspaceKeys,
   ).toEqual(["host:old", "host:fresh"]);
+  expect(
+    buildWorkspaceStructureProjects({ sessions, workspaceSort: "lastTurn" })[0].workspaceKeys,
+  ).toEqual(["host:fresh", "host:old"]);
   expect(buildWorkspaceStructureProjects({ sessions })[0].workspaceKeys).toEqual([
     "host:old",
     "host:fresh",

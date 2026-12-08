@@ -9,6 +9,7 @@ import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
@@ -145,9 +146,11 @@ export function useSidebarWorkspacesList(options?: {
   const sortSupport = useHostFeatureAvailabilityMap(directoryServerIds, "workspaceSortTimes");
   // Cached workspaces are visible before their host sends server info.
   const workspaceSortSupported = ![...sortSupport.values()].includes(false);
+  const preferredSort =
+    workspaceSort === "lastTurn" && !isRustDaemonAdapterBuild ? "created" : workspaceSort;
   const sort =
-    groupMode === "project" && (workspaceSort === "manual" || workspaceSortSupported)
-      ? workspaceSort
+    groupMode === "project" && (preferredSort === "manual" || workspaceSortSupported)
+      ? preferredSort
       : undefined;
   const { projects: hostProjects } = useWorkspaceStructure(directoryServerIds, sort);
 

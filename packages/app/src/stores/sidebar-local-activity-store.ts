@@ -1,12 +1,11 @@
-// Per-device activity the daemon does not date: the user opening a workspace, and a workspace
-// going idle after its agents or terminals were busy. The sidebar's Recent section counts these
-// alongside the daemon's own timestamps (`components/sidebar/sidebar-sections.ts`).
+// The sidebar's Recent section counts local went-idle stamps alongside the daemon's turn times.
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { isSidebarWorkspaceBusy, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 /** Longer than the widest Recent window, so a stamp never ages out of the store before the UI. */
 const RETAIN_MS = 8 * 24 * 60 * 60 * 1000;
@@ -29,15 +28,15 @@ export function stampLocalActivity(
   return next;
 }
 
-/** The workspaces that were busy (any non-done bucket) before and are idle now. */
+/** The workspaces that have finished work or no longer need input. */
 export function workspacesThatWentIdle(
-  previous: ReadonlyMap<string, string>,
-  current: ReadonlyMap<string, string>,
+  previous: ReadonlyMap<string, SidebarStateBucket>,
+  current: ReadonlyMap<string, SidebarStateBucket>,
 ): string[] {
   const keys: string[] = [];
   for (const [key, bucket] of current) {
     const before = previous.get(key);
-    if (bucket === "done" && before !== undefined && before !== "done") keys.push(key);
+    if (!isSidebarWorkspaceBusy(bucket) && isSidebarWorkspaceBusy(before)) keys.push(key);
   }
   return keys;
 }

@@ -56,12 +56,17 @@ function split(
   projects: SidebarProjectEntry[],
   entries: Record<string, SidebarSectionEntry>,
   window: number | null = recentWindowMs("24h"),
-  options: { now?: number; local?: Record<string, number> } = {},
+  options: {
+    now?: number;
+    local?: Record<string, number>;
+    retainedRecentWorkspaceKey?: string;
+  } = {},
 ) {
   const input: SidebarSectionsInput = {
     projects,
     entriesByKey: new Map(Object.entries(entries)),
     localActivityAtByKey: options.local ?? {},
+    retainedRecentWorkspaceKey: options.retainedRecentWorkspaceKey,
     now: options.now ?? NOW,
     recentWindowMs: window,
   };
@@ -233,6 +238,52 @@ describe("splitSidebarSections", () => {
   });
 
   describe("only turns count", () => {
+    it("keeps Recent and Favorites stable when an unread badge clears", () => {
+      const projects = [
+        project("p1", [
+          placement("older", "p1"),
+          placement("newer", "p1"),
+          placement("expired", "p1"),
+          placement("favorite-old", "p1"),
+          placement("favorite-new", "p1"),
+        ]),
+      ];
+      const unread = (age: number, favorite = false) =>
+        entry({ statusBucket: "attention", statusEnteredAt: hoursAgo(age), favorite });
+      const entries = {
+        "a:older": unread(2),
+        "a:newer": entry({ statusEnteredAt: hoursAgo(1) }),
+        "a:expired": unread(48),
+        "a:favorite-old": unread(2, true),
+        "a:favorite-new": entry({ favorite: true, statusEnteredAt: hoursAgo(1) }),
+      };
+      const read = { ...entries };
+      for (const key of ["a:older", "a:expired", "a:favorite-old"] as const) {
+        read[key] = { ...read[key], statusBucket: "done" };
+      }
+      const before = split(projects, entries);
+      expect(before.recent).toEqual(["a:newer", "a:older"]);
+      expect(before.favorites).toEqual(["a:favorite-new", "a:favorite-old"]);
+      expect(split(projects, read)).toEqual(before);
+    });
+
+    it("keeps an expired selected Recent row until selection moves", () => {
+      const projects = [project("p1", [placement("picked", "p1"), placement("old", "p1")])];
+      const entries = {
+        "a:picked": entry({ statusEnteredAt: hoursAgo(24) }),
+        "a:old": entry({ statusEnteredAt: hoursAgo(48) }),
+      };
+      const window = recentWindowMs("24h");
+      expect(split(projects, entries, window).recent).toEqual(["a:picked"]);
+      const retained = split(projects, entries, window, {
+        now: NOW + 1,
+        retainedRecentWorkspaceKey: "a:picked",
+      });
+      expect(retained.recent).toEqual(["a:picked"]);
+      expect(retained.nextChangeAt).toBeNull();
+      expect(split(projects, entries, window, { now: NOW + 1 }).recent).toEqual([]);
+    });
+
     // The view-model gives a workspace no activity time until one of its agents runs a turn, so
     // renames, model and mode switches and favorites leave the row under its project.
     it("keeps a metadata-only workspace under its project, beside a turn that did run", () => {

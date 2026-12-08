@@ -10,10 +10,11 @@ import { PortalProvider } from "@gorhom/portal";
 
 // The sections are a Rust-build layout; the TypeScript build keeps plain project groups.
 vi.mock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+const activeRoute = vi.hoisted(() => ({ pathname: "/" }));
 vi.mock("expo-router", () => ({
   router: { dismissTo: vi.fn(), navigate: vi.fn(), push: vi.fn(), replace: vi.fn() },
   useLocalSearchParams: () => ({}),
-  usePathname: () => "/",
+  usePathname: () => activeRoute.pathname,
 }));
 
 import { SidebarModelProvider, useSidebarModel } from "@/components/sidebar/sidebar-model";
@@ -30,6 +31,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
 import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { createProjectViewKey } from "@/projects/workspace-structure";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -203,6 +205,7 @@ let container: HTMLElement | null = null;
 
 describe("sidebar sections", () => {
   beforeEach(() => {
+    activeRoute.pathname = "/";
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
     workspaces.clear();
     // Projects default to folded: expand them so the layout under test is the one the fixture describes.
@@ -216,6 +219,7 @@ describe("sidebar sections", () => {
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
       useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
       useSidebarOrderStore.setState({ projectOrder: [] });
+      useSidebarViewStore.setState({ workspaceSort: "created", recentWindow: "24h" });
       useSidebarCollapsedSectionsStore.setState({ showAllProjects: false });
       useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     });
@@ -318,6 +322,60 @@ describe("sidebar sections", () => {
     await vi.waitFor(() =>
       expect(layout().indexOf("old-b")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
     );
+  });
+
+  it("keeps a selected row in Recent after its cutoff until another workspace is selected", async () => {
+    click("sidebar-projects-show-more");
+    activeRoute.pathname = `/h/${SERVER_ID}/workspace/touched`;
+    update([
+      workspace("touched", "alpha", {
+        title: "Selected workspace",
+        statusEnteredAt: new Date(NOW - 2 * HOUR),
+      }),
+    ]);
+    await vi.waitFor(() =>
+      expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf(SHOW_MORE)),
+    );
+
+    act(() => vi.advanceTimersByTime(23 * HOUR));
+    expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf(SHOW_MORE));
+
+    activeRoute.pathname = `/h/${SERVER_ID}/workspace/old-a`;
+    update([workspace("old-a", "alpha", { title: "Another workspace" })]);
+    await vi.waitFor(() =>
+      expect(layout().indexOf("touched")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
+    );
+    expect(layout().indexOf("old-a")).toBeGreaterThan(layout().indexOf(SHOW_MORE));
+  });
+
+  it("orders project rows by the timestamp shown for Last prompt and Last turn", async () => {
+    click("sidebar-projects-show-more");
+    act(() => useSidebarViewStore.setState({ workspaceSort: "lastPrompt", recentWindow: "off" }));
+    update([
+      workspace("touched", "alpha", {
+        lastUserMessageAt: new Date(NOW - 7 * HOUR),
+        statusEnteredAt: new Date(NOW - 2 * HOUR),
+      }),
+      workspace("old-a", "alpha", {
+        lastUserMessageAt: new Date(NOW - 5 * HOUR),
+        statusEnteredAt: new Date(NOW - 4 * HOUR),
+      }),
+    ]);
+    const time = (id: string) =>
+      byTestId(`sidebar-workspace-row-${SERVER_ID}:${id}`)?.querySelector(
+        '[data-testid="sidebar-workspace-timestamp"]',
+      )?.textContent;
+    await vi.waitFor(() => {
+      expect(layout().indexOf("old-a")).toBeLessThan(layout().indexOf("touched"));
+      expect(time("old-a")).toBe("5h");
+      expect(time("touched")).toBe("7h");
+    });
+    act(() => useSidebarViewStore.getState().setWorkspaceSort("lastTurn"));
+    await vi.waitFor(() => {
+      expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf("old-a"));
+      expect(time("touched")).toBe("2h");
+      expect(time("old-a")).toBe("4h");
+    });
   });
 
   it("moves a row to Favorites when starred and back by its activity when unstarred", async () => {

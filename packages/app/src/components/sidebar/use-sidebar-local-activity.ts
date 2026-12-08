@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import {
   type LocalActivityByKey,
   useSidebarLocalActivityStore,
@@ -10,9 +11,7 @@ const NO_ACTIVITY: LocalActivityByKey = {};
 
 /**
  * Stamps this device's went-idle activity for the Recent section: every workspace whose agents or
- * terminals were busy and just went idle. Opens are not here: the host stores them
- * (`Workspace.last_opened_at`), so every device sees them. Returns the stamps; empty while
- * `enabled` is false.
+ * terminals were busy and just went idle. Returns empty while disabled.
  */
 export function useSidebarLocalActivity(
   entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>,
@@ -20,10 +19,10 @@ export function useSidebarLocalActivity(
 ): LocalActivityByKey {
   const stamp = useSidebarLocalActivityStore((state) => state.stamp);
   const activityAtByKey = useSidebarLocalActivityStore((state) => state.activityAtByKey);
-  const previousBuckets = useRef<ReadonlyMap<string, string>>(new Map());
+  const previousBuckets = useRef<ReadonlyMap<string, SidebarStateBucket>>(new Map());
   useEffect(() => {
     if (!enabled) return;
-    const buckets = new Map<string, string>();
+    const buckets = new Map<string, SidebarStateBucket>();
     for (const [key, entry] of entriesByKey) buckets.set(key, entry.statusBucket);
     stamp(workspacesThatWentIdle(previousBuckets.current, buckets), Date.now());
     previousBuckets.current = buckets;

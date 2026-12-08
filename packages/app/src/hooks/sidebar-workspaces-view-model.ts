@@ -5,6 +5,7 @@ import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { workspaceLastPromptSortAt } from "@/projects/workspace-structure";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
@@ -47,6 +48,10 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   // Raw user-set title (null when the name is derived from branch/directory).
   // Prefills the rename input and signals whether a reset is available.
   title: string | null;
+  /** Last prompt with the same creation-time fallback as the project sort. */
+  lastPromptSortAt?: Date | null;
+  /** A project row can display its sort timestamp instead of activity. */
+  trailingTimestamp?: Date | null;
   pinnedAt?: string | null;
   /** Starred on a Rust host; shown in the Favorites group. */
   favorite?: boolean;
@@ -176,6 +181,7 @@ export function createSidebarWorkspaceEntry(input: {
     background: input.workspace.background,
     name: input.workspace.name,
     title: input.workspace.title ?? null,
+    lastPromptSortAt: workspaceLastPromptSortAt(input.workspace),
     pinnedAt: input.workspace.pinnedAt,
     favorite: input.workspace.favorite ?? false,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,

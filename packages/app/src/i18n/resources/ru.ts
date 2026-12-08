@@ -1376,6 +1376,7 @@ export const ru: TranslationResources = {
         created: "Дата создания",
         manual: "Вручную",
         lastPrompt: "Последний запрос",
+        lastTurn: "Последний ход",
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { stampLocalActivity, workspacesThatWentIdle } from "./sidebar-local-activity-store";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -16,19 +17,21 @@ describe("stampLocalActivity", () => {
 });
 
 describe("workspacesThatWentIdle", () => {
-  it("lists only rows that were busy and are done now", () => {
-    const previous = new Map([
+  it("records work finishing but skips clearing an unread marker", () => {
+    const previous = new Map<string, SidebarStateBucket>([
       ["ran", "running"],
       ["asked", "needs_input"],
       ["idle", "done"],
       ["still", "running"],
+      ["read", "attention"],
     ]);
-    const current = new Map([
-      ["ran", "done"],
+    const current = new Map<string, SidebarStateBucket>([
+      ["ran", "attention"],
       ["asked", "done"],
       ["idle", "done"],
       ["still", "running"],
       ["new", "done"],
+      ["read", "done"],
     ]);
     expect(workspacesThatWentIdle(previous, current)).toEqual(["ran", "asked"]);
   });

@@ -67,6 +67,7 @@ export interface SidebarProjectionInput {
   localActivityAtByKey: Readonly<Record<string, number>>;
   /** The Recent window; null turns the section off (always on TypeScript builds). */
   recentWindowMs: number | null;
+  retainedRecentWorkspaceKey?: string | null;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
@@ -95,6 +96,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
           localActivityAtByKey: input.localActivityAtByKey,
           now: input.now,
           recentWindowMs: input.recentWindowMs,
+          retainedRecentWorkspaceKey: input.retainedRecentWorkspaceKey,
         })
       : { favorites: [], recent: [], projects: pinnedGroups.unpinnedProjects, nextChangeAt: null };
 

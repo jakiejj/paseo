@@ -1384,6 +1384,7 @@ export const ptBR: TranslationResources = {
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        lastTurn: "Último turno",
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },
       grouping: {
