@@ -294,7 +294,6 @@ const overlayStyles = StyleSheet.create((theme) => ({
   container: {
     width: "100%",
     height: "100%",
-    backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius["2xl"],
     overflow: "hidden",
   },

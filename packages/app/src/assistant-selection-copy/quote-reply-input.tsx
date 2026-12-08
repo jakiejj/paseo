@@ -29,6 +29,7 @@ const styles = StyleSheet.create((theme) => ({
   container: { width: "100%" },
   row: { position: "relative", flexDirection: "row", alignItems: "center" },
   input: { flex: 1, minWidth: 0 },
+  inputDuringDictation: { opacity: 0 },
   controls: { marginLeft: 4 },
   dictationEditor: { minHeight: COMPACT_DICTATION_EDITOR_MIN_HEIGHT },
   activeOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
@@ -164,7 +165,7 @@ export function QuoteReplyInput({
           numberOfLines={1}
           initialValue=""
           autoFocus
-          editable={!submitting}
+          editable={!submitting && !dictationActive}
           submitBehavior="submit"
           onChangeText={handleChangeText}
           onSubmitEditing={submitEditing}
@@ -172,7 +173,7 @@ export function QuoteReplyInput({
           // The positioned web draft handles clicks outside. A mic click can blur this field
           // before the button receives its press.
           onBlur={isWeb ? undefined : handleBlur}
-          style={styles.input}
+          style={[styles.input, dictationActive && styles.inputDuringDictation]}
           placeholder={t("message.actions.quoteReplyPlaceholder")}
           accessibilityLabel={t("message.actions.quoteReplyPlaceholder")}
           testID="assistant-quote-reply-input"
