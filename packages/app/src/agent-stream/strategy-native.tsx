@@ -507,6 +507,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       prepareForViewportChange: () => {
         bottomAnchorController.prepareForStickyViewportChange();
       },
+      stopFollowingOutput: () => bottomAnchorController.detachByUser(),
       holdRow,
     };
     viewportRef.current = handle;

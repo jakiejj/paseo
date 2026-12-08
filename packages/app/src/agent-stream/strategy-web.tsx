@@ -1544,6 +1544,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         }
         scheduleStickToBottom();
       },
+      stopFollowingOutput: () => {
+        cancelPendingStickToBottom();
+        setFollowOutput(false);
+      },
       holdRow: (rowId, apply, triggerEdge) => {
         cancelPendingStickToBottom();
         setFollowOutput(false);

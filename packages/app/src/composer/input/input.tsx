@@ -1509,7 +1509,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       },
       startDictation: async () => {
         if (!isDictationActive() && !isRealtimeVoiceForCurrentAgent) {
-          await startDictationIfAvailable();
+          await startDictationIfAvailable(true);
         }
       },
       runKeyboardAction: (action) =>
@@ -1529,6 +1529,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));
     const sendAfterTranscriptRef = useRef(false);
+    const preserveDictationScrollRef = useRef(false);
     const serverInfo = useSessionStore(
       useCallback(
         (state) => {
@@ -1581,6 +1582,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           attachments,
           cwd,
           autoSend,
+          preserveScroll: preserveDictationScrollRef.current,
         });
       },
       [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
@@ -1675,21 +1677,27 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }
     }, [showRealtimeOverlay, clearDictationStartError]);
 
-    const startDictationIfAvailable = useCallback(() => {
-      clearDictationStartError();
-      return startDictationIfAvailableImpl({
-        dictationUnavailableMessage,
+    const startDictationIfAvailable = useCallback(
+      (preserveScroll = false) => {
+        clearDictationStartError();
+        return startDictationIfAvailableImpl({
+          dictationUnavailableMessage,
+          canStartDictation,
+          toast,
+          startDictation: () => {
+            preserveDictationScrollRef.current = preserveScroll;
+            return startDictation();
+          },
+        });
+      },
+      [
         canStartDictation,
-        toast,
+        clearDictationStartError,
+        dictationUnavailableMessage,
         startDictation,
-      });
-    }, [
-      canStartDictation,
-      clearDictationStartError,
-      dictationUnavailableMessage,
-      startDictation,
-      toast,
-    ]);
+        toast,
+      ],
+    );
 
     const handleCancelRecording = useCallback(async () => {
       await cancelDictation();

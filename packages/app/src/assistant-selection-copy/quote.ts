@@ -50,7 +50,8 @@ export interface QuoteTarget {
 /**
  * Appends a quote to the composer. A reply from the floating input (`reply` given, even empty)
  * leaves focus where it is, so Enter neither moves the caret nor raises the keyboard. Bare Quote
- * (no `reply`) focuses the composer at the end of the prompt.
+ * (no `reply`) focuses the composer at the end of the prompt. Dictation places the caret
+ * there without raising the keyboard.
  */
 export function quoteIntoComposer(
   composer: QuoteTarget,

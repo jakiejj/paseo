@@ -70,6 +70,7 @@ interface DictationTranscriptContext {
   attachments: MessagePayload["attachments"];
   cwd: string;
   autoSend: boolean;
+  preserveScroll?: boolean;
 }
 
 export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
@@ -94,6 +95,7 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
     attachments: ctx.attachments,
     cwd: ctx.cwd,
     forceSend: ctx.isAgentRunning || undefined,
+    ...(ctx.preserveScroll ? { preserveScroll: true } : {}),
   });
 }
 

@@ -421,6 +421,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
     const quoteSelection = useCallback(
       (markdown: string, reply?: string, intent?: "dictate") => {
+        if (intent === "dictate") viewportRef.current?.stopFollowingOutput?.();
         quoteIntoComposer(agentComposer(resolvedServerId, agentId), markdown, reply, intent);
       },
       [agentId, resolvedServerId],

@@ -7,6 +7,7 @@ export interface MessagePayload {
   attachments: ComposerAttachment[];
   cwd: string;
   forceSend?: boolean;
+  preserveScroll?: boolean;
 }
 
 /**

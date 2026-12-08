@@ -1,6 +1,12 @@
 import type { BrowserContext, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
+import { composerLocator } from "../support/helpers/composer";
+import { readScrollMetrics } from "../support/helpers/agent-bottom-anchor";
+import { gotoAppShell } from "../support/helpers/app";
+import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 const CROSS_STRUCTURE_MARKDOWN = [
   "# P1 — High-value UI behavior",
@@ -105,6 +111,115 @@ async function allowRichClipboard(context: BrowserContext): Promise<void> {
  */
 function assistantMessageBlocks(page: Page): Locator {
   return page.locator("[data-message-id]").filter({ has: page.getByTestId("assistant-message") });
+}
+
+type WebSocketMessage = string | Buffer;
+
+const DICTATION_TRANSCRIPT = "spoken quoted reply";
+
+function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
+  return envelope?.type === "session" && envelope.message ? envelope.message : null;
+}
+
+async function installQuoteDictationHarness(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: async () => {
+        const context = new AudioContext();
+        const oscillator = context.createOscillator();
+        const destination = context.createMediaStreamDestination();
+        oscillator.connect(destination);
+        oscillator.start();
+        return destination.stream;
+      },
+    });
+  });
+
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      const request = sessionMessage(message);
+      const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
+      if (request?.type === "dictation_stream_start" && dictationId) {
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: { type: "dictation_stream_ack", payload: { dictationId, ackSeq: -1 } },
+          }),
+        );
+        return;
+      }
+      if (request?.type === "dictation_stream_chunk" && dictationId) {
+        const seq = typeof request.seq === "number" ? request.seq : 0;
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: { type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } },
+          }),
+        );
+        if (seq === 0) {
+          ws.send(
+            JSON.stringify({
+              type: "session",
+              message: {
+                type: "dictation_stream_partial",
+                payload: { dictationId, text: "spoken", previewOnly: true },
+              },
+            }),
+          );
+        }
+        return;
+      }
+      if (request?.type === "dictation_stream_finish" && dictationId) {
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "dictation_stream_finish_accepted",
+              payload: { dictationId, timeoutMs: 5_000 },
+            },
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "dictation_stream_final",
+              payload: { dictationId, text: DICTATION_TRANSCRIPT },
+            },
+          }),
+        );
+        return;
+      }
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      const envelope = parseWsJsonFrame<{
+        type?: unknown;
+        message?: { type?: unknown; payload?: unknown };
+      }>(message);
+      const payload = envelope?.message?.payload;
+      if (
+        envelope?.type === "session" &&
+        envelope.message?.type === "status" &&
+        payload &&
+        typeof payload === "object" &&
+        (payload as { status?: unknown }).status === "server_info"
+      ) {
+        (payload as Record<string, unknown>).capabilities = {
+          voice: {
+            dictation: { enabled: true, reason: "" },
+            voice: { enabled: false, reason: "Realtime voice is disabled in this test." },
+          },
+        };
+        ws.send(JSON.stringify(envelope));
+        return;
+      }
+      ws.send(message);
+    });
+  });
 }
 
 async function selectStructuredClipboardFixture(page: Page): Promise<void> {
@@ -907,6 +1022,98 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       expect(firstLine!.y).toBeGreaterThanOrEqual(controlBox!.y + controlBox!.height);
       expect(firstLine!.x + firstLine!.width).toBeGreaterThan(controlBox!.x);
     });
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("quote dictation keeps a scrolled reading position when it starts and sends", async ({
+  page,
+}) => {
+  const quoteText = "Keep the reading position while dictating this quote.";
+  const longResponse = [
+    ...Array.from({ length: 18 }, (_, index) => `Earlier context paragraph ${index + 1}.`),
+    quoteText,
+    ...Array.from({ length: 24 }, (_, index) => `Later context paragraph ${index + 1}.`),
+  ].join("\n\n");
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "assistant-quote-dictation-scroll-",
+    title: "Quote dictation scroll position",
+    initialPrompt: "Render the quote dictation fixture.",
+    featureValues: { mockAssistantResponse: longResponse },
+  });
+
+  try {
+    await installQuoteDictationHarness(page);
+    await agent.client.waitForAgentUpsert(
+      agent.agentId,
+      (snapshot) => snapshot.status === "idle",
+      30_000,
+    );
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openAgentRoute(page, agent);
+
+    const chat = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+    const quoteParagraph = assistantMessageBlocks(page).getByText(quoteText, { exact: true });
+    await quoteParagraph.scrollIntoViewIfNeeded();
+    const readingScrollTop = await chat.evaluate(
+      (root, target) => {
+        const element = root as HTMLElement;
+        const scrollable = [element, ...Array.from(element.querySelectorAll("*"))]
+          .filter((node): node is HTMLElement => node instanceof HTMLElement)
+          .filter((node) => node.scrollHeight - node.clientHeight > 1)
+          .sort(
+            (left, right) =>
+              right.scrollHeight - right.clientHeight - (left.scrollHeight - left.clientHeight),
+          )[0];
+        if (!scrollable) throw new Error("Expected a scrollable chat timeline");
+        const targetElement = target as HTMLElement;
+        const targetCenter =
+          targetElement.getBoundingClientRect().top + targetElement.offsetHeight / 2;
+        const scrollBounds = scrollable.getBoundingClientRect();
+        scrollable.scrollTop += targetCenter - scrollBounds.top - scrollable.clientHeight / 2;
+        return scrollable.scrollTop;
+      },
+      await quoteParagraph.elementHandle(),
+    );
+    expect(readingScrollTop).toBeGreaterThan(0);
+    expect((await readScrollMetrics(page)).distanceFromBottom).toBeGreaterThan(72);
+
+    await selectAssistantText(page, quoteText);
+    await assistantMessageBlocks(page).last().dispatchEvent("keyup", { bubbles: true });
+    await page.getByRole("button", { name: "Quote", exact: true }).click();
+
+    const quoteReply = page.getByTestId("assistant-quote-reply-input");
+    await expect(quoteReply).toBeVisible();
+    await quoteReply.fill("typed reply");
+    await page.getByRole("button", { name: "Start voice dictation", exact: true }).click();
+    const recordingControls = page.getByTestId("dictation-recording-controls");
+    await expect(recordingControls).toBeVisible();
+    await expect(composerLocator(page)).toHaveValue(
+      /^> Keep the reading position while dictating this quote\.\n\ntyped reply(?: spoken)?$/,
+    );
+    await expect.poll(async () => (await readScrollMetrics(page)).offsetY).toBe(readingScrollTop);
+
+    await page.getByRole("button", { name: "Insert transcription and send", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue("");
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    const sentTimeline = await (
+      agent.client as unknown as {
+        fetchAgentTimeline(
+          agentId: string,
+          request: { direction: "tail"; limit: number },
+        ): Promise<{ entries: Array<{ item: { type: string; text?: string } }> }>;
+      }
+    ).fetchAgentTimeline(agent.agentId, { direction: "tail", limit: 0 });
+    const submittedMessage = sentTimeline.entries.find(
+      ({ item }) => item.type === "user_message" && item.text?.includes(DICTATION_TRANSCRIPT),
+    );
+    expect(submittedMessage?.item.text).toContain(
+      "> Keep the reading position while dictating this quote.",
+    );
+    expect(submittedMessage?.item.text).toContain(DICTATION_TRANSCRIPT);
+    await expect.poll(async () => (await readScrollMetrics(page)).offsetY).toBe(readingScrollTop);
   } finally {
     await agent.cleanup();
   }

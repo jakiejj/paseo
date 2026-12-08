@@ -221,6 +221,30 @@ describe("dictation transcript behavior", () => {
       "submit:typed context spoken prompt",
     ]);
   });
+
+  it("preserves chat scroll when quote dictation auto-sends its final transcript", () => {
+    const onSubmit = vi.fn();
+
+    applyDictationTranscript("spoken reply", {
+      value: "> quoted message\n\n",
+      defaultSendBehavior: "interrupt",
+      isAgentRunning: false,
+      onQueue: undefined,
+      replaceText: vi.fn(),
+      onSubmit,
+      attachments: [],
+      cwd: "/repo",
+      autoSend: true,
+      preserveScroll: true,
+    });
+
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: "> quoted message\n\nspoken reply",
+      attachments: [],
+      cwd: "/repo",
+      preserveScroll: true,
+    });
+  });
 });
 
 describe("composer send behavior", () => {

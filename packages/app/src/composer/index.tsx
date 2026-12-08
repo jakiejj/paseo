@@ -1443,6 +1443,11 @@ function ComposerContentImpl({
           // A newer request decides where the cursor goes, and this one ends with it.
           const latest = latestFocusRef.current;
           if (latest && latest !== request) return latest;
+          if (options?.startDictation) {
+            // The recorder only needs the caret. Focusing here would open the keyboard.
+            if (options.selection) messageInputRef.current?.setSelection(options.selection);
+            return;
+          }
           if (isNative) {
             place();
             // A native input refuses focus without saying so, such as while dictation holds it.
@@ -1673,8 +1678,8 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
-      onMessageSent?.();
+    async (text: string, submitAttachments: ComposerAttachment[], preserveScroll?: boolean) => {
+      if (!preserveScroll) onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
         return;
@@ -1830,6 +1835,7 @@ function ComposerContentImpl({
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
+      preserveScroll?: boolean,
     ) => {
       const result = await submitAgentInput({
         message: outgoingMessage,
@@ -1852,7 +1858,7 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          await submitMessage(submitText, submitAttachments, preserveScroll);
         },
         clearDraft,
         getDraftRevision,
@@ -1899,7 +1905,12 @@ function ComposerContentImpl({
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
       }
-      void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+      void sendMessageWithContent(
+        payload.text,
+        outgoingAttachments,
+        payload.forceSend,
+        payload.preserveScroll,
+      );
     },
     [
       attachments,
