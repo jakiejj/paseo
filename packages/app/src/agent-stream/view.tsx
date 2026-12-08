@@ -1885,10 +1885,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: theme.colors.surface2,
     alignItems: "center",
     justifyContent: "center",
-    ...theme.shadow.sm,
   },
   scrollToBottomIcon: {
     color: theme.colors.foreground,
