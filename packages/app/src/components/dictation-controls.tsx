@@ -1,6 +1,8 @@
 import { TOOLBAR_DISC_SIZE } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { View, Text, Pressable } from "react-native";
+import { useId } from "react";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
@@ -95,6 +97,7 @@ export function DictationControls({
 
   return (
     <View style={recordingStyles.toolbar} testID="dictation-recording-controls">
+      <DictationGradientBackground />
       <Pressable
         onPress={handleCancel}
         disabled={actionsDisabled && !isFailed}
@@ -156,6 +159,24 @@ export function DictationControls({
   );
 }
 
+function DictationGradientBackground() {
+  const gradientId = `dictation-gradient-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  return (
+    <View pointerEvents="none" style={recordingStyles.gradientBackground}>
+      <Svg width="100%" height="100%" preserveAspectRatio="none">
+        <Defs>
+          <LinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
+            <Stop offset="0%" stopColor={baseColors.blue[100]} />
+            <Stop offset="50%" stopColor={baseColors.blue[300]} />
+            <Stop offset="100%" stopColor={baseColors.blue[100]} />
+          </LinearGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${gradientId})`} />
+      </Svg>
+    </View>
+  );
+}
+
 function dictationStatusText(
   status: DictationStatus,
   errorText: string | undefined,
@@ -194,6 +215,15 @@ const recordingStyles = StyleSheet.create((theme) => ({
     marginRight: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
     backgroundColor: baseColors.blue[300],
+  },
+  gradientBackground: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: theme.borderRadius.full,
+    overflow: "hidden",
   },
   cancelButton: { backgroundColor: theme.colors.destructive },
   statusText: {
