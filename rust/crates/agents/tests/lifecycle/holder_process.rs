@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use paseo_agents::Agents;
 use paseo_agents::holder::{self, PendingPermission, RespondParams};
+use paseo_agents::{Agents, PromptResult, QueuedPrompt};
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
@@ -26,6 +26,8 @@ use super::{WS, boot, phone, read_log, replies, write_config};
 const FIXTURE_HOME: &str = "PASEO_TEST_HOLDER_HOME";
 const FIXTURE_AGENT: &str = "PASEO_TEST_HOLDER_AGENT";
 const FIXTURE_FRONT: &str = "PASEO_TEST_HOLDER_FRONT";
+const FIXTURE_QUEUE: &str = "PASEO_TEST_HOLDER_QUEUE";
+const INITIAL_PROMPT: &str = "needs permission";
 const AGENT_RECORD: &str = "holder-agent ";
 const FRONT_RECORD: &str = "holder-front ";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,6 +45,7 @@ fn fixture(home: &Path) -> anyhow::Result<Command> {
         .env(FIXTURE_HOME, home)
         .env_remove(FIXTURE_AGENT)
         .env_remove(FIXTURE_FRONT)
+        .env_remove(FIXTURE_QUEUE)
         .kill_on_drop(true);
     Ok(child)
 }
@@ -61,11 +64,13 @@ async fn read_report<T: DeserializeOwned>(
 }
 
 async fn with_owner(
+    queued_prompts: &[&str],
     check: impl AsyncFnOnce(&Path, &Agent) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<Value>> {
     let home = tempfile::tempdir()?;
     write_config(home.path())?;
     let mut owner = fixture(home.path())?
+        .env(FIXTURE_QUEUE, serde_json::to_string(queued_prompts)?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -95,7 +100,7 @@ async fn with_owner(
     ensure!(status.success(), "owner process failed: {status}");
 
     let log = read_log(home.path());
-    for method in ["initialize", "session/new", "session/prompt"] {
+    for method in ["initialize", "session/new"] {
         assert_eq!(
             log.iter()
                 .filter(|message| message["method"] == method)
@@ -104,7 +109,22 @@ async fn with_owner(
             "{method}"
         );
     }
+    assert!(
+        !log.iter()
+            .any(|message| message["method"] == "session/load")
+    );
     Ok(log)
+}
+
+fn prompt_texts(log: &[Value]) -> Vec<&str> {
+    log.iter()
+        .filter(|message| message["method"] == "session/prompt")
+        .map(|message| {
+            message["params"]["prompt"][0]["text"]
+                .as_str()
+                .expect("prompt text")
+        })
+        .collect()
 }
 
 fn check_agent(initial: &Agent, attached: &Agent) -> anyhow::Result<()> {
@@ -119,7 +139,7 @@ fn check_agent(initial: &Agent, attached: &Agent) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn holder_reattaches_across_controller_processes() -> anyhow::Result<()> {
-    with_owner(async |home, initial| {
+    let log = with_owner(&[], async |home, initial| {
         for _ in 0..2 {
             let output = fixture(home)?
                 .env(FIXTURE_AGENT, &initial.id)
@@ -136,25 +156,37 @@ async fn holder_reattaches_across_controller_processes() -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
+    assert_eq!(prompt_texts(&log), [INITIAL_PROMPT]);
     Ok(())
 }
 
 #[tokio::test]
-async fn holder_answers_original_permission_after_front_replacement() -> anyhow::Result<()> {
+async fn holder_answers_original_permission_and_drains_queue_after_front_replacement()
+-> anyhow::Result<()> {
     const ACTOR: &str = "holder-fixture";
-    let log = with_owner(async |home, initial| {
+    const QUEUED: [&str; 3] = [
+        "first queued prompt",
+        "second queued prompt",
+        "third queued prompt",
+    ];
+    let log = with_owner(&QUEUED, async |home, initial| {
         let auth = front_context(home)?.auth.clone();
         let (_, token) = auth.issue_client(ACTOR).await?;
         let (_, agent_token) = auth.issue_agent("holder-agent", &initial.id, WS).await?;
-        let (address, pending) = with_front(home, "127.0.0.1:0".parse()?, &token, async |client| {
-            check_agent(initial, &read_agent(client, &initial.id).await?)?;
-            let pending = read_permissions(client, &initial.id).await?;
-            let [request]: [PendingPermission; 1] = pending
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("expected one permission"))?;
-            Ok(request)
-        })
-        .await?;
+        let (address, (pending, original_queue)) =
+            with_front(home, "127.0.0.1:0".parse()?, &token, async |client| {
+                check_agent(initial, &read_agent(client, &initial.id).await?)?;
+                let pending = read_permissions(client, &initial.id).await?;
+                let [request]: [PendingPermission; 1] = pending
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("expected one permission"))?;
+                let queue = read_queue(client, &initial.id).await?;
+                let prompts: Vec<_> = queue.iter().map(|entry| entry.text.as_str()).collect();
+                assert_eq!(prompts, QUEUED);
+                Ok((request, queue))
+            })
+            .await?;
+        assert_eq!(prompt_texts(&read_log(home)), [INITIAL_PROMPT]);
 
         let (replacement, ()) = with_front(home, address, &token, async |client| {
             check_agent(initial, &read_agent(client, &initial.id).await?)?;
@@ -162,6 +194,8 @@ async fn holder_answers_original_permission_after_front_replacement() -> anyhow:
                 read_permissions(client, &initial.id).await?,
                 [pending.clone()]
             );
+            assert_eq!(read_queue(client, &initial.id).await?, original_queue);
+            assert_eq!(prompt_texts(&read_log(home)), [INITIAL_PROMPT]);
 
             let respond = json!({
                 "id": initial.id,
@@ -202,6 +236,7 @@ async fn holder_answers_original_permission_after_front_replacement() -> anyhow:
                 assert_eq!(current.id, initial.id);
                 assert_eq!(current.session_id, initial.session_id);
                 if current.status == AgentStatus::Idle {
+                    assert!(read_queue(client, &initial.id).await?.is_empty());
                     break;
                 }
                 ensure!(
@@ -225,6 +260,22 @@ async fn holder_answers_original_permission_after_front_replacement() -> anyhow:
         response[0]["result"],
         json!({"outcome": {"outcome": "selected", "optionId": "allow"}}),
     );
+    let approval = log
+        .iter()
+        .position(|message| message == response[0])
+        .context("provider approval response")?;
+    assert_eq!(prompt_texts(&log[..approval]), [INITIAL_PROMPT]);
+    assert_eq!(prompt_texts(&log[approval + 1..]), QUEUED);
+    let mut sessions = log
+        .iter()
+        .filter(|message| message["method"] == "session/prompt")
+        .map(|message| {
+            message["params"]["sessionId"]
+                .as_str()
+                .expect("provider session id")
+        });
+    let original_session = sessions.next().context("original turn")?;
+    assert!(sessions.all(|session| session == original_session));
     Ok(())
 }
 
@@ -238,6 +289,14 @@ async fn read_permissions(client: &Client, id: &str) -> anyhow::Result<Vec<Pendi
     Ok(serde_json::from_value(
         client
             .call("agent.permissions", json!({ "id": id }), None)
+            .await?,
+    )?)
+}
+
+async fn read_queue(client: &Client, id: &str) -> anyhow::Result<Vec<QueuedPrompt>> {
+    Ok(serde_json::from_value(
+        client
+            .call("agent.queue", json!({ "id": id }), None)
             .await?,
     )?)
 }
@@ -320,6 +379,19 @@ async fn serve_front(home: &Path, address: SocketAddr) -> anyhow::Result<()> {
             }
         },
     );
+    let queue = controller.clone();
+    registry.method(
+        "agent.queue",
+        MethodOpts::agent("Read an agent's prompt queue from the holder"),
+        move |req, params: GetAgent| {
+            let queue = queue.clone();
+            async move {
+                let mut connection = queue.lock().await;
+                scoped_get(&req, &mut connection, &params.id).await?;
+                connection.queue(&params.id).await.map_err(holder_error)
+            }
+        },
+    );
     registry.method(
         "agent.permission.respond",
         MethodOpts::client("Answer a permission request with one of its options"),
@@ -367,7 +439,7 @@ async fn fixture_process() -> anyhow::Result<()> {
             .call_local(
                 phone(),
                 "agent.create",
-                json!({"workspace_id": WS, "provider": "fake", "prompt": "needs permission"}),
+                json!({"workspace_id": WS, "provider": "fake", "prompt": INITIAL_PROMPT}),
                 None,
                 None,
             )
@@ -382,6 +454,21 @@ async fn fixture_process() -> anyhow::Result<()> {
                 None,
             )
             .await?;
+        let prompts: Vec<String> = serde_json::from_str(&std::env::var(FIXTURE_QUEUE)?)?;
+        for (index, text) in prompts.into_iter().enumerate() {
+            let queued: PromptResult = serde_json::from_value(
+                ctx.call_local(
+                    phone(),
+                    "agent.prompt",
+                    json!({"id": id, "text": text}),
+                    None,
+                    None,
+                )
+                .await?,
+            )?;
+            assert!(queued.queued);
+            assert_eq!(queued.position, index + 1);
+        }
         let agents = ctx.services.get::<Agents>().context("agent runtime")?;
         let listener = holder::Listener::bind(agents)?;
         println!("{AGENT_RECORD}{}", serde_json::to_string(&agent)?);

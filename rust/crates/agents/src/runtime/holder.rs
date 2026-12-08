@@ -17,13 +17,13 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::Agents;
+use super::{Agents, QueuedPrompt};
 pub use super::{PendingPermission, RespondParams};
 
 const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
@@ -48,6 +48,9 @@ enum Request {
     Permissions {
         id: String,
     },
+    Queue {
+        id: String,
+    },
     Respond {
         params: RespondParams,
         actor: String,
@@ -59,6 +62,7 @@ enum Request {
 enum Response {
     Agent(ApiResult<Agent>),
     Permissions(ApiResult<Vec<PendingPermission>>),
+    Queue(ApiResult<Vec<QueuedPrompt>>),
     Answered(ApiResult<TimelineItem>),
 }
 
@@ -161,6 +165,7 @@ async fn serve_controller(
         let result = match request {
             Request::Get { id } => Response::Agent(agents.get(&id).await),
             Request::Permissions { id } => Response::Permissions(agents.permissions(&id).await),
+            Request::Queue { id } => Response::Queue(agents.queue(&id).await),
             Request::Respond { params, actor } => Response::Answered(
                 agents
                     .respond(
@@ -225,6 +230,10 @@ impl Controller {
 
     pub async fn permissions(&mut self, id: &str) -> anyhow::Result<Vec<PendingPermission>> {
         self.exchange(Request::Permissions { id: id.into() }).await
+    }
+
+    pub async fn queue(&mut self, id: &str) -> anyhow::Result<Vec<QueuedPrompt>> {
+        self.exchange(Request::Queue { id: id.into() }).await
     }
 
     pub async fn respond(
