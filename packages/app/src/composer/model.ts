@@ -21,6 +21,8 @@ export interface ComposerState {
 export interface ComposerFocusOptions {
   /** Offsets into the prompt, clamped to its length. Omit to keep the cursor where it is. */
   selection?: { start: number; end: number };
+  /** Begin dictation after the composer takes focus. */
+  startDictation?: boolean;
 }
 
 /**

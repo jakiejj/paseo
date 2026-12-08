@@ -9,13 +9,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import TextQuote from "lucide-react-native/icons/text-quote";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { QuoteReplyInput } from "./quote-reply-input";
+import type { QuoteSelection, SubmitQuoteReply } from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import { QUICK_EMOJIS } from "./quote";
@@ -51,14 +51,12 @@ function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: strin
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
-  client: DaemonClient | null;
-  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
    * quote (empty for a bare quote). Without it no Quote action shows.
    */
-  onQuote?: (markdown: string, reply?: string) => void | Promise<void>;
+  onQuote?: QuoteSelection;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
   onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
@@ -102,23 +100,14 @@ function draftPlacement(range: Range, host: HTMLElement): Pick<QuoteDraft, "left
 }
 
 interface QuoteReplyInputProps {
-  client: DaemonClient | null;
-  serverId: string;
   left: number;
   top: number;
-  onSubmit: (reply: string) => void | Promise<void>;
+  onSubmit: SubmitQuoteReply;
   onCancel: () => void;
 }
 
 /** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
-function PositionedQuoteReplyInput({
-  client,
-  serverId,
-  left,
-  top,
-  onSubmit,
-  onCancel,
-}: QuoteReplyInputProps) {
+function PositionedQuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps) {
   const wrapRef = useRef<View>(null);
 
   useEffect(() => {
@@ -151,13 +140,7 @@ function PositionedQuoteReplyInput({
 
   return (
     <View ref={wrapRef} style={[styles.quoteReply, { left, top }]}>
-      <QuoteReplyInput
-        client={client}
-        serverId={serverId}
-        onSubmit={onSubmit}
-        onCancel={onCancel}
-        onKeyPress={handleKeyPress}
-      />
+      <QuoteReplyInput onSubmit={onSubmit} onCancel={onCancel} onKeyPress={handleKeyPress} />
     </View>
   );
 }
@@ -171,8 +154,6 @@ function selectedMessageId(range: Range): string | null {
 
 export function AssistantSelectionCopySurface({
   children,
-  client,
-  serverId,
   style,
   onQuote,
   onReact,
@@ -317,10 +298,10 @@ export function AssistantSelectionCopySurface({
   }, [draftRange]);
 
   const cancelDraft = useCallback(() => setDraft(null), []);
-  const submitDraft = useCallback(
-    async (reply: string) => {
+  const submitDraft = useCallback<SubmitQuoteReply>(
+    async (reply, intent) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply);
+      await onQuote(draft.markdown, reply, intent);
       setDraft((current) => (current?.range === draft.range ? null : current));
     },
     [draft, onQuote],
@@ -349,8 +330,6 @@ export function AssistantSelectionCopySurface({
           <>
             <style>{`::highlight(${draft.highlight}) { background-color: ${styles.quoteSpan.backgroundColor}; color: ${styles.quoteSpan.color}; }`}</style>
             <PositionedQuoteReplyInput
-              client={client}
-              serverId={serverId}
               left={draft.left}
               top={draft.top}
               onSubmit={submitDraft}

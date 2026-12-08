@@ -1460,7 +1460,10 @@ function ComposerContentImpl({
         },
       );
       latestFocusRef.current = request;
-      return request;
+      if (!options?.startDictation) return request;
+      return request.then(() =>
+        latestFocusRef.current === request ? messageInputRef.current?.startDictation() : undefined,
+      );
     },
     [dismissOverlays],
   );

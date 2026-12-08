@@ -42,6 +42,7 @@ export function ComposerInputPresentation({
   attachmentSlot,
   showFullscreenButton,
   onEnter,
+  textOverlay,
   overlay,
 }: {
   fullscreen: boolean;
@@ -58,6 +59,7 @@ export function ComposerInputPresentation({
   attachmentSlot: ReactNode;
   showFullscreenButton: boolean;
   onEnter: () => void;
+  textOverlay: ReactNode;
   overlay: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -114,6 +116,7 @@ export function ComposerInputPresentation({
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
             {surface}
+            {textOverlay}
             {showFullscreenButton && !fullscreen ? (
               <Button
                 variant="ghost"

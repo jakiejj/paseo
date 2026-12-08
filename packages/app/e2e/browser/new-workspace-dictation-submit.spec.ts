@@ -8,6 +8,8 @@ import {
 } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { getServerId } from "../support/helpers/server-id";
+import { projectPlacementViewKey } from "../support/helpers/project-view-key";
 import {
   composerLocator,
   expectComposerVisible,
@@ -212,8 +214,8 @@ test.describe("New Workspace dictation submit", () => {
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
       await openNewWorkspaceComposer(page, {
-        projectKey: seeded.projectKey,
-        projectDisplayName: seeded.projectDisplayName,
+        ...seeded,
+        projectViewKey: projectPlacementViewKey(getServerId(), seeded.projectId),
       });
       await selectWorkspaceIsolation(page, "local");
 
@@ -287,17 +289,26 @@ test("dictation previews in the existing fullscreen editor", async ({ page }) =>
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
     await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
-    await expect(page.getByTestId("dictation-editor-overlay")).toBeVisible();
+    const overlay = page.getByTestId("dictation-editor-overlay");
+    await expect(overlay).toBeVisible();
     expect(await input.boundingBox()).toEqual(editorBox);
+    const overlayBox = await overlay.boundingBox();
+    expect(overlayBox!.y).toBeCloseTo(editorBox!.y, 0);
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
+    const cancel = overlay.getByRole("button", { name: "Cancel dictation", exact: true });
+    const send = page.getByRole("button", {
+      name: "Insert transcription and send",
+      exact: true,
+    });
+    await expect(cancel).toBeVisible();
+    await expect(send).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Insert transcription", exact: true }),
+      overlay.getByRole("button", { name: "Insert transcription", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Insert transcription and send", exact: true }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+      overlay.getByRole("button", { name: "Insert transcription and send" }),
+    ).toHaveCount(0);
+    await cancel.click();
     await expect(page.getByTestId("dictation-editor-overlay")).toHaveCount(0);
     await expect(composerLocator(page)).toBeEditable();
     await expect(composerLocator(page)).toHaveValue(draft);
@@ -378,7 +389,10 @@ test("shows dictation failure when the terminal prompt starts it by shortcut", a
   try {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
-    await openNewWorkspaceComposer(page, workspace);
+    await openNewWorkspaceComposer(page, {
+      ...workspace,
+      projectViewKey: projectPlacementViewKey(getServerId(), workspace.projectId),
+    });
     await selectLaunchOption(page, profile.id);
 
     const setMicrophonePermission = await controlMicrophonePermission(page);

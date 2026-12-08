@@ -47,7 +47,7 @@ export function resolveVoiceAccessibilityLabel(input: {
       ? input.t("composer.voice.unmuteVoiceMode")
       : input.t("composer.voice.muteVoiceMode");
   }
-  if (input.isDictating) return input.t("composer.voice.stopDictation");
+  if (input.isDictating) return input.t("message.dictation.insertAndSend");
   return input.t("composer.voice.startDictation");
 }
 

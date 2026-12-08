@@ -2,7 +2,7 @@ import { recordFeatureUse } from "@/feature-usage";
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TextContextMenuItem as ContextMenuItem } from "react-native-enriched-markdown";
-import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft } from "./quote";
+import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft, type SubmitQuoteReply } from "./quote";
 
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
 export interface AssistantSelectionActions {
@@ -23,7 +23,7 @@ export const AssistantSelectionActionsContext = createContext<AssistantSelection
 export interface AssistantQuoteDraftValue {
   draft: QuoteDraft | null;
   /** Append the quote and `reply` to the composer; an empty reply appends the bare quote. */
-  submit: (reply: string) => void | Promise<void>;
+  submit: SubmitQuoteReply;
   /** Close the draft without appending. Called on a tap outside the input and on scroll-begin. */
   cancel: () => void;
   /** Called from the draft's input on touch-start so the surface knows the tap was inside it. */

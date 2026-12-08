@@ -19,7 +19,7 @@ const translations: Record<string, string> = {
   "composer.input.send": "Send",
   "composer.voice.unmuteVoiceMode": "Unmute Voice mode",
   "composer.voice.muteVoiceMode": "Mute Voice mode",
-  "composer.voice.stopDictation": "Stop dictation",
+  "message.dictation.insertAndSend": "Insert transcription and send",
   "composer.voice.startDictation": "Start dictation",
   "composer.voice.unmuteVoice": "Unmute voice",
   "composer.voice.muteVoice": "Mute voice",
@@ -150,7 +150,7 @@ describe("composer input labels", () => {
         isDictating: true,
         t,
       }),
-    ).toBe("Stop dictation");
+    ).toBe("Insert transcription and send");
     expect(
       resolveVoiceAccessibilityLabel({
         isRealtimeVoiceForCurrentAgent: false,

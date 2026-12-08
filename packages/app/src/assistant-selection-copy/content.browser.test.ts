@@ -1,5 +1,4 @@
 import { createElement as h } from "react";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -8,7 +7,6 @@ import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { AudioCaptureStartError } from "@/audio";
 import { WEB_RENDERERS } from "@/components/markdown/renderers.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -19,14 +17,6 @@ import {
 } from "./content.web";
 import { MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE } from "./markup";
 import { AssistantSelectionCopySurface } from "./surface.web";
-
-const audio = vi.hoisted(() => ({
-  start: vi.fn<() => Promise<void>>(),
-  stop: vi.fn(async () => 0),
-}));
-vi.mock("@/hooks/use-dictation-audio-source", () => ({
-  useDictationAudioSource: () => ({ ...audio, volume: 0, isPaused: false }),
-}));
 
 const fixture = `
   <div data-testid="assistant-message">
@@ -1260,20 +1250,9 @@ describe("quoted reply dictation in the browser", () => {
     host?.remove();
     root = null;
     host = null;
-    audio.start.mockReset();
   });
 
-  async function openQuoteReply() {
-    const client = {
-      isConnected: true,
-      on: () => () => {},
-      subscribeRawMessages: () => () => {},
-      subscribeConnectionStatus: () => () => {},
-      startDictationStream: async () => {},
-      cancelDictationStream: () => {},
-    } as unknown as DaemonClient;
-    const toast: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
-
+  async function openQuoteReply(onQuote = vi.fn()) {
     const mountedHost = document.createElement("div");
     document.body.append(mountedHost);
     host = mountedHost;
@@ -1284,23 +1263,19 @@ describe("quoted reply dictation in the browser", () => {
         h(
           I18nextProvider,
           { i18n },
-          h(ToastApiProvider, {
-            api: toast,
-            children: [
-              h(AssistantSelectionCopySurface, {
-                key: "surface",
-                client,
-                serverId: "server",
-                onQuote: () => {},
-                children: h(
-                  "div",
-                  { "data-testid": "assistant-message" },
-                  h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
-                ),
-              }),
-              h("button", { key: "outside", type: "button" }, "Outside quote"),
-            ],
-          }),
+          h(
+            "div",
+            null,
+            h(AssistantSelectionCopySurface, {
+              onQuote,
+              children: h(
+                "div",
+                { "data-testid": "assistant-message" },
+                h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
+              ),
+            }),
+            h("button", { type: "button" }, "Outside quote"),
+          ),
         ),
       ),
     );
@@ -1312,26 +1287,21 @@ describe("quoted reply dictation in the browser", () => {
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
   }
 
-  it("keeps the reply open while the mic starts and closes it on an outside click", async () => {
-    const capture = Promise.withResolvers<void>();
-    audio.start.mockReturnValue(capture.promise);
-    await openQuoteReply();
-
+  it("hands off the selected quote and reply on microphone press", async () => {
+    const onQuote = vi.fn();
+    await openQuoteReply(onQuote);
+    const input = page.getByTestId("assistant-quote-reply-input");
+    await input.fill("typed reply");
     await page.getByRole("button", { name: "Start voice dictation" }).click();
-    expect(audio.start).toHaveBeenCalledOnce();
-    await expect.element(page.getByTestId("assistant-quote-reply-input")).toBeVisible();
-    capture.resolve();
-    await expect.element(page.getByLabelText("Cancel dictation").last()).toBeVisible();
-    await page.getByRole("button", { name: "Outside quote" }).click();
-    await expect.element(page.getByTestId("assistant-quote-reply-input")).not.toBeInTheDocument();
+    expect(onQuote).toHaveBeenCalledExactlyOnceWith("Select these words", "typed reply", "dictate");
+    await expect.element(input).not.toBeInTheDocument();
   });
 
-  it("shows a microphone startup error and leaves the mic available to retry", async () => {
-    audio.start.mockRejectedValueOnce(new AudioCaptureStartError("permissionDenied", "denied"));
-    await openQuoteReply();
-
-    await page.getByRole("button", { name: "Start voice dictation" }).click();
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Allow microphone access");
-    await expect.element(page.getByRole("button", { name: "Start voice dictation" })).toBeEnabled();
+  it("dismisses the reply on an outside click", async () => {
+    const onQuote = vi.fn();
+    await openQuoteReply(onQuote);
+    await page.getByRole("button", { name: "Outside quote" }).click();
+    await expect.element(page.getByTestId("assistant-quote-reply-input")).not.toBeInTheDocument();
+    expect(onQuote).not.toHaveBeenCalled();
   });
 });

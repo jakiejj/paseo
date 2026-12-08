@@ -1,23 +1,20 @@
 import { useCallback, useMemo, useReducer, useRef, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   AssistantQuoteDraftContext,
   AssistantSelectionActionsContext,
   type AssistantQuoteDraftValue,
 } from "./actions";
-import { reduceQuoteDraft } from "./quote";
+import { reduceQuoteDraft, type QuoteSelection, type SubmitQuoteReply } from "./quote";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
-  client: DaemonClient | null;
-  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
    * quote (empty for a bare quote). Without it no Quote action shows.
    */
-  onQuote?: (markdown: string, reply?: string) => void | Promise<void>;
+  onQuote?: QuoteSelection;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
   onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
 }
@@ -52,10 +49,10 @@ export function AssistantSelectionCopySurface({
   const markInside = useCallback(() => {
     touchInsideDraftRef.current = true;
   }, []);
-  const submit = useCallback(
-    async (reply: string) => {
+  const submit = useCallback<SubmitQuoteReply>(
+    async (reply, intent) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply);
+      await onQuote(draft.markdown, reply, intent);
       dispatch({ type: "submitted", draft });
     },
     [draft, onQuote],

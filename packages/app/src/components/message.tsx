@@ -1248,8 +1248,6 @@ export const AssistantMessage = memo(function AssistantMessage({
       </View>
       {quoteDraft ? (
         <QuoteReplyRow
-          client={client ?? null}
-          serverId={serverId ?? ""}
           onSubmit={quoteDraft.submit}
           onCancel={quoteDraft.cancel}
           onTouchStart={quoteDraft.markInside}

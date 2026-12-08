@@ -1,3 +1,4 @@
+import type { ComposerFocusOptions } from "@/composer/model";
 import { quoteReplyScrollTarget } from "./quote-reply-visibility";
 import { describe, expect, it } from "vitest";
 import type { AnchorRect } from "@/components/assistant-reaction-anchors";
@@ -7,7 +8,6 @@ import {
   QUICK_EMOJIS,
   appendQuote,
   appendQuoteReply,
-  appendDictatedReplyText,
   findQuoteSpans,
   formatQuote,
   formatReactionReply,
@@ -67,19 +67,6 @@ describe("appendQuoteReply", () => {
 
   it("leaves the prompt alone for an empty selection", () => {
     expect(appendQuoteReply("draft", "  ", "reply")).toBe("draft");
-  });
-});
-
-describe("appendDictatedReplyText", () => {
-  it("appends dictation to existing reply text with a separator", () => {
-    expect(appendDictatedReplyText("typed reply", "spoken words")).toBe("typed reply spoken words");
-  });
-
-  it("keeps an existing trailing separator and ignores an empty transcript", () => {
-    expect(appendDictatedReplyText("typed reply\n", " spoken words ")).toBe(
-      "typed reply\nspoken words",
-    );
-    expect(appendDictatedReplyText("typed reply", "  ")).toBe("typed reply");
   });
 });
 
@@ -153,14 +140,15 @@ describe("closing a quote draft", () => {
 
 describe("quoteIntoComposer", () => {
   function fakeComposer(prompt = "") {
-    const state = { prompt, focusedAt: [] as number[] };
+    const state = { prompt, focusedAt: [] as number[], dictating: false };
     const composer = {
       getState: () => ({ prompt: state.prompt }),
       setPrompt: (next: string) => {
         state.prompt = next;
       },
-      focus: async (options: { selection: { start: number; end: number } }) => {
-        state.focusedAt.push(options.selection.end);
+      focus: async (options: ComposerFocusOptions) => {
+        if (options.selection) state.focusedAt.push(options.selection.end);
+        state.dictating = options.startDictation === true;
       },
     };
     return { composer, state };
@@ -185,6 +173,14 @@ describe("quoteIntoComposer", () => {
     quoteIntoComposer(composer, "the cache");
     expect(state.prompt).toBe("hi\n\n> the cache\n\n");
     expect(state.focusedAt).toEqual([state.prompt.length]);
+  });
+
+  it("preserves the existing prompt and starts dictation after focusing the appended reply", () => {
+    const { composer, state } = fakeComposer("earlier draft");
+    quoteIntoComposer(composer, "the cache", "typed reply", "dictate");
+    expect(state.prompt).toBe("earlier draft\n\n> the cache\n\ntyped reply");
+    expect(state.focusedAt).toEqual([state.prompt.length]);
+    expect(state.dictating).toBe(true);
   });
 
   it("stacks replies in the order taken, and none of them moves focus", () => {

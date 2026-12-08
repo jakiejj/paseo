@@ -1,4 +1,11 @@
-import { appendDictationTranscript } from "@/dictation/draft";
+import type { ComposerFocusOptions } from "@/composer/model";
+
+export type SubmitQuoteReply = (reply: string, intent?: "dictate") => void | Promise<void>;
+export type QuoteSelection = (
+  markdown: string,
+  reply?: string,
+  intent?: "dictate",
+) => void | Promise<void>;
 
 /** The selection's Markdown as a blockquote: `> ` before every line, `>` alone on a blank one. */
 export function formatQuote(markdown: string): string {
@@ -33,15 +40,11 @@ export function appendQuoteReply(prompt: string, markdown: string, reply: string
   return text ? `${quoted}${text}` : quoted;
 }
 
-export function appendDictatedReplyText(reply: string, transcript: string): string {
-  return appendDictationTranscript(reply, transcript.trim());
-}
-
 /** The part of the composer a quote is appended to. */
 export interface QuoteTarget {
   getState(): { prompt: string };
   setPrompt(prompt: string): void;
-  focus(options: { selection: { start: number; end: number } }): Promise<unknown>;
+  focus(options: ComposerFocusOptions): Promise<unknown>;
 }
 
 /**
@@ -49,13 +52,21 @@ export interface QuoteTarget {
  * leaves focus where it is, so Enter neither moves the caret nor raises the keyboard. Bare Quote
  * (no `reply`) focuses the composer at the end of the prompt.
  */
-export function quoteIntoComposer(composer: QuoteTarget, markdown: string, reply?: string): void {
+export function quoteIntoComposer(
+  composer: QuoteTarget,
+  markdown: string,
+  reply?: string,
+  intent?: "dictate",
+): void {
   const prompt = appendQuoteReply(composer.getState().prompt, markdown, reply ?? "");
   composer.setPrompt(prompt);
-  if (reply !== undefined) return;
+  if (reply !== undefined && intent !== "dictate") return;
   // The composer may be mid-reveal; a quote that lands without focus is still in the draft.
   composer
-    .focus({ selection: { start: prompt.length, end: prompt.length } })
+    .focus({
+      selection: { start: prompt.length, end: prompt.length },
+      ...(intent === "dictate" ? { startDictation: true } : {}),
+    })
     .catch(() => undefined);
 }
 

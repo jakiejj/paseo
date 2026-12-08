@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const dictationMock = vi.hoisted(() => ({
-  failNextConfirmation: false,
-  transcript: "spoken words",
-}));
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("react-native", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-native")>();
@@ -54,51 +49,7 @@ vi.mock("react-native", async (importOriginal) => {
 });
 vi.mock("react-native-unistyles", async () => import("../../test-stubs/react-native-unistyles"));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("@/stores/session-store", () => ({
-  useSessionStore: (select: (state: { sessions: Record<string, never> }) => unknown) =>
-    select({ sessions: {} }),
-}));
-vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
-vi.mock("@/utils/server-info-capabilities", () => ({ resolveVoiceUnavailableMessage: () => null }));
 vi.mock("@/feature-usage", () => ({ recordFeatureUse: vi.fn() }));
-vi.mock("@/hooks/use-dictation", async () => {
-  const ReactModule = await import("react");
-  return {
-    useDictation: ({ onTranscript }: { onTranscript: (text: string) => void }) => {
-      const [view, setView] = ReactModule.useState({
-        isRecording: false,
-        isProcessing: false,
-        status: "idle" as "idle" | "recording" | "failed",
-      });
-      return {
-        ...view,
-        partialTranscript: view.isRecording ? "draft preview" : "",
-        volume: 0.5,
-        duration: 2,
-        error: view.status === "failed" ? "transcription failed" : null,
-        startDictation: async () =>
-          setView({ isRecording: true, isProcessing: false, status: "recording" }),
-        confirmDictation: async () => {
-          if (dictationMock.failNextConfirmation) {
-            dictationMock.failNextConfirmation = false;
-            setView({ isRecording: false, isProcessing: false, status: "failed" });
-            return;
-          }
-          setView({ isRecording: false, isProcessing: false, status: "idle" });
-          onTranscript(dictationMock.transcript);
-        },
-        cancelDictation: async () =>
-          setView({ isRecording: false, isProcessing: false, status: "idle" }),
-        retryFailedDictation: async () => {
-          setView({ isRecording: false, isProcessing: false, status: "idle" });
-          onTranscript("retried words");
-        },
-        discardFailedDictation: () =>
-          setView({ isRecording: false, isProcessing: false, status: "idle" }),
-      };
-    },
-  };
-});
 vi.mock("lucide-react-native", async () => {
   const ReactModule = await import("react");
   const Icon = () => ReactModule.createElement("span");
@@ -115,8 +66,6 @@ vi.mock("@/components/ui/button", () => ({
     onPress: () => void;
   }) => React.createElement("button", { type: "button", onClick: onPress, disabled }, children),
 }));
-vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
-vi.mock("@/components/volume-meter", () => ({ VolumeMeter: () => null }));
 vi.mock("@/components/ui/form-field", async () => {
   const ReactModule = await import("react");
   return {
@@ -162,15 +111,11 @@ import { QuoteReplyInput } from "./quote-reply-input";
 
 afterEach(() => {
   cleanup();
-  dictationMock.failNextConfirmation = false;
-  dictationMock.transcript = "spoken words";
 });
 
 function renderQuoteReplyInput(onSubmit = vi.fn(), onCancel = vi.fn()) {
   const view = render(
     React.createElement(QuoteReplyInput, {
-      client: null,
-      serverId: "server",
       onSubmit,
       onCancel,
     }),
@@ -178,60 +123,17 @@ function renderQuoteReplyInput(onSubmit = vi.fn(), onCancel = vi.fn()) {
   return { ...view, onSubmit, onCancel };
 }
 
-async function startDictation(view: ReturnType<typeof renderQuoteReplyInput>) {
-  await act(async () => {
-    fireEvent.click(view.getByLabelText("message.dictation.start"));
-  });
-}
+it("hands the typed reply to the composer for dictation from the mic", async () => {
+  const view = renderQuoteReplyInput();
+  const input = view.getByTestId("assistant-quote-reply-input");
+  fireEvent.change(input, { target: { value: "typed reply" } });
+  const mic = view.getByLabelText("message.dictation.start");
+  expect(mic.getAttribute("data-focusable")).toBe("false");
 
-describe("quoted-reply dictation input", () => {
-  it("inserts into the editable field and keeps the row open when recording blurs it", async () => {
-    const view = renderQuoteReplyInput();
-    const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "typed reply" } });
-    expect(view.getByLabelText("message.dictation.start").getAttribute("data-focusable")).toBe(
-      "false",
-    );
-    await startDictation(view);
+  await act(async () => fireEvent.click(mic));
 
-    expect(view.getAllByLabelText("message.dictation.insert")).toHaveLength(1);
-    expect(input.value).toBe("typed reply draft preview");
-    fireEvent.blur(input);
-    expect(view.onCancel).not.toHaveBeenCalled();
-    fireEvent.click(view.getByLabelText("message.dictation.insert"));
-
-    await waitFor(() => expect(input.value).toBe("typed reply spoken words"));
-    await waitFor(() => expect(document.activeElement).toBe(input));
-    expect(view.onSubmit).not.toHaveBeenCalled();
-  });
-
-  it("submits the completed reply once from the dictation arrow", async () => {
-    const view = renderQuoteReplyInput();
-    const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "typed reply" } });
-    await startDictation(view);
-    fireEvent.click(view.getByLabelText("message.dictation.insertAndSend"));
-
-    await waitFor(() => expect(view.onSubmit).toHaveBeenCalledOnce());
-    expect(view.onSubmit).toHaveBeenCalledWith("typed reply spoken words");
-    expect(view.onCancel).not.toHaveBeenCalled();
-  });
-
-  it("does not submit a failed confirmation when retry later inserts text", async () => {
-    dictationMock.failNextConfirmation = true;
-    const view = renderQuoteReplyInput();
-    const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "typed reply" } });
-    await startDictation(view);
-    fireEvent.click(view.getByLabelText("message.dictation.insertAndSend"));
-
-    const retry = await view.findByLabelText("message.dictation.retry");
-    expect(view.onSubmit).not.toHaveBeenCalled();
-    fireEvent.click(retry);
-
-    await waitFor(() => expect(input.value).toBe("typed reply retried words"));
-    expect(view.onSubmit).not.toHaveBeenCalled();
-  });
+  expect(view.onSubmit).toHaveBeenCalledExactlyOnceWith("typed reply", "dictate");
+  expect(view.onCancel).not.toHaveBeenCalled();
 });
 
 it("keeps a rejected reply editable and prevents duplicate submissions while pending", async () => {
