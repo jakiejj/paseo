@@ -209,6 +209,23 @@ pub fn append(home: &Path, rec: &UpgradeRecord) {
     }
 }
 
+/// Serving again after a failed trial did not work (a marked home whose
+/// holder died or stopped answering): add why to the failed attempt, so
+/// `paseo daemon upgrades` shows why no daemon runs.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub fn note_serve_again_failed(home: &Path, error: &anyhow::Error) {
+    tracing::error!("serving again after the failed upgrade: {error:#}");
+    if let Some(last) = history(home).pop()
+        && last.outcome == UpgradeOutcome::Fail
+    {
+        let reason = format!(
+            "{}; serving again failed and no daemon runs: {error:#}",
+            last.reason.as_deref().unwrap_or("the trial failed")
+        );
+        append(home, &last.with(UpgradeOutcome::Fail, Some(reason)));
+    }
+}
+
 /// Every record, oldest first; unreadable lines are skipped.
 pub fn history(home: &Path) -> Vec<UpgradeRecord> {
     std::fs::read_to_string(dir(home).join(HISTORY))

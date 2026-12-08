@@ -143,6 +143,50 @@ struct Row {
     cmdline: String,
 }
 
+impl Row {
+    /// The group is still the one we started: its leader has the recorded
+    /// identity, or the leader is gone and the group lives on.
+    fn ours(&self, live: &Option<(String, String)>) -> bool {
+        match live {
+            Some((started, cmdline)) => *started == self.started && *cmdline == self.cmdline,
+            None => group_alive(self.pgid),
+        }
+    }
+}
+
+fn recorded(c: &Connection) -> rusqlite::Result<Vec<Row>> {
+    let mut s = c.prepare("SELECT pid, pgid, started, cmdline FROM agent_processes")?;
+    let rows = s.query_map([], |r| {
+        Ok(Row {
+            pid: r.get(0)?,
+            pgid: r.get(1)?,
+            started: r.get(2)?,
+            cmdline: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The adapter process groups recorded in the database at `path` that
+/// [`reap`] would stop now, read without changing it.
+pub fn live_recorded(path: &std::path::Path) -> anyhow::Result<Vec<u32>> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    let table: bool = c.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='agent_processes'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !table {
+        return Ok(Vec::new());
+    }
+    Ok(recorded(&c)?
+        .into_iter()
+        .filter(|r| r.ours(&identity(r.pid)))
+        .map(|r| r.pgid)
+        .collect())
+}
+
 /// Kill adapter groups a previous daemon left running. Every row is removed;
 /// a group is signalled only when its leader is still the process we started
 /// (same start time and command line), or when the leader is gone but the group lives on (a
@@ -157,16 +201,7 @@ async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
     let rows: Vec<Row> = ctx
         .db
         .call(|c| {
-            let mut s = c.prepare("SELECT pid, pgid, started, cmdline FROM agent_processes")?;
-            let rows = s.query_map([], |r| {
-                Ok(Row {
-                    pid: r.get(0)?,
-                    pgid: r.get(1)?,
-                    started: r.get(2)?,
-                    cmdline: r.get(3)?,
-                })
-            })?;
-            let rows = rows.collect::<Result<Vec<_>, _>>()?;
+            let rows = recorded(c)?;
             c.execute("DELETE FROM agent_processes", [])?;
             Ok(rows)
         })
@@ -174,11 +209,7 @@ async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
     let mut doomed = vec![];
     for r in rows {
         let live = identity(r.pid);
-        let ours = match &live {
-            Some((started, cmdline)) => *started == r.started && *cmdline == r.cmdline,
-            None => group_alive(r.pgid),
-        };
-        if ours {
+        if r.ours(&live) {
             doomed.push(r.pgid);
         } else if live.is_some() {
             tracing::info!(

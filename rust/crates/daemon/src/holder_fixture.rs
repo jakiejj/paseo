@@ -47,9 +47,12 @@ struct WorkspaceParams {
 }
 
 fn holder_error(error: anyhow::Error) -> ApiError {
-    error
-        .downcast::<ApiError>()
-        .unwrap_or_else(|error| ApiError::unavailable(format!("agent holder: {error:#}")))
+    error.downcast::<ApiError>().unwrap_or_else(|error| {
+        ApiError::unavailable(format!(
+            "agent holder: {error:#}; agent calls stay fenced until this daemon attaches to \
+                 a holder again (see paseo daemon holder-status)"
+        ))
+    })
 }
 
 /// The home and the private store its ownership marker names.

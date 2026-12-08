@@ -101,6 +101,9 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
                 if let Err(e) = probe.check().await {
                     break Err(e);
                 }
+                if let Err(e) = holder_live(ctx).await {
+                    break Err(e);
+                }
                 let errors = crate::logfile::ERRORS.load(Ordering::Relaxed);
                 if errors > 0 {
                     break Err(format!("{errors} error(s) or panic(s) in the daemon log"));
@@ -130,6 +133,7 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
     };
     probe.close().await;
     res?;
+    holder_live(ctx).await?;
     if let Some(c) = canary {
         match c.await {
             Ok(Ok(())) => {}
@@ -150,6 +154,25 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
     if !missing.is_empty() {
         return Err(format!("cluster hosts not reachable again: {missing:?}"));
     }
+    Ok(())
+}
+
+/// A holder-attached candidate passes only while its holder answers the
+/// passive probe (no controller lease); a dead or hung holder fails the
+/// trial instead of being installed over.
+#[cfg(all(unix, feature = "holder-fixture"))]
+async fn holder_live(ctx: &Ctx) -> Result<(), String> {
+    if !crate::holder_attached(ctx) {
+        return Ok(());
+    }
+    crate::holder_probe(&ctx.config.home)
+        .await
+        .map(drop)
+        .map_err(|e| format!("agent holder: {e:#}"))
+}
+
+#[cfg(not(all(unix, feature = "holder-fixture")))]
+async fn holder_live(_: &Ctx) -> Result<(), String> {
     Ok(())
 }
 

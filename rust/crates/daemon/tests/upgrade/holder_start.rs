@@ -40,7 +40,7 @@ pub(super) fn command(home: &Path, args: &[&str]) -> Command {
     command
 }
 
-fn daemon(home: &Path, run: usize) -> anyhow::Result<Child> {
+pub(super) fn daemon(home: &Path, run: usize) -> anyhow::Result<Child> {
     Ok(command(
         home,
         &[
@@ -146,8 +146,10 @@ pub async fn daemon_starts_holder() -> anyhow::Result<()> {
     result
 }
 
-async fn run(home: &Path) -> anyhow::Result<()> {
-    // An isolated home after the storage cutover: an empty marked store.
+/// An isolated home after the storage cutover: an empty marked store, the
+/// fake Codex provider, and `extra` appended to config.toml. Returns the
+/// port and a client token.
+pub(super) async fn marked_home(home: &Path, extra: &str) -> anyhow::Result<(u16, String)> {
     let store = home.join(STORE);
     paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
     std::fs::create_dir(home.join("work"))?;
@@ -163,7 +165,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
              [terminals]\nagent_hooks = false\n\n\
              [agents]\nprobe = false\n\n\
              [agents.providers.codex]\nadapter = \"native\"\ncommand = {executable:?}\nargs = [\"app-server\"]\n\
-             env = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n",
+             env = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n{extra}",
         ),
     )?;
     let token = Ctx::open(Config::load(home)?)?
@@ -171,6 +173,12 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .issue_client(CLIENT)
         .await?
         .1;
+    Ok((port, token))
+}
+
+async fn run(home: &Path) -> anyhow::Result<()> {
+    let store = home.join(STORE);
+    let (port, token) = marked_home(home, "").await?;
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
     // The daemon finds no holder and starts one outside its own session.

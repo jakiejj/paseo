@@ -285,8 +285,18 @@ impl Controller {
     /// Check that the holder for `store` is running, authenticates this
     /// build and speaks its protocol, without taking the controller lease.
     pub async fn probe_store(home: &Path, store: &Path) -> anyhow::Result<u32> {
-        drop(handshake(home, Some(store), true).await?);
-        Ok(PROTOCOL)
+        Ok(Self::probe_peer(home, store).await?.0)
+    }
+
+    /// [`Self::probe_store`], also returning the pid of the process that
+    /// answered, when the platform reports it.
+    pub async fn probe_peer(home: &Path, store: &Path) -> anyhow::Result<(u32, Option<u32>)> {
+        let stream = handshake(home, Some(store), true).await?;
+        let pid = stream
+            .peer_cred()?
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok());
+        Ok((PROTOCOL, pid))
     }
 
     async fn connect_endpoint(home: &Path, store: Option<&Path>) -> anyhow::Result<Self> {

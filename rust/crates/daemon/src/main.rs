@@ -357,6 +357,12 @@ enum DaemonCmd {
     #[cfg(all(unix, feature = "holder-fixture"))]
     #[command(hide = true)]
     HolderRun,
+    /// Diagnose the home's agent session holder without changing anything,
+    /// and say whether starting the daemon again is safe (internal; fixture
+    /// builds only).
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[command(hide = true)]
+    HolderStatus,
     /// Move this stopped home's agent store to the agent session holder
     /// (internal; fixture builds only).
     #[cfg(all(unix, feature = "holder-fixture"))]
@@ -771,6 +777,8 @@ async fn daemon_run(
     use paseo_daemon::RunEnd;
     #[cfg(all(unix, feature = "holder-fixture"))]
     let mut process = process;
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    let mut handed_back = false;
     #[cfg(unix)]
     let (mut link, received) = if handover {
         let (l, r) = paseo_daemon::upgrade::handover::Link::connect()?;
@@ -809,7 +817,12 @@ async fn daemon_run(
             #[cfg(unix)]
             link: link.take(),
         };
-        let end = paseo_daemon::run_with(config.clone(), opts).await?;
+        let end = paseo_daemon::run_with(config.clone(), opts).await;
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        if handed_back && let Err(e) = &end {
+            paseo_daemon::upgrade::note_serve_again_failed(&config.home, e);
+        }
+        let end = end?;
         // Serving again after a handback attaches to the holder or fails closed.
         #[cfg(all(unix, feature = "holder-fixture"))]
         {
@@ -845,6 +858,10 @@ async fn daemon_run(
                     Verdict::Stop => return Ok(0),
                     Verdict::Fail => {
                         tracing::info!("serving again after the failed upgrade");
+                        #[cfg(all(unix, feature = "holder-fixture"))]
+                        {
+                            handed_back = true;
+                        }
                         lock = Some(acquire_lock(&config, Duration::from_secs(60)).await?);
                     }
                 }
@@ -964,6 +981,21 @@ async fn real_main() -> anyhow::Result<i32> {
         } => {
             let report = paseo_daemon::holder_cutover::run(&config.home, *fail_before_marker)?;
             println!("holder-cutover {}", serde_json::to_string(&report)?);
+            return Ok(0);
+        }
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderStatus,
+        } => {
+            let status = paseo_daemon::holder_status::status(&config.home).await?;
+            println!("holder-status {}", serde_json::to_string(&status)?);
+            println!(
+                "state: {} (retry: {:?})\n{}\n{}",
+                status.state.label(),
+                status.retry,
+                status.summary,
+                status.next
+            );
             return Ok(0);
         }
         #[cfg(all(unix, feature = "holder-fixture"))]

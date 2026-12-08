@@ -27,6 +27,9 @@ mod holder_owner;
 /// `paseo daemon holder-run`: the agent session holder of a marked home.
 #[cfg(all(unix, feature = "holder-fixture"))]
 pub use holder_owner::run as holder_run;
+/// `paseo daemon holder-status`: the read-only diagnosis of a marked home's holder.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub mod holder_status;
 pub mod listeners;
 pub mod logfile;
 pub mod pair;
@@ -110,10 +113,17 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
             marked && !sandbox,
             "the agent holder fixture requires a marked home"
         );
-        if process.holder_fixture_start {
-            holder_fixture::ensure_started(&config.home, &marker).await?;
+        // Fail closed with the diagnosis: a holder that may still run
+        // providers is never replaced from here.
+        if process.holder_fixture_start
+            && let Err(e) = holder_fixture::ensure_started(&config.home, &marker).await
+        {
+            return Err(holder_status::unavailable(&config.home, e).await);
         }
-        Some(holder_fixture::Front::connect(&config.home, &marker).await?)
+        match holder_fixture::Front::connect(&config.home, &marker).await {
+            Ok(front) => Some(front),
+            Err(e) => return Err(holder_status::unavailable(&config.home, e).await),
+        }
     } else {
         None
     };

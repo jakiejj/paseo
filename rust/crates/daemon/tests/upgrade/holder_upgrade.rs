@@ -17,7 +17,7 @@ use tokio::process::{Child, Command};
 use super::holder_boot::{TIMEOUT, provider_pid, provider_requests};
 use super::holder_prompt::{Fixture, count, queue, turn_texts};
 
-const UPGRADE: &str =
+pub(super) const UPGRADE: &str =
     "\n[upgrade]\ntrial_secs = 2\ndrain_secs = 1\nhealth_every_secs = 1\ncanary = false\n";
 const BEFORE: &str = "queued before the upgrade";
 // The fake provider scripts "fail", "hang", "crash", "question", "background" and "permission".
@@ -25,7 +25,7 @@ const TRIAL: &str = "queued during the rejected trial";
 const AFTER: &str = "queued after the handback";
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(120);
 
-fn clean_env(command: &mut Command, home: &Path) {
+pub(super) fn clean_env(command: &mut Command, home: &Path) {
     command
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("PASEO")))
@@ -44,18 +44,18 @@ fn daemon(bin: &Path, home: &Path) -> anyhow::Result<Child> {
         .spawn()?)
 }
 
-fn owner(home: &Path) -> Option<u32> {
+pub(super) fn owner(home: &Path) -> Option<u32> {
     paseo_daemon::pidfile::running(home).ok().flatten()
 }
 
-fn command_of(pid: u32) -> String {
+pub(super) fn command_of(pid: u32) -> String {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
         .unwrap_or_default()
 }
 
 /// The daemon that owns the home now, once it answers on the local socket.
-async fn local(home: &Path) -> anyhow::Result<Client> {
+pub(super) async fn local(home: &Path) -> anyhow::Result<Client> {
     tokio::time::timeout(OUTCOME_TIMEOUT, async {
         loop {
             if let Ok(client) = Client::connect_unix(&home.join("paseo.sock")).await
@@ -70,7 +70,7 @@ async fn local(home: &Path) -> anyhow::Result<Client> {
     .context("no daemon on the local socket")?
 }
 
-async fn record(
+pub(super) async fn record(
     home: &Path,
     attempt: &str,
     done: impl Fn(&UpgradeRecord) -> bool,
@@ -96,7 +96,7 @@ async fn outcome(home: &Path, attempt: &str) -> anyhow::Result<UpgradeRecord> {
     record(home, attempt, |r| r.outcome.finished()).await
 }
 
-async fn upgrade(local: &Client, params: Value) -> anyhow::Result<String> {
+pub(super) async fn upgrade(local: &Client, params: Value) -> anyhow::Result<String> {
     let started = local.call("daemon.upgrade.start", params, None).await?;
     Ok(started["attempt"]
         .as_str()
@@ -112,7 +112,7 @@ async fn texts(client: &Client, id: &Value) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-fn kill(pid: u32) -> anyhow::Result<()> {
+pub(super) fn kill(pid: u32) -> anyhow::Result<()> {
     let status = std::process::Command::new("kill")
         .args(["-KILL", &pid.to_string()])
         .status()?;

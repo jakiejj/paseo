@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 const PID_FILE: &str = "daemon.pid";
 
-fn path(home: &Path) -> PathBuf {
+pub(crate) fn path(home: &Path) -> PathBuf {
     home.join(PID_FILE)
 }
 

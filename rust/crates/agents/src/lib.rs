@@ -33,6 +33,8 @@ use std::sync::Arc;
 
 use paseo_core::{Ctx, Registry};
 
+/// Adapter process groups a store records that still run (for holder status).
+pub use crate::procs::live_recorded as live_adapter_groups;
 pub use crate::providers::{AgentsConfig, ProviderConfig};
 #[cfg(unix)]
 pub use crate::runtime::holder;
