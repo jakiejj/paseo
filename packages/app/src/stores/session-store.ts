@@ -95,7 +95,7 @@ export interface WorkspaceDescriptor {
   autoArchiveOnMerge?: boolean;
   /** Rust hosts: starred by the user (`workspace.update`), shared by every device. */
   favorite?: boolean;
-  /** Rust hosts: the tab the status comes from (`latestActiveTab`); null when there is none. */
+  /** Rust hosts: the tab that drives the status and opens from the sidebar (if one exists). */
   latestTab?: WorkspaceTab | null;
 }
 

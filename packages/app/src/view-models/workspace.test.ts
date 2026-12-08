@@ -7,7 +7,7 @@ import type {
   WireWorkspace,
 } from "@/subscriptions/wire";
 import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
-import { latestActiveTab, toWorkspaceDirectory, workspaceStatus } from "./workspace";
+import { workspaceLandingTab, toWorkspaceDirectory, workspaceStatus } from "./workspace";
 
 const project: WireProject = {
   id: "p1",
@@ -76,29 +76,34 @@ function terminal(activity: string | undefined): WireTerminal {
   };
 }
 
+function statusFor(
+  agents: readonly WireAgent[],
+  items: readonly WireAttention[],
+  terminals: readonly WireTerminal[],
+) {
+  return workspaceStatus(workspaceLandingTab(agents, terminals, items), items);
+}
+
 describe("workspaceStatus", () => {
   it("counts terminals like agents and ignores attention about the project or a thread", () => {
-    expect(workspaceStatus([], [attention("project_untrusted")], [])).toBe("done");
-    expect(workspaceStatus([], [attention("thread_post")], [])).toBe("done");
-    expect(workspaceStatus([], [], [terminal("running")])).toBe("running");
-    expect(workspaceStatus([], [], [terminal("needs_input")])).toBe("needs_input");
-    expect(workspaceStatus([], [attention("terminal_waiting")], [terminal("idle")])).toBe(
-      "attention",
-    );
-    expect(workspaceStatus([], [], [terminal("idle")])).toBe("done");
+    expect(statusFor([], [attention("project_untrusted")], [])).toBe("done");
+    expect(statusFor([], [attention("thread_post")], [])).toBe("done");
+    expect(statusFor([], [], [terminal("running")])).toBe("running");
+    expect(statusFor([], [], [terminal("needs_input")])).toBe("needs_input");
+    expect(statusFor([], [attention("terminal_waiting")], [terminal("idle")])).toBe("attention");
+    expect(statusFor([], [], [terminal("idle")])).toBe("done");
   });
 
-  it("takes the status of the latest active tab, not the most urgent one", () => {
+  it("uses the latest activity after checking for needs input", () => {
     const older = (status: WireAgent["status"]) => ({ ...agent("old", status), last_turn_at: 1 });
     const newer = (status: WireAgent["status"]) => ({ ...agent("new", status), last_turn_at: 9 });
-    // A blocked agent is older than an idle one: the dot is the idle one's.
-    expect(workspaceStatus([older("blocked"), newer("idle")], [], [])).toBe("done");
-    expect(workspaceStatus([older("idle"), newer("error")], [], [])).toBe("failed");
-    expect(
-      workspaceStatus([older("idle"), newer("starting")], [attention("agent_finished")], []),
-    ).toBe("running");
+    expect(statusFor([older("blocked"), newer("idle")], [], [])).toBe("needs_input");
+    expect(statusFor([older("idle"), newer("error")], [], [])).toBe("failed");
+    expect(statusFor([older("idle"), newer("starting")], [attention("agent_finished")], [])).toBe(
+      "running",
+    );
     // A done tab with attention about its work reads as attention.
-    expect(workspaceStatus([newer("idle")], [attention("agent_finished")], [])).toBe("attention");
+    expect(statusFor([newer("idle")], [attention("agent_finished")], [])).toBe("attention");
   });
 });
 
@@ -337,7 +342,7 @@ describe("cross-host project grouping", () => {
   });
 });
 
-describe("latestActiveTab", () => {
+describe("workspaceLandingTab", () => {
   const timedTerminal = (id: string, created_at: number, activity?: string) =>
     ({ ...terminalRow(id), created_at, activity }) as WireTerminal;
 
@@ -349,11 +354,11 @@ describe("latestActiveTab", () => {
       parent: "root",
     } as WireAgent;
     const shell = timedTerminal("term", 2_000, "running");
-    const tab = latestActiveTab([root, child], [shell]);
+    const tab = workspaceLandingTab([root, child], [shell], []);
     expect(tab).toMatchObject({ kind: "agent", id: "child", status: "running", activityAt: 3_000 });
     // A newer terminal beats both agents.
     expect(
-      latestActiveTab([root, child], [timedTerminal("newer", 9_000, "needs_input")]),
+      workspaceLandingTab([root, child], [timedTerminal("newer", 9_000, "needs_input")], []),
     ).toMatchObject({
       kind: "terminal",
       id: "newer",
@@ -365,21 +370,42 @@ describe("latestActiveTab", () => {
     const busy = { ...agent("old", "running"), last_turn_at: 1_000 };
     const idle = { ...agent("new", "idle"), last_turn_at: 5_000 };
     // The newest tab is idle, so the workspace reads done even though an older tab runs.
-    expect(workspaceStatus([busy, idle], [], [])).toBe("done");
-    expect(workspaceStatus([busy], [], [])).toBe("running");
+    expect(statusFor([busy, idle], [], [])).toBe("done");
+    expect(statusFor([busy], [], [])).toBe("running");
+  });
+
+  it("shows pending input and lands on the waiting agent even when its lifecycle reports idle", () => {
+    const waiting = { ...agent("waiting", "idle"), last_turn_at: 1_000 };
+    const done = { ...agent("done", "idle"), last_turn_at: 5_000 };
+    const question = { ...attention("permission_pending"), target: waiting.id };
+    const completion = { ...attention("agent_finished"), target: done.id };
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1")],
+      projects: [project],
+      agents: [waiting, done],
+      attention: [question, completion],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")).toMatchObject({
+      status: "needs_input",
+      latestTab: { kind: "agent", id: waiting.id, status: "needs_input" },
+      statusEnteredAt: new Date(5_000),
+    });
+    expect(statusFor([waiting, done], [completion], [])).toBe("attention");
   });
 
   it("ignores archived agents and returns null with no tabs", () => {
-    expect(latestActiveTab([{ ...agent("gone", "running", true) }], [])).toBeNull();
-    expect(latestActiveTab([], [])).toBeNull();
+    expect(workspaceLandingTab([{ ...agent("gone", "running", true) }], [], [])).toBeNull();
+    expect(workspaceLandingTab([], [], [])).toBeNull();
   });
 
   it("is not moved by a record change that is not a turn", () => {
     const a = { ...agent("a", "idle"), last_turn_at: 5_000, updated_at: 5_000 };
     const b = { ...agent("b", "idle"), last_turn_at: 4_000, updated_at: 4_000 };
     const renamed = { ...a, title: "renamed", updated_at: 99_000 };
-    expect(latestActiveTab([a, b], [])?.id).toBe("a");
-    expect(latestActiveTab([renamed, b], [])?.id).toBe("a");
+    expect(workspaceLandingTab([a, b], [], [])?.id).toBe("a");
+    expect(workspaceLandingTab([renamed, b], [], [])?.id).toBe("a");
   });
 
   it("is what the directory publishes as the workspace's latestTab and status", () => {

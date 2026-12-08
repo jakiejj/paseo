@@ -1,6 +1,5 @@
-// The tab a click on a workspace lands on when it names none. It is the workspace's latest active
-// tab, the one its sidebar dot is drawn from (`latestActiveTab`, carried on the descriptor). Restores,
-// history and explicit targets never use it (`navigation.ts`).
+// A workspace click without an explicit target opens the same tab that drives its sidebar dot.
+// Restores, history and explicit targets keep their own target (navigation.ts).
 
 import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";

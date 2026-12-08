@@ -22,7 +22,7 @@ const NOT_WORKSPACE_WORK = new Set(["project_untrusted", "thread_post"]);
 
 /**
  * One tab of a workspace that can carry activity: an agent (root or child) or a terminal. The
- * sidebar's dot and a click's landing tab both come from the same one (`latestActiveTab`), so they
+ * sidebar's dot and a click's landing tab both come from the same one (`workspaceLandingTab`), so they
  * cannot disagree.
  */
 export type WorkspaceTab =
@@ -43,25 +43,35 @@ function terminalTabStatus(terminal: WireTerminal): WorkspaceStatus {
 }
 
 /**
- * The workspace's latest active tab: the agent or terminal whose activity is most recent. An
- * agent's activity time is its last turn, else when it was created, so renames and model switches
- * never move it; a terminal's is when it was created. Ties keep the earlier tab. Null when the
- * workspace has no agent or terminal.
+ * Land on a tab that needs input first. Within each priority, use the last turn for an
+ * agent and creation time for a terminal. Ties keep the earlier tab.
  */
-export function latestActiveTab(
+export function workspaceLandingTab(
   agents: readonly WireAgent[],
   terminals: readonly WireTerminal[],
+  attention: readonly WireAttention[],
 ): WorkspaceTab | null {
+  const pending = new Set(
+    attention.filter((item) => item.kind === "permission_pending").map((item) => item.target),
+  );
   let best: WorkspaceTab | null = null;
   const consider = (tab: WorkspaceTab) => {
-    if (best === null || tab.activityAt > best.activityAt) best = tab;
+    const priority = Number(tab.status === "needs_input");
+    const bestPriority = Number(best?.status === "needs_input");
+    if (
+      !best ||
+      priority > bestPriority ||
+      (priority === bestPriority && tab.activityAt > best.activityAt)
+    ) {
+      best = tab;
+    }
   };
   for (const agent of agents) {
     if (agent.archived) continue;
     consider({
       kind: "agent",
       id: agent.id,
-      status: agentTabStatus(agent),
+      status: pending.has(agent.id) ? "needs_input" : agentTabStatus(agent),
       activityAt: agent.last_turn_at ?? agent.created_at,
     });
   }
@@ -77,15 +87,12 @@ export function latestActiveTab(
 }
 
 /**
- * The sidebar status of a workspace: the latest active tab's status. A done tab still reads as
- * attention while the workspace has attention items that are about its work.
+ * A done landing tab still reads as attention while the workspace has unread work.
  */
 export function workspaceStatus(
-  agents: readonly WireAgent[],
+  tab: WorkspaceTab | null,
   attention: readonly WireAttention[],
-  terminals: readonly WireTerminal[],
 ): WorkspaceStatus {
-  const tab = latestActiveTab(agents, terminals);
   if (tab && tab.status !== "done") return tab.status;
   if (attention.some((a) => !NOT_WORKSPACE_WORK.has(a.kind))) return "attention";
   return "done";
@@ -183,6 +190,7 @@ export function toWorkspaceDescriptor(
   // an open must not reorder the sidebar, the same as TypeScript's sort key.
   const activityAt = lastTurnAt(ctx.agents) ?? -Infinity;
   const promptAt = lastUserMessageAt(ctx.agents);
+  const landingTab = workspaceLandingTab(ctx.agents, ctx.terminals, ctx.attention);
   return {
     id: workspace.id,
     projectId: workspace.project_id,
@@ -201,9 +209,9 @@ export function toWorkspaceDescriptor(
     title: workspace.title || null,
     pinnedAt: null,
     labels: [],
-    status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
+    status: workspaceStatus(landingTab, ctx.attention),
     // The tab the status came from; a click lands on it (see `openTargetFor`).
-    latestTab: latestActiveTab(ctx.agents, ctx.terminals),
+    latestTab: landingTab,
     // The sidebar's Recent section reads this as the last agent activity: the newest turn, or null
     // when none has happened.
     statusEnteredAt: Number.isFinite(activityAt) ? new Date(activityAt) : null,
