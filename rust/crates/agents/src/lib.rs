@@ -30,23 +30,16 @@ mod subagents;
 mod timeline;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use paseo_core::{Ctx, Registry};
 
 pub use crate::providers::{AgentsConfig, ProviderConfig};
-pub use crate::runtime::{Agents, Drain, PromoteResult, PromptResult, QueuedPrompt};
+pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
 
-/// How often idle adapters are checked for shutdown, at most (a shorter
-/// `agents.idle_stop_secs` sweeps at half of it).
-const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
-
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
-    store::init_schema(ctx)?;
-    let agents = Arc::new(Agents::new(ctx.clone(), providers::Providers::load(ctx)?));
+    let agents = Arc::new(Agents::new(ctx.clone())?);
     ctx.services.put(agents.clone());
-    ctx.services.put(Arc::new(runtime::Drain::default()));
     ctx.services.put(Arc::new(jj::JjAgents::new(ctx)));
     let provider_llm: Arc<dyn paseo_core::services::ProviderLlm> =
         Arc::new(provider_llm::AgentProviderLlm {
@@ -79,27 +72,5 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         .services
         .get::<Agents>()
         .ok_or_else(|| anyhow::anyhow!("paseo-agents: init was not called"))?;
-    let reaped = procs::reap(ctx).await?;
-    if reaped > 0 {
-        tracing::info!("stopped {reaped} adapter(s) left by a previous daemon");
-    }
-    agents.recover().await?;
-    // Turns of adopted sessions continued in the provider's own CLI.
-    external_sessions::spawn(ctx.clone(), agents.clone());
-    // Learn the catalogs of providers never run here, so the first
-    // `provider.list` already has models (an npx cold start outlasts its wait).
-    let probing = agents.clone();
-    tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
-    let cancel = ctx.cancel.clone();
-    tokio::spawn(async move {
-        let every = (agents.idle_stop() / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
-        let mut tick = tokio::time::interval(every);
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tick.tick() => agents.stop_idle().await,
-            }
-        }
-    });
-    Ok(())
+    agents.start().await
 }

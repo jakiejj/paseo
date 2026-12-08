@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use paseo_core::{ApiResult, Caller, Ctx, ScopeProvider};
+use paseo_core::{ApiError, ApiResult, Caller, Ctx, ScopeProvider};
 use serde_json::json;
 
-use crate::store;
+use crate::runtime::Agents;
 
 /// Longest chain followed, in case of a corrupt cycle.
 const MAX_DEPTH: usize = 64;
@@ -33,7 +33,11 @@ pub struct Lineage {
 
 impl Lineage {
     pub async fn load(ctx: &Ctx) -> ApiResult<Self> {
-        let rows = store::lineage(ctx).await?;
+        let agents = ctx
+            .services
+            .get::<Agents>()
+            .ok_or_else(|| ApiError::internal("paseo-agents: init was not called"))?;
+        let rows = agents.lineage().await?;
         let mut local = HashMap::new();
         let mut by_workspace: HashMap<String, Vec<String>> = HashMap::new();
         for (id, ws, parent) in rows {

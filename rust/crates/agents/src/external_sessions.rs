@@ -33,7 +33,6 @@ use paseo_plugin::{TranscriptItem, Transcripts};
 
 use crate::runtime::{AGENTS_TOPIC, Agents};
 use crate::sessions;
-use crate::store;
 use crate::timeline::tool_detail;
 
 /// Quiet time after the last write before new lines are read: a turn's
@@ -141,7 +140,7 @@ async fn run(ctx: Ctx, agents: Arc<Agents>) -> anyhow::Result<()> {
 
 impl State {
     async fn reconcile_all(&mut self) {
-        let all = match store::list_agents(&self.ctx, None, None).await {
+        let all = match self.agents.list(None, None).await {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!("external session watch: listing agents: {e}");
@@ -253,10 +252,6 @@ impl State {
 }
 
 /// Whether the agent's own adapter is what writes the transcript now.
-async fn driving(agents: &Agents, id: &str) -> bool {
-    agents.get(id).await.is_ok_and(|rt| rt.driving())
-}
-
 /// One agent's transcript: catch up, then read after each burst of writes.
 async fn follow(
     ctx: Ctx,
@@ -267,7 +262,7 @@ async fn follow(
     mut rx: mpsc::UnboundedReceiver<()>,
     cancel: CancellationToken,
 ) {
-    let own = driving(&agents, &id).await;
+    let own = agents.driving(&id).await;
     sync_logged(&ctx, &agents, &id, &provider, &path, own).await;
     loop {
         tokio::select! {
@@ -276,7 +271,7 @@ async fn follow(
         }
         // Checked at each write, not only after the quiet time: the adapter
         // may have exited by then.
-        let mut own = driving(&agents, &id).await;
+        let mut own = agents.driving(&id).await;
         loop {
             tokio::select! {
                 () = cancel.cancelled() => return,
@@ -284,7 +279,7 @@ async fn follow(
                     if ev.is_none() {
                         return;
                     }
-                    own |= driving(&agents, &id).await;
+                    own |= agents.driving(&id).await;
                 }
                 () = tokio::time::sleep(DEBOUNCE) => break,
             }
@@ -347,9 +342,8 @@ async fn sync(
                 json!({"reason": "end_turn", "external": true}),
             ));
             let n = items.len();
-            let rt = agents.get(id).await?;
             // Refused while Paseo drives the session: the lines are its own.
-            if rt.append_external(items).await {
+            if agents.append_external(id, items).await? {
                 added = n;
             }
         }
@@ -801,7 +795,7 @@ mod tests {
         let ctx = Ctx::with_db(Config::load(home.path())?, Db::open_in_memory()?)?;
         let ws: Arc<dyn WorkspaceService> = Arc::new(OneWorkspace(repo.clone()));
         ctx.services.put(ws);
-        store::init_schema(&ctx)?;
+        let agents = Arc::new(Agents::new(ctx.clone())?);
 
         // The transcript as adopted: history already in the timeline.
         let path = sessions::claude_transcript(&claude_dir, &repo, "sess-1");
@@ -832,10 +826,6 @@ mod tests {
         };
         ctx.db.with(|c| store::save_agent(c, &agent, false))?;
 
-        let agents = Arc::new(Agents::new(
-            ctx.clone(),
-            crate::providers::Providers::load(&ctx)?,
-        ));
         spawn(ctx.clone(), agents.clone());
         // First sight: offset at the end, nothing imported.
         let deadline = Instant::now() + Duration::from_secs(10);

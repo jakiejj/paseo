@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::api::{check_descendant, scoped};
 use crate::providers::AgentsConfig;
-use crate::runtime::{AgentRt, Agents};
+use crate::runtime::Agents;
 
 /// `[agents] seed_max_chars` default (about 50k tokens).
 pub const DEFAULT_SEED_MAX_CHARS: usize = 200_000;
@@ -43,15 +43,6 @@ pub enum SeedMode {
     Full,
     /// A summary of the whole transcript (needs the LLM service).
     Summary,
-}
-
-impl SeedMode {
-    fn as_str(self) -> &'static str {
-        match self {
-            SeedMode::Full => "full",
-            SeedMode::Summary => "summary",
-        }
-    }
 }
 
 /// `agent.create`'s `seed`.
@@ -614,18 +605,6 @@ pub fn init_schema(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Start the new agent's timeline with `seeded_from` and keep the transcript
-/// for its first prompt.
-pub async fn attach(ctx: &Ctx, rt: &AgentRt, seed: Seed) -> ApiResult<()> {
-    store_pending(ctx, &rt.agent().id, &seed).await?;
-    rt.append(
-        TimelineKind::SeededFrom,
-        json!({"agent": seed.agent, "rev": seed.rev, "mode": seed.mode.as_str()}),
-    )
-    .await;
-    Ok(())
-}
-
 /// Keep `seed` for agent `agent_id`'s next prompt, replacing one still waiting.
 pub async fn store_pending(ctx: &Ctx, agent_id: &str, seed: &Seed) -> ApiResult<()> {
     let uri = format!("paseo://agent/{}/transcript?rev={}", seed.agent, seed.rev);
@@ -835,7 +814,12 @@ struct NewFrom<'a> {
 /// `agent.create` (on `host`) seeded from `source`, with its provider,
 /// model, mode and parent as defaults. Goes through `agent.create` so its
 /// scope and mode rules apply to the caller.
-async fn create_from(ctx: &Ctx, caller: &Caller, n: NewFrom<'_>) -> ApiResult<Agent> {
+async fn create_from(
+    ctx: &Ctx,
+    agents: &Agents,
+    caller: &Caller,
+    n: NewFrom<'_>,
+) -> ApiResult<Agent> {
     let src = n.source;
     let provider = n.provider.unwrap_or_else(|| src.provider.clone());
     let same = provider == src.provider;
@@ -854,8 +838,8 @@ async fn create_from(ctx: &Ctx, caller: &Caller, n: NewFrom<'_>) -> ApiResult<Ag
     }
     // The session options the source asked for (thinking level, ...) carry over on the same
     // provider; another provider's option ids mean nothing to it. `mode` travels as its own param.
-    if same && let Some(loaded) = crate::store::load_agent(ctx, &src.id).await? {
-        let mut options = loaded.options;
+    if same {
+        let mut options = agents.launch_options(&src.id).await?;
         options.remove("mode");
         if !options.is_empty() {
             p["options"] = json!(options);
@@ -889,8 +873,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ForkParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                let src = rt.agent();
+                let src = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let workspace_id = if p.worktree.unwrap_or(false) {
                     let ws = req.ctx.workspace(&src.workspace_id).await?;
                     let jj = req
@@ -922,6 +905,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     .unwrap_or_else(|| format!("{} (fork)", src.title));
                 create_from(
                     &req.ctx,
+                    &a,
                     &req.caller,
                     NewFrom {
                         source: &src,
@@ -950,9 +934,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: HandoffParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let src = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                let src = rt.agent();
                 if src.archived {
                     return Err(ApiError::conflict("agent is archived"));
                 }
@@ -971,6 +954,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 };
                 let new = create_from(
                     &req.ctx,
+                    &a,
                     &req.caller,
                     NewFrom {
                         source: &src,
@@ -986,12 +970,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 )
                 .await?;
                 let target = agent_ref(host.as_deref().unwrap_or(&req.ctx.host_id), &new.id);
-                rt.append(
-                    TimelineKind::System,
-                    json!({"text": format!("Handed off to agent {target}."), "handoff_to": target}),
-                )
-                .await;
-                a.archive(&rt).await?;
+                a.record_handoff(&src.id, &target).await?;
                 Ok(new)
             }
         },
@@ -1008,9 +987,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: RewindIdParams| {
             let a = a2.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                a.undo_rewind(&rt).await
+                a.undo_rewind(&p.id).await
             }
         },
     );
@@ -1023,9 +1002,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: RewindParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                a.rewind(&rt, p.rev, p.files).await
+                a.rewind(&p.id, p.rev, p.files).await
             }
         },
     );

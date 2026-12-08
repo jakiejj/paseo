@@ -122,18 +122,7 @@ impl Btw {
     }
 
     async fn open(self: &Arc<Self>, agent_id: &str, text: Option<String>) -> ApiResult<SideChat> {
-        let rt = self.agents.get(agent_id).await?;
-        let agent = rt.agent();
-        if agent.archived {
-            return Err(ApiError::conflict("the agent is archived"));
-        }
-        let Some(side) = self.agents.providers.side(&agent.provider) else {
-            return Err(ApiError::unsupported(format!(
-                "provider {} has no side chats",
-                agent.provider
-            )));
-        };
-        let open = rt.side_open().await?;
+        let (side, open, agent_updates) = self.agents.open_side_conversation(agent_id).await?;
         let id = paseo_core::ids::new_id("btw");
         let seq = self.next.fetch_add(1, Ordering::Relaxed);
         let entry = Arc::new(Entry::new(&id, agent_id, seq));
@@ -142,7 +131,7 @@ impl Btw {
             push_question(&entry, t);
         }
         let snapshot = entry.tx.borrow().clone();
-        self.close_with_agent(&entry, &id, rt.subscribe());
+        self.close_with_agent(&entry, &id, agent_updates);
         tokio::spawn(async move {
             let conv = match side.open(open).await {
                 Ok(c) => c,

@@ -37,12 +37,16 @@ use crate::elicitation;
 use crate::procs;
 use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
 use crate::seed::{RewindResult, RewindUndone};
-use crate::store::{self, Page};
+use crate::store;
+pub(crate) use crate::store::{Options as SessionOptions, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 
+mod catalog;
+mod control;
 mod steer;
 mod tasks;
-pub use steer::SteerResult;
+pub(crate) use control::Configuration;
+pub use steer::{PromoteBehavior, SteerResult};
 pub use tasks::BackgroundTask;
 
 pub const AGENTS_TOPIC: &str = "agents";
@@ -53,6 +57,8 @@ pub const TASKS_TOPIC: &str = "agent.tasks";
 /// Live adapters idle this long are stopped (`agents.idle_stop_secs`); the
 /// next prompt resumes them with `session/load`.
 const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
+/// Upper bound on the idle sweep interval.
+const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
 /// How long shutdown waits for an agent's state lock before giving up on it.
 const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
 /// An idle adapter's transcript writes count as its own for this long after
@@ -420,8 +426,9 @@ struct State {
     deferred_reply_done: bool,
 }
 
-pub struct AgentRt {
+struct AgentRt {
     ctx: Ctx,
+    draining: Arc<AtomicBool>,
     providers: Arc<Providers>,
     me: Weak<AgentRt>,
     st: tokio::sync::Mutex<State>,
@@ -504,6 +511,7 @@ impl AgentRt {
     fn new(
         ctx: Ctx,
         providers: Arc<Providers>,
+        draining: Arc<AtomicBool>,
         agent: Agent,
         auto_title: bool,
         next_index: u64,
@@ -515,6 +523,7 @@ impl AgentRt {
         agent.background_tasks = 0;
         let rt = Arc::new_cyclic(|me| AgentRt {
             ctx,
+            draining,
             providers,
             me: me.clone(),
             watch: watch::Sender::new(agent.clone()),
@@ -872,7 +881,7 @@ impl AgentRt {
     // ----- prompts and turns -----
 
     fn draining(&self) -> bool {
-        self.ctx.services.get::<Drain>().is_some_and(|d| d.on())
+        self.draining.load(Ordering::SeqCst)
     }
 
     pub async fn prompt(self: &Arc<Self>, p: Prompt) -> ApiResult<PromptResult> {
@@ -1425,7 +1434,7 @@ impl AgentRt {
     }
 
     /// The next queued prompt, taken off the queue. `None` while the daemon
-    /// drains for an upgrade ([`Drain`]): the queue stays for the next daemon.
+    /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
         if st.queue.is_empty() || self.draining() {
             return None;
@@ -3580,27 +3589,15 @@ impl Handler for AgentRt {
 
 // ----- the manager -----
 
-/// Set while the daemon drains for an upgrade handover: no new turn starts.
-/// Prompts queue (and stay queued, persisted, for the next daemon); turns
-/// already running go on to their end. A service on the [`Ctx`].
-#[derive(Default)]
-pub struct Drain(std::sync::atomic::AtomicBool);
-
-impl Drain {
-    pub fn set(&self, on: bool) {
-        self.0.store(on, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    pub fn on(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
+/// In-process interface for the agent runtime. The host authorizes requests
+/// before invoking operations on this owner.
 pub struct Agents {
     ctx: Ctx,
-    pub providers: Arc<Providers>,
+    pub(crate) providers: Arc<Providers>,
     map: Mutex<HashMap<String, Arc<AgentRt>>>,
     load_lock: tokio::sync::Mutex<()>,
+    draining: Arc<AtomicBool>,
+    operations: Mutex<HashMap<control::Operation, Weak<tokio::sync::Mutex<()>>>>,
     /// Set once [`Agents::shutdown`] has run; later calls wait for it.
     shut_down: tokio::sync::OnceCell<()>,
     /// Catalog probes started this run, by provider (see [`Agents::probe_catalogs`]).
@@ -3629,27 +3626,60 @@ pub struct NewAgent {
 }
 
 impl Agents {
-    pub fn new(ctx: Ctx, providers: Providers) -> Self {
-        Self {
+    pub(crate) fn new(ctx: Ctx) -> anyhow::Result<Self> {
+        store::init_schema(&ctx)?;
+        let providers = Arc::new(Providers::load(&ctx)?);
+        Ok(Self {
             ctx,
-            providers: Arc::new(providers),
+            providers,
             map: Mutex::new(HashMap::new()),
             load_lock: Default::default(),
+            draining: Default::default(),
+            operations: Default::default(),
             shut_down: Default::default(),
             probes: Default::default(),
             probe_stop: CancellationToken::new(),
             profile_usage: Default::default(),
+        })
+    }
+
+    pub(crate) async fn start(self: &Arc<Self>) -> anyhow::Result<()> {
+        let reaped = procs::reap(&self.ctx).await?;
+        if reaped > 0 {
+            tracing::info!("stopped {reaped} adapter(s) left by a previous daemon");
         }
+        self.recover().await?;
+        crate::external_sessions::spawn(self.ctx.clone(), self.clone());
+
+        let probing = self.clone();
+        tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
+        let agents = self.clone();
+        tokio::spawn(async move {
+            let every = (agents.idle_stop() / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
+            let mut tick = tokio::time::interval(every);
+            loop {
+                tokio::select! {
+                    _ = agents.ctx.cancel.cancelled() => break,
+                    _ = tick.tick() => agents.stop_idle().await,
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Keep queued prompts for the next daemon while running turns finish.
+    pub fn begin_drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    /// Resume new turns after an upgrade is aborted before handover.
+    pub fn end_drain(&self) {
+        self.draining.store(false, Ordering::SeqCst);
     }
 
     /// Inject the usage resolver. The first call wins: the daemon wires it once at startup.
     pub fn set_profile_usage(&self, usage: Arc<dyn paseo_plugin::usage::ProfileUsage>) {
         let _ = self.profile_usage.set(usage);
-    }
-
-    /// The usage resolver, when the daemon injected one.
-    pub fn profile_usage(&self) -> Option<&Arc<dyn paseo_plugin::usage::ProfileUsage>> {
-        self.profile_usage.get()
     }
 
     /// Learn the models and modes of every installed provider that has none
@@ -3711,20 +3741,18 @@ impl Agents {
         text: String,
         sender: &str,
     ) -> ApiResult<String> {
-        let rt = self.get(agent_id).await?;
-        let res = rt
-            .prompt(Prompt {
-                text,
-                images: vec![],
-                sender: sender.to_string(),
-                source: None,
-                switch: None,
-            })
-            .await?;
+        let prompt = Prompt {
+            text,
+            images: vec![],
+            sender: sender.to_string(),
+            source: None,
+            switch: None,
+        };
+        let res = self.prompt(agent_id, prompt, None).await?;
         Ok(res.prompt)
     }
 
-    pub async fn get(&self, id: &str) -> ApiResult<Arc<AgentRt>> {
+    async fn runtime(&self, id: &str) -> ApiResult<Arc<AgentRt>> {
         if let Some(rt) = self.cached(id) {
             return Ok(rt);
         }
@@ -3746,6 +3774,7 @@ impl Agents {
         let rt = AgentRt::new(
             self.ctx.clone(),
             self.providers.clone(),
+            self.draining.clone(),
             agent,
             auto_title,
             next,
@@ -3778,13 +3807,13 @@ impl Agents {
                 .iter()
                 .any(|c| a.capabilities.iter().any(|h| h == c) != want.iter().any(|w| w == c));
             if stale {
-                self.get(&a.id).await?;
+                self.runtime(&a.id).await?;
             }
         }
         Ok(())
     }
 
-    pub async fn create(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
+    async fn insert(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
         if !self.providers.exists(&n.provider) {
             return Err(ApiError::bad_request(format!(
                 "unknown provider {}",
@@ -3823,6 +3852,7 @@ impl Agents {
         let rt = AgentRt::new(
             self.ctx.clone(),
             self.providers.clone(),
+            self.draining.clone(),
             agent.clone(),
             auto_title,
             0,
@@ -3857,7 +3887,7 @@ impl Agents {
 
     /// Adopt a session started outside Paseo: `session/load` replays it into the timeline.
     pub async fn import(&self, n: NewAgent) -> ApiResult<Agent> {
-        let rt = self.create(n).await?;
+        let rt = self.insert(n).await?;
         {
             let mut st = rt.st.lock().await;
             st.busy = true;
@@ -3930,7 +3960,7 @@ impl Agents {
         let mut interrupted_count = 0;
         let mut resumable = 0;
         for (a, interrupted) in candidates {
-            let rt = self.get(&a.id).await?;
+            let rt = self.runtime(&a.id).await?;
             let will_reprompt = interrupted && cfg.resume_on_startup && a.session_id.is_some();
             let has_queued_work = !rt.queue().is_empty();
             if interrupted {
@@ -3958,7 +3988,7 @@ impl Agents {
         // is stale.
         for a in attention::list(&self.ctx).await? {
             if a.kind == AttentionKind::PermissionPending
-                && let Ok(rt) = self.get(&a.target).await
+                && let Ok(rt) = self.runtime(&a.target).await
             {
                 rt.close_orphaned_permissions().await;
             }
@@ -3975,7 +4005,8 @@ impl Agents {
 
     /// Delete an archived agent: its row, its timeline and its runtime. A
     /// live agent is `conflict` (archive it first).
-    pub async fn delete(&self, rt: &Arc<AgentRt>) -> ApiResult<()> {
+    pub(crate) async fn delete(&self, id: &str) -> ApiResult<()> {
+        let rt = self.runtime(id).await?;
         // Held until the row is gone: a `get` in between would reload it and
         // a later save would bring the agent back.
         let _load = self.load_lock.lock().await;
@@ -4162,7 +4193,7 @@ impl Agents {
             store::list_agents(&self.ctx, Some(workspace_id.to_string()), Some(false)).await?;
         let mut n = 0;
         for agent in live {
-            let rt = self.get(&agent.id).await?;
+            let rt = self.runtime(&agent.id).await?;
             if rt.agent().archived {
                 continue; // a cascade from an earlier one got it
             }
@@ -4175,12 +4206,8 @@ impl Agents {
     /// `agent.rewind` on `rt`. The children the retired rows spawned (created
     /// at or after the oldest of them) are archived with them: Paseo does not
     /// record which tool call spawned a child, so the time is the link.
-    pub async fn rewind(
-        &self,
-        rt: &Arc<AgentRt>,
-        rev: u64,
-        files: bool,
-    ) -> ApiResult<RewindResult> {
+    pub(crate) async fn rewind(&self, id: &str, rev: u64, files: bool) -> ApiResult<RewindResult> {
+        let rt = self.runtime(id).await?;
         let done = rt.rewind(rev, files).await?;
         let me = rt.agent();
         let mut retired_agents = vec![];
@@ -4190,8 +4217,8 @@ impl Agents {
                 if child.created_at < since || child.workspace_id != me.workspace_id {
                     continue;
                 }
-                let c = self.get(&child.id).await?;
-                self.archive(&c).await?;
+                let c = self.runtime(&child.id).await?;
+                self.archive_runtime(&c).await?;
                 retired_agents.push(child.id);
             }
         }
@@ -4205,10 +4232,11 @@ impl Agents {
     }
 
     /// `agent.rewind.undo` on `rt`: the children the rewind archived come back.
-    pub async fn undo_rewind(&self, rt: &Arc<AgentRt>) -> ApiResult<RewindUndone> {
+    pub(crate) async fn undo_rewind(&self, id: &str) -> ApiResult<RewindUndone> {
+        let rt = self.runtime(id).await?;
         let children = rt.undo_rewind().await?;
         for id in &children {
-            self.get(id).await?.unarchive().await?;
+            self.runtime(id).await?.unarchive().await?;
         }
         Ok(RewindUndone {
             agent: rt.agent(),
@@ -4218,7 +4246,11 @@ impl Agents {
 
     /// Archive an agent and, recursively, its live children on this host in
     /// the same workspace (spec 2.1). Children elsewhere are left alone.
-    pub async fn archive(&self, rt: &Arc<AgentRt>) -> ApiResult<Agent> {
+    pub(crate) async fn archive(&self, id: &str) -> ApiResult<Agent> {
+        self.archive_runtime(&self.runtime(id).await?).await
+    }
+
+    async fn archive_runtime(&self, rt: &Arc<AgentRt>) -> ApiResult<Agent> {
         let agent = rt.archive().await?;
         let mut stack = vec![agent.clone()];
         while let Some(parent) = stack.pop() {
@@ -4227,7 +4259,7 @@ impl Agents {
                 if child.workspace_id != parent.workspace_id {
                     continue;
                 }
-                match self.get(&child.id).await {
+                match self.runtime(&child.id).await {
                     // Open in a tab: the user is using it, so it stays as a root agent.
                     Ok(c) if !child.open_tabs.is_empty() => {
                         c.detach().await?;
@@ -5094,7 +5126,15 @@ mod tests {
             last_user_message_at: None,
             background_tasks: 0,
         };
-        let rt = AgentRt::new(ctx.clone(), providers, agent, false, 0, 0);
+        let rt = AgentRt::new(
+            ctx.clone(),
+            providers,
+            Default::default(),
+            agent,
+            false,
+            0,
+            0,
+        );
         let launch = crate::acp::Launch {
             command: "sleep".into(),
             args: vec!["30".into()],

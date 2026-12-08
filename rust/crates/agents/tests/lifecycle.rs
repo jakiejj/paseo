@@ -2166,7 +2166,12 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
 async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
     let e = env().await?;
     let params = json!({"workspace_id": WS, "provider": "fake", "prompt": "hi", "op": "op-1"});
-    let first: Agent = serde_json::from_value(e.call("agent.create", params.clone()).await?)?;
+    let (first, concurrent) = tokio::try_join!(
+        e.call("agent.create", params.clone()),
+        e.call("agent.create", params.clone()),
+    )?;
+    let first: Agent = serde_json::from_value(first)?;
+    assert_eq!(concurrent["id"], first.id);
     e.wait(&first.id).await?;
     let retry: Agent = serde_json::from_value(e.call("agent.create", params).await?)?;
     assert_eq!(first.id, retry.id);
@@ -2207,7 +2212,11 @@ async fn prompt_with_op_is_idempotent() -> anyhow::Result<()> {
         .await?,
     )?;
     let prompt = json!({"id": a.id, "text": "hi", "op": "p-1"});
-    let first = call(&ctx1, "agent.prompt", prompt.clone()).await?;
+    let (first, concurrent) = tokio::try_join!(
+        call(&ctx1, "agent.prompt", prompt.clone()),
+        call(&ctx1, "agent.prompt", prompt.clone()),
+    )?;
+    assert_eq!(first, concurrent);
     call(&ctx1, "agent.wait", json!({"id": a.id})).await?;
     let retry = call(&ctx1, "agent.prompt", prompt.clone()).await?;
     assert_eq!(first, retry);
@@ -5931,7 +5940,7 @@ async fn agent_profile_metadata_and_instructions_reach_the_provider() -> anyhow:
     let e = env().await?;
     let profile = json!({
         "id": "advisor", "name": "Advisor", "provider": "fake",
-        "model": "big", "mode": "plan", "thinking_option_id": "high",
+        "model": "m2", "mode": "plan", "thinking_option_id": "high",
         "notes": "Independent advice", "system_prompt": "Inspect the logs and explain.",
         "launch_options": {"feature": true},
     });

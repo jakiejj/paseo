@@ -4,7 +4,7 @@
 //!
 //! 1. **Preflight** ([`preflight`]): the candidate runs `--sandbox` on an
 //!    empty home and on a copy of this database; any failure ends here.
-//! 2. **Drain**: no turn starts ([`paseo_agents::Drain`]; prompts queue),
+//! 2. **Drain**: no turn starts ([`paseo_agents::Agents::begin_drain`]; prompts queue),
 //!    running turns finish (capped by `drain_secs`).
 //! 3. **Handover** ([`handover`]): this daemon shuts down as on SIGTERM but
 //!    keeps its process and listening sockets, snapshots the database and
@@ -781,8 +781,8 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         return Err("the daemon stopped".into());
     }
     // Turns stop starting before the history says so.
-    if let Some(d) = ctx.services.get::<paseo_agents::Drain>() {
-        d.set(true);
+    if let Some(agents) = ctx.services.get::<paseo_agents::Agents>() {
+        agents.begin_drain();
     }
     plan.record = plan.record.with(UpgradeOutcome::Draining, None);
     append(&home, &plan.record);
@@ -810,9 +810,9 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
                     .with(UpgradeOutcome::Aborted, Some(reason.clone())),
             );
             if !ctx.cancel.is_cancelled()
-                && let Some(d) = ctx.services.get::<paseo_agents::Drain>()
+                && let Some(agents) = ctx.services.get::<paseo_agents::Agents>()
             {
-                d.set(false);
+                agents.end_drain();
             }
             return Err(reason);
         }
@@ -835,12 +835,10 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
 
 /// Stop starting turns and wait (at most `cap`) for the running ones.
 pub async fn drain(ctx: &Ctx, cap: Duration) {
-    if let Some(d) = ctx.services.get::<paseo_agents::Drain>() {
-        d.set(true);
-    }
     let Some(agents) = ctx.services.get::<paseo_agents::Agents>() else {
         return;
     };
+    agents.begin_drain();
     let deadline = tokio::time::Instant::now() + cap;
     loop {
         let busy = agents.busy();

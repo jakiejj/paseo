@@ -3,10 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use paseo_plugin::usage::{ProfileTarget, ProfileUsageReport};
-use paseo_protocol::types::{Agent, AgentStatus, TimelineItem};
+use paseo_protocol::types::{Agent, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,14 +13,14 @@ use serde_json::{Value, json};
 use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
 use crate::runtime::{
-    AGENTS_TOPIC, AgentRt, Agents, ConfigOption, Image, NewAgent, PendingPermission, Prompt,
-    ReactionAnchor, Source, TIMELINE_TOPIC, merge_live,
+    AGENTS_TOPIC, Agents, ConfigOption, Configuration, Image, NewAgent, PendingPermission, Prompt,
+    ReactionAnchor, Source, TIMELINE_TOPIC,
 };
 use crate::runtime::{
-    BackgroundTask, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult, TASKS_TOPIC,
+    BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
+    TASKS_TOPIC,
 };
-use crate::sessions::ProviderSession;
-use crate::store::{self, Page};
+use crate::runtime::{Page, SessionOptions};
 use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
@@ -74,7 +73,7 @@ struct CreateParams {
     /// Session config options, applied at session start like `agent.set_option`:
     /// `{"thought_level": "high"}`.
     #[serde(default)]
-    options: store::Options,
+    options: SessionOptions,
     /// Parent agent, `<host>/<agent id>` (a bare id means this host). Agents
     /// creating children always get themselves.
     #[serde(default)]
@@ -157,14 +156,6 @@ struct PromoteParams {
     /// "Send now" does.
     #[serde(default)]
     behavior: PromoteBehavior,
-}
-
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PromoteBehavior {
-    #[default]
-    Steer,
-    Interrupt,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -252,7 +243,7 @@ struct ApplyConfigParams {
     model: Option<String>,
     mode: Option<String>,
     #[serde(default)]
-    options: store::Options,
+    options: SessionOptions,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -267,7 +258,7 @@ struct SwitchParams {
     mode: Option<String>,
     /// Session config options for the new session (by id or category).
     #[serde(default)]
-    options: store::Options,
+    options: SessionOptions,
     /// Sent once the switch is done. Required while a turn runs: the
     /// switch then waits in the queue with it.
     #[serde(default)]
@@ -386,31 +377,19 @@ const DEFAULT_SESSIONS: usize = 20;
 const MAX_SESSIONS: usize = 200;
 
 /// The agent, if `caller` may touch it (the agent-scope rule on `Caller`).
-/// The lock `agent.create` (keyed by workspace) and `agent.prompt` (keyed
-/// by `prompt:<agent id>`) hold while they look up and record an `op`.
-fn op_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let mut all = paseo_core::lock(&LOCKS);
-    // Drop locks nobody holds or waits on.
-    all.retain(|_, l| Arc::strong_count(l) > 1);
-    all.entry(key.to_string()).or_default().clone()
-}
-
 pub(crate) async fn scoped(
     ctx: &Ctx,
     agents: &Agents,
     caller: &Caller,
     id: &str,
-) -> ApiResult<Arc<AgentRt>> {
-    let rt = agents.get(id).await?;
-    if !ctx.allows_workspace(caller, &rt.agent().workspace_id).await {
+) -> ApiResult<Agent> {
+    let agent = agents.get(id).await?;
+    if !ctx.allows_workspace(caller, &agent.workspace_id).await {
         return Err(ApiError::forbidden(format!(
             "agent {id} is outside your scope"
         )));
     }
-    Ok(rt)
+    Ok(agent)
 }
 
 /// Where a prompt comes from: another agent's prompts go in an envelope.
@@ -419,7 +398,7 @@ async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
         return None;
     };
     let title = if host == &ctx.host_id {
-        agents.get(agent_id).await.ok().map(|rt| rt.agent().title)
+        agents.get(agent_id).await.ok().map(|agent| agent.title)
     } else {
         None
     };
@@ -436,7 +415,7 @@ async fn caller_agent(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Age
         return None;
     };
     if host == &ctx.host_id {
-        return agents.get(agent_id).await.ok().map(|rt| rt.agent());
+        return agents.get(agent_id).await.ok();
     }
     let v = ctx
         .call(caller, Some(host), "agent.get", json!({ "id": agent_id }))
@@ -684,28 +663,6 @@ struct SubagentTimelineParams {
     limit: Option<usize>,
 }
 
-/// The provider session an agent's subagents are read from, when its
-/// provider keeps transcripts and it has a session yet.
-async fn subagent_session(
-    ctx: &Ctx,
-    agents: &Agents,
-    agent: &Agent,
-) -> ApiResult<Option<subagents::Session>> {
-    let Some(session_id) = agent.session_id.clone() else {
-        return Ok(None);
-    };
-    let Some((transcripts, state_dir)) = agents.providers.transcripts(&agent.provider) else {
-        return Ok(None);
-    };
-    let cwd = ctx.workspace(&agent.workspace_id).await?.path;
-    Ok(Some(subagents::Session {
-        transcripts,
-        state_dir,
-        cwd: cwd.into(),
-        session_id,
-    }))
-}
-
 /// One `agent.timeline` delta (API.md "Streaming text goes out as appends").
 /// Built as JSON by `runtime::merge_live`; this type is its schema.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -735,25 +692,30 @@ struct ProfileKeyParams {
 
 /// V12 methods: timeline search and provider profiles.
 fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
+    let a = agents.clone();
     reg.method(
         "agent.search",
         MethodOpts::agent(
             "Full-text search over this host's timelines (messages and tool titles), best first",
         ),
-        move |req, p: SearchParams| async move {
-            if let Some(ws) = &p.workspace_id {
-                req.ctx.check_workspace(&req.caller, ws).await?;
+        move |req, p: SearchParams| {
+            let a = a.clone();
+            async move {
+                if let Some(ws) = &p.workspace_id {
+                    req.ctx.check_workspace(&req.caller, ws).await?;
+                }
+                let limit = p
+                    .limit
+                    .unwrap_or(search::DEFAULT_LIMIT)
+                    .clamp(1, search::MAX_LIMIT);
+                let mut hits = a
+                    .search(&p.query, p.workspace_id, p.archived, limit)
+                    .await?;
+                req.ctx
+                    .retain_in_scope(&req.caller, &mut hits, |h| &h.workspace_id)
+                    .await;
+                ApiResult::<Vec<search::SearchHit>>::Ok(hits)
             }
-            let limit = p
-                .limit
-                .unwrap_or(search::DEFAULT_LIMIT)
-                .clamp(1, search::MAX_LIMIT);
-            let mut hits =
-                search::search(&req.ctx, &p.query, p.workspace_id, p.archived, limit).await?;
-            req.ctx
-                .retain_in_scope(&req.caller, &mut hits, |h| &h.workspace_id)
-                .await;
-            ApiResult::<Vec<search::SearchHit>>::Ok(hits)
         },
     );
 
@@ -774,7 +736,7 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         move |req, p: profiles::Profile| {
             let a = a.clone();
             async move {
-                if !a.providers.exists(&p.provider) {
+                if !a.has_provider(&p.provider) {
                     return Err(ApiError::bad_request(format!(
                         "unknown provider {}",
                         p.provider
@@ -805,10 +767,7 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
                         model: profile.model.clone(),
                     })
                     .collect();
-                let reports = match a.profile_usage() {
-                    Some(usage) if !targets.is_empty() => usage.profile_usage(&targets).await,
-                    _ => Vec::new(),
-                };
+                let reports = a.profile_usage(&targets).await;
                 ApiResult::<AdvisorProfiles>::Ok(advisor_profiles(profiles, reports))
             }
         },
@@ -839,10 +798,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: ProviderListParams| {
             let a = a.clone();
             async move {
-                if p.probe.unwrap_or(true) {
-                    a.probe_catalogs(PROBE_WAIT).await;
-                }
-                ApiResult::<Vec<ProviderInfo>>::Ok(a.providers.list().await)
+                let probe = p.probe.unwrap_or(true).then_some(PROBE_WAIT);
+                ApiResult::<Vec<ProviderInfo>>::Ok(a.provider_catalog(probe).await)
             }
         },
     );
@@ -894,31 +851,25 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         }
                     }),
                 };
-                // Held until the row exists, so a concurrent retry with the same `op` finds it.
-                let lock = op_lock(&p.workspace_id);
-                let op = p.op.as_deref().map(str::trim).filter(|o| !o.is_empty());
-                let held = match op {
-                    Some(_) => Some(lock.lock().await),
+                let first_prompt = match p.prompt.filter(|t| !t.trim().is_empty()) {
+                    Some(text) => Some(Prompt {
+                        text,
+                        images: vec![],
+                        sender: req.caller.name().to_string(),
+                        source: source(&req.ctx, &a, &req.caller).await,
+                        switch: None,
+                    }),
                     None => None,
                 };
-                if let Some(op) = op
-                    && let Some(existing) = store::agent_by_op(&req.ctx, op).await?
-                {
-                    if existing.workspace_id != p.workspace_id {
-                        return Err(ApiError::conflict(format!(
-                            "op {op:?} already created an agent in another workspace"
-                        )));
+                let seed = async {
+                    match p.seed {
+                        Some(s) => crate::seed::build(&req.ctx, &req.caller, s).await.map(Some),
+                        None => Ok(None),
                     }
-                    return Ok(a.get(&existing.id).await?.agent());
-                }
-                // Read the source first: a bad seed must not leave an agent behind.
-                let seed = match p.seed {
-                    Some(s) => Some(crate::seed::build(&req.ctx, &req.caller, s).await?),
-                    None => None,
                 };
-                let rt = a
-                    .create(NewAgent {
-                        workspace_id: p.workspace_id.clone(),
+                a.create(
+                    NewAgent {
+                        workspace_id: p.workspace_id,
                         provider: p.provider,
                         title: p.title.filter(|t| !t.trim().is_empty()),
                         model: p.model,
@@ -928,40 +879,32 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         cwd: None,
                         options: p.options,
                         system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
-                        create_op: op.map(String::from),
-                    })
-                    .await?;
-                if let Some(seed) = seed {
-                    crate::seed::attach(&req.ctx, &rt, seed).await?;
-                }
-                drop(held);
-                if let Some(text) = p.prompt.filter(|t| !t.trim().is_empty()) {
-                    rt.prompt(Prompt {
-                        text,
-                        images: vec![],
-                        sender: req.caller.name().to_string(),
-                        source: source(&req.ctx, &a, &req.caller).await,
-                        switch: None,
-                    })
-                    .await?;
-                }
-                ApiResult::<Agent>::Ok(rt.agent())
+                        create_op: p.op,
+                    },
+                    seed,
+                    first_prompt,
+                )
+                .await
             }
         },
     );
 
+    let a = agents.clone();
     reg.method(
         "agent.list",
         MethodOpts::agent("List agents, optionally by workspace and archived state").mcp(),
-        move |req, p: ListParams| async move {
-            if let Some(ws) = &p.workspace_id {
-                req.ctx.check_workspace(&req.caller, ws).await?;
+        move |req, p: ListParams| {
+            let a = a.clone();
+            async move {
+                if let Some(ws) = &p.workspace_id {
+                    req.ctx.check_workspace(&req.caller, ws).await?;
+                }
+                let mut all = a.list(p.workspace_id, p.archived).await?;
+                req.ctx
+                    .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
+                    .await;
+                ApiResult::<Vec<Agent>>::Ok(all)
             }
-            let mut all = store::list_agents(&req.ctx, p.workspace_id, p.archived).await?;
-            req.ctx
-                .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
-                .await;
-            ApiResult::<Vec<Agent>>::Ok(all)
         },
     );
 
@@ -971,9 +914,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent("One agent: its status, provider, model, mode and title").mcp(),
         move |req, p: IdParams| {
             let a = a.clone();
-            async move {
-                ApiResult::<Agent>::Ok(scoped(&req.ctx, &a, &req.caller, &p.id).await?.agent())
-            }
+            async move { scoped(&req.ctx, &a, &req.caller, &p.id).await }
         },
     );
 
@@ -987,38 +928,16 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.text.trim().is_empty() && p.images.is_empty() {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                // Held until the result is recorded, so a concurrent retry finds it.
-                let lock = op_lock(&format!("prompt:{}", p.id));
-                let op = p.op.as_deref().map(str::trim).filter(|o| !o.is_empty());
-                let _held = match op {
-                    Some(op) => {
-                        let held = lock.lock().await;
-                        if let Some(first) = store::prompt_op(&req.ctx, &p.id, op).await? {
-                            return serde_json::from_value(first).map_err(internal);
-                        }
-                        Some(held)
-                    }
-                    None => None,
+                let prompt = Prompt {
+                    text: p.text,
+                    images: p.images,
+                    sender: req.caller.name().to_string(),
+                    source: source(&req.ctx, &a, &req.caller).await,
+                    switch: None,
                 };
-                let res = rt
-                    .prompt_with_op(
-                        Prompt {
-                            text: p.text,
-                            images: p.images,
-                            sender: req.caller.name().to_string(),
-                            source: source(&req.ctx, &a, &req.caller).await,
-                            switch: None,
-                        },
-                        op,
-                    )
-                    .await?;
-                if let Some(op) = op.filter(|_| !res.queued) {
-                    let v = serde_json::to_value(&res).map_err(internal)?;
-                    store::save_prompt_op(&req.ctx, &p.id, op, &v).await?;
-                }
-                Ok(res)
+                a.prompt(&p.id, prompt, p.op.as_deref()).await
             }
         },
     );
@@ -1042,12 +961,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.anchor.as_ref().is_some_and(|a| a.quote.trim().is_empty()) {
                     return Err(ApiError::bad_request("empty anchor"));
                 }
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                rt.react(
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.react(
+                    &p.id,
                     &p.item,
                     emoji,
                     p.anchor,
-                    req.caller.name(),
                     Prompt {
                         text: p.text,
                         images: vec![],
@@ -1068,10 +987,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                rt.cancel(req.caller.name()).await?;
-                ApiResult::<Agent>::Ok(rt.agent())
+                a.cancel(&p.id, req.caller.name()).await
             }
         },
     );
@@ -1083,8 +1001,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                ApiResult::<Vec<QueuedPrompt>>::Ok(rt.queue())
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.queue(&p.id).await
             }
         },
     );
@@ -1098,8 +1016,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: PromoteParams| {
             let a = a.clone();
             async move {
-                let rt = a.get(&p.id).await?;
-                rt.promote(&p.prompt, req.caller.name(), p.behavior).await
+                a.promote(&p.id, &p.prompt, req.caller.name(), p.behavior)
+                    .await
             }
         },
     );
@@ -1111,8 +1029,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: QueuedParams| {
             let a = a.clone();
             async move {
-                let rt = a.get(&p.id).await?;
-                let queue = rt.remove_queued(&p.prompt).await?;
+                let queue = a.remove_queued(&p.id, &p.prompt).await?;
                 ApiResult::<QueueResult>::Ok(QueueResult { queue })
             }
         },
@@ -1140,8 +1057,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: RespondParams| {
             let a = a.clone();
             async move {
-                let rt = a.get(&p.id).await?;
-                rt.respond(
+                a.respond(
+                    &p.id,
                     &p.request_id,
                     &p.option_id,
                     p.answers.as_ref(),
@@ -1158,11 +1075,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::client("Switch the agent's model"),
         move |_req, p: ModelParams| {
             let a = a.clone();
-            async move {
-                let lock = op_lock(&format!("config:{}", p.id));
-                let _guard = lock.lock().await;
-                a.get(&p.id).await?.set_model(&p.model).await
-            }
+            async move { a.configure(&p.id, Configuration::Model(p.model)).await }
         },
     );
 
@@ -1172,11 +1085,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::client("Switch the agent's mode"),
         move |_req, p: ModeParams| {
             let a = a.clone();
-            async move {
-                let lock = op_lock(&format!("config:{}", p.id));
-                let _guard = lock.lock().await;
-                a.get(&p.id).await?.set_mode(&p.mode).await
-            }
+            async move { a.configure(&p.id, Configuration::Mode(p.mode)).await }
         },
     );
 
@@ -1189,9 +1098,14 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: OptionParams| {
             let a = a.clone();
             async move {
-                let lock = op_lock(&format!("config:{}", p.id));
-                let _guard = lock.lock().await;
-                a.get(&p.id).await?.set_option(&p.key, &p.value).await
+                a.configure(
+                    &p.id,
+                    Configuration::Option {
+                        key: p.key,
+                        value: p.value,
+                    },
+                )
+                .await
             }
         },
     );
@@ -1203,22 +1117,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: ApplyConfigParams| {
             let a = a.clone();
             async move {
-                let lock = op_lock(&format!("config:{}", p.id));
-                let _guard = lock.lock().await;
-                let rt = a.get(&p.id).await?;
-                if rt.agent().provider != p.provider {
-                    return Err(ApiError::conflict("the agent's provider changed"));
-                }
-                if let Some(model) = p.model {
-                    rt.set_model(&model).await?;
-                }
-                if let Some(mode) = p.mode {
-                    rt.set_mode(&mode).await?;
-                }
-                for (key, value) in p.options {
-                    rt.set_option(&key, &value).await?;
-                }
-                Ok(rt.agent())
+                let config = ProviderSwitch {
+                    provider: p.provider,
+                    model: p.model,
+                    mode: p.mode,
+                    options: p.options,
+                };
+                a.configure(&p.id, Configuration::Apply(config)).await
             }
         },
     );
@@ -1232,9 +1137,6 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: SwitchParams| {
             let a = a.clone();
             async move {
-                let lock = op_lock(&format!("config:{}", p.id));
-                let _guard = lock.lock().await;
-                let rt = a.get(&p.id).await?;
                 let text = p.prompt.unwrap_or_default();
                 let prompt = (!text.trim().is_empty() || !p.images.is_empty()).then(|| Prompt {
                     text,
@@ -1249,7 +1151,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     mode: p.mode.filter(|m| !m.trim().is_empty()),
                     options: p.options,
                 };
-                rt.switch_provider(sw, prompt, None).await
+                a.switch_provider(&p.id, sw, prompt).await
             }
         },
     );
@@ -1262,7 +1164,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: IdParams| {
             let a = a.clone();
             async move {
-                let options = a.get(&p.id).await?.options().await;
+                let options = a.options(&p.id).await?;
                 ApiResult::Ok(OptionsList { options })
             }
         },
@@ -1277,22 +1179,18 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: CommandsParams| {
             let a = a.clone();
             async move {
-                let (provider, cwd) = match p.id {
+                let commands = match p.id {
                     Some(id) => {
-                        let agent = scoped(&req.ctx, &a, &req.caller, &id).await?.agent();
-                        if let Some(list) = crate::commands::of_agent(&req.ctx, &id, &agent.provider).await? {
-                            return ApiResult::Ok(CommandsList { commands: list });
-                        }
-                        let ws = req.ctx.workspace(&agent.workspace_id).await?;
-                        (agent.provider, ws.path)
+                        let agent = scoped(&req.ctx, &a, &req.caller, &id).await?;
+                        a.commands(&agent).await?
                     }
-                    None => (
-                        p.provider
-                            .ok_or_else(|| ApiError::bad_request("give `id`, or `provider` and `cwd`"))?,
-                        p.cwd.unwrap_or_default(),
-                    ),
+                    None => {
+                        let provider = p.provider.ok_or_else(|| {
+                            ApiError::bad_request("give `id`, or `provider` and `cwd`")
+                        })?;
+                        a.provider_commands(&provider, &p.cwd.unwrap_or_default()).await?
+                    }
                 };
-                let commands = crate::commands::of_provider(&req.ctx, &provider, &cwd).await?;
                 ApiResult::Ok(CommandsList { commands })
             }
         },
@@ -1308,9 +1206,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                a.archive(&rt).await
+                a.archive(&p.id).await
             }
         },
     );
@@ -1337,8 +1235,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: TabParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                rt.set_open_tab(&p.client, p.open).await
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.set_open_tab(&p.id, &p.client, p.open).await
             }
         },
     );
@@ -1350,13 +1248,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let agent = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                let agent = rt.agent();
                 if agent.archived {
                     check_unarchivable_workspace(&req.ctx, &agent.workspace_id).await?;
                 }
-                rt.unarchive().await
+                a.unarchive(&p.id).await
             }
         },
     );
@@ -1368,9 +1265,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: RenameParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                rt.rename(&p.title).await
+                a.rename(&p.id, &p.title).await
             }
         },
     );
@@ -1382,9 +1279,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                a.delete(&rt).await?;
+                a.delete(&p.id).await?;
                 Ok::<_, ApiError>(Deleted { deleted: p.id })
             }
         },
@@ -1400,12 +1297,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: WaitParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let timeout = p
                     .timeout_ms
                     .map(Duration::from_millis)
                     .unwrap_or(DEFAULT_WAIT);
-                ApiResult::<Agent>::Ok(rt.wait(Some(timeout)).await)
+                a.wait(&p.id, timeout).await
             }
         },
     );
@@ -1420,13 +1317,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: TimelineParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
                 let page = match p.after {
                     Some(after) => Page::After(Some(after), Some(limit)),
                     None => Page::Before(None, limit),
                 };
-                let items = rt.items(page).await?;
+                let items = a.timeline(&p.id, page).await?;
                 ApiResult::Ok(match p.format {
                     crate::seed::TimelineFormat::Json => crate::seed::TimelineGet::Items(items),
                     crate::seed::TimelineFormat::Markdown => crate::seed::TimelineGet::Markdown {
@@ -1446,10 +1343,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: PageParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
                 // One extra tells whether there is more.
-                let mut items = rt.items(Page::Before(p.before, limit + 1)).await?;
+                let mut items = a.timeline(&p.id, Page::Before(p.before, limit + 1)).await?;
                 let has_more = items.len() as u64 > limit;
                 if has_more {
                     items.remove(0);
@@ -1471,10 +1368,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let pending: Vec<PendingPermission> = match &p.id {
                     Some(id) => {
-                        scoped(&req.ctx, &a, &req.caller, id)
-                            .await?
-                            .pending_permissions()
-                            .await
+                        scoped(&req.ctx, &a, &req.caller, id).await?;
+                        a.permissions(id).await?
                     }
                     None => {
                         let mut visible = vec![];
@@ -1501,27 +1396,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ImportParams| {
             let a = a.clone();
             async move {
-                // The session ran in the workspace's directory, or in the
-                // `cwd` the caller names inside it. The agent then runs in
-                // that folder, so the provider resumes the session there.
+                // Keep the provider's session in the directory it originally ran in.
                 let root = req.ctx.workspace(&p.workspace_id).await?.path;
                 let cwd = import_cwd(&root, p.cwd.as_deref())?;
-                // A provider whose transcripts we can read: check the session ran there.
-                if let Some((transcripts, dir)) = a.providers.transcripts(&p.provider) {
-                    let (id, look) = (p.session_id.clone(), cwd.clone());
-                    let found =
-                        tokio::task::spawn_blocking(move || transcripts.ran_in(&dir, &look, &id))
-                            .await
-                            .map_err(internal)?;
-                    if !found {
-                        return Err(ApiError::bad_request(format!(
-                            "no {} session {} in {}",
-                            p.provider,
-                            p.session_id,
-                            cwd.display()
-                        )));
-                    }
-                }
+                a.verify_session(&cwd, &p.provider, &p.session_id).await?;
                 let root_dir = std::fs::canonicalize(&root).map_err(internal)?;
                 let subfolder = (cwd != root_dir).then(|| cwd.to_string_lossy().into_owned());
                 a.import(NewAgent {
@@ -1558,49 +1436,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         return Err(ApiError::bad_request("give workspace_id or cwd"));
                     }
                 };
-                if let Some(id) = &p.provider
-                    && !a.providers.exists(id)
-                {
-                    return Err(ApiError::bad_request(format!("unknown provider {id}")));
-                }
                 let limit = p.limit.unwrap_or(DEFAULT_SESSIONS).clamp(1, MAX_SESSIONS);
-                let wanted: Vec<_> = a
-                    .providers
-                    .ids()
-                    .into_iter()
-                    .filter(|id| p.provider.as_ref().is_none_or(|p| p == id))
-                    .filter_map(|id| {
-                        let (transcripts, dir) = a.providers.transcripts(&id)?;
-                        Some((id, transcripts, dir))
-                    })
-                    .collect();
-                // Hidden: sessions an agent here already resumes.
-                let adopted: std::collections::HashSet<(String, String)> =
-                    store::list_agents(&req.ctx, None, None)
-                        .await?
-                        .into_iter()
-                        .filter_map(|ag| Some((ag.provider, ag.session_id?)))
-                        .collect();
-                let mut found = tokio::task::spawn_blocking(move || {
-                    let mut all = vec![];
-                    for (id, transcripts, dir) in wanted {
-                        all.extend(
-                            transcripts
-                                .list(&dir, std::path::Path::new(&cwd), limit.saturating_add(adopted.len()))
-                                .into_iter()
-                                .map(|s| ProviderSession::new(&id, s))
-                                .filter(|s| {
-                                    !adopted.contains(&(s.provider.clone(), s.session_id.clone()))
-                                }),
-                        );
-                    }
-                    all
-                })
-                .await
-                .map_err(internal)?;
-                found.sort_by_key(|s| std::cmp::Reverse(s.last_activity_at));
-                found.truncate(limit);
-                ApiResult::<Vec<ProviderSession>>::Ok(found)
+                a.provider_sessions(cwd, p.provider, limit).await
             }
         },
     );
@@ -1618,10 +1455,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.text.trim().is_empty() && p.images.is_empty() {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                let r: SteerResult = rt
-                    .steer(Prompt {
+                let r: SteerResult = a
+                    .steer(&p.id, Prompt {
                         text: p.text,
                         images: p.images,
                         sender: req.caller.name().to_string(),
@@ -1643,8 +1480,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: TaskListParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                rt.tasks().await
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.tasks(&p.id).await
             }
         },
     );
@@ -1658,8 +1495,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: TaskStopParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                rt.stop_task(p.task_id.as_deref()).await?;
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.stop_task(&p.id, p.task_id.as_deref()).await?;
                 Ok(paseo_core::Done::ok())
             }
         },
@@ -1676,23 +1513,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: SubagentListParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                let agent = rt.agent();
-                let subagents = match subagent_session(&req.ctx, &a, &agent).await? {
-                    Some(s) => tokio::task::spawn_blocking(move || subagents::list(&s))
-                        .await
-                        .map_err(internal)?,
-                    None => vec![],
-                };
-                let busy = matches!(
-                    agent.status,
-                    AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
-                );
-                let active = busy
-                    || subagents
-                        .iter()
-                        .any(|s| s.status == subagents::SubagentStatus::Running);
-                Ok(subagents::SubagentList { subagents, active })
+                let agent = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.subagents(&agent).await
             }
         },
     );
@@ -1704,39 +1526,25 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: SubagentTimelineParams| {
             let a = a.clone();
             async move {
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                let agent = rt.agent();
-                let not_found = || ApiError::not_found(format!("subagent {}", p.subagent));
-                let s = subagent_session(&req.ctx, &a, &agent)
-                    .await?
-                    .ok_or_else(not_found)?;
+                let agent = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let page = subagents::Page {
                     after: p.after,
                     before: p.before,
                     limit: p.limit,
                 };
-                let (agent_id, sub) = (agent.id.clone(), p.subagent.clone());
-                tokio::task::spawn_blocking(move || subagents::timeline(&s, &agent_id, &sub, page))
-                    .await
-                    .map_err(internal)?
-                    .ok_or_else(not_found)
+                a.subagent_timeline(&agent, &p.subagent, page).await
             }
         },
     );
     reg.capability("provider_subagents");
 
+    let a = agents.clone();
     reg.topic::<Empty, _, _>(
         AGENTS_TOPIC,
         MethodOpts::client("Agents: snapshot then upsert deltas"),
-        |req| async move {
-            let ctx = req.ctx.clone();
-            let snap = Box::pin(async move {
-                serde_json::to_value(store::list_agents(&ctx, None, None).await?).map_err(internal)
-            });
-            req.ctx
-                .changes
-                .subscribe(AGENTS_TOPIC, Some(""), req.from, snap)
-                .await
+        move |req| {
+            let a = a.clone();
+            async move { a.subscribe_agents(req.from).await }
         },
     );
     reg.topic_events::<Vec<Agent>, paseo_protocol::CollectionChange<Agent>>(AGENTS_TOPIC);
@@ -1752,23 +1560,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let p: IdParams = serde_json::from_value(req.params)
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                let mut rx = rt.queue_watch();
-                let snapshot = serde_json::to_value(&*rx.borrow_and_update()).map_err(internal)?;
-                let events = futures::stream::unfold((rx, 0u64), |(mut rx, seq)| async move {
-                    rx.changed().await.ok()?;
-                    let delta = serde_json::to_value(&*rx.borrow_and_update()).ok()?;
-                    let seq = seq + 1;
-                    Some((paseo_core::SubEvent::Delta { seq, delta }, (rx, seq)))
-                })
-                .boxed();
-                Ok(paseo_core::Subscription {
-                    snapshot: Some(snapshot),
-                    seq: 0,
-                    binary: false,
-                    watch: None,
-                    events,
-                })
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.subscribe_queue(&p.id).await
             }
         },
     );
@@ -1785,23 +1578,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let p: IdParams = serde_json::from_value(req.params)
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                let mut rx = rt.tasks_watch();
-                let snapshot = serde_json::to_value(&*rx.borrow_and_update()).map_err(internal)?;
-                let events = futures::stream::unfold((rx, 0u64), |(mut rx, seq)| async move {
-                    rx.changed().await.ok()?;
-                    let delta = serde_json::to_value(&*rx.borrow_and_update()).ok()?;
-                    let seq = seq + 1;
-                    Some((paseo_core::SubEvent::Delta { seq, delta }, (rx, seq)))
-                })
-                .boxed();
-                Ok(paseo_core::Subscription {
-                    snapshot: Some(snapshot),
-                    seq: 0,
-                    binary: false,
-                    watch: None,
-                    events,
-                })
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.subscribe_tasks(&p.id).await
             }
         },
     );
@@ -1818,23 +1596,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let p: TimelineSubParams = serde_json::from_value(req.params)
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
-                let rt = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                // Before the snapshot, so no live version is missed.
-                let live = rt.live_items();
-                let page = match p.since_rev {
-                    Some(rev) => Page::SinceRev(rev),
-                    None => Page::After(None, None),
-                };
-                let snap = Box::pin(async move {
-                    serde_json::to_value(rt.items(page).await?).map_err(internal)
-                });
-                let mut sub = req
-                    .ctx
-                    .changes
-                    .subscribe(TIMELINE_TOPIC, Some(&p.id), req.from, snap)
-                    .await?;
-                let events = std::mem::replace(&mut sub.events, futures::stream::empty().boxed());
-                sub.events = merge_live(events, live, sub.seq);
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let mut sub = a.subscribe_timeline(&p.id, req.from, p.since_rev).await?;
                 sub.watch = Some(p.id);
                 Ok(sub)
             }

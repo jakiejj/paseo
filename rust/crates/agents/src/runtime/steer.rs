@@ -17,6 +17,14 @@ pub struct SteerResult {
     pub prompt: Option<PromptResult>,
 }
 
+#[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromoteBehavior {
+    #[default]
+    Steer,
+    Interrupt,
+}
+
 impl AgentRt {
     fn can_steer(st: &State) -> bool {
         st.agent.capabilities.iter().any(|c| c == "steer")
@@ -63,10 +71,10 @@ impl AgentRt {
         self: &Arc<Self>,
         prompt: &str,
         by: &str,
-        behavior: crate::api::PromoteBehavior,
+        behavior: PromoteBehavior,
     ) -> ApiResult<PromoteResult> {
         // `interrupt` skips steering: the prompt goes to the front and the turn is cancelled.
-        if behavior == crate::api::PromoteBehavior::Interrupt {
+        if behavior == PromoteBehavior::Interrupt {
             return self.promote_by_cancel(prompt, by).await;
         }
         let q = {
