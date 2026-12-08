@@ -208,7 +208,8 @@ import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { findAdjacentPane } from "@/utils/split-navigation";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
-import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
+import { backFromUnavailableHostRoute } from "@/navigation/history/runtime";
+import { buildSettingsHostRoute } from "@/utils/host-routes";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
@@ -697,16 +698,8 @@ function useWorkspaceRouteActions(normalizedServerId: string): {
     router.push(buildSettingsHostRoute(normalizedServerId) as Href);
   }, [normalizedServerId, router]);
   const handleDismissMissingWorkspace = useCallback(() => {
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-    if (normalizedServerId) {
-      router.replace(buildHostRootRoute(normalizedServerId) as Href);
-      return;
-    }
-    router.replace("/" as Href);
-  }, [normalizedServerId, router]);
+    backFromUnavailableHostRoute(normalizedServerId);
+  }, [normalizedServerId]);
 
   return {
     handleRetryHost,

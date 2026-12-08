@@ -3,6 +3,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildHostRootRoute } from "@/utils/host-routes";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
@@ -81,7 +82,7 @@ export function setNavigationLeaveGuard(guard: NavigationLeaveGuard): () => void
   };
 }
 
-function traverse(direction: NavigationDirection): void {
+function traverse(direction: NavigationDirection, onUnavailable?: () => void): void {
   const target = navigationHistoryStore.traverse(direction, isNavigationPlaceAvailable);
   if (target) {
     openNavigationPlace(target);
@@ -90,7 +91,9 @@ function traverse(direction: NavigationDirection): void {
   const current = getCurrentNavigationPlace(navigationHistoryStore.store.getState().history);
   if (direction === "back" && isSettingsNavigationPlace(current)) {
     returnFromSettings({ kind: "root" });
+    return;
   }
+  onUnavailable?.();
 }
 
 function exit(): void {
@@ -112,10 +115,25 @@ export function exitSettingsNow(): void {
 }
 
 /** Goes one place Back or Forward; does nothing when there is nowhere to go. */
-export function traverseNavigationHistoryNow(direction: NavigationDirection): void {
+export function traverseNavigationHistoryNow(
+  direction: NavigationDirection,
+  onUnavailable?: () => void,
+): void {
+  const leave = () => traverse(direction, onUnavailable);
   if (leaveGuard) {
-    leaveGuard(() => traverse(direction));
+    leaveGuard(leave);
     return;
   }
-  traverse(direction);
+  leave();
+}
+
+/** Leaves an unavailable agent or workspace, including a direct link without app history. */
+export function backFromUnavailableHostRoute(serverId: string): void {
+  traverseNavigationHistoryNow("back", () => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.replace(buildHostRootRoute(serverId));
+  });
 }

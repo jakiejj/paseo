@@ -5,6 +5,7 @@ import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-bo
 import { useFetchQuery } from "@/data/query";
 import { resolveAgentRoute, type AgentRouteLookup } from "@/navigation/agent-route-resolution";
 import { AgentRouteResolutionView } from "@/navigation/agent-route-resolution-view";
+import { backFromUnavailableHostRoute } from "@/navigation/history/runtime";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useHasHydratedWorkspaces } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
@@ -136,12 +137,8 @@ function HostAgentReadyRouteContent() {
     }
   }, [router, serverId]);
   const handleBack = useCallback(() => {
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-    router.replace(serverId ? buildHostRootRoute(serverId) : ("/" as Href));
-  }, [router, serverId]);
+    backFromUnavailableHostRoute(serverId);
+  }, [serverId]);
 
   if (isVisibleAgentRouteResolution(resolution)) {
     // Agent URLs intentionally omit workspaceId. Keep this route mounted while the target host
