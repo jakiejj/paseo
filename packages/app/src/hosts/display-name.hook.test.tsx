@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => state.profiles,
+  useHostRuntimeIsConnected: () => false,
 }));
 
 vi.mock("@/hooks/use-is-local-daemon", () => ({

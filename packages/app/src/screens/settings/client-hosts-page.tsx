@@ -605,6 +605,7 @@ export function ClientHostDetailPage({
   const isCompact = useIsCompactFormFactor();
   const hosts = useHosts();
   const host = hosts.find((entry) => entry.serverId === serverId) ?? null;
+  const displayName = useHostDisplayName(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
   const detectedMachineKind = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
@@ -652,7 +653,7 @@ export function ClientHostDetailPage({
       <SettingsDetailHeader
         parent={parent}
         icon={icon}
-        title={host.label}
+        title={displayName}
         titleTestID="client-host-detail-title"
       />
       <HostConnectionError serverId={serverId} />

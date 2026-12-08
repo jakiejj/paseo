@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import type { ClusterHost } from "@/rust-host/client";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveDaemonVersionLabel } from "@/utils/app-version";
 import { useClusterHosts } from "@/rust-v2/hooks";
@@ -13,8 +13,7 @@ function nonBlank(value: string | null | undefined): string | null {
 }
 
 /**
- * The name a host is shown by, everywhere: the name the cluster reports for it (`host.list`, which a
- * rename updates on every peer), then the saved profile label, then its id.
+ * Prefer the reported host name, then the saved profile label, then its id.
  */
 export function resolveHostDisplayName(input: {
   serverId: string;
@@ -42,20 +41,25 @@ export function useClusterHostNames(entryServerId: string | null): ReadonlyMap<s
 }
 
 /**
- * Display names for any host, read from the local daemon's cluster list and the saved profiles. Use
- * it wherever a host is named; the returned function is stable until the names change.
+ * Display names use the local daemon's cluster list for peers and its handshake for itself.
+ * The cluster's member list excludes the entry host.
  */
 export function useHostNames(): (serverId: string) => string {
   const hosts = useHosts();
-  const clusterNames = useClusterHostNames(useLocalDaemonServerId());
+  const localServerId = useLocalDaemonServerId();
+  const clusterNames = useClusterHostNames(localServerId);
+  const localConnected = useHostRuntimeIsConnected(localServerId ?? "");
+  const localName = useSessionStore((state) =>
+    localServerId && localConnected ? state.sessions[localServerId]?.serverInfo?.hostname : null,
+  );
   return useCallback(
     (serverId: string) =>
       resolveHostDisplayName({
         serverId,
-        clusterName: clusterNames.get(serverId),
+        clusterName: serverId === localServerId ? localName : clusterNames.get(serverId),
         profileLabel: hosts.find((host) => host.serverId === serverId)?.label,
       }),
-    [clusterNames, hosts],
+    [clusterNames, hosts, localName, localServerId],
   );
 }
 
