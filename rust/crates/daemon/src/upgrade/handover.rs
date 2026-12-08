@@ -745,4 +745,52 @@ mod tests {
         assert_eq!(n, 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn handback_refuses_writable_start_after_agent_store_cutover() -> anyhow::Result<()> {
+        let dir_ = tempfile::tempdir()?;
+        let home = dir_.path();
+        std::fs::create_dir_all(dir(home))?;
+        let db_path = home.join("paseo.db");
+        let config = paseo_core::config::Config::load(home)?;
+        let process = super::super::Process {
+            sandbox: true,
+            ..Default::default()
+        };
+        let ctx = crate::build_with(config.clone(), process.clone()).await?;
+        crate::shutdown(&ctx).await;
+        drop(ctx);
+
+        let snap = snapshot(home, "upg_cutover")?;
+        let expected = std::fs::read(&snap)?;
+        let marker = home.join("agent-store.owner");
+        std::fs::write(&marker, [])?;
+        let c = rusqlite::Connection::open(&db_path)?;
+        assert_eq!(
+            c.execute(
+                "UPDATE schema_migrations SET version = version + 1 WHERE owner='core'",
+                [],
+            )?,
+            1
+        );
+        drop(c);
+
+        assert!(hand_back_db(home, "upg_cutover", &snap)?);
+        let error = match crate::build_with(config, process).await {
+            Ok(ctx) => {
+                crate::shutdown(&ctx).await;
+                panic!("the in-process daemon opened the restored database after cutover");
+            }
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "agent store ownership marker {} requires a daemon that supports the agent session holder",
+                marker.display()
+            )
+        );
+        assert_eq!(std::fs::read(&db_path)?, expected);
+        Ok(())
+    }
 }

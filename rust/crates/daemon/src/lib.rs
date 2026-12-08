@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use anyhow::Context as _;
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 use paseo_core::fsutil;
@@ -49,6 +50,9 @@ pub mod et {
 /// How long shutdown waits for agents to stop after `serve` returns.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Published by the storage cutover outside the host database snapshot.
+const AGENT_STORE_OWNER_FILE: &str = "agent-store.owner";
+
 /// File in the home dir that caches the CLI's client token.
 pub const CLI_TOKEN_FILE: &str = "cli-token";
 
@@ -75,6 +79,20 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         sandbox_config(&mut config);
     }
     let sandbox = process.sandbox;
+    // Any marker entry fences this build, even if its contents or target are unavailable.
+    let marker = config.home.join(AGENT_STORE_OWNER_FILE);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => anyhow::bail!(
+            "agent store ownership marker {} requires a daemon that supports the agent session holder",
+            marker.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("checking agent store ownership marker {}", marker.display())
+            });
+        }
+    }
     let db = paseo_core::db::Db::open(&config.home.join("paseo.db"))?;
     // Every crate's missing steps in one transaction, before any crate
     // touches its tables; a database from a newer build fails here.
