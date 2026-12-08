@@ -2,7 +2,8 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ArrowUp, PanelLeft } from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import PanelLeft from "lucide-react-native/icons/panel-left";
 import { usePathname } from "expo-router";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
@@ -21,7 +22,7 @@ import {
 } from "@/navigation/history/navigation-history-buttons";
 import { isSettingsPathname } from "@/navigation/history/model";
 import { exitSettingsNow } from "@/navigation/history/runtime";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
@@ -126,7 +127,7 @@ export function ExitSettingsButton({
   tooltipSide?: SidebarMenuToggleProps["tooltipSide"];
 }) {
   const { t } = useTranslation();
-  const exitKeys = useShortcutKeys("toggle-settings")?.[0] ?? NO_SHORTCUT_KEYS;
+  const exitKeys = useShortcutKeys("paseo/settings.toggle")?.[0] ?? NO_SHORTCUT_KEYS;
   const label = t("shell.navigation.exitSettings");
   return (
     <HeaderToggleButton

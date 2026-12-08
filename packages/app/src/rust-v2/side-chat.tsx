@@ -4,7 +4,7 @@ import { recordFeatureUse } from "@/feature-usage";
 // keeps their cards (side-chat-state.ts) and closes one when the user does.
 
 import { useMutation } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, type TextInputKeyPressEvent, View } from "react-native";
@@ -307,6 +307,7 @@ function SideChatBody({ source, sideId, chat, onError }: SideChatBodyProps) {
     <>
       <Text style={styles.hint}>{t("rustV2.sideChat.hint")}</Text>
       <FollowOutputScrollView
+        testID="side-chat-messages"
         style={styles.messages}
         contentContainerStyle={styles.messagesContent}
       >

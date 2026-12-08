@@ -2,14 +2,15 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronLeft, ChevronRight } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { HeaderToggleButton, headerIconSlotStyle } from "@/components/headers/header-toggle-button";
 import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { traverseNavigationHistoryNow } from "./runtime";
 import { useCanTraverseNavigationHistory } from "./use-navigation-history";
@@ -32,8 +33,8 @@ export function NavigationHistoryButtons({
 }: NavigationHistoryButtonsProps) {
   const { t } = useTranslation();
   const { canGoBack, canGoForward } = useCanTraverseNavigationHistory();
-  const backKeys = useShortcutKeys("navigation-back")?.[0] ?? NO_KEYS;
-  const forwardKeys = useShortcutKeys("navigation-forward")?.[0] ?? NO_KEYS;
+  const backKeys = useShortcutKeys("paseo/navigation.back")?.[0] ?? NO_KEYS;
+  const forwardKeys = useShortcutKeys("paseo/navigation.forward")?.[0] ?? NO_KEYS;
   const iconColor = extraMutedIcons ? extraMutedIconColorMapping : mutedIconColorMapping;
 
   const handleBack = useCallback(() => {

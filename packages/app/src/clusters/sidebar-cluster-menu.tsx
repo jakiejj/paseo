@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
-import { Boxes, Pencil, Plus } from "lucide-react-native";
+import Boxes from "lucide-react-native/icons/boxes";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { SidebarFooterMenuTrigger } from "@/components/sidebar/sidebar-footer-menu-trigger";

@@ -72,6 +72,7 @@ import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-pr
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
+  commandExitMessage,
   fileChangesToPreview,
   mapCodexToolCallEnvelope,
   mapCodexToolCallFromThreadItem,
@@ -82,6 +83,7 @@ import {
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
 import {
   buildProviderUsageLaunch,
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -639,7 +641,7 @@ export function codexMicrosoftStoreBinaryCandidates(
     .sort();
 }
 
-export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
+export async function findCodexMicrosoftStoreBinary(probe = true): Promise<string | null> {
   if (process.platform !== "win32") {
     return null;
   }
@@ -657,7 +659,7 @@ export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
   }
 
   for (const candidate of codexMicrosoftStoreBinaryCandidates(packageRoot, entries)) {
-    if (await probeExecutable(candidate)) {
+    if (probe ? await probeExecutable(candidate) : await findExecutable(candidate, { probe })) {
       return candidate;
     }
   }
@@ -677,8 +679,13 @@ async function resolveCodexLaunchPrefix(
   const launch = await resolveCodexLaunch(runtimeSettings);
   const availability = await checkCodexLaunchAvailable(launch);
   if (!availability.available) {
-    throw new Error(
+    if (launch.source === "override") {
+      throw new Error(`Codex command '${launch.command}' not found`);
+    }
+    throw await defaultProviderExecutableError(
+      launch.command,
       "Codex binary not found. Install the Codex CLI (https://github.com/openai/codex) and ensure it is available in your shell PATH.",
+      () => findCodexMicrosoftStoreBinary(false),
     );
   }
   return {
@@ -1777,6 +1784,8 @@ function mapCodexExecNotificationToToolCall(params: {
           ? { exitCode: params.exitCode }
           : {}),
       };
+  const failureMessage =
+    params.stderr?.trim() || commandExitMessage(params.exitCode) || "Command failed";
   const mapped = mapCodexToolCallEnvelope({
     callId: params.callId ?? null,
     name: "shell",
@@ -1785,7 +1794,7 @@ function mapCodexExecNotificationToToolCall(params: {
       ...(params.cwd ? { cwd: params.cwd } : {}),
     },
     output,
-    error: isFailure ? { message: params.stderr?.trim() || "Command failed" } : null,
+    error: isFailure ? { message: failureMessage } : null,
     cwd: params.cwd ?? null,
   });
   if (!mapped) {
@@ -3873,6 +3882,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
   private resolvedPermissionRequests = new Set<string>();
+  // Denial reasons by Codex item id, held until Codex settles the item.
+  private deniedItemErrors = new Map<string, { message: string }>();
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
   private pendingCommandOutputDeltas = new Map<string, string[]>();
@@ -3954,6 +3965,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
+  private readImportedSettings: boolean;
 
   usageSession() {
     if (this.closed) return null;
@@ -3977,7 +3989,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly autoReviewEnabled: boolean = false,
     private readonly agentId?: string,
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
+    importOptions?: { readImportedSettings: boolean },
   ) {
+    this.readImportedSettings = importOptions?.readImportedSettings ?? false;
     this.logger = logger.child({
       module: "agent",
       provider: CODEX_PROVIDER,
@@ -4098,7 +4112,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       this.speedModels =
         CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
-      this.normalizeSpeed();
+      if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadResolvedConfig();
       await this.loadCollaborationModes();
       await this.loadSkills();
@@ -4106,6 +4120,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
         await this.applyDefaultModelAndThinking();
+        if (this.readImportedSettings) {
+          this.normalizeSpeed();
+          this.readImportedSettings = false;
+        }
       }
 
       if (this.closed) {
@@ -4354,7 +4372,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const runs = resolved ?? "default";
     this.providerOptions = { ...this.providerOptions, service_tier: runs };
     this.requestedServiceTier = runs;
-    this.openOptionsPatch = { service_tier: runs };
+    this.openOptionsPatch = { ...this.openOptionsPatch, service_tier: runs };
   }
 
   private get serviceTier(): string | null {
@@ -4642,6 +4660,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         const response = await this.client.request("thread/resume", params);
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
+        this.applyImportedThreadSettings(response);
       }
     } catch (error) {
       const threadId = this.currentThreadId;
@@ -4657,6 +4676,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         const response = await this.client.request("thread/resume", params);
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
+        this.applyImportedThreadSettings(response);
         this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
       } else {
         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
@@ -4684,6 +4704,26 @@ export class CodexAppServerAgentSession implements AgentSession {
         typeof settings.reasoning_effort === "string" ? settings.reasoning_effort : null,
     };
     this.refreshResolvedCollaborationMode();
+  }
+
+  private applyImportedThreadSettings(response: unknown): void {
+    if (!this.readImportedSettings) return;
+
+    const thread = toObjectRecord(response);
+    if (!this.config.model && typeof thread?.model === "string" && thread.model) {
+      this.config.model = thread.model;
+    }
+    if (typeof thread?.reasoningEffort === "string") {
+      this.config.thinkingOptionId ??= normalizeCodexThinkingOptionId(thread.reasoningEffort);
+    }
+
+    const mode = this.restoredCollaborationMode?.mode;
+    if (mode === "plan" || mode === "default") {
+      const planMode = mode === "plan";
+      this.providerOptions = { ...this.providerOptions, plan_mode: planMode };
+      this.openOptionsPatch = { ...this.openOptionsPatch, plan_mode: planMode };
+      this.setPlanMode(planMode);
+    }
   }
 
   private parseSlashCommandInput(text: string): { commandName: string; args?: string } | null {
@@ -5581,15 +5621,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     } else {
       fallbackName = pendingRequest.name;
     }
+    const error = { message: response.message ?? "Permission denied" };
+    // Codex settles a declined command or patch under its own item id; denying on that id
+    // keeps one row instead of a second one for the permission.
+    const itemId = pendingRequest.metadata?.itemId;
+    if (typeof itemId === "string") {
+      this.deniedItemErrors.set(itemId, error);
+    }
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
       item: {
         type: "tool_call",
-        callId: requestId,
+        callId: typeof itemId === "string" ? itemId : requestId,
         name: fallbackName,
         status: "failed",
-        error: { message: response.message ?? "Permission denied" },
+        error,
         detail: pendingRequest.detail ?? {
           type: "unknown",
           input: pendingRequest.input ?? null,
@@ -7268,6 +7315,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingReasoning.clear();
     this.pendingCommandOutputDeltas.clear();
     this.pendingFileChangeOutputDeltas.clear();
+    this.deniedItemErrors.clear();
     this.pendingToolCallDetails.clear();
     this.pendingAssistantMessageBoundary = false;
     this.warnedIncompleteEditToolCallIds.clear();
@@ -7736,6 +7784,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
       }
       this.warnOnIncompleteEditToolCall(timelineItem, "item_completed", parsed.item);
+      this.keepDenialReason(timelineItem, itemId);
     }
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
     if (timelineItem.type === "assistant_message") {
@@ -7750,8 +7799,20 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emittedItemStartedIds.delete(itemId);
       this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
+      this.deniedItemErrors.delete(itemId);
     }
     await this.replayPendingSubAgentNotifications(registeredChildThreadIds);
+  }
+
+  // Codex settles a declined item without a reason; keep the one the user denied it with.
+  private keepDenialReason(
+    timelineItem: ToolCallTimelineItem,
+    itemId: string | null | undefined,
+  ): void {
+    const error = itemId ? this.deniedItemErrors.get(itemId) : undefined;
+    if (error && timelineItem.status === "failed") {
+      timelineItem.error = error;
+    }
   }
 
   private consumeStreamedTextCompletion(
@@ -8610,6 +8671,22 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
+    return this.openResumedSession({ handle, overrides, launchContext, options });
+  }
+
+  private async openResumedSession({
+    handle,
+    overrides,
+    launchContext,
+    options,
+    readImportedSettings = false,
+  }: {
+    handle: { sessionId: string; metadata?: Record<string, unknown> };
+    overrides?: Partial<AgentSessionConfig>;
+    launchContext?: AgentLaunchContext;
+    options?: AgentResumeSessionOptions;
+    readImportedSettings?: boolean;
+  }): Promise<AgentSession> {
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     const merged: AgentSessionConfig = {
       ...storedConfig,
@@ -8641,6 +8718,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       autoReviewEnabled,
       launchContext?.agentId,
       options?.purpose ?? "interactive",
+      { readImportedSettings },
     );
     await session.connect();
     return session;
@@ -8706,12 +8784,32 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    return importSessionFromPersistence({
+    const imported = await importSessionFromPersistence({
       provider: CODEX_PROVIDER,
       request: input,
       context,
-      resumeSession: this.resumeSession.bind(this),
+      resumeSession: (handle, config, launchContext) =>
+        this.openResumedSession({
+          handle,
+          overrides: config,
+          launchContext,
+          readImportedSettings: true,
+        }),
     });
+    try {
+      const runtime = await imported.session.getRuntimeInfo();
+      return {
+        ...imported,
+        config: {
+          ...imported.config,
+          model: runtime.model ?? imported.config.model,
+          thinkingOptionId: runtime.thinkingOptionId ?? imported.config.thinkingOptionId,
+        },
+      };
+    } catch (error) {
+      await imported.session.close();
+      throw error;
+    }
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
@@ -8870,24 +8968,27 @@ function buildCodexModelDefinition(
   const defaultReasoningEffort = normalizeCodexThinkingOptionId(
     typeof model.defaultReasoningEffort === "string" ? model.defaultReasoningEffort : null,
   );
-  const resolvedDefaultReasoningEffort =
-    ctx.configuredDefaultThinkingOptionId ?? defaultReasoningEffort;
-
+  const { supportedReasoningEfforts } = model;
+  const configuredDefault = ctx.configuredDefaultThinkingOptionId;
   const thinkingById = buildCodexThinkingOptionMap(
-    model.supportedReasoningEfforts,
-    resolvedDefaultReasoningEffort,
-    ctx.configuredDefaultThinkingOptionId,
+    supportedReasoningEfforts,
+    supportedReasoningEfforts === undefined
+      ? (configuredDefault ?? defaultReasoningEffort)
+      : undefined,
+    configuredDefault,
   );
+  // Global config is a preference, not evidence that every model supports the effort.
+  // Older app servers can omit the list; an explicit empty list is not the same thing.
+  const defaultThinkingOptionId =
+    [configuredDefault, defaultReasoningEffort].find(
+      (effort) => effort !== undefined && thinkingById.has(effort),
+    ) ?? thinkingById.keys().next().value;
 
   const thinkingOptions = Array.from(thinkingById.values()).map((option) =>
     Object.assign({}, option, {
-      isDefault: option.id === resolvedDefaultReasoningEffort,
+      isDefault: option.id === defaultThinkingOptionId,
     }),
   );
-  const defaultThinkingOptionId =
-    resolvedDefaultReasoningEffort ??
-    thinkingOptions.find((option) => option.isDefault)?.id ??
-    thinkingOptions[0]?.id;
   const isDefaultModel = ctx.hasConfiguredDefaultModel
     ? model.id === ctx.configuredDefaultModelId
     : model.isDefault;

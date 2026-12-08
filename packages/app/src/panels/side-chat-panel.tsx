@@ -1,7 +1,7 @@
 // An agent's side chats (`/btw`) on the side of its conversation. One panel per agent: it holds
 // every side chat that agent has open, and the cards keep their state while the panel is open.
 
-import { MessageCircle } from "lucide-react-native";
+import MessageCircle from "lucide-react-native/icons/message-circle";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";

@@ -8,7 +8,7 @@
 import { useMemo } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { Star } from "lucide-react-native";
+import Star from "lucide-react-native/icons/star";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";

@@ -15,14 +15,14 @@ Without copy-on-write, populate and this step both skip. Caches are never byte-c
 
 ## Rule format
 
-| Field     | Meaning |
-| --------- | ------- |
-| `name`    | Identity. Layers merge by name. |
+| Field     | Meaning                                                                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`    | Identity. Layers merge by name.                                                                                                                      |
 | `when`    | One glob or a list. Matched against each file's path in the main checkout. A bare name (`Cargo.lock`) matches at any depth. Each match is a trigger. |
-| `path`    | The cache folder, relative to the trigger's directory. |
-| `keys`    | Files, relative to the trigger's directory. The new workspace's copies must equal the main checkout's, byte for byte. |
-| `busy`    | A marker, relative to the trigger's directory, in the main checkout. Held by another process means busy. |
-| `enabled` | Default `true`. |
+| `path`    | The cache folder, relative to the trigger's directory.                                                                                               |
+| `keys`    | Files, relative to the trigger's directory. The new workspace's copies must equal the main checkout's, byte for byte.                                |
+| `busy`    | A marker, relative to the trigger's directory, in the main checkout. Held by another process means busy.                                             |
+| `enabled` | Default `true`.                                                                                                                                      |
 
 Example: a trigger at `packages/app/ios/Podfile.lock` with `path = "Pods"` clones `packages/app/ios/Pods`.
 
@@ -43,9 +43,7 @@ Both the user and project layers take the same shape:
   "workspaceCaches": {
     "enabled": true,
     "budgetMs": 5000,
-    "rules": [
-      { "name": "npm", "enabled": false }
-    ]
+    "rules": [{ "name": "npm", "enabled": false }]
   }
 }
 ```
@@ -96,9 +94,7 @@ Add a rule to the repo's `paseo.json`:
 ```json
 {
   "workspaceCaches": {
-    "rules": [
-      { "name": "turbo", "when": "turbo.json", "path": ".turbo", "enabled": true }
-    ]
+    "rules": [{ "name": "turbo", "when": "turbo.json", "path": ".turbo", "enabled": true }]
   }
 }
 ```

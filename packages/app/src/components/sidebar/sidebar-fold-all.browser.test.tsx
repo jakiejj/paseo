@@ -25,7 +25,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
-import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
+import { CoreActionsProvider } from "@/core-actions";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import {
@@ -279,11 +279,11 @@ function Providers({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={new QueryClient()}>
       <I18nextProvider i18n={i18n}>
         <SafeAreaProvider>
-          <KeyboardActionDispatcherProvider>
+          <CoreActionsProvider>
             <ToastProvider>
               <PortalProvider>{children}</PortalProvider>
             </ToastProvider>
-          </KeyboardActionDispatcherProvider>
+          </CoreActionsProvider>
         </SafeAreaProvider>
       </I18nextProvider>
     </QueryClientProvider>

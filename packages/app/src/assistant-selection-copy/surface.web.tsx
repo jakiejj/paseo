@@ -12,7 +12,7 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { TextQuote } from "lucide-react-native";
+import TextQuote from "lucide-react-native/icons/text-quote";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { QuoteReplyInput } from "./quote-reply-input";

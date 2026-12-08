@@ -5,18 +5,16 @@
 // Hover follows docs/hover.md: a plain View tracks the pointer, the row's own PressHighlight
 // handles the press, and the kebab sits inside both so moving onto it never drops the hover.
 
-import {
-  ArrowDownToLine,
-  Bookmark,
-  ChevronRight,
-  GitBranchPlus,
-  PenLine,
-  Pencil,
-  Scissors,
-  Trash2,
-  Upload,
-  Waypoints,
-} from "lucide-react-native";
+import ArrowDownToLine from "lucide-react-native/icons/arrow-down-to-line";
+import Bookmark from "lucide-react-native/icons/bookmark";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import GitBranchPlus from "lucide-react-native/icons/git-branch-plus";
+import PenLine from "lucide-react-native/icons/pen-line";
+import Pencil from "lucide-react-native/icons/pencil";
+import Scissors from "lucide-react-native/icons/scissors";
+import Trash2 from "lucide-react-native/icons/trash";
+import Upload from "lucide-react-native/icons/upload";
+import Waypoints from "lucide-react-native/icons/waypoints";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";

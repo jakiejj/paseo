@@ -1,7 +1,9 @@
 import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { HostConnectionDot } from "@/components/host-status-dot";
 import type { HostDotStatus } from "@/components/sidebar/folded-project-status";

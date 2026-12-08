@@ -10,11 +10,18 @@ import {
 import { type CheckoutPrStatusPayload, normalizeCheckoutPrStatusPayload } from "@/git/pr-status";
 import { invalidateDraftAgentCommandsForCheckout } from "@/agent-commands/cache";
 import { type CheckoutStatusClient, readCheckoutStatus } from "@/git/checkout-status-read";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 export type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 export type { CheckoutPrStatusPayload } from "@/git/pr-status";
 
 export type { CheckoutStatusClient } from "@/git/checkout-status-read";
+
+function normalizeCheckoutStatusPayload<T extends CheckoutStatusPayload>(payload: T): T {
+  const baseNormalized = normalizeCheckoutBaseRef(payload);
+  const cwd = normalizeWorkspacePath(baseNormalized.cwd) ?? baseNormalized.cwd;
+  return cwd === baseNormalized.cwd ? baseNormalized : { ...baseNormalized, cwd };
+}
 
 export async function fetchCheckoutStatus({
   client,
@@ -25,7 +32,7 @@ export async function fetchCheckoutStatus({
   serverId: string;
   cwd: string;
 }): Promise<CheckoutStatusPayload> {
-  return normalizeCheckoutBaseRef(await readCheckoutStatus(client, serverId, cwd));
+  return normalizeCheckoutStatusPayload(await readCheckoutStatus(client, serverId, cwd));
 }
 
 export async function ensureCheckoutStatus({
@@ -55,7 +62,7 @@ export function applyCheckoutStatusUpdateFromEvent({
   serverId: string;
   message: CheckoutStatusUpdate;
 }): void {
-  const payload = normalizeCheckoutBaseRef(message.payload);
+  const payload = normalizeCheckoutStatusPayload(message.payload);
   const prStatus = payload.prStatus
     ? normalizeCheckoutPrStatusPayload(payload.prStatus)
     : undefined;

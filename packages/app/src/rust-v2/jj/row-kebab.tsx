@@ -2,7 +2,7 @@
 // and always shown on native and compact layouts, kept rendered while its menu is open so losing
 // hover can't strand the menu (docs/hover.md, failure mode 4).
 
-import { MoreVertical } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import { useCallback, useState, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";

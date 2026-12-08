@@ -22,7 +22,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
-import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
+import { CoreActionsProvider } from "@/core-actions";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { toggleFoldAllSidebarProjects } from "@/components/sidebar/sidebar-fold-all";
@@ -235,11 +235,11 @@ describe("sidebar sections", () => {
         <QueryClientProvider client={new QueryClient()}>
           <I18nextProvider i18n={i18n}>
             <SafeAreaProvider>
-              <KeyboardActionDispatcherProvider>
+              <CoreActionsProvider>
                 <ToastProvider>
                   <SidebarUnderTest />
                 </ToastProvider>
-              </KeyboardActionDispatcherProvider>
+              </CoreActionsProvider>
             </SafeAreaProvider>
           </I18nextProvider>
         </QueryClientProvider>,
@@ -397,7 +397,7 @@ describe("sidebar sections", () => {
     });
   });
 
-  it("every project header shows its host's status while the host is not online", async () => {
+  it("a folded project header shows its host's status while the host is not online", async () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-project-"]',
     );
@@ -412,11 +412,11 @@ describe("sidebar sections", () => {
     await vi.waitFor(() => expect(byTestId(hostId)).not.toBeNull());
     expect(byTestId(hostId)?.getAttribute("aria-label")).toBe("Offline");
     expect(byTestId(`sidebar-project-idle-${viewKey}`)).toBeNull();
-    // Expanded: the offline or connecting host still shows on the header.
+    // Expanded rows show the offline status, so the header clears its dot.
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
     });
-    await vi.waitFor(() => expect(byTestId(hostId)).not.toBeNull());
+    await vi.waitFor(() => expect(byTestId(hostId)).toBeNull());
   });
 
   it("enables Fold all and Unfold all once the menu opens over listed projects", async () => {
@@ -502,7 +502,7 @@ describe("sidebar sections", () => {
         statusEnteredAt: new Date(NOW - 2 * HOUR),
       }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha"),
+      workspace("old-a", "alpha", { statusEnteredAt: null }),
       workspace("old-b", "beta"),
     ]);
     // Headers show their status only while folded; fold Recent and Show more to read them.
@@ -550,7 +550,7 @@ describe("sidebar sections", () => {
       workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha", { statusEnteredAt: new Date(NOW - HOUR) }),
+      workspace("old-a", "alpha"),
       workspace("old-b", "beta"),
     ]);
     click("sidebar-projects-show-more");
@@ -611,16 +611,16 @@ describe("sidebar sections", () => {
         status: "running",
         statusEnteredAt: new Date(NOW - 2 * HOUR),
       }),
-      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha", { statusEnteredAt: new Date(NOW - HOUR) }),
+      workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 4 * HOUR) }),
+      workspace("old-a", "alpha"),
       workspace("old-b", "beta"),
     ];
     update(current());
     click("sidebar-projects-show-more");
     await act(async () => {
       useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
-      useCollapsedStore.getState().setSectionProjectExpanded("recent", []);
-      useCollapsedStore.getState().setSectionProjectExpanded("projects", []);
+      useCollapsedStore.getState().setSectionProjectExpanded("recent", [viewKeyOf("beta")]);
+      useCollapsedStore.getState().setSectionProjectExpanded("projects", [viewKeyOf("beta")]);
     });
     // Online: running workspaces show their own status, not the host's offline dot.
     await vi.waitFor(() =>
@@ -637,7 +637,7 @@ describe("sidebar sections", () => {
         document.querySelector('[data-testid="workspace-status-indicator-host-offline"]'),
       ).not.toBeNull(),
     );
-    // Rows in Recent and Favorites, and the running rows, all show the offline state.
+    // The visible beta rows show the offline state in both sections.
     expect(document.querySelector('[data-testid="workspace-status-indicator-running"]')).toBeNull();
     expect(
       document.querySelectorAll('[data-testid="workspace-status-indicator-host-offline"]').length,
@@ -717,13 +717,13 @@ describe("sidebar project group across placements", () => {
         <QueryClientProvider client={new QueryClient()}>
           <I18nextProvider i18n={i18n}>
             <SafeAreaProvider>
-              <KeyboardActionDispatcherProvider>
+              <CoreActionsProvider>
                 <ToastProvider>
                   <SidebarModelProvider active>
                     <ModelList />
                   </SidebarModelProvider>
                 </ToastProvider>
-              </KeyboardActionDispatcherProvider>
+              </CoreActionsProvider>
             </SafeAreaProvider>
           </I18nextProvider>
         </QueryClientProvider>,

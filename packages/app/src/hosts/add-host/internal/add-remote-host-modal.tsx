@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Terminal } from "lucide-react-native";
+import Terminal from "lucide-react-native/icons/terminal";
 import { openRemoteHostForm, type RemoteHostMethod } from "./model";
 import { useStore } from "zustand";
 import {

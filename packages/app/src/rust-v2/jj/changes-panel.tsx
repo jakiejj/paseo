@@ -5,7 +5,7 @@
 // `ChangesPanelView` draws a status it is given; `JjChangesPanel` reads it and owns the actions
 // and sheets.
 
-import { RotateCcw } from "lucide-react-native";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View, type PressableStateCallbackType } from "react-native";

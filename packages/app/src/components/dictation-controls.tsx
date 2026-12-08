@@ -8,7 +8,11 @@ import {
 } from "@/components/ui/floating-panel-portal";
 import { Platform, View, Text, Pressable, useWindowDimensions, type ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
-import { X, ArrowUp, RefreshCcw, Mic, Pencil } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Mic from "lucide-react-native/icons/mic";
+import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { VolumeMeter } from "./volume-meter";
 import type { DictationStatus } from "@/hooks/use-dictation";

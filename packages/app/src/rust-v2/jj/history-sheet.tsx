@@ -3,7 +3,11 @@
 // row. Each row restores files to it, undoes it, restores the whole project to it, or shows what
 // changed since. The one primary action is Add checkpoint.
 
-import { Eraser, FileDiff, FolderSync, RotateCcw, Undo2 } from "lucide-react-native";
+import Eraser from "lucide-react-native/icons/eraser";
+import FileDiff from "lucide-react-native/icons/file-diff";
+import FolderSync from "lucide-react-native/icons/folder-sync";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";

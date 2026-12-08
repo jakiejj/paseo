@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource, TopicSubscribeOptions } from "./source";
-import { REOPEN_BASE_MS, SubscriptionStore, TOPIC_STALL_MS, TopicParseError, type TopicState } from "./store";
+import {
+  REOPEN_BASE_MS,
+  SubscriptionStore,
+  TOPIC_STALL_MS,
+  TopicParseError,
+  type TopicState,
+} from "./store";
 import {
   agentTimelineTopic,
   EMPTY_TIMELINE,

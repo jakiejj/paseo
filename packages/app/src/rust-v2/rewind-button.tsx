@@ -2,7 +2,7 @@
 // TypeScript daemon's RewindMenu in the user message's trailing row; that menu stays hidden on Rust
 // hosts (no rewind capability flags).
 
-import { Undo2 } from "lucide-react-native";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";

@@ -70,9 +70,7 @@ export function headerIndicator(
 }
 
 /**
- * The indicator a header draws in its current fold state. The folded indicator (badge or idle dot)
- * is folded-only, since an expanded header's workspaces carry their own status. An offline host
- * shows either way: its workspaces claim no status, and expanded rows say nothing about it.
+ * Show the indicator on a folded header. Expanded headers leave the status to their rows.
  */
 export function headerIndicatorShownWhen(
   indicator: FoldedHeaderIndicator | null | undefined,

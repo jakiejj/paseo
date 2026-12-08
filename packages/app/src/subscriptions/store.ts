@@ -310,9 +310,7 @@ export class SubscriptionStore {
     // Read on every (re)send, so a reconnect resumes from what the entry holds then.
     const params = resume
       ? () =>
-          entry.authoritative
-            ? entry.params
-            : resume.params(entry.params, valueOf(entry.state))
+          entry.authoritative ? entry.params : resume.params(entry.params, valueOf(entry.state))
       : entry.params;
     entry.handle = source.subscribe(
       entry.definition.topic,
@@ -423,14 +421,21 @@ export class SubscriptionStore {
    * that refetch ends in an error state, so catch-up can not stay "catching up" forever.
    */
   private stalled(entry: Entry, source: TopicSource): void {
-    if (entry.refs === 0 || entry.state.status === "live" || this.sources.get(entry.host) !== source)
+    if (
+      entry.refs === 0 ||
+      entry.state.status === "live" ||
+      this.sources.get(entry.host) !== source
+    )
       return;
     const topic = entry.definition.topic;
     const error = new TopicStalledError(topic);
     if (entry.authoritative) {
-      console.warn(`[TopicStore] ${topic} stalled again after an authoritative refetch; giving up for now`, {
-        host: entry.host,
-      });
+      console.warn(
+        `[TopicStore] ${topic} stalled again after an authoritative refetch; giving up for now`,
+        {
+          host: entry.host,
+        },
+      );
       this.closeHandle(entry);
       this.markNotLive(entry, error);
       this.rejectWaiters(entry, error);
@@ -438,9 +443,12 @@ export class SubscriptionStore {
       this.notify();
       return;
     }
-    console.warn(`[TopicStore] ${topic} did not answer within ${TOPIC_STALL_MS}ms; refetching it authoritatively`, {
-      host: entry.host,
-    });
+    console.warn(
+      `[TopicStore] ${topic} did not answer within ${TOPIC_STALL_MS}ms; refetching it authoritatively`,
+      {
+        host: entry.host,
+      },
+    );
     entry.authoritative = true;
     this.closeHandle(entry);
     this.open(entry, source);

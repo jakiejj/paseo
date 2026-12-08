@@ -1,7 +1,7 @@
 // The file-change glyph for a jj working-copy file: the shared added/deleted/modified squares, and
 // a danger-tinted square for a conflicted file. Renames and copies read as modified.
 
-import { SquareX } from "lucide-react-native";
+import SquareX from "lucide-react-native/icons/square-x";
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";

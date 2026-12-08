@@ -3,7 +3,10 @@ import { recordFeatureUse } from "@/feature-usage";
 // (host capability `github`), Threads (with an unread dot for `thread_post` attention) and Move to
 // host (when the cluster has another host). Each opens a sheet that the menu's owner renders.
 
-import { ArrowRightLeft, GitPullRequest, History, MessagesSquare } from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import MessagesSquare from "lucide-react-native/icons/messages-square";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
