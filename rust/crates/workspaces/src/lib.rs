@@ -957,24 +957,77 @@ async fn remove_added(project: &Project, w: &Workspace, dir: &Path) -> ApiResult
     Ok(())
 }
 
-/// `workspace.unarchive`: only while the directory is still there (the Main
-/// workspace, one the user added, or a daemon-made one whose removal
-/// failed). Archiving a daemon-made workspace removes it; its changes stay,
-/// so `workspace.create {on}` starts from them again.
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkspaceRecoveryInspection {
+    Unarchive {
+        workspace_name: String,
+    },
+    Unavailable {
+        reason: &'static str,
+        message: String,
+    },
+}
+
+fn unarchive_blocker(w: &Workspace) -> Option<(&'static str, String)> {
+    let dir = Path::new(&w.path);
+    if !dir.is_dir() {
+        let mut message = format!("The workspace directory is gone: {}", w.path);
+        if w.kind == WorkspaceKind::Added {
+            message
+                .push_str(". Its changes stay in the repository. Open a new workspace from them.");
+        }
+        return Some(("directory_missing", message));
+    }
+    // jj would find the enclosing repository, or none, when this metadata is gone.
+    if w.jj.is_some() && !dir.join(".jj").is_dir() {
+        return Some((
+            "jj_metadata_missing",
+            format!(
+                "The directory {} is missing its .jj workspace metadata.",
+                w.path
+            ),
+        ));
+    }
+    None
+}
+
+async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceRecoveryInspection> {
+    use WorkspaceRecoveryInspection::{Unarchive, Unavailable};
+
+    let w = match store::workspace(ctx, id).await {
+        Ok(w) => w,
+        Err(error) if error.code == paseo_protocol::code::NOT_FOUND => {
+            return Ok(Unavailable {
+                reason: "workspace_not_found",
+                message: "This host no longer has a record of this workspace.".into(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if !w.archived {
+        return Ok(Unavailable {
+            reason: "workspace_not_archived",
+            message: "This workspace is already active.".into(),
+        });
+    }
+    if let Some((reason, message)) = unarchive_blocker(&w) {
+        return Ok(Unavailable { reason, message });
+    }
+    Ok(Unarchive {
+        workspace_name: w.title,
+    })
+}
+
+/// Unarchive while the workspace directory is still usable, including Main
+/// and secondary workspaces whose directories remain after archiving.
 async fn unarchive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     let w = store::workspace(ctx, id).await?;
     if !w.archived {
         return Ok(w);
     }
-    let dir = Path::new(&w.path);
-    // A jj workspace whose `.jj` went (a half-finished archive) is just a
-    // directory now: jj there would find the enclosing repo or none.
-    let gone = !dir.is_dir() || (w.jj.is_some() && !dir.join(".jj").is_dir());
-    if gone {
-        return Err(ApiError::conflict(format!(
-            "the workspace directory {} no longer exists; its changes stay in the repo: workspace.create {{on: <change>}} starts a new one from them",
-            w.path
-        )));
+    if let Some((_, message)) = unarchive_blocker(&w) {
+        return Err(ApiError::conflict(message));
     }
     let w = store::set_field(ctx, id, store::WsField::Archived(false)).await?;
     tracing::info!(workspace_id = %id, path = %w.path, "workspace unarchived");
@@ -1342,6 +1395,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed",
         ),
         |req, p: IdParams| async move { archive_workspace(&req.ctx, &p.id).await },
+    );
+    reg.capability("workspace_recovery");
+    reg.method(
+        "workspace.recovery.inspect",
+        MethodOpts::client(
+            "Check whether an archived workspace can be reopened in its existing directory",
+        ),
+        |req, p: IdParams| async move { inspect_workspace_recovery(&req.ctx, &p.id).await },
     );
     reg.method(
         "workspace.unarchive",

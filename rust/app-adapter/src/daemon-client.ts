@@ -35,7 +35,9 @@ import type {
   SessionOutboundMessage,
   UsageReportEntry,
   WorkspaceDescriptorPayload,
+  WorkspaceRecoveryState,
 } from "@getpaseo/protocol/messages";
+import type { WorkspaceRecoveryInspection } from "../../client-ts/src/generated/types";
 import { Connection, type ConnectionState } from "./connection";
 import {
   AgentProviderSwitchError,
@@ -912,6 +914,7 @@ class AdapterDaemonClient {
         workspaceSortTimes: true,
         // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
+        ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
         ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
         ...(info.capabilities.includes("provider_subagents")
@@ -2175,6 +2178,29 @@ class AdapterDaemonClient {
       archivedAt: new Date().toISOString(),
       error: null,
     };
+  }
+
+  async inspectWorkspaceRecovery(
+    workspaceId: string,
+    _requestId?: string,
+  ): Promise<WorkspaceRecoveryState> {
+    const inspection = await this.call<WorkspaceRecoveryInspection>("workspace.recovery.inspect", {
+      id: workspaceId,
+    });
+    if (inspection.kind === "unavailable") {
+      return { ...inspection, workspaceId };
+    }
+    return {
+      kind: "recoverable",
+      workspaceId,
+      workspaceName: inspection.workspace_name,
+      action: "unarchive",
+      branch: null,
+    };
+  }
+
+  async restoreWorkspace(workspaceId: string, _requestId?: string): Promise<void> {
+    await this.call("workspace.unarchive", { id: workspaceId });
   }
 
   /**

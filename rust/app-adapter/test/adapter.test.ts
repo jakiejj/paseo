@@ -752,6 +752,67 @@ describe("subscriptions", () => {
   });
 });
 
+describe("workspace recovery", () => {
+  it("leaves recovery off when the host does not advertise it", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceRecovery).toBeUndefined();
+  });
+
+  it("uses the host inspection and reopens the workspace without reopening agents", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["workspace_recovery"],
+    }));
+    let archived = true;
+    const missingDirectory = {
+      kind: "unavailable",
+      reason: "directory_missing",
+      message: "The workspace directory is gone: /wt/x",
+    };
+    daemon.methods.set("workspace.recovery.inspect", (params) => {
+      if (params.id === "w2") return missingDirectory;
+      return archived
+        ? { kind: "unarchive", workspace_name: workspace.title }
+        : { kind: "unavailable", reason: "workspace_not_archived", message: "Already active" };
+    });
+    daemon.methods.set("workspace.unarchive", (params) => {
+      if (params.id === "w2") throw new FakeError("conflict", missingDirectory.message);
+      archived = false;
+      return workspace;
+    });
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceRecovery).toBe(true);
+    expect(await c.inspectWorkspaceRecovery("w1")).toEqual({
+      kind: "recoverable",
+      workspaceId: "w1",
+      workspaceName: "repo",
+      action: "unarchive",
+      branch: null,
+    });
+    expect(await c.restoreWorkspace("w1")).toBeUndefined();
+    expect(calls("workspace.unarchive")[0]?.params).toEqual({ id: "w1" });
+    expect(await c.inspectWorkspaceRecovery("w1")).toMatchObject({
+      kind: "unavailable",
+      reason: "workspace_not_archived",
+    });
+    expect(await c.inspectWorkspaceRecovery("w2")).toEqual({
+      ...missingDirectory,
+      workspaceId: "w2",
+    });
+    await expect(c.restoreWorkspace("w2")).rejects.toMatchObject({
+      code: "conflict",
+      message: missingDirectory.message,
+    });
+    expect(calls("agent.unarchive")).toHaveLength(0);
+    expect(calls("workspace.create")).toHaveLength(0);
+  });
+});
+
 describe("worktree setup", () => {
   const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x", bookmark: "x" };
   const run = (status: WorkspaceSetup["status"]): WorkspaceSetup => ({

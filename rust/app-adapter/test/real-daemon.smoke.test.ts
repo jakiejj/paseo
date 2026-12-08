@@ -53,6 +53,32 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
     }
   }, 30_000);
 
+  it("reopens an archived Main workspace through the adapter", async () => {
+    const c = new DaemonClient({ url: url!, clientId: "smoke-recovery", password: token! });
+    try {
+      await c.connect();
+      expect(c.getLastServerInfoMessage()?.features?.workspaceRecovery).toBe(true);
+
+      const created = await c.addProject(repo!);
+      const workspaceId = created.workspaceId;
+      if (!workspaceId) throw new Error(created.error ?? "Fixture workspace could not open");
+      await c.archiveWorkspace(workspaceId);
+      expect(await c.inspectWorkspaceRecovery(workspaceId)).toMatchObject({
+        kind: "recoverable",
+        action: "unarchive",
+        workspaceId,
+      });
+      await c.restoreWorkspace(workspaceId);
+      expect(await c.inspectWorkspaceRecovery(workspaceId)).toMatchObject({
+        kind: "unavailable",
+        reason: "workspace_not_archived",
+        workspaceId,
+      });
+    } finally {
+      await c.close();
+    }
+  }, 30_000);
+
   it("reports Incorrect password when the daemon closes a wrong token with 4003", async () => {
     const c = new DaemonClient({ url: url!, clientId: "smoke-wrong", password: "wrong-token" });
     try {

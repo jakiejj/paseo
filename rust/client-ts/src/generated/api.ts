@@ -880,6 +880,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
+  /** Check whether an archived workspace can be reopened in its existing directory */
+  "workspace.recovery.inspect": {
+    params: T.IdParams;
+    result: T.WorkspaceRecoveryInspection;
+  };
   /** Set a workspace's title */
   "workspace.rename": {
     params: T.AgentRenameParams;
@@ -1223,6 +1228,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
+  "workspace.recovery.inspect": { perm: "client", mcp: false, doc: "Check whether an archived workspace can be reopened in its existing directory" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },

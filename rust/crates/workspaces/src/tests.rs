@@ -432,17 +432,66 @@ async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Resu
 async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, main_id) = e.open().await?;
+    assert!(
+        e.ctx
+            .capabilities()
+            .await
+            .contains(&"workspace_recovery".into())
+    );
     // The Main workspace's directory stays on archive: it comes back.
     e.call("workspace.archive", json!({"id": main_id})).await?;
+    let inspection = e
+        .call("workspace.recovery.inspect", json!({"id": main_id}))
+        .await?;
+    assert_eq!(
+        inspection,
+        json!({"kind": "unarchive", "workspace_name": "myrepo"})
+    );
+    let mut updates = e
+        .ctx
+        .subscribe_local(client(), "workspaces", Value::Null, None)
+        .await?;
+    assert_eq!(
+        updates
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot[0]["archived"].as_bool()),
+        Some(true)
+    );
     let back = e
         .call("workspace.unarchive", json!({"id": main_id}))
         .await?;
     assert_eq!(back["archived"], json!(false));
+    assert_eq!(
+        next_delta(&mut updates).await?,
+        json!({"op": "upsert", "item": back})
+    );
+    let live = e
+        .call("workspace.recovery.inspect", json!({"id": main_id}))
+        .await?;
+    assert_eq!(live["reason"], "workspace_not_archived");
     // Unarchiving a live workspace is a no-op.
     let same = e
         .call("workspace.unarchive", json!({"id": main_id}))
         .await?;
     assert_eq!(same["archived"], json!(false));
+
+    // An existing directory that lost its jj workspace identity is unavailable.
+    e.call("workspace.archive", json!({"id": main_id})).await?;
+    let jj_dir = e.repo.join(".jj");
+    let moved_jj_dir = e.repo.join(".jj-moved");
+    std::fs::rename(&jj_dir, &moved_jj_dir)?;
+    let missing_metadata = e
+        .call("workspace.recovery.inspect", json!({"id": main_id}))
+        .await?;
+    assert_eq!(missing_metadata["reason"], "jj_metadata_missing");
+    let error = e
+        .call("workspace.unarchive", json!({"id": main_id}))
+        .await
+        .expect_err("no jj workspace");
+    assert_eq!(error.code, paseo_protocol::code::CONFLICT);
+    assert_eq!(missing_metadata["message"], error.message);
+    std::fs::rename(moved_jj_dir, jj_dir)?;
 
     // Archive removes a daemon-made workspace: unarchive points at its changes.
     let w = e
@@ -461,6 +510,14 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
     let (code, message) = err.unwrap_or_default();
     assert_eq!(code, paseo_protocol::code::CONFLICT, "{message}");
     assert!(message.contains("changes stay"), "{message}");
+    let removed = e
+        .call("workspace.recovery.inspect", json!({"id": wid}))
+        .await?;
+    assert_eq!(
+        removed,
+        json!({"kind": "unavailable", "reason": "directory_missing", "message": message})
+    );
+    assert!(!Path::new(w["path"].as_str().unwrap_or_default()).exists());
     let still = e.call("workspace.list", json!({"archived": true})).await?;
     assert!(
         still
@@ -468,6 +525,10 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
             .is_some_and(|a| a.iter().any(|w| w["id"] == wid)),
         "{still}"
     );
+    let unknown = e
+        .call("workspace.recovery.inspect", json!({"id": "wks_nope"}))
+        .await?;
+    assert_eq!(unknown["reason"], "workspace_not_found");
     assert_eq!(
         e.code("workspace.unarchive", json!({"id": "wks_nope"}))
             .await,

@@ -3255,6 +3255,17 @@ export interface WorkspaceParams {
   workspace_id: string;
 }
 
+export type WorkspaceRecoveryInspection =
+  | {
+    kind: "unarchive";
+    workspace_name: string;
+  }
+  | {
+    kind: "unavailable";
+    message: string;
+    reason: string;
+  };
+
 export interface WorkspaceSetup {
   commands: SetupCommand[];
   /** Why the run failed outside a command's exit code (spawn error). */
