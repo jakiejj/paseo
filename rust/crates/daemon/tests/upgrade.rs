@@ -19,6 +19,9 @@ mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_upgrade.rs"]
+mod holder_upgrade;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,6 +75,8 @@ fn main() -> ExitCode {
         ("holder_fixture_boots_and_reattaches", 5),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_forwards_prompts", 6),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_upgrades_and_hands_back", 7),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -86,6 +91,8 @@ fn main() -> ExitCode {
                 5 => holder_boot::boots_and_reattaches().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 6 => holder_prompt::forwards_prompts().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                7 => holder_upgrade::upgrades_and_hands_back().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

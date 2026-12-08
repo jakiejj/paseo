@@ -643,6 +643,13 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         return Err(ApiError::conflict("a sandboxed daemon does not upgrade"));
     }
     let cfg = UpgradeConfig::load(ctx)?;
+    if cfg.canary && crate::holder_attached(ctx) {
+        // The canary creates an agent; this daemon's agents live in the holder.
+        return Err(ApiError::conflict(
+            "the upgrade canary cannot run while an agent session holder owns the agents; \
+             set [upgrade] canary = false",
+        ));
+    }
     let install = install_for(&p, &up.process)?;
     let source = candidate_path(&p);
     let to_sha = {
@@ -772,6 +779,21 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         );
         return Err(reason);
     }
+    // Even without the preflight: both the candidate and this daemon, which
+    // serves again on a fail, must attach to the running holder.
+    if crate::holder_attached(ctx)
+        && let Err(e) = check_holder(ctx, &plan.install.candidate_exe()).await
+    {
+        let reason = format!("agent holder: {e:#}");
+        plan.install.discard();
+        append(
+            &home,
+            &plan
+                .record
+                .with(UpgradeOutcome::PreflightFailed, Some(reason.clone())),
+        );
+        return Err(reason);
+    }
     if ctx.cancel.is_cancelled() {
         plan.install.discard();
         append(
@@ -790,12 +812,16 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     append(&home, &plan.record);
     *lock(&up.active) = Some(plan.clone());
     drain(ctx, Duration::from_secs(plan.drain_secs)).await;
-    let peer_snapshot =
+    let peer_snapshot = if crate::holder_attached(ctx) {
+        // A holder-attached daemon runs no cluster links to compare.
+        Ok((Vec::new(), Vec::new()))
+    } else {
         match tokio::time::timeout(Duration::from_secs(30), peer_statuses(ctx)).await {
             Ok(Ok(snapshot)) => Ok(snapshot),
             Ok(Err(e)) => Err(e),
             Err(_) => Err("timed out checking peer reachability before handover".into()),
-        };
+        }
+    };
     let peer_snapshot = if ctx.cancel.is_cancelled() {
         Err("the daemon was stopped during the upgrade".to_string())
     } else {
@@ -835,9 +861,58 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     Ok(())
 }
 
-/// Stop starting turns and wait (at most `cap`) for the running ones.
+/// How long the holder probe of the candidate binary may take.
+#[cfg(all(unix, feature = "holder-fixture"))]
+const HOLDER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The passive holder check before a drain: this daemon (the standby on a
+/// fail) and the candidate binary must each authenticate to the running
+/// holder and speak its protocol. Neither takes the controller lease.
+#[cfg(all(unix, feature = "holder-fixture"))]
+async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let home = &ctx.config.home;
+    let protocol = crate::holder_probe(home).await.context("this daemon")?;
+    let output = tokio::time::timeout(
+        HOLDER_PROBE_TIMEOUT,
+        tokio::process::Command::new(candidate)
+            .args(["daemon", "holder-probe"])
+            .env_clear()
+            .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
+            .env("PASEO_RS_HOME", home)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("the candidate's probe timed out")?
+    .with_context(|| format!("start {}", candidate.display()))?;
+    let expect = format!("{HOLDER_PROBE_OK}{protocol}");
+    anyhow::ensure!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == expect,
+        "the candidate cannot attach ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+#[cfg(not(all(unix, feature = "holder-fixture")))]
+async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("this build cannot attach to an agent session holder")
+}
+
+/// What `paseo daemon holder-probe` prints, followed by the protocol.
+pub const HOLDER_PROBE_OK: &str = "holder-probe protocol ";
+
+/// Stop starting turns and wait (at most `cap`) for the running ones. A
+/// holder-attached daemon has no turns of its own: the holder keeps running
+/// its turns and queues, and the next daemon attaches to them.
 pub async fn drain(ctx: &Ctx, cap: Duration) {
     let Some(agents) = ctx.services.get::<paseo_agents::Agents>() else {
+        if crate::holder_attached(ctx) {
+            tracing::info!("upgrade drain: the agent holder keeps its turns running");
+        }
         return;
     };
     agents.begin_drain();

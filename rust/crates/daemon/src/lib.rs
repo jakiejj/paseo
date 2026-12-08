@@ -16,6 +16,10 @@ pub mod dump;
 pub mod et;
 #[cfg(all(unix, feature = "holder-fixture"))]
 mod holder_fixture;
+/// `paseo daemon holder-probe`: the passive check an upgrade runs against
+/// the candidate and the standby before the drain.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub use holder_fixture::probe as holder_probe;
 pub mod listeners;
 pub mod logfile;
 pub mod pair;
@@ -81,17 +85,8 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         sandbox_config(&mut config);
     }
     let sandbox = process.sandbox;
-    // Any marker entry fences this build, even if its contents or target are unavailable.
     let marker = config.home.join(AGENT_STORE_OWNER_FILE);
-    let marked = match std::fs::symlink_metadata(&marker) {
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!("checking agent store ownership marker {}", marker.display())
-            });
-        }
-    };
+    let marked = agent_store_marked(&config.home)?;
     #[cfg(all(unix, feature = "holder-fixture"))]
     let fixture_boot = process.holder_fixture;
     #[cfg(not(all(unix, feature = "holder-fixture")))]
@@ -151,6 +146,31 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     Ok(ctx)
 }
 
+/// Whether the storage cutover marked `home`'s agent store as owned by the
+/// agent session holder. Any marker entry counts, even if its contents or
+/// target are unavailable.
+pub(crate) fn agent_store_marked(home: &std::path::Path) -> anyhow::Result<bool> {
+    let marker = home.join(AGENT_STORE_OWNER_FILE);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error)
+            .with_context(|| format!("checking agent store ownership marker {}", marker.display())),
+    }
+}
+
+/// Whether this daemon serves agents from an attached agent session holder
+/// instead of running them itself.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub(crate) fn holder_attached(ctx: &Ctx) -> bool {
+    ctx.services.get::<holder_fixture::Front>().is_some()
+}
+
+#[cfg(not(all(unix, feature = "holder-fixture")))]
+pub(crate) fn holder_attached(_: &Ctx) -> bool {
+    false
+}
+
 /// The config settings a sandbox overrides (see [`build_with`]).
 fn sandbox_config(config: &mut Config) {
     config.server.et_listen = Some("off".into());
@@ -206,6 +226,10 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     ));
     #[cfg(all(unix, feature = "holder-fixture"))]
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
+        // `daemon.update.apply` refuses a marked home; `daemon.upgrade.start`
+        // probes the holder before it drains.
+        update::init(ctx, &mut reg);
+        upgrade::init(ctx, &mut reg, process);
         paseo_workspaces::init(ctx, &mut reg).await?;
         paseo_terminals::init(ctx, &mut reg).await?;
         holder.register(&mut reg);
@@ -432,12 +456,14 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
 
 /// Cancel background work, let go of the pty-holders (terminals keep
 /// running for the next daemon) and stop every agent adapter, waiting at
-/// most [`SHUTDOWN_TIMEOUT`] for the agents.
+/// most [`SHUTDOWN_TIMEOUT`] for the agents. An attached agent session
+/// holder is only released: its agents and providers keep running.
 pub async fn shutdown(ctx: &Ctx) {
     ctx.cancel.cancel();
     #[cfg(all(unix, feature = "holder-fixture"))]
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
         holder.disconnect().await;
+        tracing::info!("released the agent holder controller lease");
     }
     #[cfg(feature = "cluster")]
     paseo_cluster::shutdown(ctx).await;

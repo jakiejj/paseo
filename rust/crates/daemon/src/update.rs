@@ -378,6 +378,14 @@ fn binary_path(cfg: &UpdateConfig) -> ApiResult<PathBuf> {
 }
 
 async fn apply(ctx: &Ctx, upd: &Updater, version: &str) -> ApiResult<ApplyResult> {
+    // A restart in place cannot check that the new binary attaches to the
+    // agent session holder; `daemon.upgrade.start` probes it first.
+    if crate::agent_store_marked(&ctx.config.home).map_err(internal)? {
+        return Err(ApiError::conflict(
+            "this home's agents run in the agent session holder; \
+             use daemon.upgrade.start, which checks the holder before switching",
+        ));
+    }
     let cfg = config(ctx)?;
     let feed = feed(&cfg)?.to_string();
     let key = public_key(&cfg)?;

@@ -24,7 +24,7 @@ use crate::PromptResult;
 const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 4;
+const PROTOCOL: u32 = 5;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -37,6 +37,11 @@ struct Hello {
     secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store: Option<PathBuf>,
+    /// Authenticate and get the ack without taking the controller lease.
+    /// A holder older than protocol 5 rejects the hello's protocol first, so
+    /// a probe never fences its controller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    probe: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +151,7 @@ impl Listener {
             protocol: PROTOCOL,
             secret: ids::secret(32),
             store,
+            probe: false,
         };
         fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
         Ok(Self {
@@ -173,6 +179,15 @@ impl Listener {
                 || hello.store != self.hello.store
                 || !bool::from(hello.secret.as_bytes().ct_eq(self.hello.secret.as_bytes()))
             {
+                continue;
+            }
+            if hello.probe {
+                // Passive: the current controller keeps its lease.
+                let _ = tokio::time::timeout(
+                    IO_TIMEOUT,
+                    write_frame(&mut stream, &HelloAck { protocol: PROTOCOL }, MAX_RESPONSE),
+                )
+                .await;
                 continue;
             }
 
@@ -252,41 +267,15 @@ impl Controller {
         Self::connect_endpoint(home, Some(store)).await
     }
 
+    /// Check that the holder for `store` is running, authenticates this
+    /// build and speaks its protocol, without taking the controller lease.
+    pub async fn probe_store(home: &Path, store: &Path) -> anyhow::Result<u32> {
+        drop(handshake(home, Some(store), true).await?);
+        Ok(PROTOCOL)
+    }
+
     async fn connect_endpoint(home: &Path, store: Option<&Path>) -> anyhow::Result<Self> {
-        let directory = home.join(DIRECTORY);
-        let record = directory.join(RECORD);
-        let owner = fs::metadata(home)?.uid();
-        let metadata = fs::symlink_metadata(&record)?;
-        ensure!(
-            metadata.is_file() && metadata.uid() == owner && metadata.mode() & 0o077 == 0,
-            "agent holder endpoint is not a private file owned by the Paseo home owner"
-        );
-        let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
-        ensure!(
-            hello.store.as_deref() == store,
-            "agent holder endpoint does not own the marked store"
-        );
-        ensure!(
-            hello.protocol == PROTOCOL,
-            "incompatible agent holder protocol {}",
-            hello.protocol
-        );
-        let stream = tokio::time::timeout(IO_TIMEOUT, async {
-            let mut stream = UnixStream::connect(directory.join(SOCKET)).await?;
-            ensure!(
-                stream.peer_cred()?.uid() == owner,
-                "agent holder peer does not own the endpoint"
-            );
-            write_frame(&mut stream, &hello, MAX_HELLO).await?;
-            let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
-            ensure!(
-                ack.protocol == PROTOCOL,
-                "incompatible agent holder protocol"
-            );
-            anyhow::Ok(stream)
-        })
-        .await??;
-        Ok(Self(Some(stream)))
+        Ok(Self(Some(handshake(home, store, false).await?)))
     }
 
     pub async fn list(
@@ -357,6 +346,44 @@ impl Controller {
         self.0 = Some(stream);
         Ok(result?)
     }
+}
+
+/// Authenticate to the holder endpoint of `home`; see [`Hello::probe`].
+async fn handshake(home: &Path, store: Option<&Path>, probe: bool) -> anyhow::Result<UnixStream> {
+    let directory = home.join(DIRECTORY);
+    let record = directory.join(RECORD);
+    let owner = fs::metadata(home)?.uid();
+    let metadata = fs::symlink_metadata(&record)?;
+    ensure!(
+        metadata.is_file() && metadata.uid() == owner && metadata.mode() & 0o077 == 0,
+        "agent holder endpoint is not a private file owned by the Paseo home owner"
+    );
+    let mut hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
+    ensure!(
+        hello.store.as_deref() == store,
+        "agent holder endpoint does not own the marked store"
+    );
+    ensure!(
+        hello.protocol == PROTOCOL,
+        "incompatible agent holder protocol {}",
+        hello.protocol
+    );
+    hello.probe = probe;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let mut stream = UnixStream::connect(directory.join(SOCKET)).await?;
+        ensure!(
+            stream.peer_cred()?.uid() == owner,
+            "agent holder peer does not own the endpoint"
+        );
+        write_frame(&mut stream, &hello, MAX_HELLO).await?;
+        let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
+        ensure!(
+            ack.protocol == PROTOCOL,
+            "incompatible agent holder protocol"
+        );
+        anyhow::Ok(stream)
+    })
+    .await?
 }
 
 async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream, limit: usize) -> io::Result<T> {

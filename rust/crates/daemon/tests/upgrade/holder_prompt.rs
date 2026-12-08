@@ -3,6 +3,7 @@
 //! sender and applies the op key once, and remains the only provider owner
 //! across a daemon replacement.
 
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{Context, ensure};
@@ -12,8 +13,8 @@ use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_protocol::types::Agent;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdout, Command};
 
 use super::holder_boot::{
     FAKE_CODEX, OWNER, STORE, TIMEOUT, WS, daemon, provider_pid, provider_requests, unix_client,
@@ -23,7 +24,7 @@ const CLIENT: &str = "holder-prompt";
 const FIRST: &str = "first through the daemon";
 const SECOND: &str = "second through the replacement";
 
-fn turn_texts(calls: &[Value]) -> Vec<String> {
+pub(super) fn turn_texts(calls: &[Value]) -> Vec<String> {
     calls
         .iter()
         .filter(|call| call["method"] == "turn/start")
@@ -39,67 +40,120 @@ fn turn_texts(calls: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn count(calls: &[Value], method: &str) -> usize {
+pub(super) fn count(calls: &[Value], method: &str) -> usize {
     calls.iter().filter(|call| call["method"] == method).count()
 }
 
-async fn queue(client: &Client, id: &Value) -> anyhow::Result<Vec<Value>> {
+pub(super) async fn queue(client: &Client, id: &Value) -> anyhow::Result<Vec<Value>> {
     Ok(serde_json::from_value(
         client.call("agent.queue", id.clone(), None).await?,
     )?)
 }
 
-pub async fn forwards_prompts() -> anyhow::Result<()> {
-    let temp = tempfile::Builder::new().prefix("pp").tempdir_in("/tmp")?;
-    let home = temp.path().canonicalize()?;
-    let home = home.as_path();
-    let store = home.join(STORE);
-    paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
-    std::fs::create_dir(home.join("repo"))?;
-    drop(Db::open(&store)?);
-    std::os::unix::fs::symlink(&store, home.join("agent-store.owner"))?;
-    let port = super::free_port()?;
-    let executable = std::env::current_exe()?;
-    let log = home.join("codex.log");
-    std::fs::write(
-        home.join("config.toml"),
-        format!(
-            "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
-             [terminals]\nagent_hooks = false\n\n\
-             [agents]\nprobe = false\n\n\
-             [agents.providers.codex]\nadapter = \"native\"\ncommand = {executable:?}\nargs = [\"app-server\"]\n\
-             env = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n",
-        ),
-    )?;
+/// A marked home whose persistent holder owns one agent, blocked on a
+/// permission with one prompt queued, plus a client and an agent token.
+pub(super) struct Fixture {
+    _temp: tempfile::TempDir,
+    pub home: PathBuf,
+    pub store: PathBuf,
+    pub port: u16,
+    pub owner: Child,
+    /// Kept open so the holder never writes to a closed pipe.
+    _report: Lines<BufReader<ChildStdout>>,
+    pub initial: Agent,
+    pub initial_provider: u32,
+    pub token: String,
+    pub agent_token: String,
+}
 
-    let mut owner = Command::new(executable)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("PASEO")))
-        .env("HOME", home)
-        .env(OWNER, home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut report = BufReader::new(owner.stdout.take().context("holder stdout")?).lines();
-    let line = tokio::time::timeout(TIMEOUT, report.next_line())
-        .await??
-        .context("holder agent report")?;
-    let initial: Agent = serde_json::from_str(
-        line.strip_prefix("holder-agent ")
-            .context("holder agent report prefix")?,
-    )?;
-    let initial_provider = provider_pid(&store, &initial)?;
-    let (token, agent_token) = {
-        let ctx = Ctx::open(Config::load(home)?)?;
-        let client = ctx.auth.issue_client(CLIENT).await?.1;
-        let agent = ctx
-            .auth
-            .issue_agent("holder-self", &initial.id, WS)
-            .await?
-            .1;
-        (client, agent)
-    };
+impl Fixture {
+    /// `extra` is appended to config.toml.
+    pub async fn start(prefix: &str, extra: &str) -> anyhow::Result<Self> {
+        let temp = tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp")?;
+        let home = temp.path().canonicalize()?;
+        let store = home.join(STORE);
+        paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
+        std::fs::create_dir(home.join("repo"))?;
+        drop(Db::open(&store)?);
+        std::os::unix::fs::symlink(&store, home.join("agent-store.owner"))?;
+        let port = super::free_port()?;
+        let executable = std::env::current_exe()?;
+        let log = home.join("codex.log");
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
+                 [terminals]\nagent_hooks = false\n\n\
+                 [agents]\nprobe = false\n\n\
+                 [agents.providers.codex]\nadapter = \"native\"\ncommand = {executable:?}\nargs = [\"app-server\"]\n\
+                 env = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n{extra}",
+            ),
+        )?;
+
+        let mut owner = Command::new(executable)
+            .env_clear()
+            .envs(
+                std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("PASEO")),
+            )
+            .env("HOME", &home)
+            .env(OWNER, &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut report = BufReader::new(owner.stdout.take().context("holder stdout")?).lines();
+        let line = tokio::time::timeout(TIMEOUT, report.next_line())
+            .await??
+            .context("holder agent report")?;
+        let initial: Agent = serde_json::from_str(
+            line.strip_prefix("holder-agent ")
+                .context("holder agent report prefix")?,
+        )?;
+        let initial_provider = provider_pid(&store, &initial)?;
+        let (token, agent_token) = {
+            let ctx = Ctx::open(Config::load(&home)?)?;
+            let client = ctx.auth.issue_client(CLIENT).await?.1;
+            let agent = ctx
+                .auth
+                .issue_agent("holder-self", &initial.id, WS)
+                .await?
+                .1;
+            (client, agent)
+        };
+        Ok(Self {
+            _temp: temp,
+            home,
+            store,
+            port,
+            owner,
+            _report: report,
+            initial,
+            initial_provider,
+            token,
+            agent_token,
+        })
+    }
+
+    /// Stop the holder and check it exited cleanly.
+    pub async fn stop_owner(&mut self) -> anyhow::Result<()> {
+        drop(self.owner.stdin.take());
+        ensure!(
+            tokio::time::timeout(TIMEOUT, self.owner.wait())
+                .await??
+                .success()
+        );
+        Ok(())
+    }
+}
+
+pub async fn forwards_prompts() -> anyhow::Result<()> {
+    let mut fixture = Fixture::start("pp", "").await?;
+    let (home, store) = (fixture.home.clone(), fixture.store.clone());
+    let home = home.as_path();
+    let port = fixture.port;
+    let initial = fixture.initial.clone();
+    let initial_provider = fixture.initial_provider;
+    let (token, agent_token) = (fixture.token.clone(), fixture.agent_token.clone());
     let id = json!({"id": initial.id});
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
@@ -189,7 +243,10 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     let mut second = daemon(home, true)?;
     let local = unix_client(home, &mut second).await?;
     let ws = Client::connect(&ws_url, &token).await?;
-    assert!(owner.try_wait()?.is_none(), "the holder kept running");
+    assert!(
+        fixture.owner.try_wait()?.is_none(),
+        "the holder kept running"
+    );
     assert_eq!(provider_pid(&store, &initial)?, initial_provider);
     assert_eq!(
         ws.call("agent.prompt", first_prompt, None).await?,
@@ -266,11 +323,5 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
         |row| row.get(0),
     )?;
     assert_eq!(tables, 0);
-    drop(owner.stdin.take());
-    ensure!(
-        tokio::time::timeout(TIMEOUT, owner.wait())
-            .await??
-            .success()
-    );
-    Ok(())
+    fixture.stop_owner().await
 }

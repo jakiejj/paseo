@@ -343,6 +343,11 @@ enum DaemonCmd {
     /// Follow the daemon across upgrades for the service manager (internal).
     #[command(hide = true)]
     Anchor,
+    /// Check, without taking its controller lease, that this binary attaches
+    /// to the home's agent session holder (internal, for upgrades).
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[command(hide = true)]
+    HolderProbe,
     /// Show daemon diagnostics (`daemon.status`).
     Status,
     /// Save a bug-report bundle (`daemon.diagnostics`): log tail, config
@@ -919,6 +924,14 @@ async fn real_main() -> anyhow::Result<i32> {
             #[cfg(not(unix))]
             anyhow::bail!("the anchor needs a Unix host");
         }
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderProbe,
+        } => {
+            let protocol = paseo_daemon::holder_probe(&config.home).await?;
+            println!("{}{protocol}", paseo_daemon::upgrade::HOLDER_PROBE_OK);
+            return Ok(0);
+        }
         Cmd::Daemon {
             cmd:
                 DaemonCmd::Run {
@@ -948,6 +961,11 @@ async fn real_main() -> anyhow::Result<i32> {
             }
             for o in allow_origin {
                 args.extend(["--allow-origin".to_string(), o.clone()]);
+            }
+            // The candidate attaches to the same holder; the upgrade probed it.
+            #[cfg(all(unix, feature = "holder-fixture"))]
+            if *holder_fixture {
+                args.push("--holder-fixture".to_string());
             }
             let process = paseo_daemon::upgrade::Process {
                 exe: exe.clone(),

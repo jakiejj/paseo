@@ -1,7 +1,7 @@
 //! The marked-home daemon front used by the persistent holder integration test.
 
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
@@ -52,34 +52,51 @@ fn holder_error(error: anyhow::Error) -> ApiError {
         .unwrap_or_else(|error| ApiError::unavailable(format!("agent holder: {error:#}")))
 }
 
+/// The home and the private store its ownership marker names.
+fn marked_store(home: &Path, marker: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let home = home.canonicalize()?;
+    let home_owner = std::fs::metadata(&home)?.uid();
+    let store = home.join(STORE);
+    let owner = std::fs::symlink_metadata(marker)?;
+    ensure!(
+        owner.is_symlink() && owner.uid() == home_owner,
+        "invalid agent store ownership marker"
+    );
+    let target = marker
+        .canonicalize()
+        .context("resolve marked agent store")?;
+    let metadata = std::fs::symlink_metadata(&store).context("open marked agent store")?;
+    ensure!(
+        target == store
+            && metadata.is_file()
+            && metadata.uid() == home_owner
+            && metadata.nlink() == 1
+            && metadata.mode() & 0o077 == 0,
+        "agent store ownership marker must name the private fixture store"
+    );
+    Ok((home, store))
+}
+
+/// Check, without taking the controller lease, that this build can attach
+/// to the holder that owns `home`'s marked store. Returns the holder protocol.
+pub async fn probe(home: &Path) -> anyhow::Result<u32> {
+    let (home, store) = marked_store(home, &home.join(crate::AGENT_STORE_OWNER_FILE))?;
+    Controller::probe_store(&home, &store)
+        .await
+        .context("probe the marked agent holder")
+}
+
 impl Front {
     pub async fn connect(home: &Path, marker: &Path) -> anyhow::Result<Self> {
-        let home = home.canonicalize()?;
-        let home_owner = std::fs::metadata(&home)?.uid();
-        let store = home.join(STORE);
-        let owner = std::fs::symlink_metadata(marker)?;
-        ensure!(
-            owner.is_symlink() && owner.uid() == home_owner,
-            "invalid agent store ownership marker"
-        );
-        let target = marker
-            .canonicalize()
-            .context("resolve marked agent store")?;
-        let metadata = std::fs::symlink_metadata(&store).context("open marked agent store")?;
-        ensure!(
-            target == store
-                && metadata.is_file()
-                && metadata.uid() == home_owner
-                && metadata.nlink() == 1
-                && metadata.mode() & 0o077 == 0,
-            "agent store ownership marker must name the private fixture store"
-        );
+        let (home, store) = marked_store(home, marker)?;
         let controller = Controller::connect_to_store(&home, &store)
             .await
             .context("attach to marked agent holder")?;
         Ok(Self(Mutex::new(Some(controller))))
     }
 
+    /// Release the controller lease. The holder keeps its agents, turns and
+    /// provider processes for the next daemon to attach to.
     pub async fn disconnect(&self) {
         self.0.lock().await.take();
     }
@@ -176,6 +193,7 @@ impl Front {
             move |req, p: RespondParams| {
                 let holder = holder.clone();
                 async move {
+                    holder.scoped_get(&req, &p.id).await?;
                     holder
                         .controller()
                         .await?
