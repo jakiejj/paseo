@@ -192,6 +192,8 @@ export interface DaemonClientConfig extends Omit<
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
   /** How often open background work observations re-list `agent.tasks`; default 5 s. */
   backgroundWorkPollMs?: number;
+  /** `workspace.create` request timeout; injectable for the adapter's timeout recovery test. */
+  workspaceCreateTimeoutMs?: number;
 }
 
 type Outbound<T extends SessionOutboundMessage["type"]> = Extract<
@@ -595,6 +597,7 @@ class AdapterDaemonClient {
   private readonly workAgents = new Map<string, string>();
   private workTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly workPollMs: number;
+  private readonly workspaceCreateTimeoutMs: number;
   /** See RustTopicSource.onCalled. */
   private readonly callListeners = new Set<(method: string, params: unknown) => void>();
   private topicSource: RustTopicSource | null = null;
@@ -605,6 +608,7 @@ class AdapterDaemonClient {
 
   constructor(config: DaemonClientConfig) {
     this.workPollMs = config.backgroundWorkPollMs ?? 5_000;
+    this.workspaceCreateTimeoutMs = config.workspaceCreateTimeoutMs ?? 60_000;
     this.logger = config.logger ?? {
       debug: () => {},
       info: () => {},
@@ -2081,7 +2085,7 @@ class AdapterDaemonClient {
       if (input.title) params.title = input.title;
       // The daemon reads the idempotency key from the params, not the envelope.
       if (input.idempotencyKey) params.op = input.idempotencyKey;
-      workspace = await this.call<Workspace>("workspace.create", params);
+      workspace = await this.createWorkspaceRequest(params);
       project ??= await this.projectById(projectId);
     }
     const descriptor = toWorkspaceDescriptor(workspace, project, "done", null);
@@ -2114,6 +2118,30 @@ class AdapterDaemonClient {
       setupTerminalId: null,
       error: null,
     } as WorkspaceCreatePayload;
+  }
+
+  private async createWorkspaceRequest(params: Record<string, unknown>): Promise<Workspace> {
+    // The daemon keeps a create running after a caller timeout. Replaying the same `op` waits for
+    // that create's naming lock and returns its stored workspace instead of creating a duplicate.
+    const hasStableOp = typeof params.op === "string" && params.op.trim().length > 0;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.call<Workspace>(
+          "workspace.create",
+          params,
+          this.workspaceCreateTimeoutMs,
+        );
+      } catch (error) {
+        if (
+          !hasStableOp ||
+          attempt >= 2 ||
+          !(error instanceof DaemonConnectionError) ||
+          error.code !== "DAEMON_REQUEST_TIMEOUT"
+        ) {
+          throw error;
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------- worktree setup

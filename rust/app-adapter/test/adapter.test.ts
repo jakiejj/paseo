@@ -1705,6 +1705,82 @@ describe("app flows", () => {
     ]);
   });
 
+  it("recovers a timed-out workspace create with the same op before creating its first agent", async () => {
+    const wt: Workspace = {
+      ...workspace,
+      id: "w2",
+      kind: "added",
+      path: "/wt/x",
+      bookmark: "x",
+      title: "x",
+    };
+    let createAttempt = 0;
+    daemon.methods.set("workspace.create", async () => {
+      createAttempt += 1;
+      if (createAttempt === 1) await new Promise((resolve) => setTimeout(resolve, 60));
+      return wt;
+    });
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a1"), ...params, id: "a1" }));
+    const c = client({ workspaceCreateTimeoutMs: 20 });
+    await c.connect();
+
+    const created = await c.createWorkspace({
+      source: {
+        kind: "worktree",
+        action: "branch-off",
+        projectId: "p1",
+        branchName: "x",
+        baseBranch: "main",
+      },
+      idempotencyKey: "op-slow-create",
+      agent: { provider: "claude", initialPrompt: "start once" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+
+    expect(created.workspace?.id).toBe("w2");
+    expect(calls("workspace.create")).toHaveLength(2);
+    expect(calls("workspace.create").map((call) => call.params)).toEqual([
+      { project_id: "p1", on: "main", bookmark: "x", op: "op-slow-create" },
+      { project_id: "p1", on: "main", bookmark: "x", op: "op-slow-create" },
+    ]);
+    expect(calls("agent.create")).toHaveLength(1);
+    expect(calls("agent.create")[0].params).toMatchObject({ workspace_id: "w2" });
+  });
+
+  it("does not retry a timed-out workspace create without an idempotency op", async () => {
+    const wt: Workspace = {
+      ...workspace,
+      id: "w2",
+      kind: "added",
+      path: "/wt/x",
+      bookmark: "x",
+      title: "x",
+    };
+    daemon.methods.set("workspace.create", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return wt;
+    });
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a1"), ...params, id: "a1" }));
+    const c = client({ workspaceCreateTimeoutMs: 20 });
+    await c.connect();
+
+    await expect(
+      c.createWorkspace({
+        source: {
+          kind: "worktree",
+          action: "branch-off",
+          projectId: "p1",
+          branchName: "x",
+          baseBranch: "main",
+        },
+        agent: { provider: "claude", initialPrompt: "start once" },
+      } as Parameters<DaemonClient["createWorkspace"]>[0]),
+    ).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+
+    expect(calls("workspace.create")).toHaveLength(1);
+    expect(calls("workspace.create")[0].params).not.toHaveProperty("op");
+    expect(calls("agent.create")).toHaveLength(0);
+  });
+
   it("reports a failed agent stage and rethrows", async () => {
     const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x" };
     daemon.methods.set("workspace.create", () => wt);
