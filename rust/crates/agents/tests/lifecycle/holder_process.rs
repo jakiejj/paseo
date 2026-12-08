@@ -6,21 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use paseo_agents::{Agents, holder};
+use paseo_agents::Agents;
+use paseo_agents::holder::{self, PendingPermission, RespondParams};
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
-use paseo_core::{ApiError, Ctx, MethodOpts, internal, server};
-use paseo_protocol::types::{Agent, AgentStatus};
+use paseo_core::{ApiError, ApiResult, Ctx, MethodOpts, Req, internal, server};
+use paseo_protocol::types::{Agent, AgentStatus, TimelineItem, TimelineKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use super::{WS, boot, phone, read_log, write_config};
+use super::{WS, boot, phone, read_log, replies, write_config};
 
 const FIXTURE_HOME: &str = "PASEO_TEST_HOLDER_HOME";
 const FIXTURE_AGENT: &str = "PASEO_TEST_HOLDER_AGENT";
@@ -61,7 +62,7 @@ async fn read_report<T: DeserializeOwned>(
 
 async fn with_owner(
     check: impl AsyncFnOnce(&Path, &Agent) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Value>> {
     let home = tempfile::tempdir()?;
     write_config(home.path())?;
     let mut owner = fixture(home.path())?
@@ -103,7 +104,7 @@ async fn with_owner(
             "{method}"
         );
     }
-    Ok(())
+    Ok(log)
 }
 
 fn check_agent(initial: &Agent, attached: &Agent) -> anyhow::Result<()> {
@@ -134,34 +135,119 @@ async fn holder_reattaches_across_controller_processes() -> anyhow::Result<()> {
         }
         Ok(())
     })
-    .await
+    .await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn holder_serves_authenticated_reads_after_front_replacement() -> anyhow::Result<()> {
-    with_owner(async |home, initial| {
-        let (_, token) = front_context(home)?
-            .auth
-            .issue_client("holder-fixture")
-            .await?;
-        let (address, before) =
-            read_from_front(home, "127.0.0.1:0".parse()?, &token, &initial.id).await?;
-        check_agent(initial, &before)?;
+async fn holder_answers_original_permission_after_front_replacement() -> anyhow::Result<()> {
+    const ACTOR: &str = "holder-fixture";
+    let log = with_owner(async |home, initial| {
+        let auth = front_context(home)?.auth.clone();
+        let (_, token) = auth.issue_client(ACTOR).await?;
+        let (_, agent_token) = auth.issue_agent("holder-agent", &initial.id, WS).await?;
+        let (address, pending) = with_front(home, "127.0.0.1:0".parse()?, &token, async |client| {
+            check_agent(initial, &read_agent(client, &initial.id).await?)?;
+            let pending = read_permissions(client, &initial.id).await?;
+            let [request]: [PendingPermission; 1] = pending
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("expected one permission"))?;
+            Ok(request)
+        })
+        .await?;
 
-        // The first front has exited. Reuse its client address and credential.
-        let (replacement, after) = read_from_front(home, address, &token, &initial.id).await?;
+        let (replacement, ()) = with_front(home, address, &token, async |client| {
+            check_agent(initial, &read_agent(client, &initial.id).await?)?;
+            assert_eq!(
+                read_permissions(client, &initial.id).await?,
+                [pending.clone()]
+            );
+
+            let respond = json!({
+                "id": initial.id,
+                "request_id": pending.request_id,
+                "option_id": "allow",
+            });
+            let agent = Client::connect(&format!("ws://{address}/ws"), &agent_token).await?;
+            assert_eq!(
+                read_permissions(&agent, &initial.id).await?,
+                [pending.clone()]
+            );
+            let denied = agent
+                .call("agent.permission.respond", respond.clone(), None)
+                .await;
+            assert_eq!(denied.expect_err("agent cannot answer").code, "forbidden");
+
+            let answered: TimelineItem = serde_json::from_value(
+                client
+                    .call("agent.permission.respond", respond.clone(), None)
+                    .await?,
+            )?;
+            assert_eq!(answered.id, pending.item_id);
+            assert_eq!(answered.kind, TimelineKind::Permission);
+            assert!(answered.done);
+            assert_eq!(answered.data["request_id"], pending.request_id);
+            assert_eq!(answered.data["answer"], "allow");
+            assert_eq!(answered.data["answered_by"], ACTOR);
+            let duplicate = client.call("agent.permission.respond", respond, None).await;
+            assert_eq!(
+                duplicate.expect_err("permission is settled").code,
+                "not_found"
+            );
+            assert!(read_permissions(client, &initial.id).await?.is_empty());
+
+            // The owner fixture's deadline bounds this wait.
+            loop {
+                let current = read_agent(client, &initial.id).await?;
+                assert_eq!(current.id, initial.id);
+                assert_eq!(current.session_id, initial.session_id);
+                if current.status == AgentStatus::Idle {
+                    break;
+                }
+                ensure!(
+                    matches!(current.status, AgentStatus::Blocked | AgentStatus::Running),
+                    "unexpected status after answering the permission: {:?}",
+                    current.status
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        })
+        .await?;
         ensure!(replacement == address, "front address changed");
-        check_agent(initial, &after)
+        Ok(())
     })
-    .await
+    .await?;
+
+    let response = replies(&log);
+    assert_eq!(response.len(), 1);
+    assert_eq!(
+        response[0]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "allow"}}),
+    );
+    Ok(())
 }
 
-async fn read_from_front(
+async fn read_agent(client: &Client, id: &str) -> anyhow::Result<Agent> {
+    Ok(serde_json::from_value(
+        client.call("agent.get", json!({ "id": id }), None).await?,
+    )?)
+}
+
+async fn read_permissions(client: &Client, id: &str) -> anyhow::Result<Vec<PendingPermission>> {
+    Ok(serde_json::from_value(
+        client
+            .call("agent.permissions", json!({ "id": id }), None)
+            .await?,
+    )?)
+}
+
+async fn with_front<T>(
     home: &Path,
     address: SocketAddr,
     token: &str,
-    id: &str,
-) -> anyhow::Result<(SocketAddr, Agent)> {
+    check: impl AsyncFnOnce(&Client) -> anyhow::Result<T>,
+) -> anyhow::Result<(SocketAddr, T)> {
     let mut front = fixture(home)?
         .env(FIXTURE_FRONT, address.to_string())
         .stdout(Stdio::piped())
@@ -170,8 +256,7 @@ async fn read_from_front(
     let read = async {
         let address: SocketAddr = read_report(&mut stdout, FRONT_RECORD).await?;
         let client = Client::connect(&format!("ws://{address}/ws"), token).await?;
-        let agent = client.call("agent.get", json!({ "id": id }), None).await?;
-        anyhow::Ok((address, serde_json::from_value(agent)?))
+        anyhow::Ok((address, check(&client).await?))
     }
     .await;
     let stopped = front.kill().await;
@@ -191,22 +276,62 @@ struct GetAgent {
     id: String,
 }
 
+fn holder_error(error: anyhow::Error) -> ApiError {
+    error.downcast::<ApiError>().unwrap_or_else(internal)
+}
+
+async fn scoped_get(req: &Req, controller: &mut holder::Controller, id: &str) -> ApiResult<Agent> {
+    let agent = controller.get(id).await.map_err(holder_error)?;
+    req.ctx
+        .check_workspace(&req.caller, &agent.workspace_id)
+        .await?;
+    Ok(agent)
+}
+
 async fn serve_front(home: &Path, address: SocketAddr) -> anyhow::Result<()> {
     let ctx = front_context(home)?;
     let controller = Arc::new(Mutex::new(holder::Controller::connect(home).await?));
     let mut registry = ctx.new_registry();
+    let get = controller.clone();
     registry.method(
         "agent.get",
-        MethodOpts::client("Read an agent from the holder"),
-        move |_req, params: GetAgent| {
+        MethodOpts::agent("Read an agent from the holder"),
+        move |req, params: GetAgent| {
+            let get = get.clone();
+            async move {
+                let mut connection = get.lock().await;
+                scoped_get(&req, &mut connection, &params.id).await
+            }
+        },
+    );
+    let permissions = controller.clone();
+    registry.method(
+        "agent.permissions",
+        MethodOpts::agent("Read an agent's pending permissions from the holder"),
+        move |req, params: GetAgent| {
+            let permissions = permissions.clone();
+            async move {
+                let mut connection = permissions.lock().await;
+                scoped_get(&req, &mut connection, &params.id).await?;
+                connection
+                    .permissions(&params.id)
+                    .await
+                    .map_err(holder_error)
+            }
+        },
+    );
+    registry.method(
+        "agent.permission.respond",
+        MethodOpts::client("Answer a permission request with one of its options"),
+        move |req, params: RespondParams| {
             let controller = controller.clone();
             async move {
                 controller
                     .lock()
                     .await
-                    .get(&params.id)
+                    .respond(params, req.caller.name())
                     .await
-                    .map_err(|err| err.downcast::<ApiError>().unwrap_or_else(internal))
+                    .map_err(holder_error)
             }
         },
     );

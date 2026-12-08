@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use paseo_core::{ApiResult, fsutil, ids};
-use paseo_protocol::types::Agent;
+use paseo_protocol::types::{Agent, TimelineItem};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::Agents;
+pub use super::{PendingPermission, RespondParams};
 
 const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
@@ -41,7 +42,24 @@ struct HelloAck {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
-    Get { id: String },
+    Get {
+        id: String,
+    },
+    Permissions {
+        id: String,
+    },
+    Respond {
+        params: RespondParams,
+        actor: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Response {
+    Agent(ApiResult<Agent>),
+    Permissions(ApiResult<Vec<PendingPermission>>),
+    Answered(ApiResult<TimelineItem>),
 }
 
 struct EndpointDirectory(PathBuf);
@@ -115,8 +133,7 @@ impl Listener {
                 continue;
             }
 
-            // A live read can finish loading runtime state. Revoke the old
-            // connection and wait for it to stop before granting the lease.
+            // Wait for an in-flight request to finish before granting another lease.
             lease.cancel();
             let _ = controller.join_next().await;
             lease = CancellationToken::new();
@@ -142,7 +159,19 @@ async fn serve_controller(
             request = read_frame(&mut stream, MAX_REQUEST) => request?,
         };
         let result = match request {
-            Request::Get { id } => agents.get(&id).await,
+            Request::Get { id } => Response::Agent(agents.get(&id).await),
+            Request::Permissions { id } => Response::Permissions(agents.permissions(&id).await),
+            Request::Respond { params, actor } => Response::Answered(
+                agents
+                    .respond(
+                        &params.id,
+                        &params.request_id,
+                        &params.option_id,
+                        params.answers.as_ref(),
+                        &actor,
+                    )
+                    .await,
+            ),
         };
         tokio::select! {
             biased;
@@ -191,10 +220,30 @@ impl Controller {
     }
 
     pub async fn get(&mut self, id: &str) -> anyhow::Result<Agent> {
+        self.exchange(Request::Get { id: id.into() }).await
+    }
+
+    pub async fn permissions(&mut self, id: &str) -> anyhow::Result<Vec<PendingPermission>> {
+        self.exchange(Request::Permissions { id: id.into() }).await
+    }
+
+    pub async fn respond(
+        &mut self,
+        params: RespondParams,
+        actor: &str,
+    ) -> anyhow::Result<TimelineItem> {
+        self.exchange(Request::Respond {
+            params,
+            actor: actor.into(),
+        })
+        .await
+    }
+
+    async fn exchange<T: DeserializeOwned>(&mut self, request: Request) -> anyhow::Result<T> {
         let mut stream = self.0.take().context("agent holder connection closed")?;
         let result = tokio::time::timeout(IO_TIMEOUT, async {
-            write_frame(&mut stream, &Request::Get { id: id.into() }, MAX_REQUEST).await?;
-            read_frame::<ApiResult<Agent>>(&mut stream, MAX_RESPONSE).await
+            write_frame(&mut stream, &request, MAX_REQUEST).await?;
+            read_frame::<ApiResult<T>>(&mut stream, MAX_RESPONSE).await
         })
         .await??;
         // An interrupted exchange drops the stream so a later read cannot

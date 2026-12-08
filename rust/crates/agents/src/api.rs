@@ -14,7 +14,7 @@ use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
 use crate::runtime::{
     AGENTS_TOPIC, Agents, ConfigOption, Configuration, Image, NewAgent, PendingPermission, Prompt,
-    ReactionAnchor, Source, TIMELINE_TOPIC,
+    ReactionAnchor, RespondParams, Source, TIMELINE_TOPIC,
 };
 use crate::runtime::{
     BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
@@ -176,17 +176,6 @@ struct QueuePromptParams {
 struct QueuePromptResult {
     /// The queued prompt's id.
     prompt: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct RespondParams {
-    id: String,
-    request_id: String,
-    option_id: String,
-    /// For a question item (`data.question`) with `option_id` `submit`:
-    /// the answer to each question, keyed by its question text.
-    #[serde(default)]
-    answers: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]

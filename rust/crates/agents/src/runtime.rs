@@ -309,6 +309,17 @@ pub struct PromoteResult {
     pub queue: Vec<QueuedPrompt>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct RespondParams {
+    pub id: String,
+    pub request_id: String,
+    pub option_id: String,
+    /// For a question item (`data.question`) with `option_id` `submit`:
+    /// the answer to each question, keyed by its question text.
+    #[serde(default)]
+    pub answers: Option<BTreeMap<String, String>>,
+}
+
 /// A permission request waiting for an answer (`agent.permissions`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct PendingPermission {
