@@ -4028,6 +4028,21 @@ impl Agents {
         self.draining.store(DRAIN_OPEN, Ordering::SeqCst);
     }
 
+    /// Read the plugin settings again (`provider.plugins.reload`): the
+    /// enabled plugins' providers replace the ones taken at startup. Running
+    /// adapters keep going; the next launch uses the new list.
+    pub async fn reload_provider_plugins(&self) -> ApiResult<()> {
+        let Some(source) = self
+            .ctx
+            .services
+            .get::<dyn paseo_plugin::ProviderPluginSource>()
+        else {
+            return Ok(());
+        };
+        let plugins = source.enabled().await.map_err(ApiError::bad_request)?;
+        self.providers.set_plugins(&plugins).map_err(internal)
+    }
+
     /// Inject the usage resolver. The first call wins: the daemon wires it once at startup.
     pub fn set_profile_usage(&self, usage: Arc<dyn paseo_plugin::usage::ProfileUsage>) {
         let _ = self.profile_usage.set(usage);

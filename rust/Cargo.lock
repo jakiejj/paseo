@@ -2267,6 +2267,7 @@ dependencies = [
  "paseo-core",
  "paseo-plugin",
  "reqwest",
+ "rusqlite",
  "rustix",
  "schemars",
  "serde",

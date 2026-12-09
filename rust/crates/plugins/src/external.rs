@@ -243,6 +243,11 @@ impl External {
             .ok_or_else(|| CallError::Failed("no manifest".into()))
     }
 
+    /// What it runs.
+    pub fn spec(&self) -> PluginConfig {
+        lock(&self.spec).clone()
+    }
+
     /// Replace the command (after `plugin.reload`) and stop the running process, which also
     /// clears the failure backoff.
     pub async fn reload(&self, spec: PluginConfig) {

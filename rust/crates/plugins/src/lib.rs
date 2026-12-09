@@ -2,14 +2,19 @@
 //! (rust/PLUGINS-SPEC.md). Runs before `paseo_agents::init` so agents can read provider plugins
 //! from `ctx.services`.
 //!
-//! Services stored: [`Plugins`] (the registry), [`UsageEngine`] and
-//! [`paseo_plugin::ProviderPlugins`] (enabled built-in providers).
+//! Services stored: [`Plugins`] (the registry), [`UsageEngine`],
+//! [`paseo_plugin::ProviderPlugins`] (the built-in providers enabled at startup) and
+//! [`paseo_plugin::ProviderPluginSource`] (the same, read again on request).
+//!
+//! The plugin settings are the daemon's: its database keeps the overrides. A process that runs
+//! the agents beside the daemon puts a [`SettingsStore`] that reads that database in
+//! `ctx.services` first; without one the settings are in `ctx.db`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use paseo_core::{Ctx, Registry};
-use paseo_plugin::{Plugin, ProviderPlugins};
+use paseo_plugin::{Plugin, ProviderPluginSource, ProviderPlugins};
 
 pub mod api;
 pub mod builtin;
@@ -18,7 +23,7 @@ pub mod external;
 pub mod registry;
 pub mod usage;
 
-pub use registry::{PluginEntry, Plugins};
+pub use registry::{DbFile, PluginEntry, Plugins, SettingsStore};
 pub use usage::{ListOptions, ReportEntry, UsageEngine};
 
 /// How often idle external plugins are looked for.
@@ -36,14 +41,15 @@ pub fn init_with(
     builtins: Vec<Arc<dyn Plugin>>,
     timeouts: external::Timeouts,
 ) -> anyhow::Result<()> {
-    let plugins = Plugins::load(&ctx.config, ctx.db.clone(), builtins.clone(), timeouts)?;
-    let enabled = plugins.enabled_builtin_ids();
-    let providers = builtins
-        .iter()
-        .filter(|p| enabled.contains(&p.info().id))
-        .flat_map(|p| p.providers())
-        .collect();
-    ctx.services.put(Arc::new(ProviderPlugins(providers)));
+    let settings = ctx
+        .services
+        .get::<dyn SettingsStore>()
+        .unwrap_or_else(|| Arc::new(ctx.db.clone()));
+    let plugins = Plugins::load(&ctx.config, settings, builtins, timeouts)?;
+    ctx.services
+        .put(Arc::new(ProviderPlugins(plugins.enabled_providers())));
+    let source: Arc<dyn ProviderPluginSource> = plugins.clone();
+    ctx.services.put(source);
 
     let home = dirs::home_dir().unwrap_or_else(|| ctx.config.home.clone());
     let env = std::env::vars().collect();

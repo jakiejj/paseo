@@ -9,11 +9,11 @@ use std::time::Duration;
 use paseo_core::client::{Client, ClientEvent};
 use paseo_core::config::Config;
 use paseo_core::db::Db;
-use paseo_core::{ApiResult, Ctx, MethodOpts};
-use paseo_plugin::UsageSource;
+use paseo_core::{ApiResult, Ctx, Done, Empty, MethodOpts};
 use paseo_plugin::usage::{
     AvailableReport, UsageAccount, UsageReport, UsageScope, UsageSourceMeta,
 };
+use paseo_plugin::{ProviderPluginSource, UsageSource};
 use paseo_plugins::usage::{ListOptions, StaticSources, Timing, UsageEngine};
 use serde_json::{Value, json};
 
@@ -327,6 +327,16 @@ async fn session_scope_merges_logins_and_falls_back() -> anyhow::Result<()> {
 
 const FAKE: &str = env!("CARGO_BIN_EXE_paseo-fake-plugin");
 
+/// How often the agent runtime was told to read the plugin settings again.
+#[derive(Default)]
+struct Reloads(AtomicUsize);
+
+fn reloads(ctx: &Ctx) -> usize {
+    ctx.services
+        .get::<Reloads>()
+        .map_or(0, |r| r.0.load(Ordering::SeqCst))
+}
+
 async fn daemon(config_toml: &str) -> anyhow::Result<(Ctx, Client, tempfile::TempDir)> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("config.toml"), config_toml)?;
@@ -338,6 +348,24 @@ async fn daemon(config_toml: &str) -> anyhow::Result<(Ctx, Client, tempfile::Tem
         Vec::new(),
         paseo_plugins::external::Timeouts::default(),
     )?;
+    // The agent runtime's side: read the settings again through the source.
+    ctx.services.put(Arc::new(Reloads::default()));
+    reg.method(
+        paseo_core::agent_api::PROVIDER_PLUGINS_RELOAD,
+        MethodOpts::internal("test double"),
+        |req, _: Empty| async move {
+            if let Some(source) = req.ctx.services.get::<dyn ProviderPluginSource>() {
+                source
+                    .enabled()
+                    .await
+                    .map_err(paseo_core::ApiError::bad_request)?;
+            }
+            if let Some(r) = req.ctx.services.get::<Reloads>() {
+                r.0.fetch_add(1, Ordering::SeqCst);
+            }
+            ApiResult::Ok(Done::ok())
+        },
+    );
     ctx.install_registry(reg);
     paseo_plugins::start(&ctx).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -430,10 +458,12 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
             .is_some_and(|l| l.contains("fake plugin started"))
     }));
 
-    // Disable: no reports, the process stops, and the choice survives in the db.
+    // Disable: no reports, the process stops, the choice survives in the db,
+    // and the agent runtime reads the settings again.
     client
         .call("plugin.disable", json!({"id": "fake"}), None)
         .await?;
+    assert_eq!(reloads(&ctx), 1);
     let res = client
         .call("usage.list", json!({"force": true}), None)
         .await?;
@@ -449,6 +479,7 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
     client
         .call("plugin.enable", json!({"id": "fake"}), None)
         .await?;
+    assert_eq!(reloads(&ctx), 2);
     assert!(
         client
             .call("plugin.enable", json!({"id": "nope"}), None)
@@ -462,6 +493,7 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
         format!("[plugins.fake]\ncommand = {FAKE:?}\nenv = {{ FAKE_ACCOUNTS = \"c\" }}\n"),
     )?;
     client.call("plugin.reload", json!({}), None).await?;
+    assert_eq!(reloads(&ctx), 3);
     let res = client.call("usage.list", json!({}), None).await?;
     assert_eq!(res["reports"][0]["id"], "fake-usage:c");
 

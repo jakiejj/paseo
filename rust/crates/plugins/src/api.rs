@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use paseo_core::agent_api::AgentApi;
 use paseo_core::protocol::CollectionDelta;
 use paseo_core::{
-    ApiError, ApiResult, Done, Empty, MethodOpts, Registry, SubEvent, Subscription,
+    ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Registry, SubEvent, Subscription,
     broadcast_events, internal,
 };
 use schemars::JsonSchema;
@@ -69,6 +70,12 @@ struct UsageList {
     reports: Vec<ReportEntry>,
 }
 
+/// Tell the agent runtime, in this process or the agent session holder, to read the plugin
+/// settings again, so the providers it launches follow them.
+async fn runtime_reads_settings(ctx: &Ctx) -> ApiResult<()> {
+    ctx.provider_plugins_reload(&Caller::Internal).await
+}
+
 pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngine>) {
     reg.capability(USAGE_CAPABILITY);
     let p = plugins.clone();
@@ -97,10 +104,11 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
         ),
     ] {
         let p = plugins.clone();
-        reg.method(name, MethodOpts::client(doc), move |_req, a: IdParams| {
+        reg.method(name, MethodOpts::client(doc), move |req, a: IdParams| {
             let p = p.clone();
             async move {
                 p.set_enabled(&a.id, on).await?;
+                runtime_reads_settings(&req.ctx).await?;
                 ApiResult::Ok(Done::ok())
             }
         });
@@ -109,10 +117,11 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
     reg.method(
         "plugin.reload",
         MethodOpts::client("Re-read [plugins] from config.toml and restart external plugins"),
-        move |_req, a: ReloadParams| {
+        move |req, a: ReloadParams| {
             let p = p.clone();
             async move {
                 p.reload(a.id.as_deref()).await?;
+                runtime_reads_settings(&req.ctx).await?;
                 ApiResult::Ok(PluginList {
                     plugins: p.list().await,
                 })

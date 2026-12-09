@@ -236,8 +236,12 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .add(Arc::new(HostCreatedBy(home.join("paseo.db"))));
     let mut registry = ctx.new_registry();
     // The provider plugins and usage engine the runtime reads, loaded as the
-    // in-process runtime loads them. Their methods are the daemon's: the
-    // front serves its own and forwards none of these.
+    // in-process runtime loads them, from the plugin settings the daemon
+    // keeps in its database. Their methods are the daemon's: the front serves
+    // its own and forwards none of these.
+    let settings: Arc<dyn paseo_plugins::SettingsStore> =
+        Arc::new(paseo_plugins::DbFile(home.join("paseo.db")));
+    ctx.services.put(settings);
     paseo_plugins::init(&ctx, &mut registry).await?;
     crate::agent_runtime(&ctx, &mut registry).await?;
     ctx.install_registry(registry);

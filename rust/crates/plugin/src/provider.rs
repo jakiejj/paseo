@@ -270,3 +270,12 @@ impl std::fmt::Debug for dyn ProviderPlugin {
 /// Provider plugins of enabled plugins. `paseo-plugins` stores it in `ctx.services` before
 /// `paseo-agents` initializes; agents read it from there.
 pub struct ProviderPlugins(pub Vec<Arc<dyn ProviderPlugin>>);
+
+/// The provider plugins enabled now. `paseo-plugins` stores it in `ctx.services` beside
+/// [`ProviderPlugins`]; the agent runtime asks it again when the plugin settings change
+/// (`provider.plugins.reload`), so a plugin turned on or off applies to the next launch.
+#[async_trait]
+pub trait ProviderPluginSource: Send + Sync {
+    /// Read the plugin settings again. Errors are for the user (a broken config.toml).
+    async fn enabled(&self) -> Result<Vec<Arc<dyn ProviderPlugin>>, String>;
+}

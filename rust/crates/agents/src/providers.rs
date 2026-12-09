@@ -2,6 +2,10 @@
 //! [`crate::builtin`], then the enabled plugins') plus `[agents.providers.<id>]` from the
 //! daemon config. Models and modes are whatever the adapter reported
 //! for its last session (or a probe, before any), cached in SQLite.
+//!
+//! The enabled plugins' providers change when the plugin settings do
+//! ([`Providers::set_plugins`]); a running adapter keeps going, and the next
+//! launch uses the new list.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -211,6 +215,46 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
     })
 }
 
+/// The built-in providers, then the plugins', then `[agents.providers]` over them.
+fn build(
+    configured_providers: &BTreeMap<String, ProviderConfig>,
+    plugins: &[Arc<dyn ProviderPlugin>],
+) -> anyhow::Result<BTreeMap<String, Provider>> {
+    let mut list = BTreeMap::new();
+    let builtin = crate::builtin::providers();
+    let all = builtin
+        .into_iter()
+        .map(|b| (b.plugin, b.native))
+        .chain(plugins.iter().map(|p| (p.clone(), None)));
+    for (plugin, native) in all {
+        list.insert(
+            plugin.id().to_string(),
+            Provider {
+                name: plugin.name().to_string(),
+                candidates: plugin
+                    .launches()
+                    .into_iter()
+                    .map(|l| Launch {
+                        command: l.command,
+                        args: l.args,
+                        env: l.env,
+                        adapter: Adapter::Acp,
+                    })
+                    .collect(),
+                fallback: plugin.fallback_catalog().into(),
+                plugin: Some(plugin),
+                native,
+            },
+        );
+    }
+    for (id, p) in configured_providers {
+        let builtin = list.remove(id);
+        let provider = configured(id, p.clone(), builtin)?;
+        list.insert(id.clone(), provider);
+    }
+    Ok(list)
+}
+
 /// Table `provider_cache`: part of the crate's baseline step
 /// ([`crate::store::MIGRATIONS`]).
 pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
@@ -221,7 +265,9 @@ pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
 }
 
 pub struct Providers {
-    list: BTreeMap<String, Provider>,
+    /// `[agents.providers]`, laid over the plugins' providers on every change.
+    configured: BTreeMap<String, ProviderConfig>,
+    list: Mutex<Arc<BTreeMap<String, Provider>>>,
     cache: Mutex<HashMap<String, Catalog>>,
     bins: Arc<NpxBins>,
 }
@@ -229,41 +275,9 @@ pub struct Providers {
 impl Providers {
     pub fn load(ctx: &Ctx) -> anyhow::Result<Self> {
         let cfg: AgentsConfig = ctx.config.section("agents")?;
-        let mut list = BTreeMap::new();
         let plugins = ctx.services.get::<ProviderPlugins>();
-        let builtin = crate::builtin::providers();
-        let all = builtin.into_iter().map(|b| (b.plugin, b.native)).chain(
-            plugins
-                .iter()
-                .flat_map(|p| p.0.iter())
-                .map(|p| (p.clone(), None)),
-        );
-        for (plugin, native) in all {
-            list.insert(
-                plugin.id().to_string(),
-                Provider {
-                    name: plugin.name().to_string(),
-                    candidates: plugin
-                        .launches()
-                        .into_iter()
-                        .map(|l| Launch {
-                            command: l.command,
-                            args: l.args,
-                            env: l.env,
-                            adapter: Adapter::Acp,
-                        })
-                        .collect(),
-                    fallback: plugin.fallback_catalog().into(),
-                    plugin: Some(plugin),
-                    native,
-                },
-            );
-        }
-        for (id, p) in cfg.providers {
-            let builtin = list.remove(&id);
-            let provider = configured(&id, p, builtin)?;
-            list.insert(id, provider);
-        }
+        let plugins = plugins.as_ref().map_or(&[][..], |p| &p.0[..]);
+        let list = build(&cfg.providers, plugins)?;
         ctx.db.migrate(&[&crate::store::MIGRATIONS])?;
         let cache = ctx.db.with(|c| {
             let mut s = c.prepare("SELECT provider, json FROM provider_cache")?;
@@ -278,16 +292,28 @@ impl Providers {
             Ok(out)
         })?;
         Ok(Self {
-            list,
+            configured: cfg.providers,
+            list: Mutex::new(Arc::new(list)),
             cache: Mutex::new(cache),
             bins: Arc::new(NpxBins::load(&ctx.db)?),
         })
     }
 
+    /// Take the enabled plugins' providers anew (the plugin settings changed).
+    pub fn set_plugins(&self, plugins: &[Arc<dyn ProviderPlugin>]) -> anyhow::Result<()> {
+        let list = build(&self.configured, plugins)?;
+        *paseo_core::lock(&self.list) = Arc::new(list);
+        Ok(())
+    }
+
+    fn current(&self) -> Arc<BTreeMap<String, Provider>> {
+        paseo_core::lock(&self.list).clone()
+    }
+
     /// The env a provider's adapter runs with on top of the daemon's (its
     /// first candidate's; the built-ins add none).
     pub fn env(&self, id: &str) -> BTreeMap<String, String> {
-        self.list
+        self.current()
             .get(id)
             .and_then(|p| p.candidates.first())
             .map(|l| l.env.clone())
@@ -295,11 +321,11 @@ impl Providers {
     }
 
     pub fn ids(&self) -> Vec<String> {
-        self.list.keys().cloned().collect()
+        self.current().keys().cloned().collect()
     }
 
     pub fn exists(&self, id: &str) -> bool {
-        self.list.contains_key(id)
+        self.current().contains_key(id)
     }
 
     /// The command to run for a provider, or `unavailable` when none is
@@ -307,7 +333,7 @@ impl Providers {
     /// that is known. Skips the plugin's check; tests only.
     #[cfg(test)]
     pub fn resolve(&self, id: &str) -> ApiResult<Launch> {
-        self.candidate(id).map(|launch| self.bins.launch(launch))
+        self.candidate(id).map(|launch| self.bins.launch(&launch))
     }
 
     /// The command that starts a provider's adapter, or `unavailable` when
@@ -316,16 +342,16 @@ impl Providers {
     /// not known yet.
     pub async fn resolve_agent(&self, id: &str) -> ApiResult<Launch> {
         let launch = self.candidate(id)?;
-        self.check(id, launch).await?;
-        Ok(self.bins.launch_resolved(launch).await)
+        self.check(id, &launch).await?;
+        Ok(self.bins.launch_resolved(&launch).await)
     }
 
     /// [`Providers::resolve_agent`] without the npx bin lookup: an npx
     /// package runs through npx until its bin is known.
     pub async fn resolve_checked(&self, id: &str) -> ApiResult<Launch> {
         let launch = self.candidate(id)?;
-        self.check(id, launch).await?;
-        Ok(self.bins.launch(launch))
+        self.check(id, &launch).await?;
+        Ok(self.bins.launch(&launch))
     }
 
     async fn check(&self, id: &str, launch: &Launch) -> ApiResult<()> {
@@ -375,17 +401,18 @@ impl Providers {
 
     /// The plugin that contributed provider `id`.
     pub fn plugin(&self, id: &str) -> Option<Arc<dyn ProviderPlugin>> {
-        self.list.get(id).and_then(|p| p.plugin.clone())
+        self.current().get(id).and_then(|p| p.plugin.clone())
     }
 
-    fn candidate(&self, id: &str) -> ApiResult<&Launch> {
-        let p = self
-            .list
+    fn candidate(&self, id: &str) -> ApiResult<Launch> {
+        let list = self.current();
+        let p = list
             .get(id)
             .ok_or_else(|| ApiError::bad_request(format!("unknown provider {id}")))?;
         p.candidates
             .iter()
             .find(|l| which(&l.command).is_some())
+            .cloned()
             .ok_or_else(|| {
                 let cmds: Vec<_> = p.candidates.iter().map(|l| l.command.as_str()).collect();
                 ApiError::unavailable(format!(
@@ -481,7 +508,8 @@ impl Providers {
     /// Every provider. A plugin's status check runs for its provider (they
     /// run concurrently; plugins cache what is slow).
     pub async fn list(&self) -> Vec<ProviderInfo> {
-        let statuses = futures::future::join_all(self.list.iter().map(|(id, p)| async move {
+        let list = self.current();
+        let statuses = futures::future::join_all(list.iter().map(|(id, p)| async move {
             let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
             let status = match &p.plugin {
                 Some(plugin) => {

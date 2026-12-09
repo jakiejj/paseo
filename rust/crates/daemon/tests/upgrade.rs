@@ -43,6 +43,9 @@ mod holder_methods;
 ))]
 #[path = "upgrade/holder_mixed.rs"]
 mod holder_mixed;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_plugins.rs"]
+mod holder_plugins;
 #[cfg(unix)]
 #[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_prompt.rs"]
@@ -160,6 +163,7 @@ fn main() -> ExitCode {
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_front_serves_the_daemon_methods", 25),
+        ("holder_runtime_follows_plugin_settings", 26),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -217,6 +221,7 @@ fn main() -> ExitCode {
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 25 => holder_methods::serves_the_daemon_methods().await,
+                26 => holder_plugins::follows_plugin_settings().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

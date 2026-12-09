@@ -3,17 +3,18 @@
 //!
 //! A plugin is enabled when `[plugins] enabled` is on and its own switch is on. Its own switch is
 //! the `plugin.enable`/`plugin.disable` override if one was set, else `[plugins.<id>] enabled`,
-//! else on. Overrides live in the db (kv `plugins.enabled`), not config.toml: nothing in the daemon
-//! writes config.toml, and rewriting it would drop the user's comments.
+//! else on. Overrides live in the daemon's db (kv `plugins.enabled`), not config.toml: nothing in
+//! the daemon writes config.toml, and rewriting it would drop the user's comments. A process that
+//! runs the agents apart from the daemon reads them from that db too ([`SettingsStore`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiError, ApiResult, internal, lock};
-use paseo_plugin::{Plugin, PluginInfo, UsageSource};
+use paseo_plugin::{Plugin, PluginInfo, ProviderPlugin, ProviderPluginSource, UsageSource};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -26,10 +27,75 @@ type ExternalRow = (Arc<External>, Option<String>);
 
 const OVERRIDES_KEY: &str = "plugins.enabled";
 
+/// Where the `plugin.enable`/`plugin.disable` overrides are kept: the daemon's database, the one
+/// copy every process reads.
+#[async_trait::async_trait]
+pub trait SettingsStore: Send + Sync {
+    /// The saved overrides (JSON), if any.
+    fn overrides(&self) -> anyhow::Result<Option<String>>;
+    async fn save_overrides(&self, json: String) -> anyhow::Result<()>;
+}
+
+/// The daemon's own database.
+#[async_trait::async_trait]
+impl SettingsStore for Db {
+    fn overrides(&self) -> anyhow::Result<Option<String>> {
+        self.kv_get_now(OVERRIDES_KEY)
+    }
+
+    async fn save_overrides(&self, json: String) -> anyhow::Result<()> {
+        self.kv_set(OVERRIDES_KEY, json).await
+    }
+}
+
+/// The daemon's database at a path, read only: for a process that runs beside the daemon, such
+/// as the agent session holder, and never serves `plugin.enable`.
+pub struct DbFile(pub PathBuf);
+
+#[async_trait::async_trait]
+impl SettingsStore for DbFile {
+    fn overrides(&self) -> anyhow::Result<Option<String>> {
+        read_kv(&self.0, OVERRIDES_KEY)
+    }
+
+    async fn save_overrides(&self, _json: String) -> anyhow::Result<()> {
+        anyhow::bail!("plugin settings are saved by the daemon")
+    }
+}
+
+/// One kv value of the database at `path`; none when the database or table is not there yet.
+fn read_kv(path: &Path, key: &str) -> anyhow::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let table: Option<String> = c
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='kv'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if table.is_none() {
+        return Ok(None);
+    }
+    Ok(
+        c.query_row("SELECT v FROM kv WHERE k=?1", [key], |r| r.get(0))
+            .optional()?,
+    )
+}
+
+fn parse_overrides(saved: Option<String>) -> BTreeMap<String, bool> {
+    saved
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 struct Builtin {
     info: PluginInfo,
     sources: Vec<Arc<dyn UsageSource>>,
-    providers: Vec<String>,
+    providers: Vec<Arc<dyn ProviderPlugin>>,
 }
 
 struct Inner {
@@ -40,7 +106,7 @@ struct Inner {
 
 pub struct Plugins {
     home: PathBuf,
-    db: Db,
+    settings: Arc<dyn SettingsStore>,
     timeouts: Timeouts,
     builtins: Vec<Builtin>,
     inner: Mutex<Inner>,
@@ -76,10 +142,11 @@ pub struct PluginContributes {
 }
 
 impl Plugins {
-    /// `plugins` are the built-ins; `config` the daemon's config.toml.
+    /// `plugins` are the built-ins; `config` the daemon's config.toml; `settings` where the
+    /// overrides are kept.
     pub fn load(
         config: &Config,
-        db: Db,
+        settings: Arc<dyn SettingsStore>,
         plugins: Vec<Arc<dyn Plugin>>,
         timeouts: Timeouts,
     ) -> anyhow::Result<Arc<Self>> {
@@ -88,18 +155,15 @@ impl Plugins {
             .map(|p| Builtin {
                 info: p.info(),
                 sources: p.usage_sources(),
-                providers: p.providers().iter().map(|p| p.id().to_string()).collect(),
+                providers: p.providers(),
             })
             .collect();
         let ids: BTreeSet<String> = builtins.iter().map(|b| b.info.id.clone()).collect();
         let cfg = PluginsConfig::load(config, &ids)?;
-        let overrides = match db.kv_get_now(OVERRIDES_KEY)? {
-            Some(s) => serde_json::from_str(&s).unwrap_or_default(),
-            None => BTreeMap::new(),
-        };
+        let overrides = parse_overrides(settings.overrides()?);
         let me = Arc::new(Self {
             home: config.home.clone(),
-            db,
+            settings,
             timeouts,
             builtins,
             inner: Mutex::new(Inner {
@@ -166,13 +230,13 @@ impl Plugins {
             || lock(&self.inner).externals.contains_key(id)
     }
 
-    /// Provider ids of enabled built-ins, read once at startup by the agents crate.
-    pub fn enabled_builtin_ids(&self) -> Vec<String> {
+    /// The providers of enabled built-ins, for the agent runtime.
+    pub fn enabled_providers(&self) -> Vec<Arc<dyn ProviderPlugin>> {
         let inner = lock(&self.inner);
         self.builtins
             .iter()
             .filter(|b| Self::enabled_in(&inner, &b.info.id))
-            .map(|b| b.info.id.clone())
+            .flat_map(|b| b.providers.iter().cloned())
             .collect()
     }
 
@@ -222,7 +286,7 @@ impl Plugins {
                 command: None,
                 contributes: PluginContributes {
                     usage_sources: b.sources.iter().map(|s| s.meta().id).collect(),
-                    providers: b.providers.clone(),
+                    providers: b.providers.iter().map(|p| p.id().to_string()).collect(),
                 },
             });
         }
@@ -263,7 +327,8 @@ impl Plugins {
     }
 
     /// Turn one plugin on or off and remember it in the db. Turning an external one off stops
-    /// its process. A built-in provider plugin's change applies on the next daemon start.
+    /// its process. A built-in provider plugin's change reaches the agent runtime when it reads
+    /// the settings again (`provider.plugins.reload`).
     pub async fn set_enabled(&self, id: &str, on: bool) -> ApiResult<()> {
         if !self.exists(id) {
             return Err(ApiError::not_found(format!("no plugin {id}")));
@@ -278,8 +343,8 @@ impl Plugins {
             inner.overrides.insert(id.into(), on);
             serde_json::to_string(&inner.overrides).map_err(internal)?
         };
-        self.db
-            .kv_set(OVERRIDES_KEY, saved)
+        self.settings
+            .save_overrides(saved)
             .await
             .map_err(internal)?;
         if !on && let Some(e) = self.external(id) {
@@ -288,13 +353,38 @@ impl Plugins {
         Ok(())
     }
 
-    /// Re-read `[plugins]` from config.toml and restart external plugins: the one named, or all.
-    pub async fn reload(&self, id: Option<&str>) -> ApiResult<()> {
+    /// `[plugins]` as config.toml has it now.
+    fn read_config(&self) -> ApiResult<PluginsConfig> {
         let config =
             Config::load(&self.home).map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
         let ids: BTreeSet<String> = self.builtins.iter().map(|b| b.info.id.clone()).collect();
-        let cfg = PluginsConfig::load(&config, &ids)
-            .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+        PluginsConfig::load(&config, &ids).map_err(|e| ApiError::bad_request(format!("{e:#}")))
+    }
+
+    /// Read the settings again: the overrides from the store and `[plugins]` from config.toml.
+    /// An external plugin that went away or is off stops, one whose command changed restarts,
+    /// and the rest keep running. Nothing happens when nothing changed.
+    pub async fn refresh(&self) -> ApiResult<()> {
+        let overrides = parse_overrides(self.settings.overrides().map_err(internal)?);
+        let cfg = self.read_config()?;
+        lock(&self.inner).overrides = overrides;
+        for (ext, spec) in self.apply(cfg) {
+            match spec {
+                Some(spec) if self.is_enabled(&ext.id) => {
+                    if ext.spec() != spec {
+                        ext.reload(spec).await;
+                    }
+                }
+                _ => ext.stop().await,
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-read `[plugins]` from config.toml and restart external plugins: the one named, or all.
+    pub async fn reload(&self, id: Option<&str>) -> ApiResult<()> {
+        let cfg = self.read_config()?;
+        let ids: BTreeSet<String> = self.builtins.iter().map(|b| b.info.id.clone()).collect();
         if let Some(id) = id
             && !ids.contains(id)
             && !cfg.plugins.contains_key(id)
@@ -377,5 +467,14 @@ impl SourceSet for Plugins {
             }
         }
         out
+    }
+}
+
+/// What the agent runtime reads: the settings again, then the enabled built-ins' providers.
+#[async_trait::async_trait]
+impl ProviderPluginSource for Plugins {
+    async fn enabled(&self) -> Result<Vec<Arc<dyn ProviderPlugin>>, String> {
+        self.refresh().await.map_err(|e| e.message)?;
+        Ok(self.enabled_providers())
     }
 }

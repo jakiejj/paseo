@@ -42,7 +42,12 @@ pub const METHODS: &[&str] = &[
     "agent.archive_workspace",
     "agent.handoff",
     "agent.queue_prompt",
+    PROVIDER_PLUGINS_RELOAD,
 ];
+
+/// The runtime reads the plugin settings again (see
+/// [`AgentApi::provider_plugins_reload`]).
+pub const PROVIDER_PLUGINS_RELOAD: &str = "provider.plugins.reload";
 
 /// Agent events for host services; see [`follow`].
 pub const EVENTS: &str = "agent.events";
@@ -174,6 +179,10 @@ pub trait AgentApi: Send + Sync {
         text: &str,
         sender: &str,
     ) -> ApiResult<String>;
+    /// The plugin settings changed (`plugin.enable`, `plugin.disable`,
+    /// `plugin.reload`): the runtime reads them again from the daemon's
+    /// database, and the providers it launches follow from the next launch.
+    async fn provider_plugins_reload(&self, caller: &Caller) -> ApiResult<()>;
 }
 
 /// The host and the id on it: `None` for this host.
@@ -296,6 +305,12 @@ impl AgentApi for Ctx {
         )
         .await?;
         Ok(out["prompt"].as_str().unwrap_or_default().to_owned())
+    }
+
+    async fn provider_plugins_reload(&self, caller: &Caller) -> ApiResult<()> {
+        self.call(caller, None, PROVIDER_PLUGINS_RELOAD, json!({}))
+            .await?;
+        Ok(())
     }
 }
 

@@ -893,6 +893,20 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     paseo_core::agent_api::register_events(reg);
     let a = agents.clone();
     reg.method(
+        paseo_core::agent_api::PROVIDER_PLUGINS_RELOAD,
+        MethodOpts::internal(
+            "Read the plugin settings again: the providers launched from now on follow them",
+        ),
+        move |_req, _: Empty| {
+            let a = a.clone();
+            async move {
+                a.reload_provider_plugins().await?;
+                ApiResult::Ok(paseo_core::Done::ok())
+            }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
         "provider.list",
         MethodOpts::agent("Agent providers with availability and last-seen models and modes").mcp(),
         move |_req, p: ProviderListParams| {
