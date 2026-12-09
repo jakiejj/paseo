@@ -38,22 +38,11 @@ Give the agent runtime its own installed binary version, schema upgrades, and lo
 
 Upgrade the runtime separately. Drain its active turns, persist queued prompts, and transfer exclusive store and provider ownership before resuming dispatch. Permit runtime handback only to a build that can read the current agent store and continue from its durable queue. If a runtime upgrade cannot preserve a running turn, wait for it or surface an explicit interruption through existing recovery behavior. A host reboot, runtime crash, or provider exit uses provider recovery.
 
-An operator stops the runtime with `paseo daemon holder-stop`. It talks to the runtime's own endpoint, so it works while the daemon is down, never takes the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle runtime: queued prompts stay in the store, providers stop, and the endpoint and owner lock are released before it reports success. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` pauses admission and queued dispatch while active turns finish, up to five minutes, then leaves the runtime serving if they have not. It never answers an approval or kills a provider.
-
 ## Turning it on
 
-The holder is off by default. Turn it on for a home in its `config.toml`:
+`[holder] enabled = true` in a home's `config.toml` turns the holder on; it is off by default. The next ordinary `paseo daemon upgrade` cuts the home over between its drain and the candidate's start, and `--rollback` never does. Once the ownership marker exists, a failed trial hands back the binary, not the storage, and turning the key off never takes the home back: a marked home with `enabled` off refuses to start, because the legacy rows in `paseo.db` are stale. The canary creates agents, which the trial cannot do through the holder yet, so a home with the holder on needs `[upgrade] canary = false`.
 
-```toml
-[holder]
-enabled = true
-```
-
-Nothing changes until the next `paseo daemon upgrade`, which is the ordinary CI deploy. That upgrade cuts the home over; `--rollback` never does. Before the drain, it refuses with `preflight_failed` when the home has something the holder cannot carry yet, when the candidate does not answer `paseo daemon holder-capable` with this build's holder protocol and `enabled true`, or when `[upgrade] canary` is on. The canary creates agents, which the trial cannot do through the holder yet. After the drain, the standby takes the pid lock, checks everything again including leftover provider processes, cuts the store over, publishes the marker and starts the holder from its own binary. Then it starts the candidate, which attaches like any holder-attached candidate. The trial record says `cut over to the agent session holder`, and `agent-runtime/legacy-<ms>.db` keeps a copy of the host database from before.
-
-A cutover that fails before the marker leaves the home as it was. The attempt fails, and the standby serves the in-process agents again. Once the marker exists, the holder may have written. A failed trial hands back the binary, not the storage: the standby serves again attached to the same holder. If the holder never started, the standby fails closed with the `paseo daemon holder-status` diagnosis, and the service's next start starts the holder. `daemon.upgrade.start` on a marked home probes the running holder from both binaries, as before.
-
-A marked home with `enabled` off refuses to start, because the legacy rows in `paseo.db` are stale. Turning the key off never takes a home back. A build from before `[holder]` rejects it as an unknown key, and that includes the installed CLI the deploy wrapper runs. Set the key only after every binary that may start on the host knows it, and after `paseo daemon holder-cutover --check` passes on the running home: until it does, every deploy stops at `preflight_failed`, and CI pauses after three.
+[Turning on the agent session holder](rs-deploy.md#turning-on-the-agent-session-holder) is the operator procedure: the order of steps, what a rollback or handback does, recovery with `paseo daemon holder-status` and `paseo daemon holder-stop`, and what to do when the cutover check refuses.
 
 Code: `rust/crates/daemon/src/holder_cutover.rs` (fences), `upgrade/mod.rs` (`check_cutover`) and `upgrade/handover.rs` (`cutover`).
 

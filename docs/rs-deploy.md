@@ -40,7 +40,7 @@ The trial fails at the first of:
 
 A failed candidate's sha256 is skipped from then on. `--force` (`force` in the RPC) tries it again.
 
-With `[holder] enabled` on a home not yet cut over, the upgrade also cuts the home over to the agent session holder: checks before the drain, the cutover between the drain and the candidate's start. On a home already cut over, both binaries must attach to the running holder before the drain. See [turning the holder on](agent-session-holder.md#turning-it-on).
+With `[holder] enabled`, an upgrade of a home not yet cut over also moves its agents to the agent session holder, and every upgrade of a home already cut over checks that both binaries attach to the running holder. See [Turning on the agent session holder](#turning-on-the-agent-session-holder).
 
 ## Two daemons, one home
 
@@ -64,6 +64,75 @@ The unit and the plist keep pointing at the stable path, which only a pass repla
 
 `daemon run --sandbox` is the preflight mode. macOS has no PID or network namespace like the `unshare` the old bakery preflight used, so the daemon itself turns off everything that reaches outside its home: agent resume and adapter reaping (a copied database names live pids), catalog probes, schedules, heartbeats, notifications, cluster dialing, ET, forge polling and agent hooks. The database copy also has its agents, terminals, schedules, heartbeats and cluster rows deleted.
 
+## Turning on the agent session holder
+
+The [agent session holder](agent-session-holder.md) runs a home's agents in a process that outlives daemon upgrades. A home moves to it once, during an ordinary upgrade, and never moves back. Turn it on in this order.
+
+1. **Deploy a holder-capable build with the holder off.** Deploy as usual, with no `[holder]` section. The build runs the agents in process, as the one before it did. A holder-capable build answers `paseo daemon holder-capable`. Every binary that may start on the host needs it before step 3, the installed CLI the deploy wrapper runs included: a build from before `[holder]` refuses the whole `config.toml` because of the unknown key.
+2. **Check the home.** Run `paseo daemon holder-cutover --check` while the daemon runs. It changes nothing. It prints `holder-cutover check: ok`, or fails with the first thing the holder cannot carry yet; see [If the check refuses](#if-the-check-refuses).
+3. **Turn it on.** In `$PASEO_RS_HOME/config.toml`:
+
+   ```toml
+   [holder]
+   enabled = true
+
+   [upgrade]
+   canary = false
+   ```
+
+   The canary creates an agent, which the trial cannot do through the holder. With the canary on, `paseo daemon upgrade` refuses to start on a home that cuts over or is cut over, before it records an attempt. Upgrades and daemon starts read both keys from `config.toml` on disk, so leave the daemon running. Until the home is cut over, a daemon runs its agents in process whatever `enabled` says.
+
+4. **Deploy the next build.** The next ordinary `paseo daemon upgrade`, such as the CI deploy, cuts the home over. Before the drain it runs the check again and runs `paseo daemon holder-capable` from the candidate, which must report the running build's holder protocol and `enabled true`. Either refusal ends the attempt as `preflight_failed` with reason `agent holder cutover: …`, and nothing changes. `skip_preflight` does not skip them. After the drain, the standby:
+   - takes the pid lock and checks the home again, including provider processes the old daemon left running;
+   - saves a copy of `paseo.db` to `agent-runtime/legacy-<ms>.db`, copies the agent tables into `agent-runtime/paseo.db` and verifies their row counts;
+   - publishes the ownership marker `agent-store.owner`;
+   - starts the holder from its own binary (`paseo daemon holder-run`, logging to `agent-runtime/holder.log`), then starts the candidate, which attaches to it.
+
+   The trial record's reason reads `cut over to the agent session holder (legacy snapshot …)`. The trial and the verdict run as for any other upgrade.
+
+### Rollback and handback
+
+- **A cutover that fails before the marker** ends the attempt as `fail` with `agent holder cutover: …`. The standby serves the home in process, as before.
+- **After the marker,** a failed trial hands back the binary, not the storage. The standby serves again attached to the same holder. A restored `paseo.db` (`db_restored`) leaves the agents alone: they live in the holder's store.
+- **A holder that did not start** leaves the standby unable to serve. It exits with the `paseo daemon holder-status` diagnosis, and the service's next start starts the holder.
+- **`paseo daemon upgrade --rollback`** never cuts a home over. On a home that is cut over, every candidate, a rollback included, must attach to the running holder: before the drain, the running daemon and the candidate both probe it, and a build that cannot attach fails with `preflight_failed` (`agent holder: the candidate cannot attach`).
+- **There is no way back to in-process agents.** A cut-over home with `enabled` off refuses to start, because the agent rows in `paseo.db` are stale. Keep the marker.
+
+A failed or refused attempt skips that build's sha256 from then on, as for any upgrade; retry it with `--force`. CI counts `preflight_failed` as a failed deploy, so three refusals in a row pause the host's deploys ([rs-ci.md](rs-ci.md)).
+
+### Recovering the holder
+
+`paseo daemon holder-status` reads the home without changing it, also while the daemon is down. It prints a `holder-status {…}` JSON line, then the state, whether a daemon start can be tried now (`safe`, `wait` or `manual`), what it found and what to do next.
+
+| State                              | What to do                                                                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serving`                          | Start the daemon; it attaches.                                                                                                                                               |
+| `starting`                         | Check again in a few seconds. If it stays, stop the holder's pid with SIGTERM, wait for it to exit and check again.                                                          |
+| `stopped`                          | Start the daemon. It starts a holder on the same store, which first stops the adapters the last one recorded. While an upgrade is unfinished, let it finish.                 |
+| `unreachable`                      | Check again. If it still does not answer, stop its pid with SIGTERM (or SIGCONT a stopped one), wait for it to exit and check again.                                         |
+| `died`                             | The last holder exited without a clean stop and left `agent-holder/`. Confirm no holder or adapter process of this home runs, remove `agent-holder/`, then start the daemon. |
+| `conflict`                         | Find out what the named pid is before anything else.                                                                                                                         |
+| `marker_invalid`, `store_unusable` | Recover `agent-store.owner` or `agent-runtime/paseo.db`. No daemon starts until then.                                                                                        |
+
+No daemon starts a second holder beside one that may still run providers, and none removes the marker.
+
+The holder outlives the service: the systemd unit `paseo daemon install` writes has `KillMode=process` and its launchd plist `AbandonProcessGroup`, so stopping the service stops only the daemon. To stop the holder, stop the service first, then run `paseo daemon holder-stop`. It talks to the holder's own endpoint without the daemon and without taking the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle holder: queued prompts stay in the store, providers stop, and it prints `agent holder stopped` once the holder has released its endpoint and owner lock. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` (`90`, `90s`, `2m`; up to 5 minutes) pauses new prompts and queued dispatch while the active turns finish, then leaves the holder serving if they have not. It never answers an approval or kills a provider. The service's next start starts a holder from the installed binary. Until then, a holder keeps the binary it started from across upgrades.
+
+### If the check refuses
+
+The check and the cutover refuse with the first fence the home fails. Fix it, run `paseo daemon holder-cutover --check` again, and deploy once it passes.
+
+| Refusal                                                                 | Fix                                                                                                                                                |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N live agent(s) use a provider other than native Codex or Claude Code` | Archive them. Archived agents do not count.                                                                                                        |
+| `N provider profile(s) would not reach the holder`                      | Delete the provider profiles (`provider.profiles.delete`).                                                                                         |
+| `N schedule(s) target a workspace`                                      | Delete them (`schedule.delete`). Agent-target schedules and heartbeats stay.                                                                       |
+| `N threads row(s) need the in-process daemon`                           | Every thread counts, archived ones included, and threads have no delete method. A home with threads cannot cut over yet.                           |
+| `an agent holder owns or published an endpoint for this home`           | Run `paseo daemon holder-status`.                                                                                                                  |
+| `… is already cut over`                                                 | Nothing to do: upgrades attach to the running holder.                                                                                              |
+| `the candidate cannot run this home with the agent session holder`      | The candidate lacks holder support, reads `enabled` as off, or speaks another holder protocol than the running build. Deploy a build that matches. |
+| `provider processes [...] from the legacy daemon still run`             | The cutover found them after the drain, and the attempt failed. Stop those processes and deploy again (`--force` for the same build).              |
+
 ## Config
 
 ```toml
@@ -77,7 +146,12 @@ canary_timeout_secs = 180
 health_every_secs = 15
 ```
 
-A build from before this feature rejects an `[upgrade]` section as an unknown key. Add it only after every binary that may start on the host has the feature.
+```toml
+[holder]
+enabled = false             # see "Turning on the agent session holder"
+```
+
+A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature.
 
 ## Testing
 
