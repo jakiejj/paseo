@@ -705,6 +705,11 @@ export interface Methods {
     params: T.Pause;
     result: T.Empty;
   };
+  /** Run a recurring prompt now, outside its cadence */
+  "schedule.run_once": {
+    params: T.Id;
+    result: T.Schedule;
+  };
   /** Scripts from the project config with their running terminal */
   "script.list": {
     params: T.WorkspaceParams;
@@ -1193,6 +1198,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "schedule.list": { perm: "client", mcp: false, doc: "List recurring prompts and heartbeats" },
   "schedule.logs": { perm: "client", mcp: false, doc: "Read recent runs for a schedule" },
   "schedule.pause": { perm: "client", mcp: false, doc: "Pause or resume a recurring prompt" },
+  "schedule.run_once": { perm: "client", mcp: false, doc: "Run a recurring prompt now, outside its cadence" },
   "script.list": { perm: "agent", mcp: true, doc: "Scripts from the project config with their running terminal" },
   "script.start": { perm: "agent", mcp: true, doc: "Run a project script in a terminal; returns the running one if already started" },
   "script.stop": { perm: "agent", mcp: true, doc: "Stop a running project script" },

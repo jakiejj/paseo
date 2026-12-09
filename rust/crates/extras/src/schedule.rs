@@ -141,6 +141,11 @@ pub fn register(reg: &mut Registry) {
         |req, p: Pause| async move { pause(&req.ctx, p.id, p.paused).await },
     );
     reg.method(
+        "schedule.run_once",
+        MethodOpts::client("Run a recurring prompt now, outside its cadence"),
+        |req, p: Id| async move { run_once(&req.ctx, p.id).await },
+    );
+    reg.method(
         "schedule.delete",
         MethodOpts::client("Remove a recurring prompt"),
         |req, p: Id| async move { delete(&req.ctx, p.id, None).await },
@@ -383,14 +388,88 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
              runs=runs+1 WHERE id=?1",
             params![schedule_id, definition.cadence.next(now).ok(), definition.max_runs, definition.expires_at],
         )?;
-        tx.execute(
-            "DELETE FROM schedule_runs WHERE schedule_id=?1 AND id NOT IN (
-                SELECT id FROM schedule_runs WHERE schedule_id=?1 ORDER BY started_at DESC, id DESC LIMIT 50)",
-            [&schedule_id],
-        )?;
+        prune_runs(&tx, &schedule_id)?;
         tx.commit()?;
         Ok(Some(Claim { schedule_id, run_id, definition, heartbeat }))
     }).await
+}
+
+fn prune_runs(tx: &rusqlite::Transaction, schedule_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM schedule_runs WHERE schedule_id=?1 AND id NOT IN (
+            SELECT id FROM schedule_runs WHERE schedule_id=?1 ORDER BY started_at DESC, id DESC LIMIT 50)",
+        [schedule_id],
+    )?;
+    Ok(())
+}
+
+/// Runs a schedule now and waits for the dispatch to finish, like the TS daemon.
+/// A manual run is recorded and counts toward `max_runs`, but it does not move
+/// `next_at` or change `paused`; a paused schedule can be run this way.
+async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
+    let claimed = ctx
+        .db
+        .call({
+            let id = id.clone();
+            move |c| {
+                let tx = c.transaction()?;
+                let row: Option<(String, Option<i64>, bool)> = tx
+                    .query_row(
+                        "SELECT definition, next_at, heartbeat FROM schedules WHERE id=?1",
+                        [&id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((definition, next_at, heartbeat)) = row else {
+                    return Ok(Err(ApiError::not_found("schedule not found")));
+                };
+                // The claim path clears next_at once a schedule completes, so NULL means completed.
+                if next_at.is_none() {
+                    return Ok(Err(ApiError::conflict("schedule is already completed")));
+                }
+                let running: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM schedule_runs WHERE schedule_id=?1 AND status='running')",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                if running {
+                    return Ok(Err(ApiError::conflict("schedule is already running")));
+                }
+                let definition: Definition = serde_json::from_str(&definition)?;
+                let run_id = new_id("run");
+                tx.execute(
+                    "INSERT INTO schedule_runs VALUES (?1,?2,?3,'running',NULL)",
+                    params![run_id, id, now_ms()],
+                )?;
+                tx.execute("UPDATE schedules SET runs=runs+1 WHERE id=?1", [&id])?;
+                prune_runs(&tx, &id)?;
+                tx.commit()?;
+                Ok(Ok(Claim { schedule_id: id, run_id, definition, heartbeat }))
+            }
+        })
+        .await
+        .map_err(internal)??;
+    deliver(ctx.clone(), claimed).await;
+    get(ctx, id).await
+}
+
+async fn get(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
+    ctx.db
+        .call(move |c| {
+            let row = c
+                .query_row(
+                    "SELECT id, definition, heartbeat, next_at, paused, runs FROM schedules WHERE id=?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .optional()?;
+            let Some((id, definition, heartbeat, next_at, paused, runs)) = row else {
+                return Ok(Err(ApiError::not_found("schedule not found")));
+            };
+            Ok(Ok(Schedule { id, definition: serde_json::from_str(&definition)?, heartbeat, next_at, paused, runs }))
+        })
+        .await
+        .map_err(internal)?
 }
 
 async fn deliver(ctx: Ctx, run: Claim) {

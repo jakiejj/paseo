@@ -2133,3 +2133,86 @@ where
     }
     anyhow::bail!("no run recorded")
 }
+
+#[tokio::test]
+async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
+    let (sent, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+    let (started, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (_dir, ctx) = daemon(NO_KEYS, {
+        let gate = gate.clone();
+        move |reg| {
+            reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                    "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            });
+            reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
+                let (sent, gate, started) = (sent.clone(), gate.clone(), started.clone());
+                async move {
+                    started.send(()).map_err(paseo_core::internal)?;
+                    gate.acquire().await.map_err(paseo_core::internal)?.forget();
+                    sent.send(p).map_err(paseo_core::internal)?;
+                    Ok(json!({"prompt": "prm_1"}))
+                }
+            });
+        }
+    })
+    .await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let schedule = call(
+        "schedule.create",
+        json!({
+            "name": "Nightly", "prompt": "Check the queue",
+            "cadence": {"type": "every", "every_ms": 3_600_000},
+            "target": {"kind": "agent", "agent_id": "agt_1"}, "max_runs": 5
+        }),
+    )
+    .await?;
+    let id = schedule["id"].clone();
+    let next_at = schedule["next_at"].clone();
+    call("schedule.pause", json!({"id": id, "paused": true})).await?;
+
+    let running = tokio::spawn({
+        let ctx = ctx.clone();
+        let id = id.clone();
+        async move {
+            ctx.call_local(client(), "schedule.run_once", json!({"id": id}), None, None)
+                .await
+        }
+    });
+    started_rx.recv().await.expect("the manual run dispatches");
+    let conflict = call("schedule.run_once", json!({"id": id}))
+        .await
+        .expect_err("a second run waits for the first");
+    assert_eq!(conflict.code, "conflict");
+
+    gate.add_permits(1);
+    let ran = running.await??;
+    assert_eq!(ran["runs"], 1);
+    assert_eq!(
+        ran["paused"], true,
+        "a manual run does not resume a paused schedule"
+    );
+    assert_eq!(
+        ran["next_at"], next_at,
+        "a manual run does not move the cadence"
+    );
+    let prompt = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+        .await?
+        .expect("a prompt arrives");
+    assert_eq!(prompt["sender"], "schedule:Nightly");
+    let runs = call("schedule.logs", json!({"id": id})).await?;
+    assert_eq!(runs[0]["status"], "sent");
+
+    let missing = call("schedule.run_once", json!({"id": "sch_missing"}))
+        .await
+        .expect_err("unknown schedules are reported");
+    assert_eq!(missing.code, "not_found");
+    ctx.cancel.cancel();
+    Ok(())
+}
