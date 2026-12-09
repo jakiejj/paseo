@@ -68,6 +68,42 @@ fn legacy_rows(home: &Path) -> anyhow::Result<Vec<(String, String, Option<String
     Ok(rows)
 }
 
+/// A live agent of a provider the holder has not qualified fences the
+/// cutover, even when its previous process is gone.
+async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::Result<()> {
+    insert_stopped(home, workspace, "agt_opencode", "opencode")?;
+    let before = legacy_rows(home)?;
+    refused(
+        &cutover(home, &[]).await?,
+        "1 live agent(s) use a provider other than native Codex or Claude Code",
+    )?;
+    assert_eq!(legacy_rows(home)?, before);
+    ensure!(!home.join(MARKER).exists());
+    ensure!(!home.join(ENDPOINT).exists());
+    let conn = rusqlite::Connection::open(home.join("paseo.db"))?;
+    assert_eq!(
+        conn.execute("DELETE FROM agents WHERE id='agt_opencode'", [])?,
+        1
+    );
+    Ok(())
+}
+
+/// A stopped, idle agent row as a legacy daemon leaves it.
+fn insert_stopped(home: &Path, workspace: &str, id: &str, provider: &str) -> anyhow::Result<()> {
+    let conn = rusqlite::Connection::open(home.join("paseo.db"))?;
+    let agent = json!({
+        "id": id, "workspace_id": workspace, "provider": provider,
+        "session_id": format!("sess_{provider}"), "mode": "default", "archived": false,
+        "status": "idle", "title": format!("Stopped {provider}"), "created_at": 1, "updated_at": 2
+    });
+    conn.execute(
+        "INSERT INTO agents (id, workspace_id, archived, status, json, created_at)
+         VALUES (?1, ?2, 0, 'idle', ?3, 1)",
+        rusqlite::params![id, workspace, agent.to_string()],
+    )?;
+    Ok(())
+}
+
 fn turns(home: &Path) -> usize {
     provider_requests(home).map_or(0, |calls| count(&calls, "turn/start"))
 }
@@ -227,8 +263,11 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     ws.shutdown().await;
     local.shutdown().await;
     stop(home, legacy).await?;
+    rejects_unqualified_provider(home, workspace).await?;
+    // Claude Code is qualified: its stopped agent moves with the Codex one.
+    insert_stopped(home, workspace, "agt_claude", "claude")?;
     let before_cutover = legacy_rows(home)?;
-    ensure!(before_cutover.len() == 1);
+    ensure!(before_cutover.len() == 2);
 
     // The cutover: store in place, marker last, legacy rows kept.
     let done = cutover(home, &[]).await?;
@@ -239,7 +278,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
             .strip_prefix("holder-cutover ")
             .context("cutover report")?,
     )?;
-    assert_eq!(report["rows"]["agents"], 1);
+    assert_eq!(report["rows"]["agents"], 2);
     assert_eq!(std::fs::read_link(home.join(MARKER))?, home.join(STORE));
     let store = std::fs::metadata(home.join(STORE))?;
     ensure!(store.nlink() == 1 && store.permissions().mode() & 0o077 == 0);
@@ -272,6 +311,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(moved.id, agent.id);
     assert_eq!(moved.title, agent.title);
     assert_eq!(moved.session_id, agent.session_id);
+    let claude = get(&ws, "agt_claude").await?;
+    assert_eq!(claude.provider, "claude");
+    assert_eq!(claude.session_id.as_deref(), Some("sess_claude"));
+    assert_eq!(claude.status, AgentStatus::Idle);
     assert_eq!(ws.call("agent.prompt", legacy_op, None).await?, accepted);
     assert_eq!(
         ws.call(

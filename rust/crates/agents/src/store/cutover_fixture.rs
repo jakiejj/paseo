@@ -21,6 +21,18 @@ fn seed_fixture(db: &Db) -> anyhow::Result<()> {
                     '{"id":"agt_fixture","workspace_id":"wks_fixture","status":"idle","archived":false,
                       "title":"Fixture","provider":"codex","session_id":"sess_fixture","created_at":1,"updated_at":2}',
                     '{"mode":"review"}', '[{"id":"mode"}]', 'create_fixture', 1, 'Use fixture inputs');
+            INSERT INTO agents (id, workspace_id, status, archived, auto_title, json,
+                options, config_options, create_op, created_at, system_prompt)
+                VALUES ('agt_claude', 'wks_fixture', 'idle', 0, 0,
+                    '{"id":"agt_claude","workspace_id":"wks_fixture","status":"idle","archived":false,
+                      "title":"Claude Fixture","provider":"claude","session_id":"sess_claude",
+                      "mode":"default","created_at":1,"updated_at":3}',
+                    '{"thought_level":"high"}', '[]', 'create_claude', 1, 'Use Claude fixture inputs');
+            INSERT INTO timeline_items VALUES
+                ('itm_claude_permission', 'agt_claude', 0, 'permission', '{"request_id":"req_claude","title":"Fixture permission","options":[{"id":"allow_once","kind":"allow_once","name":"Allow once"}],"answer":"allow_once","answered_by":"fixture-owner"}', 1, 3, 3, NULL);
+            INSERT INTO external_sessions VALUES ('agt_claude', '/fixture/claude.jsonl', 200);
+            INSERT INTO provider_profiles VALUES ('claude', 'claude-fixture', '{"provider":"claude","name":"claude-fixture","mode":"default"}', 1);
+            INSERT INTO agent_processes VALUES (43, 43, 'agt_claude', '1', 'fixture', 1);
             INSERT INTO timeline_retirements
                 (id, agent_id, after_rev, item_ids, created_at, prior_session_id, native, child_ids)
                 VALUES (7, 'agt_fixture', 11, '["itm_retired"]', 20, 'sess_prior', 1, '["agt_child"]');
@@ -42,7 +54,7 @@ fn seed_fixture(db: &Db) -> anyhow::Result<()> {
             DELETE FROM timeline_fts;
             "#,
         )?;
-        c.execute("UPDATE agents SET prompt_queue=?1", [QUEUE])?;
+        c.execute("UPDATE agents SET prompt_queue=?1 WHERE id='agt_fixture'", [QUEUE])?;
         Ok(())
     })
 }
@@ -84,6 +96,26 @@ async fn drained_copy_reopens_with_exact_queue_retry_records_and_timeline_cursor
         ("itm_visible", 4, Some(11))
     );
     assert!(items(&ctx, &agent.id, Page::SinceRev(11)).await?.is_empty());
+    let claude = agent_by_op(&ctx, "create_claude")
+        .await?
+        .context("copied Claude agent was missing")?;
+    assert_eq!(claude.provider, "claude");
+    assert_eq!(claude.session_id.as_deref(), Some("sess_claude"));
+    assert_eq!(claude.mode.as_deref(), Some("default"));
+    let permissions = items(&ctx, &claude.id, Page::SinceRev(0)).await?;
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(
+        permissions[0].kind,
+        paseo_protocol::types::TimelineKind::Permission
+    );
+    assert_eq!(permissions[0].data["answer"], "allow_once");
+    assert_eq!(permissions[0].data["answered_by"], "fixture-owner");
+    assert!(
+        crate::profiles::get(&ctx, "claude", "claude-fixture")
+            .await?
+            .is_none()
+    );
+
     let hits = crate::search::search(&ctx, "Searchable", None, None, 10).await?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].item_id, "itm_visible");
@@ -102,6 +134,18 @@ async fn drained_copy_reopens_with_exact_queue_retry_records_and_timeline_cursor
                 assert!(!different, "{left}.{table} differs from {right}.{table}");
             }
         }
+        assert_eq!(
+            c.query_row(
+                "SELECT json_extract(json, '$.mode') FROM legacy.provider_profiles WHERE provider='claude' AND name='claude-fixture'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?,
+            "default"
+        );
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM legacy.agent_processes", [], |r| r.get::<_, u64>(0))?,
+            2
+        );
         for table in EXCLUDED_TABLES {
             let rows: i64 = c.query_row(&format!("SELECT count(*) FROM main.{table}"), [], |r| r.get(0))?;
             assert_eq!(rows, 0, "unexpected rows in target {table}");

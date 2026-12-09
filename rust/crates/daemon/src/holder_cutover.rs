@@ -164,14 +164,14 @@ fn fence(legacy: &Path) -> anyhow::Result<()> {
             })?,
         )
     };
-    // Qualification covers native Codex only.
+    // Qualification covers native Codex and Claude Code (docs/agent-session-holder.md).
     let others = rows(
         "agents",
-        "WHERE archived=0 AND json_extract(json, '$.provider') != 'codex'",
+        "WHERE archived=0 AND json_extract(json, '$.provider') NOT IN ('codex', 'claude')",
     )?;
     ensure!(
         others == 0,
-        "{others} live agent(s) use a provider other than native Codex"
+        "{others} live agent(s) use a provider other than native Codex or Claude Code"
     );
     // Profiles stay host-owned, and the holder does not read them yet.
     let profiles = rows("provider_profiles", "")?;
