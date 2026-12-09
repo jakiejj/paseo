@@ -128,6 +128,37 @@ ntfy() { # one message per verdict; the topic comes from the cluster record
   curl -fsS -m 10 -H "Title: Paseo RS $ROLE" -d "$1" "https://ntfy.sh/$topic" >/dev/null 2>&1 || log "ntfy failed"
 }
 
+# On a home cut over to the agent session holder, before the deploy: the commit's upgrade test
+# deploys it onto a throwaway holder home that the installed build cut over
+# (`holder_upgrades_from_the_previous_build`, docs/rs-deploy.md#holder-protocol-bumps). A build
+# that can neither attach to nor replace the running holder fails here, not after the live drain.
+# Its own clone and target under RS_CI_TEST_DIR; the live home is never touched. Prints the
+# test's last lines on a failure.
+holder_upgrade_test() { # commit
+  local c=$1 dir=${RS_CI_TEST_DIR:-$STATE/holder-test} live=${PASEO_RS_HOME:-$HOME/.paseo-rs} bin out
+  [ -L "$live/agent-store.owner" ] || return 0
+  [ -d "$dir/src/.git" ] || git clone -q --no-checkout "$REPO" "$dir/src" || { echo "clone failed"; return 1; }
+  git -C "$dir/src" fetch -q "$REPO" "$c" 2>/dev/null || git -C "$dir/src" fetch -q origin || { echo "fetch failed"; return 1; }
+  git -C "$dir/src" checkout -q --detach "$c" || { echo "checkout failed"; return 1; }
+  bin=$(cd "$dir/src/rust" && CARGO_TARGET_DIR="$dir/target" nice cargo test -p paseo-daemon --test upgrade \
+    --no-run --message-format=json 2>>"$LOG" | python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "upgrade" and m.get("executable"):
+        print(m["executable"])
+') || { echo "the upgrade tests did not build"; return 1; }
+  [ -n "$bin" ] || { echo "the upgrade tests did not build"; return 1; }
+  # A commit from before the test has nothing to run.
+  grep -qa holder_upgrades_from_the_previous_build "$bin" || return 0
+  out=$(cd "$dir/src/rust/crates/daemon" && PASEO_UPGRADE_FROM="$PASEO" timeout 1800 \
+    "$bin" holder_upgrades_from_the_previous_build 2>&1)
+  grep -q '^test holder_upgrades_from_the_previous_build \.\.\. ok$' <<<"$out" && return 0
+  tail -5 <<<"$out" | tr '\n' ' ' | cut -c1-300
+  return 1
+}
+
 get() { cat "$STATE/$1" 2>/dev/null; }
 put() { printf '%s\n' "$2" > "$STATE/$1.tmp" && mv "$STATE/$1.tmp" "$STATE/$1"; }
 
@@ -246,6 +277,18 @@ if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
   && [ $(( $(date +%s) - $(get refused_at || echo 0) )) -lt "$MIN_GAP" ]; then
   put seen "$SEEN"
   exit 0
+fi
+
+if ! WHY=$(holder_upgrade_test "$TARGET"); then
+  # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
+  # the live daemon untouched.
+  log "$TARGET: the holder upgrade test failed: $WHY"
+  echo "$TARGET" >> "$STATE/skipped"
+  FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
+  record "$TARGET" test-failed "$WHY"
+  ntfy "holder upgrade test failed for $TARGET on $ROLE: $WHY"
+  [ "$FAILS" -ge "$MAX_FAILS" ] && { echo "$(date +%s) test" > "$STATE/paused"; ntfy "paused deploys on $ROLE after $FAILS failures"; }
+  exit 1
 fi
 
 log "building $TARGET"
