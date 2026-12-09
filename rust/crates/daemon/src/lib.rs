@@ -175,9 +175,7 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     paseo_core::attention::start_projection(&ctx);
     paseo_core::hooks::start(&ctx);
     paseo_terminals::start(&ctx).await?;
-    if !marked {
-        paseo_plugins::start(&ctx).await?;
-    }
+    paseo_plugins::start(&ctx).await?;
     if !sandbox {
         // The holder starts its own runtime; the host services start the same
         // way on either.
@@ -186,13 +184,11 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         }
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
-        if !marked {
-            // Writes the selected skills into the agents' real skill dirs.
-            #[cfg(feature = "skills")]
-            paseo_skills::start(&ctx).await?;
-            #[cfg(feature = "forge")]
-            paseo_forge::start(&ctx).await?;
-        }
+        // Writes the selected skills into the agents' real skill dirs.
+        #[cfg(feature = "skills")]
+        paseo_skills::start(&ctx).await?;
+        #[cfg(feature = "forge")]
+        paseo_forge::start(&ctx).await?;
         #[cfg(feature = "cluster")]
         paseo_cluster::start(&ctx).await?;
     }
@@ -307,35 +303,26 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;
     paseo_terminals::init(ctx, &mut reg).await?;
+    // The plugin host is the daemon's whichever runtime runs the agents:
+    // plugin management and usage sources here; the runtime loads the
+    // provider plugins it runs ([`agent_runtime`]).
+    paseo_plugins::init(ctx, &mut reg).await?;
     // The agent interface (`paseo_core::agent_api`): the in-process runtime
     // here, or the holder front below, which forwards every runtime name
     // nothing else registered.
     if holder.is_none() {
-        paseo_plugins::init(ctx, &mut reg).await?;
-        paseo_agents::init(ctx, &mut reg).await?;
-        // Composition root: profile listings read the usage engine the plugins crate built.
-        if let (Some(agents), Some(engine)) = (
-            ctx.services.get::<paseo_agents::Agents>(),
-            ctx.services.get::<paseo_plugins::usage::UsageEngine>(),
-        ) {
-            agents.set_profile_usage(std::sync::Arc::new(
-                paseo_plugins::usage::EngineProfileUsage(engine),
-            ));
-        }
+        agent_runtime(ctx, &mut reg).await?;
     }
     // Host services: they reach agents only through the agent interface.
     #[cfg(feature = "extras")]
     paseo_extras::init(ctx, &mut reg).await?;
     #[cfg(feature = "threads")]
     paseo_threads::init(ctx, &mut reg).await?;
-    if holder.is_none() {
-        // Not on a holder home yet: skills write into the agents' own skill
-        // dirs from this process, and forge is not qualified there.
-        #[cfg(feature = "skills")]
-        paseo_skills::init(ctx, &mut reg).await?;
-        #[cfg(feature = "forge")]
-        paseo_forge::init(ctx, &mut reg).await?;
-    }
+    // Skills write into the providers' skill dirs on this host's disk.
+    #[cfg(feature = "skills")]
+    paseo_skills::init(ctx, &mut reg).await?;
+    #[cfg(feature = "forge")]
+    paseo_forge::init(ctx, &mut reg).await?;
     #[cfg(feature = "cluster")]
     paseo_cluster::init(ctx, &mut reg).await?;
     #[cfg(unix)]
@@ -351,6 +338,23 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         "this daemon does not serve the agent interface: {missing:?} missing"
     );
     Ok(reg)
+}
+
+/// The agent runtime on `ctx`, after [`paseo_plugins::init`] stored the
+/// provider plugins and the usage engine it reads: the daemon's in-process
+/// runtime, or the agent session holder's.
+pub(crate) async fn agent_runtime(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    paseo_agents::init(ctx, reg).await?;
+    // Composition root: profile listings read the usage engine the plugins crate built.
+    if let (Some(agents), Some(engine)) = (
+        ctx.services.get::<paseo_agents::Agents>(),
+        ctx.services.get::<paseo_plugins::usage::UsageEngine>(),
+    ) {
+        agents.set_profile_usage(std::sync::Arc::new(
+            paseo_plugins::usage::EngineProfileUsage(engine),
+        ));
+    }
+    Ok(())
 }
 
 /// How a run of the daemon ended.

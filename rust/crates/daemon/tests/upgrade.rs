@@ -32,6 +32,9 @@ mod holder_enable;
 #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
 #[path = "upgrade/holder_events.rs"]
 mod holder_events;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_methods.rs"]
+mod holder_methods;
 #[cfg(all(
     unix,
     feature = "holder-fixture",
@@ -155,6 +158,8 @@ fn main() -> ExitCode {
         ("holder_fixture_bump_hands_back", 20),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("upgrade_cli_follows_a_lost_reply", 24),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_front_serves_the_daemon_methods", 25),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -210,6 +215,8 @@ fn main() -> ExitCode {
                 20 => holder_bump::hands_back().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 24 => cli_follows_a_lost_reply().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                25 => holder_methods::serves_the_daemon_methods().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

@@ -235,11 +235,16 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     ctx.scopes
         .add(Arc::new(HostCreatedBy(home.join("paseo.db"))));
     let mut registry = ctx.new_registry();
-    paseo_agents::init(&ctx, &mut registry).await?;
+    // The provider plugins and usage engine the runtime reads, loaded as the
+    // in-process runtime loads them. Their methods are the daemon's: the
+    // front serves its own and forwards none of these.
+    paseo_plugins::init(&ctx, &mut registry).await?;
+    crate::agent_runtime(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;
     let mut listener = Listener::bind_for_store(agents, &store, &owner)?;
     paseo_agents::start(&ctx).await?;
+    paseo_plugins::start(&ctx).await?;
     tracing::info!(pid = std::process::id(), store = %store.display(), "agent holder serving");
     let served = tokio::select! {
         served = listener.serve_until_stop() => served.map(Some),
