@@ -50,7 +50,10 @@ pub const SOCKET: &str = "s";
 /// settings from the daemon's database.
 /// 11: the daemon serves the provider profiles and needs `provider.list`
 /// from the holder; the holder reads a profile from the daemon's database.
-pub const PROTOCOL: u32 = 11;
+/// 12: no interface change; replaces the holders that hand agents port 0 for
+/// MCP after a bump, kill a turn the adapter starts on its own, and cannot be
+/// probed on macOS.
+pub const PROTOCOL: u32 = 12;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1188,7 +1191,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL, interface),
             (
-                11,
+                12,
                 vec![
                     "agent.archive",
                     "agent.archive_workspace",
