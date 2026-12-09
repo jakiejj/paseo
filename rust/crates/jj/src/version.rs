@@ -1,7 +1,7 @@
 //! Finding jj and git, and the jj version gate.
 //!
-//! The daemon resolves both at start from `PATH` (minus the agent shim
-//! directory) and checks jj against [`MIN_JJ`]. A missing or too-old jj
+//! The daemon resolves both at start from `PATH` (minus every Paseo shim
+//! directory, [`is_shim_dir`]) and checks jj against [`MIN_JJ`]. A missing or too-old jj
 //! leaves the daemon running; anything that needs jj gets
 //! `failed_precondition` with the install hint, and `jj.doctor` reports it.
 
@@ -176,7 +176,7 @@ pub async fn version_of(bin: &Path) -> Option<Version> {
 }
 
 /// The first executable `name` in the `PATH`-style list `path_var`, skipping
-/// the directory `exclude`.
+/// the directory `exclude` and every Paseo shim directory ([`is_shim_dir`]).
 pub fn which(name: &str, path_var: &std::ffi::OsStr, exclude: Option<&Path>) -> Option<PathBuf> {
     let exclude = exclude.map(|e| e.canonicalize().unwrap_or_else(|_| e.to_path_buf()));
     std::env::split_paths(path_var)
@@ -186,8 +186,27 @@ pub fn which(name: &str, path_var: &std::ffi::OsStr, exclude: Option<&Path>) -> 
             let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
             &dir != ex
         })
+        .filter(|dir| !is_shim_dir(dir))
         .flat_map(|dir| candidates(name).into_iter().map(move |n| dir.join(n)))
         .find(|p| is_executable(p))
+}
+
+/// A Paseo shim directory, this home's or any other's: its `jj` and `git`
+/// are links to one binary, which real jj and git never are. The daemon must
+/// not run jj through a shim: the shim waits for the working-copy lock the
+/// daemon holds while it runs jj, and the git shim refuses writes. A shim
+/// directory reaches the daemon's `PATH` when it starts from an agent's
+/// shell (`daemon run`, a preflight or dev daemon, or `daemon install`,
+/// which writes that `PATH` into the service).
+pub fn is_shim_dir(dir: &Path) -> bool {
+    let target = |name: &str| {
+        candidates(name)
+            .into_iter()
+            .map(|n| dir.join(n))
+            .find(|p| is_executable(p))
+            .and_then(|p| p.canonicalize().ok())
+    };
+    matches!((target("jj"), target("git")), (Some(jj), Some(git)) if jj == git)
 }
 
 fn candidates(name: &str) -> Vec<String> {
@@ -238,6 +257,43 @@ mod tests {
         assert_eq!(v("jj 1.2"), Some(Version::new(1, 2, 0)));
         assert_eq!(v("jj nightly"), None);
         assert_eq!(v(""), None);
+    }
+
+    /// Another home's shims ahead of the real jj and git on `PATH` are
+    /// skipped; a tool that is merely a link (Homebrew's) is not.
+    #[cfg(unix)]
+    #[test]
+    fn which_skips_any_paseo_shim_directory() -> std::io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir()?;
+        let dir = |name: &str| -> std::io::Result<PathBuf> {
+            let d = root.path().join(name);
+            std::fs::create_dir_all(&d)?;
+            Ok(d)
+        };
+        let exe = |path: &Path| -> std::io::Result<()> {
+            std::fs::write(path, "#!/bin/sh\n")?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        };
+        let paseo = root.path().join("paseo");
+        exe(&paseo)?;
+        let shims = dir("other-home/shims")?;
+        symlink(&paseo, shims.join("jj"))?;
+        symlink(&paseo, shims.join("git"))?;
+        let cellar = dir("Cellar/jj/bin")?;
+        exe(&cellar.join("jj"))?;
+        let bin = dir("bin")?;
+        symlink(cellar.join("jj"), bin.join("jj"))?;
+        exe(&bin.join("git"))?;
+        let path = std::env::join_paths([&shims, &bin]).map_err(std::io::Error::other)?;
+
+        assert!(is_shim_dir(&shims));
+        assert!(!is_shim_dir(&bin));
+        assert_eq!(which("jj", &path, None), Some(bin.join("jj")));
+        assert_eq!(which("git", &path, None), Some(bin.join("git")));
+        // Only shims: nothing.
+        assert_eq!(which("jj", shims.as_os_str(), None), None);
+        Ok(())
     }
 
     #[test]
