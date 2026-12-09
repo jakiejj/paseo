@@ -182,6 +182,10 @@ struct ForwardParams {
     params: Value,
     #[serde(default)]
     hops: u32,
+    /// Who sent the call at the entry host ([`paseo_core::origin`]); absent from older hosts.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    origin: Option<paseo_core::origin::MessageOrigin>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -879,8 +883,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             async move {
                 let peer = link_peer(&c, &req.caller)?;
                 check_origin(&c, &peer, &p.caller, p.hops)?;
-                c.forward_call(&p.target, p.caller, &p.method, p.params, p.hops)
-                    .await
+                let call = c.forward_call(&p.target, p.caller, &p.method, p.params, p.hops);
+                paseo_core::origin::scope(p.origin, call).await
             }
         },
     );

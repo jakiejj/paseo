@@ -85,6 +85,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.OptionsList;
   };
+  /** Who sent a user message: the device (name, kind, platform, app version), or the schedule or agent. Default: the calling agent's latest user message */
+  "agent.origin": {
+    params: T.OriginParams;
+    result: T.OriginResult;
+  };
   /** Answer a permission request with one of its options */
   "agent.permission.respond": {
     params: T.RespondParams;
@@ -1105,6 +1110,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.import": { perm: "client", mcp: false, doc: "Adopt a provider session started outside Paseo, with its history" },
   "agent.list": { perm: "agent", mcp: true, doc: "List agents, optionally by workspace and archived state" },
   "agent.options.list": { perm: "client", mcp: false, doc: "The session config options the agent's adapter offers" },
+  "agent.origin": { perm: "agent", mcp: true, doc: "Who sent a user message: the device (name, kind, platform, app version), or the schedule or agent. Default: the calling agent's latest user message" },
   "agent.permission.respond": { perm: "client", mcp: false, doc: "Answer a permission request with one of its options" },
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },

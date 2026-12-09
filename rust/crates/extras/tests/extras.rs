@@ -461,9 +461,11 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
-        reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
+        reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, mut p: Value| {
             let sent = sent.clone();
             async move {
+                // The origin the user message would record.
+                p["origin"] = json!(paseo_core::origin::current());
                 sent.send(p).map_err(paseo_core::internal)?;
                 Ok(json!({"prompt": "prm_1"}))
             }
@@ -520,6 +522,17 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     );
     assert_eq!(first["id"], "agt_1");
     assert_eq!(second["id"], "agt_1");
+    // Each firing records its schedule (a heartbeat is one) as the message's origin.
+    let mut origins = [&first["origin"], &second["origin"]].map(|o| o["source_id"].clone());
+    origins.sort_by_key(|o| o.to_string());
+    let mut ids = [&heartbeat["id"], &schedule["id"]].map(Clone::clone);
+    ids.sort_by_key(|o| o.to_string());
+    assert_eq!(origins, ids);
+    assert!(
+        [&first, &second]
+            .iter()
+            .all(|p| p["origin"]["kind"] == "schedule")
+    );
     call(
         owner("agt_1"),
         "heartbeat.delete",

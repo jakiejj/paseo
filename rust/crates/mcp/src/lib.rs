@@ -197,6 +197,9 @@ fn tool_name(method: &str) -> String {
     if method == "profiles.list" {
         return "list_profiles".into();
     }
+    if method == "agent.origin" {
+        return "message_origin".into();
+    }
     method.replace('.', "_")
 }
 
@@ -339,6 +342,13 @@ fn cap_wait(args: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_names() {
+        assert_eq!(tool_name("agent.get"), "agent_get");
+        assert_eq!(tool_name("profiles.list"), "list_profiles");
+        assert_eq!(tool_name("agent.origin"), "message_origin");
+    }
 
     #[test]
     fn schema_cleanup() {

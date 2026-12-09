@@ -401,6 +401,7 @@ pub(crate) async fn prompt_as(
         sender: caller.name().to_string(),
         source: source(ctx, agents, caller).await,
         switch: None,
+        origin: paseo_core::origin::current(),
     };
     agents.prompt(id, prompt, op.as_deref()).await
 }
@@ -457,6 +458,7 @@ pub(crate) async fn create_as(
             sender: caller.name().to_string(),
             source: source(ctx, agents, caller).await,
             switch: None,
+            origin: paseo_core::origin::current(),
         }),
         None => None,
     };
@@ -895,6 +897,7 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     register_v12(reg, &agents);
+    crate::origin::register(reg, agents.clone());
     // The runtime's events, for host services (`AgentApi::agent_events`).
     paseo_core::agent_api::register_events(reg);
     let a = agents.clone();
@@ -1014,6 +1017,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         sender: req.caller.name().to_string(),
                         source: None,
                         switch: None,
+                        origin: paseo_core::origin::current(),
                     },
                 )
                 .await
@@ -1185,6 +1189,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     sender: req.caller.name().to_string(),
                     source: None,
                     switch: None,
+                    origin: paseo_core::origin::current(),
                 });
                 let sw = ProviderSwitch {
                     provider: p.provider,
@@ -1505,6 +1510,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         sender: req.caller.name().to_string(),
                         source: source(&req.ctx, &a, &req.caller).await,
                         switch: None,
+                        origin: paseo_core::origin::current(),
                     })
                     .await?;
                 Ok(r)

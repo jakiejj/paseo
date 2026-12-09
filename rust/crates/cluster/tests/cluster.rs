@@ -1989,3 +1989,50 @@ async fn undialable_host_unlink_and_removal() -> anyhow::Result<()> {
     assert!(!reaches(&b, &c_id).await);
     Ok(())
 }
+
+/// A call a client sends to another host through its entry host carries the client's device
+/// as its origin, with the entry host as `via_host` (the M2 -> Bakery path).
+#[tokio::test]
+async fn a_routed_call_keeps_its_device_and_names_the_entry_host() -> anyhow::Result<()> {
+    let record = |_: &Ctx, reg: &mut Registry| {
+        reg.method(
+            "test.origin",
+            MethodOpts::client("the call's origin"),
+            |_req, _: paseo_core::Empty| async move {
+                ApiResult::<Value>::Ok(json!(paseo_core::origin::current()))
+            },
+        );
+    };
+    let (a, b) = (
+        host_with("alpha", record).await?,
+        host_with("beta", record).await?,
+    );
+    create(&a).await?;
+    join(&b, &a).await?;
+    for h in [&a, &b] {
+        eventually("both hosts reach each other", || all_reachable(h, 2)).await?;
+    }
+    paseo_core::client::set_identity(
+        Some("0.20.0".into()),
+        paseo_protocol::ClientInfo {
+            name: Some("Mo's MacBook".into()),
+            kind: Some("desktop".into()),
+            platform: Some("macos".into()),
+            ..Default::default()
+        },
+    );
+    let (_, token) = a.ctx.auth.issue_client("phone").await?;
+    let client = Client::connect(&a.url, &token).await?;
+    let device = json!({"name": "Mo's MacBook", "kind": "desktop", "platform": "macos", "app_version": "0.20.0"});
+
+    let here = client.call("test.origin", Value::Null, None).await?;
+    assert_eq!(here, json!({"kind": "device", "device": device}));
+    let b_id = b.id();
+    let routed = client.call("test.origin", Value::Null, Some(b_id)).await?;
+    assert_eq!(
+        routed,
+        json!({"kind": "device", "device": device, "via_host": a.id()})
+    );
+    client.close();
+    Ok(())
+}

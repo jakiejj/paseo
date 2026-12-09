@@ -610,7 +610,13 @@ async fn deliver(ctx: Ctx, run: Claim) {
     }
 }
 
+/// Run one claimed firing. Its prompt records the schedule as its origin (heartbeats too).
 async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
+    let origin = paseo_core::origin::MessageOrigin::source("schedule", &run.schedule_id);
+    paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await
+}
+
+async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
     match &run.definition.target {
         Target::Agent { agent_id } => {
             // A firing while the agent has a turn in flight is skipped, not queued: it is recorded

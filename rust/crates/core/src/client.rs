@@ -26,6 +26,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiResult;
 use crate::progress::Tracked;
+
+/// What this process's clients say about themselves in every hello ([`set_identity`]).
+static IDENTITY: std::sync::OnceLock<(Option<String>, paseo_protocol::ClientInfo)> =
+    std::sync::OnceLock::new();
+
+/// Describe this process's device in the hello of every connection it opens from now on: the
+/// app version and device that prompts sent through it record as their origin. The CLI sets
+/// it once at start; the first call wins.
+pub fn set_identity(app_version: Option<String>, info: paseo_protocol::ClientInfo) {
+    let _ = IDENTITY.set((app_version, info));
+}
 use crate::server::{IDLE_TIMEOUT, PING_INTERVAL};
 
 /// Events buffered per subscription before it is dropped with a resync.
@@ -266,6 +277,8 @@ impl Client {
                 protocol: PROTOCOL_VERSION,
                 codecs: vec![ZSTD.into()],
                 client: Some("rust".into()),
+                app_version: IDENTITY.get().and_then(|(v, _)| v.clone()),
+                client_info: IDENTITY.get().map(|(_, info)| info.clone()),
                 ..Default::default()
             }),
             ..Default::default()

@@ -47,6 +47,87 @@ pub struct ClientInfo {
     pub device_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_name: Option<String>,
+    /// `"desktop"`, `"web"`, `"ios"`, `"android"` or `"cli"`: the device kind a message origin
+    /// records. Clients that send none are an unknown device there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// The device that sent a user message, from its connection's hello. Display text only.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
+pub struct OriginDevice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `desktop`, `web`, `ios`, `android` or `cli`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+}
+
+/// Who sent a user message, kept on its timeline item and never shown to the provider.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
+pub struct MessageOrigin {
+    /// `device` (a person on a client), `schedule` (schedules and heartbeats), `agent` or
+    /// `thread`. Readers treat an unknown kind as an unknown sender.
+    pub kind: String,
+    /// The sending device; `None` for a client that did not describe itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<OriginDevice>,
+    /// The client's install id from its hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The cluster host the message entered through, when another host forwarded it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_host: Option<String>,
+    /// The schedule, agent (`<host>/<agent id>`) or thread that sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+}
+
+impl MessageOrigin {
+    /// A message a schedule, an agent or a thread sent.
+    pub fn source(kind: &str, source_id: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            source_id: Some(source_id.into()),
+            ..Default::default()
+        }
+    }
+
+    /// This origin as a host forwarding it to another host sends it: the first forwarding
+    /// host stays the entry host on later hops.
+    pub fn routed_via(mut self, host: &str) -> Self {
+        if self.via_host.is_none() {
+            self.via_host = Some(host.into());
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_forwarding_host_stays_the_entry_host() {
+        let o = MessageOrigin {
+            kind: "device".into(),
+            ..Default::default()
+        };
+        let o = o.routed_via("hst_m2").routed_via("hst_mid");
+        assert_eq!(o.via_host.as_deref(), Some("hst_m2"));
+    }
+
+    #[test]
+    fn an_old_client_info_has_no_kind() -> serde_json::Result<()> {
+        let i: ClientInfo = serde_json::from_str(r#"{"name":"x","appKind":"mobile"}"#)?;
+        assert_eq!(i.kind, None);
+        let i: ClientInfo = serde_json::from_str(r#"{"kind":"ios"}"#)?;
+        assert_eq!(i.kind.as_deref(), Some("ios"));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -102,6 +102,9 @@ enum Call {
         method: String,
         params: Value,
         caller: Caller,
+        /// Who sent the call ([`paseo_core::origin`]); ignored by a holder that predates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<paseo_core::origin::MessageOrigin>,
     },
     Subscribe {
         topic: String,
@@ -162,6 +165,7 @@ async fn serve_call(
                 method,
                 params,
                 caller,
+                origin,
             } => {
                 let result = if READS.contains(&method.as_str()) {
                     ctx.call_local(caller, &method, params, None, None).await
@@ -175,10 +179,10 @@ async fn serve_call(
                     } else {
                         // Detached: finishes even when the daemon goes away.
                         let ctx = ctx.clone();
-                        tokio::spawn(async move {
+                        tokio::spawn(paseo_core::origin::scope(origin, async move {
                             let _admitted = admitted;
                             ctx.call_local(caller, &method, params, None, None).await
-                        })
+                        }))
                         .await
                         .unwrap_or_else(|e| Err(internal(e)))
                     }
@@ -327,6 +331,7 @@ impl CallClient {
                 method: method.into(),
                 params,
                 caller: caller.clone(),
+                origin: paseo_core::origin::current(),
             })
             .await?;
         let reply = read_frame::<ApiResult<Value>>(&mut stream, MAX_CALL_RESPONSE)

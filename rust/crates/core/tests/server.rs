@@ -1732,3 +1732,77 @@ async fn fenced_prefixes_answer_unavailable() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A connection's hello names the device its calls carry as their origin
+/// (`paseo_core::origin`); a hello without a device kind, from an older client, carries an
+/// unknown device.
+#[tokio::test]
+async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Result<()> {
+    let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    reg.method(
+        "test.origin",
+        paseo_core::MethodOpts::client("the call's origin"),
+        |_req, _: paseo_core::Empty| async move {
+            paseo_core::ApiResult::<Value>::Ok(json!(paseo_core::origin::current()))
+        },
+    );
+    ctx.install_registry(reg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let (_, token) = ctx.auth.issue_client("phone").await?;
+
+    let origin_over = |hello: Hello| {
+        let (url, token) = (url.clone(), token.clone());
+        async move {
+            let mut req = url.into_client_request()?;
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {token}").parse()?);
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await?;
+            let hello = ClientMsg {
+                hello: Some(hello),
+                ..Default::default()
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello)?.into()))
+                .await?;
+            assert!(next_msg(&mut ws).await?.welcome.is_some());
+            let call = ClientMsg::call(1, "test.origin", Value::Null);
+            ws.send(Message::Text(serde_json::to_string(&call)?.into()))
+                .await?;
+            anyhow::Ok(next_msg(&mut ws).await?.ok.unwrap_or_default())
+        }
+    };
+    let phone = origin_over(Hello {
+        protocol: PROTOCOL_VERSION,
+        client_id: Some("cid_phone".into()),
+        app_version: Some("0.20.0".into()),
+        client_info: Some(paseo_core::protocol::ClientInfo {
+            name: Some("Mo's iPhone".into()),
+            platform: Some("ios".into()),
+            kind: Some("ios".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(
+        phone,
+        json!({"kind": "device", "client_id": "cid_phone", "device": {
+            "name": "Mo's iPhone", "kind": "ios", "platform": "ios", "app_version": "0.20.0",
+        }})
+    );
+    let old = origin_over(Hello {
+        protocol: PROTOCOL_VERSION,
+        client: Some("app".into()),
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(old, json!({"kind": "device"}));
+    // Internal calls carry none.
+    let internal = ctx
+        .call_local(Caller::Internal, "test.origin", Value::Null, None, None)
+        .await?;
+    assert_eq!(internal, Value::Null);
+    Ok(())
+}

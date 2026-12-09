@@ -1625,6 +1625,45 @@ export interface OptionsList {
   options: ConfigOption[];
 }
 
+/** The device that sent a user message, from its connection's hello. Display text only. */
+export interface OriginDevice {
+  app_version?: string;
+  /** `desktop`, `web`, `ios`, `android` or `cli`. */
+  kind: string;
+  name?: string;
+  platform?: string;
+}
+
+export interface OriginParams {
+  /** The agent whose message to look up; default the calling agent. */
+  agent_id?: string | null;
+  /** The `user_message` timeline item id; default the agent's latest user message. */
+  message_id?: string | null;
+}
+
+/** Who sent one user message. */
+export interface OriginResult {
+  /** The sending client's install id. */
+  client_id?: string;
+  /** The sending device for `kind: device`; `null` when it is unknown (see `reason`). */
+  device?: OriginDevice;
+  /**
+   * `device` (a person on a client), `schedule` (schedules and heartbeats), `agent` or
+   * `thread`.
+   */
+  kind: string;
+  /** The `user_message` timeline item id. */
+  message_id: string;
+  /** Why `device` is `null`: `unknown device`. */
+  reason?: string;
+  /** When it was sent, unix milliseconds. */
+  sent_at: number;
+  /** The schedule, agent (`<host>/<agent id>`) or thread that sent it. */
+  source_id?: string;
+  /** The cluster host the message entered through, when another host forwarded it here. */
+  via_host?: string;
+}
+
 /**
  * The `terminal.output` snapshot. Output that follows arrives as bytes on
  * the subscription's binary channel (no JSON deltas).

@@ -638,6 +638,12 @@ class AdapterDaemonClient {
         token: tokenFrom(config),
         credential: config.localCredential,
         clientName: config.clientId,
+        identity: {
+          clientId: config.clientId,
+          clientType: config.clientType,
+          appVersion: config.appVersion,
+          clientInfo: config.clientInfo,
+        },
         connectTimeoutMs: config.connectTimeoutMs,
         reconnect: config.reconnect,
         liveness: config.livenessHeartbeat === false ? false : undefined,

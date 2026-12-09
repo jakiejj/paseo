@@ -17,6 +17,7 @@ pub mod events;
 pub mod fsutil;
 pub mod hooks;
 pub mod ids;
+pub mod origin;
 mod progress;
 pub mod project_config;
 pub mod registry;

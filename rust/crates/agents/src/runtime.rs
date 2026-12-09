@@ -134,6 +134,10 @@ pub struct Prompt {
     /// while a turn runs): the switch waits in the queue with the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<ProviderSwitch>,
+    /// Who sent it ([`paseo_core::origin`]), kept on its `user_message` and never sent to
+    /// the provider. Unset for an agent sender, which `source` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<paseo_core::origin::MessageOrigin>,
 }
 
 /// Where `agent.provider.switch` moves an agent.
@@ -170,6 +174,17 @@ pub struct Source {
 }
 
 impl Prompt {
+    /// The origin its `user_message` records: the sending agent, else [`Prompt::origin`].
+    pub(crate) fn recorded_origin(&self) -> Option<paseo_core::origin::MessageOrigin> {
+        match &self.source {
+            Some(src) => Some(paseo_core::origin::MessageOrigin::source(
+                "agent",
+                agent_ref(&src.host, &src.agent_id),
+            )),
+            None => self.origin.clone(),
+        }
+    }
+
     /// What a retry of an `agent.prompt` `op` must match: everything the
     /// caller sent and who sent it. The source agent's title is left out; a
     /// rename between the attempts changes it.
@@ -1868,6 +1883,9 @@ impl AgentRt {
         let mut data = json!({"text": p.text, "sender": p.sender});
         if let Some(src) = &p.source {
             data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+        }
+        if let Some(origin) = p.recorded_origin() {
+            data["origin"] = json!(origin);
         }
         if !p.images.is_empty() {
             data["images"] = json!(p.images.len());
@@ -4108,6 +4126,7 @@ impl Agents {
             sender: sender.to_string(),
             source: None,
             switch: None,
+            origin: paseo_core::origin::current(),
         };
         let res = self.prompt(agent_id, prompt, None).await?;
         Ok(res.prompt)
@@ -4343,6 +4362,7 @@ impl Agents {
                 sender: "daemon".into(),
                 source: None,
                 switch: None,
+                origin: None,
             });
             if has_queued_work || reprompt.is_some() {
                 rt.start_recovery(reprompt).await;
@@ -5626,6 +5646,7 @@ mod queued_persistence_tests {
                 sender: "phone".into(),
                 source: None,
                 switch: None,
+                origin: None,
             },
             steer: true,
             admitted: false,

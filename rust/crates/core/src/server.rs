@@ -945,6 +945,10 @@ struct ConnState {
     ordered_tail: Option<tokio::sync::oneshot::Receiver<()>>,
     /// Calls refused for the in-flight limit since the last accepted call, by method.
     refused: std::collections::BTreeMap<String, u64>,
+    /// The origin a prompt sent on this connection records ([`crate::origin`]): the device
+    /// from the hello, for client connections only. Agents are attributed by their own
+    /// identity, and a peer carries the origin with each forwarded call.
+    origin: Option<crate::origin::MessageOrigin>,
 }
 
 impl ConnState {
@@ -1063,7 +1067,10 @@ async fn run_connection(
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
 
-    let state = Arc::new(Mutex::new(ConnState::default()));
+    let state = Arc::new(Mutex::new(ConnState {
+        origin: matches!(caller, Caller::Client { .. }).then(|| crate::origin::from_hello(&hello)),
+        ..Default::default()
+    }));
     let calls = TaskTracker::new();
     let conn = ConnHandle::default();
     let mut dec = ChannelCodecs::new(codec.unwrap_or_default());
@@ -1489,7 +1496,8 @@ fn handle(
                 let (done, next) = tokio::sync::oneshot::channel::<()>();
                 (st.ordered_tail.replace(next), done)
             });
-        let task = calls.spawn(async move {
+        let origin = st.origin.clone();
+        let task = calls.spawn(crate::origin::scope(origin, async move {
             let _done = match order {
                 Some((prev, done)) => {
                     if let Some(prev) = prev {
@@ -1527,7 +1535,7 @@ fn handle(
                 Err(e) => ServerMsg::err(id, e),
             };
             let _ = out2.send(Out::msg(msg)).await;
-        });
+        }));
         st.calls.insert(id, task.abort_handle());
         return None;
     }

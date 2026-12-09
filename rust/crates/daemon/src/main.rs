@@ -495,6 +495,12 @@ enum AgentCmd {
     Get { id: String },
     /// Send a prompt (queued while a turn runs).
     Prompt { id: String, text: String },
+    /// Who sent a user message: the device, schedule or agent. Default the latest one.
+    Origin {
+        id: String,
+        /// The `user_message` timeline item id.
+        message: Option<String>,
+    },
     /// Wait until the agent is no longer running; exits 1 if it still is at the timeout.
     Wait {
         id: String,
@@ -1471,6 +1477,10 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 let p = json!({ "id": id, "text": text });
                 api.show(View::Prompt, "agent.prompt", p).await?
             }
+            AgentCmd::Origin { id, message } => {
+                let p = json!({ "agent_id": id, "message_id": message });
+                api.show(View::Json, "agent.origin", p).await?
+            }
             AgentCmd::Wait { id, timeout } => {
                 let mut p = json!({ "id": id });
                 if let Some(s) = timeout {
@@ -2029,6 +2039,16 @@ fn web_base(cli: &Cli, config: &Config) -> String {
 }
 
 async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
+    // Prompts sent from here record this machine as a `cli` device (`agent origin`).
+    paseo_core::client::set_identity(
+        Some(config.reported_version()),
+        paseo_protocol::ClientInfo {
+            name: Some(config.host_name()),
+            kind: Some("cli".into()),
+            platform: Some(std::env::consts::OS.into()),
+            ..Default::default()
+        },
+    );
     // `et://`: over an ET tunnel, token issued over SSH unless given.
     if let Some(url) = cli.url.as_deref().filter(|u| paseo_daemon::et::is_et(u)) {
         return paseo_daemon::et::connect(config, url, cli.token.as_deref()).await;
@@ -2052,6 +2072,24 @@ async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn agent_origin_takes_an_optional_message() -> anyhow::Result<()> {
+        let cli = Cli::try_parse_from(["paseo", "agent", "origin", "agt_1", "itm_1"])?;
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Agent { cmd: AgentCmd::Origin { ref id, message: Some(ref m) } }
+                if id == "agt_1" && m == "itm_1"
+        ));
+        let cli = Cli::try_parse_from(["paseo", "agent", "origin", "agt_1"])?;
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Agent {
+                cmd: AgentCmd::Origin { message: None, .. }
+            }
+        ));
+        Ok(())
+    }
 
     /// Positional args named like a global flag would be read as that flag.
     #[test]

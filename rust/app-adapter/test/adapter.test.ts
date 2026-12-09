@@ -2,7 +2,7 @@ import { isLocalDaemonUrl } from "../src/inflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DaemonAuthenticationError, DaemonClient } from "../src/daemon-client";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
-import { Connection } from "../src/connection";
+import { Connection, deviceKindOf } from "../src/connection";
 import { DaemonRpcError } from "../src/errors";
 import {
   createWebSocketTransportFactory,
@@ -169,6 +169,58 @@ describe("connection", () => {
     expect(hello.hello).toMatchObject({ protocol: 1, codecs: [] });
     // This fake picks no codec unless told to, so frames stay plain.
     expect(daemon.negotiated).toEqual([undefined]);
+  });
+
+  it("sends the app's device in the hello, for the Devices view and message origins", async () => {
+    const c = client({
+      clientId: "cid_phone",
+      clientType: "mobile",
+      appVersion: "0.20.0",
+      clientInfo: {
+        appKind: "mobile",
+        platform: "ios",
+        name: "Mo's iPhone",
+        osName: "iOS",
+        deviceModel: "iPhone",
+      },
+    });
+    await c.connect();
+    const hello = daemon.received.find((m) => m.hello) as { hello: Json };
+    expect(hello.hello).toMatchObject({
+      client_id: "cid_phone",
+      client_type: "mobile",
+      app_version: "0.20.0",
+      client_info: {
+        name: "Mo's iPhone",
+        appKind: "mobile",
+        platform: "ios",
+        osName: "iOS",
+        deviceModel: "iPhone",
+        kind: "ios",
+      },
+    });
+  });
+
+  it("names the device kind from the app's identity, and none for an unknown one", () => {
+    expect(deviceKindOf({ clientType: "browser", clientInfo: { appKind: "desktop" } })).toBe(
+      "desktop",
+    );
+    expect(deviceKindOf({ clientType: "browser", clientInfo: { appKind: "web" } })).toBe("web");
+    expect(deviceKindOf({ clientInfo: { appKind: "mobile", platform: "android" } })).toBe(
+      "android",
+    );
+    expect(deviceKindOf({ clientType: "cli" })).toBe("cli");
+    expect(deviceKindOf({ clientInfo: { appKind: "mobile", platform: "unknown" } })).toBe(
+      undefined,
+    );
+  });
+
+  it("sends no device for a client that describes none", async () => {
+    const c = client();
+    await c.connect();
+    const hello = daemon.received.find((m) => m.hello) as { hello: Json };
+    expect(hello.hello.client_info).toBeUndefined();
+    expect(hello.hello.client_id).toBe("test");
   });
 
   it("keeps the hello to codec names when the app passes its native codec objects", async () => {

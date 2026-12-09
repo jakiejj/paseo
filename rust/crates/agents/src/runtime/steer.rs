@@ -210,6 +210,9 @@ impl AgentRt {
         if let Some(src) = &p.source {
             data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
         }
+        if let Some(origin) = p.recorded_origin() {
+            data["origin"] = json!(origin);
+        }
         if !p.images.is_empty() && live.images {
             data["images"] = json!(p.images.len());
         }

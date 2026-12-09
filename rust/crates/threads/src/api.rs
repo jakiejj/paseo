@@ -283,7 +283,11 @@ async fn deliver(ctx: &Ctx, agent: &str, thread_id: &str, text: &str) -> ApiResu
         .split_once('/')
         .ok_or_else(|| ApiError::bad_request(format!("bad agent ref {agent:?}")))?;
     let sender = format!("thread:{thread_id}");
-    let queued = ctx.agent_queue_prompt(&Caller::Internal, agent, text, &sender);
+    let origin = paseo_core::origin::MessageOrigin::source("thread", thread_id);
+    let queued = paseo_core::origin::scope(
+        Some(origin),
+        ctx.agent_queue_prompt(&Caller::Internal, agent, text, &sender),
+    );
     tokio::time::timeout(DELIVERY, queued)
         .await
         .map_err(|_| ApiError::unavailable(format!("host {host} did not answer")))??;

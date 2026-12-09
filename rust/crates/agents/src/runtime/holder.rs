@@ -10,6 +10,7 @@ use std::time::Duration;
 mod call;
 
 use anyhow::{Context, ensure};
+use paseo_core::origin::{self, MessageOrigin};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, fsutil, ids};
 use paseo_protocol::types::{Agent, TimelineItem};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -146,6 +147,10 @@ enum Request {
         /// `agent.prompt`'s `op`; `op` itself tags the request.
         op_key: Option<String>,
         caller: Caller,
+        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
+        /// it ignores the field, and its user message records an unknown sender.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     /// An agent token the runtime issued at launch, presented to the
     /// daemon (its MCP endpoint): `(token id, caller)` when it is live.
@@ -162,12 +167,20 @@ enum Request {
         id: String,
         text: String,
         sender: String,
+        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
+        /// it ignores the field, and its user message records an unknown sender.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     /// `agent.create`'s parameters after the daemon's workspace check
     /// ([`authorize_create`]).
     Create {
         params: serde_json::Value,
         caller: Caller,
+        /// Who sent it ([`paseo_core::origin`]); a holder of the same protocol that predates
+        /// it ignores the field, and its user message records an unknown sender.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     /// The agent methods and topics the holder serves, for the daemon to
     /// forward ([`CallClient`]).
@@ -635,10 +648,19 @@ async fn serve_controller(
                 images,
                 op_key,
                 caller,
+                origin,
             } => Response::Prompted(match *admission.read().await {
                 stop::Admission::Open => {
-                    crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
-                        .await
+                    let prompt = crate::api::prompt_as(
+                        &agents.ctx,
+                        &agents,
+                        &caller,
+                        &id,
+                        text,
+                        images,
+                        op_key,
+                    );
+                    origin::scope(origin, prompt).await
                 }
                 _ => Err(stop::admission_closed()),
             }),
@@ -658,17 +680,27 @@ async fn serve_controller(
                     .await
                     .map_err(paseo_core::internal),
             ),
-            Request::QueuePrompt { id, text, sender } => {
-                Response::Queued(match *admission.read().await {
-                    stop::Admission::Open => agents.queue_prompt(&id, text, &sender).await,
-                    _ => Err(stop::admission_closed()),
-                })
-            }
+            Request::QueuePrompt {
+                id,
+                text,
+                sender,
+                origin,
+            } => Response::Queued(match *admission.read().await {
+                stop::Admission::Open => {
+                    origin::scope(origin, agents.queue_prompt(&id, text, &sender)).await
+                }
+                _ => Err(stop::admission_closed()),
+            }),
             Request::Methods => Response::Methods(Ok(call::methods(&agents.ctx))),
-            Request::Create { params, caller } => Response::Agent(match *admission.read().await {
+            Request::Create {
+                params,
+                caller,
+                origin,
+            } => Response::Agent(match *admission.read().await {
                 stop::Admission::Open => match serde_json::from_value(params) {
                     Ok(params) => {
-                        crate::api::create_as(&agents.ctx, &agents, &caller, params).await
+                        let create = crate::api::create_as(&agents.ctx, &agents, &caller, params);
+                        origin::scope(origin, create).await
                     }
                     Err(e) => Err(ApiError::bad_request(format!("agent.create: {e}"))),
                 },
@@ -849,6 +881,7 @@ impl Controller {
             images,
             op_key: op,
             caller: caller.clone(),
+            origin: origin::current(),
         })
         .await
     }
@@ -878,6 +911,7 @@ impl Controller {
             id: id.into(),
             text,
             sender: sender.into(),
+            origin: origin::current(),
         })
         .await
     }
@@ -892,6 +926,7 @@ impl Controller {
         self.exchange(Request::Create {
             params,
             caller: caller.clone(),
+            origin: origin::current(),
         })
         .await
     }
@@ -1182,10 +1217,12 @@ mod tests {
             images: Vec::new(),
             op_key: op.map(str::to_owned),
             caller: caller(),
+            origin: None,
         };
         let create = |params| Request::Create {
             params,
             caller: caller(),
+            origin: None,
         };
         for read in [
             Request::List {
@@ -1208,6 +1245,7 @@ mod tests {
                 id: "a".into(),
                 text: "t".into(),
                 sender: "schedule:s".into(),
+                origin: None,
             }
             .idempotent()
         );

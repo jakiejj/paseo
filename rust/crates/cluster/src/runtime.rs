@@ -768,7 +768,11 @@ impl Cluster {
                 .await;
         }
         let next = self.next_hop(&target, hops)?;
-        let fwd = json!({"target": target, "caller": caller, "method": method, "params": params, "hops": hops + 1});
+        let mut fwd = json!({"target": target, "caller": caller, "method": method, "params": params, "hops": hops + 1});
+        // The sender of a prompt travels with it; the entry host names itself as `via_host`.
+        if let Some(origin) = paseo_core::origin::current() {
+            fwd["origin"] = json!(origin.routed_via(self.me()));
+        }
         self.conn(&next)?.call("cluster.forward", fwd, None).await
     }
 

@@ -16,6 +16,7 @@ mod external_sessions;
 mod jj;
 mod lineage;
 mod npx;
+mod origin;
 mod procs;
 pub mod profiles;
 mod provider_llm;
@@ -33,13 +34,13 @@ use std::sync::Arc;
 
 use paseo_core::{Ctx, Registry};
 
+pub use crate::api::register_profiles;
 /// Adapter process groups a store records that still run (for holder status).
 pub use crate::procs::live_recorded as live_adapter_groups;
 pub use crate::providers::{AgentsConfig, ProviderConfig};
 #[cfg(unix)]
 pub use crate::runtime::holder;
 pub use crate::runtime::{Agents, PROVIDER_UNAVAILABLE, PromoteResult, PromptResult, QueuedPrompt};
-pub use crate::api::register_profiles;
 pub use crate::store::MIGRATIONS;
 /// The storage cutover's copy into the agent session holder's store.
 pub use crate::store::cutover;

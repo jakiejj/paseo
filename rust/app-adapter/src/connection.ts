@@ -44,11 +44,49 @@ export type ConnectionState =
   | { status: "disconnected"; reason?: string }
   | { status: "disposed" };
 
+/** What the app's own description of its device says, as the app's client config carries it. */
+export interface HelloClientInfo {
+  name?: string;
+  appKind?: string;
+  platform?: string;
+  osName?: string;
+  osVersion?: string;
+  deviceModel?: string;
+  browserName?: string;
+}
+
+/**
+ * What the hello says about this client. The daemon lists it in the Devices view and records
+ * the device on each prompt sent over the connection (an agent reads it with `message_origin`).
+ */
+export interface HelloIdentity {
+  clientId?: string;
+  /** `mobile`, `browser` or `cli`. */
+  clientType?: string;
+  appVersion?: string;
+  clientInfo?: HelloClientInfo;
+}
+
+/** The device kind a message origin records; `undefined` when the identity names none. */
+export function deviceKindOf(
+  identity: HelloIdentity,
+): "desktop" | "web" | "ios" | "android" | "cli" | undefined {
+  if (identity.clientType === "cli") return "cli";
+  const info = identity.clientInfo;
+  if (info?.appKind === "desktop") return "desktop";
+  if (info?.appKind === "web") return "web";
+  if (info?.platform === "ios") return "ios";
+  if (info?.platform === "android") return "android";
+  return undefined;
+}
+
 export interface ConnectionOptions {
   url: string;
   transportFactory: DaemonTransportFactory;
   token?: string;
   clientName?: string;
+  /** The device this client is; sent in every hello. */
+  identity?: HelloIdentity;
   /** Frame codecs to offer; unset, a loopback or Unix-socket connection offers none. */
   frameCodecs?: string[];
   connectTimeoutMs?: number;
@@ -361,11 +399,18 @@ export class Connection {
   }
 
   private hello(): string {
+    const identity = this.opts.identity ?? {};
+    const kind = deviceKindOf(identity);
+    const info = identity.clientInfo || kind ? { ...identity.clientInfo, kind } : undefined;
     return JSON.stringify({
       hello: {
         protocol: PROTOCOL_VERSION,
         codecs: this.offeredCodecNames(),
         client: this.opts.clientName ?? "app",
+        client_id: identity.clientId,
+        client_type: identity.clientType,
+        app_version: identity.appVersion,
+        client_info: info,
       },
     });
   }
