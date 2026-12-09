@@ -156,6 +156,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     revealInitialHistory,
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
+    onScrollSample,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -585,6 +586,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
     const nearBottom = isScrollEventNearBottom(event);
     publishNearBottom();
+    onScrollSample?.({
+      offsetY: contentOffset.y,
+      contentHeight: contentSize.height,
+      viewportHeight: layoutMeasurement.height,
+    });
 
     evaluateHistoryStart();
 

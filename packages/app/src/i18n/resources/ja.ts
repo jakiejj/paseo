@@ -149,6 +149,10 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "最新へ移動",
+      message: "メッセージ",
+    },
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",
@@ -3180,6 +3184,15 @@ export const ja: TranslationResources = {
       autoExpandReasoning: {
         label: "常に思考プロセスを展開",
         description: "デフォルトでAIのエージェント思考・推論ブロックを完全に展開して表示します",
+      },
+      composerAutoHide: {
+        title: "入力欄",
+        label: "読んでいる間は入力欄を隠す",
+        description: "スマートフォンでチャットをさかのぼると入力欄がスライドして隠れます",
+      },
+      composerPillTransparency: {
+        label: "ピルの透明度",
+        description: "浮かぶピルの背景からチャットがどれだけ透けて見えるか",
       },
       chatDisplay: {
         label: "チャットの表示",

@@ -150,6 +150,10 @@ export const fr: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "Aller au plus récent",
+      message: "Message",
+    },
     placeholders: {
       desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",
       mobile: "Message, @fichiers, /commandes",
@@ -3219,6 +3223,17 @@ export const fr: TranslationResources = {
       autoExpandReasoning: {
         label: "Toujours afficher le raisonnement",
         description: "Afficher par défaut le raisonnement de l’agent entièrement déplié",
+      },
+      composerAutoHide: {
+        title: "Zone de saisie",
+        label: "Masquer la zone de saisie pendant la lecture",
+        description:
+          "Sur téléphone, la zone de saisie s'efface quand vous remontez dans la conversation",
+      },
+      composerPillTransparency: {
+        label: "Transparence de la pastille",
+        description:
+          "Quelle part de la conversation transparaît derrière le fond de la pastille flottante",
       },
       chatDisplay: {
         label: "Affichage du chat",

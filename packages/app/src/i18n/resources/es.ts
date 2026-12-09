@@ -149,6 +149,10 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "Ir a lo más reciente",
+      message: "Mensaje",
+    },
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",
@@ -3217,6 +3221,16 @@ export const es: TranslationResources = {
         label: "Siempre expandir razonamiento",
         description:
           "Mostrar los bloques de pensamiento y razonamiento del agente totalmente expandidos de forma predeterminada",
+      },
+      composerAutoHide: {
+        title: "Compositor",
+        label: "Ocultar el compositor al leer",
+        description:
+          "En teléfonos, el compositor se desliza fuera al desplazarte hacia atrás en el chat",
+      },
+      composerPillTransparency: {
+        label: "Transparencia de la píldora",
+        description: "Cuánto del chat se ve a través del fondo de la píldora flotante",
       },
       chatDisplay: {
         label: "Visualización del chat",

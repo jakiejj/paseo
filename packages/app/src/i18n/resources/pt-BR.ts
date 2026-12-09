@@ -149,6 +149,10 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "Ir para o mais recente",
+      message: "Mensagem",
+    },
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",
@@ -3201,6 +3205,16 @@ export const ptBR: TranslationResources = {
         label: "Sempre expandir raciocínio",
         description:
           "Mostrar os blocos de pensamento e raciocínio do agente totalmente expandidos por padrão",
+      },
+      composerAutoHide: {
+        title: "Compositor",
+        label: "Ocultar o compositor ao ler",
+        description:
+          "Em celulares, o compositor desliza para fora quando você rola o chat para trás",
+      },
+      composerPillTransparency: {
+        label: "Transparência da pílula",
+        description: "Quanto do chat aparece através do fundo da pílula flutuante",
       },
       chatDisplay: {
         label: "Exibição do chat",

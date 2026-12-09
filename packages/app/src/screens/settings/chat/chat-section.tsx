@@ -11,6 +11,14 @@ import { isNative } from "@/constants/platform";
 import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
+const PILL_TRANSPARENCY_PERCENTS: readonly number[] = [0, 25, 50, 75, 90];
+
+/** The preset percentages, plus a value stored by hand that matches none of them. */
+function pillTransparencyPercents(current: number): number[] {
+  return PILL_TRANSPARENCY_PERCENTS.includes(current)
+    ? [...PILL_TRANSPARENCY_PERCENTS]
+    : [...PILL_TRANSPARENCY_PERCENTS, current].sort((left, right) => left - right);
+}
 
 export function ChatSection() {
   const { t } = useTranslation();
@@ -35,6 +43,23 @@ export function ChatSection() {
   );
   const changeChatOutline = useCallback(
     (chatOutlineEnabled: boolean) => void updateSettings({ chatOutlineEnabled }),
+    [updateSettings],
+  );
+  const changeComposerAutoHide = useCallback(
+    (composerAutoHide: boolean) => void updateSettings({ composerAutoHide }),
+    [updateSettings],
+  );
+  const pillTransparencyPercent = Math.round(settings.composerPillTransparency * 100);
+  const pillTransparencyOptions = useMemo(
+    () =>
+      pillTransparencyPercents(pillTransparencyPercent).map((percent) => ({
+        value: String(percent),
+        label: `${percent}%`,
+      })),
+    [pillTransparencyPercent],
+  );
+  const changePillTransparency = useCallback(
+    (percent: string) => void updateSettings({ composerPillTransparency: Number(percent) / 100 }),
     [updateSettings],
   );
 
@@ -63,6 +88,24 @@ export function ChatSection() {
               onValueChange={changeChatOutline}
             />
           )}
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title={t("settings.general.composerAutoHide.title")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.general.composerAutoHide.label")}
+            hint={t("settings.general.composerAutoHide.description")}
+            value={settings.composerAutoHide}
+            onValueChange={changeComposerAutoHide}
+          />
+          <SettingsSelect
+            label={t("settings.general.composerPillTransparency.label")}
+            hint={t("settings.general.composerPillTransparency.description")}
+            value={String(pillTransparencyPercent)}
+            options={pillTransparencyOptions}
+            onValueChange={changePillTransparency}
+            disabled={!settings.composerAutoHide}
+          />
         </SettingsCard>
       </SettingsSection>
     </View>

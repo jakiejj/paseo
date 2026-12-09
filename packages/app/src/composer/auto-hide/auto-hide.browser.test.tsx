@@ -1,0 +1,316 @@
+import React, { act, useCallback, useMemo } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import {
+  ScrollView,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { page } from "vitest/browser";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { ComposerDock } from "@/composer/dock";
+import type { ComposerTextSource } from "@/composer/text-source";
+import {
+  ComposerAutoHideProvider,
+  ComposerAutoHideReporter,
+  ComposerAutoHideTail,
+  useComposerAutoHideScrollObserver,
+} from "./index";
+import { ComposerAutoHidePill } from "./pill";
+
+// App sources compile against the classic JSX runtime, which expects React on the global.
+beforeEach(() => vi.stubGlobal("React", React));
+
+const ROW_HEIGHT = 80;
+const ROW_COUNT = 60;
+const COMPOSER_HEIGHT = 120;
+const ROWS = Array.from({ length: ROW_COUNT }, (_, index) => index);
+
+function createTextSource(text: string): ComposerTextSource {
+  return { getSnapshot: () => text, subscribe: () => () => {} };
+}
+
+function Timeline() {
+  const observe = useComposerAutoHideScrollObserver();
+  const report = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      observe?.({
+        offsetY: contentOffset.y,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+      });
+    },
+    [observe],
+  );
+  return (
+    <ScrollView testID="timeline" scrollEventThrottle={0} onScroll={report}>
+      {ROWS.map((row) => (
+        <View key={row} testID={`row-${row}`} style={rowStyle}>
+          <Text>Message {row}</Text>
+        </View>
+      ))}
+      <ComposerAutoHideTail />
+    </ScrollView>
+  );
+}
+
+const rowStyle = { height: ROW_HEIGHT };
+const composerStyle = { height: COMPOSER_HEIGHT };
+const screenStyle = { height: 844, width: 390, display: "flex" as const };
+
+interface Harness {
+  focus: Mock<() => void>;
+  startDictation: Mock<() => void>;
+  jumpToLatest: Mock<() => void>;
+}
+
+function Chat({ draft, ...harness }: Harness & { draft: string }) {
+  const text = useMemo(() => createTextSource(draft), [draft]);
+  const target = useMemo(
+    () => ({ focus: harness.focus, startDictation: harness.startDictation }),
+    [harness.focus, harness.startDictation],
+  );
+  return (
+    <ComposerAutoHideProvider
+      enabled
+      needsInput={false}
+      trackClearance={0}
+      pillTransparency={0.75}
+      onJumpToLatest={harness.jumpToLatest}
+    >
+      <View style={screenStyle}>
+        <ComposerDock>
+          <Timeline />
+          <View testID="composer" style={composerStyle}>
+            <ComposerAutoHideReporter
+              text={text}
+              hasAttachments={false}
+              isDictating={false}
+              target={target}
+            />
+          </View>
+          <ComposerAutoHidePill />
+        </ComposerDock>
+      </View>
+    </ComposerAutoHideProvider>
+  );
+}
+
+const mounted: Array<{ root: Root; container: HTMLElement }> = [];
+
+function mount(draft = ""): Harness {
+  const harness: Harness = {
+    focus: vi.fn<() => void>(),
+    startDictation: vi.fn<() => void>(),
+    jumpToLatest: vi.fn<() => void>(),
+  };
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <CoreRegistriesProvider>
+        <SafeAreaProvider>
+          <Chat
+            draft={draft}
+            focus={harness.focus}
+            startDictation={harness.startDictation}
+            jumpToLatest={harness.jumpToLatest}
+          />
+        </SafeAreaProvider>
+      </CoreRegistriesProvider>,
+    ),
+  );
+  mounted.push({ root, container });
+  return harness;
+}
+
+afterEach(() => {
+  for (const entry of mounted.splice(0)) {
+    act(() => entry.root.unmount());
+    entry.container.remove();
+  }
+});
+
+function element(testId: string): HTMLElement {
+  return page.getByTestId(testId).element() as HTMLElement;
+}
+
+/** The dock view the composer lays out in: below the timeline, or floating over it. */
+function composerSlot(): HTMLElement {
+  const slot = element("composer").closest("[data-testid=composer-auto-hide-slot]");
+  if (!(slot instanceof HTMLElement) || !slot.parentElement) {
+    throw new Error("composer slot did not render");
+  }
+  return slot.parentElement;
+}
+
+function isComposerFloating(): boolean {
+  return getComputedStyle(composerSlot()).position === "absolute";
+}
+
+async function scrollTimelineTo(offset: number) {
+  const timeline = element("timeline");
+  timeline.scrollTop = offset;
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+}
+
+/** Scroll back from the end in steps, as a finger would. */
+async function scrollUpFromEnd(distance: number) {
+  const timeline = element("timeline");
+  const end = timeline.scrollHeight - timeline.clientHeight;
+  await scrollTimelineTo(end);
+  for (let moved = 100; moved <= distance; moved += 100) {
+    await scrollTimelineTo(end - moved);
+  }
+}
+
+function rowTop(row: number): number {
+  return element(`row-${row}`).getBoundingClientRect().top;
+}
+
+function opacityOf(testId: string): number {
+  return Number(getComputedStyle(element(testId)).opacity);
+}
+
+/** The opacity the element paints at: its own times every ancestor's. */
+function paintedOpacity(node: HTMLElement): number {
+  let opacity = 1;
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    opacity *= Number(getComputedStyle(current).opacity);
+  }
+  return opacity;
+}
+
+/** The pill is on screen with solid content and fills the timeline shows through. */
+function expectPillResting() {
+  expect(opacityOf("composer-auto-hide-pill")).toBe(1);
+  expect(opacityOf("composer-auto-hide-pill-fill")).toBeCloseTo(0.25, 2);
+}
+
+describe("composer auto-hide on a phone", () => {
+  beforeEach(async () => {
+    await page.viewport(390, 844);
+  });
+
+  it("stays in place for a short scroll back", async () => {
+    mount();
+    await scrollUpFromEnd(300);
+    expect(isComposerFloating()).toBe(false);
+  });
+
+  it("slides away after a viewport of scrolling back without moving what the reader sees", async () => {
+    mount();
+    const timeline = element("timeline");
+    const rangeBefore = timeline.scrollHeight - timeline.clientHeight;
+
+    await scrollUpFromEnd(800);
+    const offsetAtHide = timeline.scrollTop;
+    const readingTopAtHide = rowTop(37);
+
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(true));
+    // The timeline grew by the composer's height and gained as much space at its end, in one
+    // commit: the scroll range and position are unchanged, so no row moved.
+    expect(timeline.scrollHeight - timeline.clientHeight).toBe(rangeBefore);
+    expect(timeline.scrollTop).toBe(offsetAtHide);
+    expect(rowTop(37)).toBe(readingTopAtHide);
+    expect(element("composer-auto-hide-tail").getBoundingClientRect().height).toBe(
+      composerSlot().getBoundingClientRect().height,
+    );
+
+    // The composer leaves the screen and the pill settles with 75% transparent fills.
+    await vi.waitFor(() => {
+      expect(element("composer").getBoundingClientRect().top).toBeGreaterThanOrEqual(844);
+      expectPillResting();
+    });
+  });
+
+  it("brings the composer back for Message without moving the timeline, then focuses it", async () => {
+    const harness = mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+    const timeline = element("timeline");
+    const offset = timeline.scrollTop;
+    const top = rowTop(45);
+
+    await page.getByTestId("composer-auto-hide-message").click();
+
+    expect(harness.focus).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+    expect(timeline.scrollTop).toBe(offset);
+    expect(rowTop(45)).toBe(top);
+    expect(opacityOf("composer-auto-hide-pill")).toBe(0);
+  });
+
+  it("keeps the composer fully solid while it slides away, while hidden and while it slides back", async () => {
+    mount();
+    const opacities: number[] = [];
+    const sampleUntil = async (done: () => boolean) => {
+      for (let frame = 0; frame < 120 && !done(); frame += 1) {
+        opacities.push(paintedOpacity(element("composer")));
+        await new Promise(requestAnimationFrame);
+      }
+    };
+
+    await scrollUpFromEnd(800);
+    await sampleUntil(() => element("composer").getBoundingClientRect().top >= 844);
+    await vi.waitFor(expectPillResting);
+    opacities.push(paintedOpacity(element("composer")));
+
+    await page.getByTestId("composer-auto-hide-message").click();
+    await sampleUntil(() => !isComposerFloating());
+    opacities.push(paintedOpacity(element("composer")));
+
+    expect(opacities.length).toBeGreaterThan(4);
+    expect(new Set(opacities)).toEqual(new Set([1]));
+  });
+
+  it("starts dictation from the pill without scrolling the timeline", async () => {
+    const harness = mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+    const offset = element("timeline").scrollTop;
+
+    await page.getByTestId("composer-auto-hide-dictate").click();
+
+    expect(harness.startDictation).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+    expect(element("timeline").scrollTop).toBe(offset);
+    expect(harness.jumpToLatest).not.toHaveBeenCalled();
+  });
+
+  it("jumps to the latest messages once the composer is back in place", async () => {
+    const harness = mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+
+    await page.getByTestId("composer-auto-hide-latest").click();
+
+    expect(harness.jumpToLatest).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(harness.jumpToLatest).toHaveBeenCalledTimes(1));
+    expect(isComposerFloating()).toBe(false);
+  });
+
+  it("comes back on a small scroll toward the latest messages", async () => {
+    mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(true));
+    const timeline = element("timeline");
+
+    await scrollTimelineTo(timeline.scrollTop + 40);
+
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+  });
+
+  it("never hides while the composer holds a draft", async () => {
+    mount("half-written reply");
+    await scrollUpFromEnd(1_600);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(isComposerFloating()).toBe(false);
+  });
+});

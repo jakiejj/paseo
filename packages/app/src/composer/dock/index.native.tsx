@@ -25,6 +25,7 @@ import {
   type ComposerCapacity,
 } from "./internal/capacity";
 import { SPACING } from "@/styles/theme";
+import { ComposerAutoHideSlot, useIsComposerFloating } from "@/composer/auto-hide";
 
 const ViewportSizing = createContext<SharedValue<ComposerCapacity | undefined> | null>(null);
 
@@ -226,6 +227,10 @@ export function ComposerDock({
   // Preserve the existing centered form's visual balance on tablets.
   const bottomInset = centered ? HEADER_INNER_HEIGHT + 24 : 0;
   const conversationReservation = useInlineSlotReservation(fullscreen);
+  // A hidden composer floats over the conversation, which then reaches the bottom of the dock.
+  const composerSlotStyle = useIsComposerFloating()
+    ? dockStyles.floatingComposer
+    : dockStyles.composer;
   const fullscreenSurface = [
     themedStyles.fullscreenComposer,
     {
@@ -307,24 +312,26 @@ export function ComposerDock({
         </KeyboardTranslateView>
         {conversationReservation.spacer}
         <KeyboardTranslateView
-          style={fullscreen ? StyleSheet.absoluteFill : dockStyles.composer}
+          style={fullscreen ? StyleSheet.absoluteFill : composerSlotStyle}
           enabled={!fullscreen}
           keyboardGap={placement.keyboardGap}
         >
-          <ComposerViewportContent
-            style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
-            onLayout={conversationReservation.measureSlot}
-          >
-            <View
-              style={
-                fullscreen
-                  ? fullscreenSurface
-                  : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
-              }
+          <ComposerAutoHideSlot fill={fullscreen}>
+            <ComposerViewportContent
+              style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
+              onLayout={conversationReservation.measureSlot}
             >
-              {composer}
-            </View>
-          </ComposerViewportContent>
+              <View
+                style={
+                  fullscreen
+                    ? fullscreenSurface
+                    : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
+                }
+              >
+                {composer}
+              </View>
+            </ComposerViewportContent>
+          </ComposerAutoHideSlot>
         </KeyboardTranslateView>
       </View>
       {overlay}
@@ -339,6 +346,7 @@ const dockStyles = StyleSheet.create({
   surface: { flex: 1 },
   content: { flex: 1, justifyContent: "flex-end" },
   composer: { width: "100%", flexShrink: 1 },
+  floatingComposer: { position: "absolute", left: 0, right: 0, bottom: 0 },
   // Yoga applies minHeight after maxHeight, so this fills the viewport over the
   // inline cap that ComposerViewportContent keeps animating.
   fullscreenSurface: { flex: 1, minHeight: "100%" },

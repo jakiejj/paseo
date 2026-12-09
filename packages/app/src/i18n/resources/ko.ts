@@ -148,6 +148,10 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "최신으로 이동",
+      message: "메시지",
+    },
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",
@@ -3228,6 +3232,15 @@ export const ko: TranslationResources = {
       autoExpandReasoning: {
         label: "추론 항상 펼치기",
         description: "에이전트의 사고 및 추론 블록을 기본적으로 모두 펼쳐 표시합니다.",
+      },
+      composerAutoHide: {
+        title: "입력창",
+        label: "읽는 동안 입력창 숨기기",
+        description: "휴대폰에서 채팅을 거슬러 스크롤하면 입력창이 밀려 사라집니다",
+      },
+      composerPillTransparency: {
+        label: "알약 투명도",
+        description: "떠 있는 알약 배경 너머로 채팅이 비치는 정도",
       },
       chatDisplay: {
         label: "채팅 표시",

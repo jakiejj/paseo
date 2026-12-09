@@ -83,6 +83,7 @@ One owner keeps the scroll offset at any moment:
 | User scroll            | The finger. The controller detaches at drag start.                                                                |
 | Detached               | LegendList's `maintainVisibleContentPosition` on the first visible row.                                           |
 | Keyboard motion        | Nobody. The keyboard translates the list with the composer and leaves the offset alone.                           |
+| Composer auto-hide     | Nobody. The list grows by the composer's height and gains as much tail in one commit (`composer/auto-hide`).      |
 
 The end pin is a zero-height view at the bottom of the content and the content's first native
 child, with React Native's `maintainVisibleContentPosition` set to `{ minIndexForVisible: 0 }`. The

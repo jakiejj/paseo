@@ -148,6 +148,10 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "跳到最新",
+      message: "消息",
+    },
     placeholders: {
       desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",
       mobile: "发消息，@files，/commands",
@@ -3108,6 +3112,15 @@ export const zhCN: TranslationResources = {
       autoExpandReasoning: {
         label: "始终展开推理过程",
         description: "默认情况下完全展开 AI 的思考和推理过程",
+      },
+      composerAutoHide: {
+        title: "输入框",
+        label: "阅读时隐藏输入框",
+        description: "在手机上向上回看聊天时，输入框会滑出屏幕",
+      },
+      composerPillTransparency: {
+        label: "浮动按钮透明度",
+        description: "聊天内容透过浮动按钮背景显示的程度",
       },
       chatDisplay: {
         label: "聊天显示",

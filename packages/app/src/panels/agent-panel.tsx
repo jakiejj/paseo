@@ -117,6 +117,8 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { ComposerAutoHideProvider, ComposerAutoHideTrackLayer } from "@/composer/auto-hide";
+import { ComposerAutoHidePill } from "@/composer/auto-hide/pill";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
@@ -1255,6 +1257,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [focusRestoredComposer, streamViewRef],
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
+  const showsAgentTracks = showsTrack && !draft;
+  const jumpToLatest = useCallback(() => {
+    streamViewRef.current?.scrollToBottom("jump-to-bottom");
+  }, [streamViewRef]);
   const parentAddress = useParentAgentAddress(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAddress = showsComposer ? parentAddress : null;
@@ -1377,13 +1383,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           onOpenWorkspaceFile={onOpenWorkspaceFile}
         />
       </RenderProfile>
-      {showsTrack && !draft ? (
-        <AgentTracks
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agentId}
-          parentAddress={parentPillAddress}
-        />
+      {showsAgentTracks ? (
+        <ComposerAutoHideTrackLayer>
+          <AgentTracks
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agentId}
+            parentAddress={parentPillAddress}
+          />
+        </ComposerAutoHideTrackLayer>
       ) : null}
     </View>
   );
@@ -1410,14 +1418,19 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       />
 
       <TimelineSyncStatus sync={timelineSync} toast={toast} onDismiss={dismiss} />
+      <ComposerAutoHidePill />
     </>
   );
 
   const dock = (
     <ChatSurface
       serverId={serverId}
+      agentId={agentId}
       disabled={isArchivingCurrentAgent}
       fullscreen={isComposerFullscreen}
+      canAutoHideComposer={hasAgentComposer}
+      reservesTrack={showsAgentTracks}
+      onJumpToLatest={jumpToLatest}
     >
       {dockContent}
       {composerSection}
@@ -1536,27 +1549,61 @@ function wrapAgentCommandProvider({
   );
 }
 
+function hasPendingPermissionForAgent(
+  pendingPermissions: Map<string, PendingPermission> | undefined,
+  agentId: string,
+): boolean {
+  if (!pendingPermissions) return false;
+  for (const permission of pendingPermissions.values()) {
+    if (permission.agentId === agentId) return true;
+  }
+  return false;
+}
+
 function ChatSurface({
   serverId,
+  agentId,
   children,
   disabled,
   fullscreen,
+  canAutoHideComposer,
+  reservesTrack,
+  onJumpToLatest,
 }: {
   serverId: string;
+  agentId: string;
   children: [ReactNode, ReactNode, ReactNode];
   disabled: boolean;
   fullscreen: boolean;
+  /** The chat has an agent composer that may hide while the reader scrolls back. */
+  canAutoHideComposer: boolean;
+  reservesTrack: boolean;
+  onJumpToLatest: () => void;
 }) {
+  const isCompact = useIsCompactFormFactor();
+  const isAutoHideOn = useSettings((settings) => settings.composerAutoHide);
+  const pillTransparency = useSettings((settings) => settings.composerPillTransparency);
+  const isWaitingForUserInput = useSessionStore((state) =>
+    hasPendingPermissionForAgent(state.sessions[serverId]?.pendingPermissions, agentId),
+  );
   // The tracks above the composer open their pages from outside it, so focusing the composer
   // closes everything the chat opened.
   return (
-    <OverlayDismissalScope>
-      <ChatColumnRailSurface serverId={serverId}>
-        <FileDropZone style={styles.container} disabled={disabled}>
-          <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
-        </FileDropZone>
-      </ChatColumnRailSurface>
-    </OverlayDismissalScope>
+    <ComposerAutoHideProvider
+      enabled={isCompact && isAutoHideOn && canAutoHideComposer}
+      needsInput={isWaitingForUserInput}
+      trackClearance={reservesTrack ? resolveComposerTrackControlClearance(isCompact) : 0}
+      pillTransparency={pillTransparency}
+      onJumpToLatest={onJumpToLatest}
+    >
+      <OverlayDismissalScope>
+        <ChatColumnRailSurface serverId={serverId}>
+          <FileDropZone style={styles.container} disabled={disabled}>
+            <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
+          </FileDropZone>
+        </ChatColumnRailSurface>
+      </OverlayDismissalScope>
+    </ComposerAutoHideProvider>
   );
 }
 

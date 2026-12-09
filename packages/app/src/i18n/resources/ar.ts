@@ -148,6 +148,10 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "الانتقال إلى الأحدث",
+      message: "رسالة",
+    },
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
       mobile: "الرسالة، @files ، /commands",
@@ -3183,6 +3187,15 @@ export const ar: TranslationResources = {
       autoExpandReasoning: {
         label: "عرض التفكير دائماً",
         description: "إظهار تفكير الوكيل وخطوات الاستدلال بشكل كامل بشكل افتراضي",
+      },
+      composerAutoHide: {
+        title: "أداة الكتابة",
+        label: "إخفاء أداة الكتابة أثناء القراءة",
+        description: "على الهواتف، تنزلق أداة الكتابة بعيدًا عند التمرير للخلف في المحادثة",
+      },
+      composerPillTransparency: {
+        label: "شفافية الزر العائم",
+        description: "مقدار ما يظهر من المحادثة عبر خلفية الزر العائم",
       },
       chatDisplay: {
         label: "عرض المحادثة",

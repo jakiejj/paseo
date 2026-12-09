@@ -231,6 +231,38 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.chatOutlineEnabled).toBe(false);
   });
 
+  it("hides the compact composer while reading, with a 75% transparent pill, by default", async () => {
+    const result = await loadAppSettingsFromStorage(makeDeps());
+
+    expect(result.composerAutoHide).toBe(true);
+    expect(result.composerPillTransparency).toBe(0.75);
+  });
+
+  it("loads composer auto-hide preferences, clamping the pill transparency to 0–1", async () => {
+    const cases: Array<[unknown, number]> = [
+      [0.5, 0.5],
+      [1.4, 1],
+      [-1, 0],
+      ["0.9", 0.9],
+      ["nope", 0.75],
+    ];
+    for (const [stored, expected] of cases) {
+      const deps = makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [APP_SETTINGS_KEY]: JSON.stringify({
+            composerAutoHide: false,
+            composerPillTransparency: stored,
+          }),
+        }),
+      });
+
+      const result = await loadAppSettingsFromStorage(deps);
+
+      expect(result.composerAutoHide).toBe(false);
+      expect(result.composerPillTransparency, `stored ${JSON.stringify(stored)}`).toBe(expected);
+    }
+  });
+
   it("uses Enter to send by default", async () => {
     const deps = makeDeps();
 

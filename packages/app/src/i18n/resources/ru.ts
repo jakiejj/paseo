@@ -149,6 +149,10 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "К последним",
+      message: "Сообщение",
+    },
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
       mobile: "Сообщение,@files,/commands",
@@ -3204,6 +3208,15 @@ export const ru: TranslationResources = {
         label: "Всегда разворачивать размышления",
         description:
           "По умолчанию полностью разворачивать блоки размышлений и хода рассуждений агента",
+      },
+      composerAutoHide: {
+        title: "Поле ввода",
+        label: "Скрывать поле ввода при чтении",
+        description: "На телефонах поле ввода уезжает, когда вы прокручиваете чат назад",
+      },
+      composerPillTransparency: {
+        label: "Прозрачность кнопки",
+        description: "Насколько чат просвечивает сквозь фон плавающей кнопки",
       },
       chatDisplay: {
         label: "Отображение чата",

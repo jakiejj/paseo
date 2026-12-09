@@ -17,6 +17,7 @@ import { resolveInlineComposerCapacity } from "./internal/capacity";
 import { useFullscreenSlotFrame } from "./internal/fullscreen";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
+import { ComposerAutoHideSlot, useIsComposerFloating } from "@/composer/auto-hide";
 
 const ViewportHeightContext = createContext<number | undefined>(undefined);
 
@@ -35,6 +36,8 @@ export function ComposerDock({
   const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>();
   const surfaceRef = useRef<View>(null);
   const fullscreenFrame = useFullscreenSlotFrame(fullscreen, surfaceRef, surfaceSize);
+  // A hidden composer floats over the conversation, which then reaches the bottom of the dock.
+  const isComposerFloating = useIsComposerFloating();
   const constraint = useMemo(
     () =>
       surfaceSize?.height !== undefined
@@ -69,10 +72,14 @@ export function ComposerDock({
       <View style={styles.content}>{content}</View>
       <View
         style={
-          fullscreen ? [styles.fullscreenComposer, fullscreenFrame] : [styles.composer, constraint]
+          fullscreen
+            ? [styles.fullscreenComposer, fullscreenFrame]
+            : [styles.composerSlot, isComposerFloating && styles.floatingComposer, constraint]
         }
       >
-        {composer}
+        <ComposerAutoHideSlot fill={fullscreen}>
+          <View style={fullscreen ? styles.fullscreenFill : styles.composer}>{composer}</View>
+        </ComposerAutoHideSlot>
       </View>
       {overlay}
     </View>
@@ -111,7 +118,9 @@ export function ComposerInputCap({
 const styles = StyleSheet.create((theme) => ({
   surface: { flex: 1, overflow: "hidden" },
   content: { flex: 1, justifyContent: "flex-end" },
+  composerSlot: { width: "100%", flexShrink: 1 },
   composer: { width: "100%", flexShrink: 1, paddingBottom: theme.spacing[4] },
+  floatingComposer: { position: "absolute", left: 0, right: 0, bottom: 0 },
   inputCap: { width: "100%", flexShrink: 1 },
   fullscreenFill: { flex: 1, minHeight: 0, width: "100%" },
   // Fixed, not absolute: a touch pan that starts inside an overflow-hidden ancestor

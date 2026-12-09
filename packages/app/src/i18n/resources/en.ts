@@ -146,6 +146,10 @@ export const en = {
     },
   },
   composer: {
+    autoHide: {
+      latest: "Jump to latest",
+      message: "Message",
+    },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",
@@ -3304,6 +3308,15 @@ export const en = {
       autoExpandReasoning: {
         label: "Always expand reasoning",
         description: "Show agent thinking and chain-of-thought blocks fully expanded by default",
+      },
+      composerAutoHide: {
+        title: "Composer",
+        label: "Hide composer while reading",
+        description: "On phones, slide the composer away when you scroll back through the chat",
+      },
+      composerPillTransparency: {
+        label: "Pill transparency",
+        description: "How much of the chat shows through the floating pill's background",
       },
       chatDisplay: {
         label: "Chat display",

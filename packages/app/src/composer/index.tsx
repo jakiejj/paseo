@@ -6,6 +6,7 @@ import {
   type ComposerEditingSession,
 } from "./editing-session";
 import type { ComposerTextSource } from "./text-source";
+import { ComposerAutoHideReporter, useComposerAutoHideReporting } from "./auto-hide";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -2413,14 +2414,23 @@ function ComposerContentImpl({
     [cursorPublication, cursor],
   );
 
+  const autoHide = useComposerAutoHideReporting();
   const handleFocusChange = useCallback(
     (focused: boolean) => {
       reportInputFocus(focused);
+      autoHide?.setPin("focus", focused);
       if (focused) {
         onAttentionInputFocus?.();
       }
     },
-    [onAttentionInputFocus, reportInputFocus],
+    [autoHide, onAttentionInputFocus, reportInputFocus],
+  );
+  const autoHideTarget = useMemo(
+    () => ({
+      focus: () => focusMessageInputWithPlatformStrategy(messageInputRef),
+      startDictation: () => void messageInputRef.current?.startDictation(),
+    }),
+    [],
   );
 
   const handleLightboxClose = useCallback(() => {
@@ -2664,6 +2674,12 @@ function ComposerContentImpl({
 
   return (
     <>
+      <ComposerAutoHideReporter
+        text={textSource}
+        hasAttachments={selectedAttachments.length > 0}
+        isDictating={areDictationControlsVisible}
+        target={autoHideTarget}
+      />
       <ComposerKeyboardRegistration
         messageInputRef={messageInputRef}
         isAgentRunning={isAgentRunning}

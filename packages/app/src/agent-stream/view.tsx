@@ -57,6 +57,11 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
+import {
+  ComposerAutoHideTail,
+  useComposerAutoHide,
+  useComposerAutoHideScrollObserver,
+} from "@/composer/auto-hide";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
@@ -137,8 +142,14 @@ function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
   bottomOverlayInset: number;
+  composerTail: ReactNode;
 }): ReactNode {
-  if (!input.pendingPermissions && !input.turnFooter && input.bottomOverlayInset === 0) {
+  if (
+    !input.pendingPermissions &&
+    !input.turnFooter &&
+    input.bottomOverlayInset === 0 &&
+    !input.composerTail
+  ) {
     return null;
   }
   return (
@@ -152,6 +163,7 @@ function renderLiveAuxiliaryNode(input: {
       {input.bottomOverlayInset > 0 ? (
         <BottomOverlayInset height={input.bottomOverlayInset} />
       ) : null}
+      {input.composerTail}
     </>
   );
 }
@@ -335,11 +347,15 @@ function ScrollToBottomButton({
   const quoteDraft = useAssistantQuoteDraftValue();
   const { t } = useTranslation();
   const isNearBottom = useIsNearBottom(nearBottom);
+  // The pill that stands in for a hidden composer has its own button for the latest messages.
+  const hasComposerAutoHide = useComposerAutoHide() !== null;
   const containerStyle = useMemo(
     () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }],
     [bottomOffset],
   );
-  if (quoteDraft?.draft || (isNearBottom && !isTimelineDetached)) return null;
+  if (hasComposerAutoHide || quoteDraft?.draft || (isNearBottom && !isTimelineDetached)) {
+    return null;
+  }
   return (
     <View style={containerStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
       <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
@@ -401,6 +417,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [isMobile],
     );
     const nearBottom = useNearBottom(agentId);
+    // On a compact chat whose composer hides while reading, the timeline keeps space for the
+    // floating composer at its end.
+    const hasComposerAutoHide = useComposerAutoHide() !== null;
+    const observeScrollForComposer = useComposerAutoHideScrollObserver();
     const [expandedInlineToolCallIds, setExpandedInlineToolCallIds] = useState<Set<string>>(
       new Set(),
     );
@@ -1221,8 +1241,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         bottomOverlayInset,
+        composerTail: hasComposerAutoHide ? <ComposerAutoHideTail /> : null,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+    }, [
+      auxiliary.pendingPermissions,
+      auxiliary.turnFooter,
+      bottomOverlayTailClearance,
+      hasComposerAutoHide,
+    ]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1308,6 +1334,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     revealInitialHistory,
                     onInitialHistoryVisibilityChange,
                     onNearBottomChange: nearBottom.set,
+                    onScrollSample: observeScrollForComposer,
                     onReadingPositionChange: handleReadingPositionChange,
                     onNearHistoryStart: loadOlder,
                     isLoadingOlderHistory: isLoadingOlder,

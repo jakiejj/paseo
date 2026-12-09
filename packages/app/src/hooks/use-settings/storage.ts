@@ -67,6 +67,7 @@ export const MAX_TERMINAL_SCROLLBACK_LINES = 1_000_000;
 // Opacity of the background behind floating reaction chips over a quoted span. Set without UI:
 // edit `reactionChipOpacity` in the stored app settings (the `APP_SETTINGS_KEY` entry).
 export const DEFAULT_REACTION_CHIP_OPACITY = 0.6;
+export const DEFAULT_COMPOSER_PILL_TRANSPARENCY = 0.75;
 export function defaultUiBaseFontSize(native: boolean): number {
   return resolvePresentationCapabilities({ isNative: native, isWeb: !native })
     .initialUiBaseFontSize;
@@ -127,6 +128,10 @@ export interface AppSettings {
   autoExpandReasoning: boolean;
   chatDisplay: ChatDisplay;
   chatOutlineEnabled: boolean;
+  /** On compact layouts, the composer slides away while the reader scrolls back through the chat. */
+  composerAutoHide: boolean;
+  /** 0–1. How see-through the fills of the pill that stands in for a hidden composer are. */
+  composerPillTransparency: number;
   vimKeybindings: boolean;
   sendShortcut: SendShortcut;
   filePanelAssociations: Record<string, string>;
@@ -187,6 +192,8 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   autoExpandReasoning: false,
   chatDisplay: "collapseTurns",
   chatOutlineEnabled: true,
+  composerAutoHide: true,
+  composerPillTransparency: DEFAULT_COMPOSER_PILL_TRANSPARENCY,
   vimKeybindings: false,
   sendShortcut: "enter",
   filePanelAssociations: {},
@@ -310,6 +317,8 @@ const StoredAppSettingsSchema = z
     // COMPAT(compactToolCalls): migrated in v0.1.105, remove after 2027-01-12.
     compactToolCalls: z.boolean().optional().catch(undefined),
     chatOutlineEnabled: z.boolean().catch(true),
+    composerAutoHide: z.boolean().catch(true),
+    composerPillTransparency: clampedUnitInterval().catch(DEFAULT_COMPOSER_PILL_TRANSPARENCY),
     vimKeybindings: z.boolean().catch(false),
     sendShortcut: z.enum(["enter", "mod-enter"]).catch("enter"),
     filePanelAssociations: z.record(z.string(), z.string()).catch({}),
