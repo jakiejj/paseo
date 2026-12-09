@@ -2528,6 +2528,199 @@ async fn prompt_op_admitted_before_a_crash_is_sent_once() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// [`write_config`] plus a second fake provider, `fake2`, logging to
+/// `acp2.log`, with `extra_env` in its env.
+fn write_config_with_fake2(home: &Path, extra_env: &str) -> anyhow::Result<()> {
+    write_config(home)?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let mut config = std::fs::read_to_string(home.join("config.toml"))?;
+    config.push_str(&format!(
+        "\n[agents.providers.fake2]\ncommand = {bin:?}\nname = \"Fake 2\"\nenv = {{ FAKE_ACP_LOG = {:?}{extra_env} }}\n",
+        home.join("acp2.log").to_string_lossy()
+    ));
+    std::fs::write(home.join("config.toml"), config)?;
+    Ok(())
+}
+
+fn last_texts(home: &Path, log: &str) -> Vec<String> {
+    std::fs::read_to_string(home.join(log))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|m| m["method"] == "session/prompt")
+        .filter_map(|m| {
+            m["params"]["prompt"]
+                .as_array()
+                .and_then(|b| b.last())
+                .and_then(|b| b["text"].as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn user_messages(items: &[TimelineItem]) -> Vec<(String, Value)> {
+    of_kind(items, TimelineKind::UserMessage)
+        .into_iter()
+        .map(|i| {
+            (
+                i.data["text"].as_str().unwrap_or_default().to_owned(),
+                i.data["prompt"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// `agent.provider.switch` with a prompt on an idle agent admits the prompt
+/// before the switch. The daemon stops after the switch and before the new
+/// provider has the prompt: the next daemon sends it once, to the new
+/// provider, without switching again or repeating its message.
+#[tokio::test]
+async fn immediate_switch_prompt_survives_a_stop_before_dispatch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    write_config_with_fake2(&home, ", FAKE_ACP_INIT_DELAY_MS = \"2000\"")?;
+    let db_path = home.join("paseo.db");
+    let ctx1 = boot(&home, Db::open(&db_path)?).await?;
+    let call = |ctx: &Ctx, m: &'static str, p: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(phone(), m, p, None, None).await }
+    };
+    let a: Agent = serde_json::from_value(
+        call(
+            &ctx1,
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "first ask"}),
+        )
+        .await?,
+    )?;
+    call(&ctx1, "agent.wait", json!({"id": a.id})).await?;
+    let switched = call(
+        &ctx1,
+        "agent.provider.switch",
+        json!({"id": a.id, "provider": "fake2", "prompt": "after switch"}),
+    )
+    .await?;
+    assert_eq!(switched["prompt"]["queued"], false, "{switched}");
+    let id = switched["prompt"]["prompt"].clone();
+    let log2 = home.join("acp2.log");
+    until("fake2 starting", || {
+        std::fs::read_to_string(&log2).is_ok_and(|l| l.contains("\"initialize\""))
+    })
+    .await?;
+    assert!(
+        last_texts(&home, "acp2.log").is_empty(),
+        "still initializing"
+    );
+    ctx1.cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(ctx1);
+
+    write_config_with_fake2(&home, "")?;
+    let ctx2 = boot(&home, Db::open(&db_path)?).await?;
+    let back: Agent =
+        serde_json::from_value(call(&ctx2, "agent.wait", json!({"id": a.id})).await?)?;
+    assert_eq!(back.provider, "fake2");
+    assert_eq!(back.status, AgentStatus::Idle);
+    assert_eq!(last_texts(&home, "acp2.log"), ["after switch"]);
+    assert_eq!(last_texts(&home, "acp.log"), ["first ask"]);
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(call(&ctx2, "agent.timeline.get", json!({"id": a.id})).await?)?;
+    let shown = user_messages(&items);
+    assert_eq!(shown.len(), 2, "{items:#?}");
+    assert_eq!(shown[1], ("after switch".into(), id), "{items:#?}");
+    let markers = of_kind(&items, TimelineKind::System)
+        .into_iter()
+        .filter(|i| i.data.get("provider_switch").is_some())
+        .count();
+    assert_eq!(markers, 1, "switched once: {items:#?}");
+    let ends: Vec<&Value> = of_kind(&items, TimelineKind::TurnEnd)
+        .into_iter()
+        .map(|i| &i.data["reason"])
+        .collect();
+    assert_eq!(ends, [&json!("end_turn"), &json!("end_turn")]);
+    Ok(())
+}
+
+/// A queued switch that fails goes back to the front of the queue under the
+/// same id, with no user message. Once the switch works, the prompt is sent
+/// once and its message shown once.
+#[tokio::test]
+async fn failed_queued_switch_requeues_under_the_same_id() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let flag = dir.path().join("fail-set-mode");
+    write_config_with(
+        dir.path(),
+        &format!(", FAKE_ACP_FAIL_SET_MODE = {:?}", flag.to_string_lossy()),
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let a = e.create(Some("hello")).await?;
+    e.wait(&a.id).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "slow first"}))
+        .await?;
+    std::fs::write(&flag, "")?;
+    let queued = e
+        .call(
+            "agent.provider.switch",
+            json!({"id": a.id, "provider": "fake", "mode": "plan", "prompt": "after mode"}),
+        )
+        .await?;
+    assert_eq!(queued["prompt"]["queued"], true, "{queued}");
+    let id = queued["prompt"]["prompt"].clone();
+    let home = e.dir.path().to_path_buf();
+    until("the switch to fail", || {
+        read_log(&home)
+            .iter()
+            .any(|m| m["method"] == "session/set_mode")
+    })
+    .await?;
+    e.wait(&a.id).await?;
+    let queue = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(queue.as_array().map(Vec::len), Some(1), "{queue}");
+    assert_eq!(queue[0]["id"], id, "{queue}");
+    assert_eq!(queue[0]["switch_to"], "fake", "{queue}");
+    let items = e.items(&a.id).await?;
+    let errors = of_kind(&items, TimelineKind::Error);
+    assert!(
+        errors.iter().any(|i| i.data["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Could not switch to fake"))),
+        "{items:#?}"
+    );
+    let texts: Vec<String> = user_messages(&items).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        texts,
+        ["hello", "slow first"],
+        "no message for the failed switch"
+    );
+
+    // The next turn's end tries the switch again; now it works.
+    std::fs::remove_file(&flag)?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "next"}))
+        .await?;
+    until("the switched prompt", || {
+        last_texts(&home, "acp.log").len() == 4
+    })
+    .await?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.mode.as_deref(), Some("plan"));
+    assert_eq!(
+        last_texts(&home, "acp.log"),
+        ["hello", "slow first", "next", "after mode"]
+    );
+    let shown = user_messages(&e.items(&a.id).await?);
+    let texts: Vec<&str> = shown.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(texts, ["hello", "slow first", "next", "after mode"]);
+    assert_eq!(shown[3].1, id, "the same prompt id");
+    assert!(
+        e.call("agent.queue", json!({"id": a.id}))
+            .await?
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn deleted_agent_stays_deleted_under_concurrent_get() -> anyhow::Result<()> {
     let e = env().await?;

@@ -63,12 +63,7 @@ pub async fn run_owner() -> anyhow::Result<()> {
     let home = PathBuf::from(std::env::var_os(OWNER).context("holder fixture home")?);
     let store = home.join(STORE);
     ensure!(home.join("agent-store.owner").canonicalize()? == store);
-    let owner_lock = paseo_core::fsutil::private_options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join("agent-runtime/owner.lock"))?;
-    owner_lock.try_lock()?;
+    let owner_lock = holder::OwnerLock::claim(&home)?;
 
     // As `daemon holder-run` does: the store keeps the host's id, so the
     // agents' refs and tokens name this host.
@@ -95,6 +90,7 @@ pub async fn run_owner() -> anyhow::Result<()> {
     let listener = holder::Listener::bind_for_store(
         ctx.services.get::<Agents>().context("agent runtime")?,
         &store,
+        &owner_lock,
     )?;
     paseo_agents::start(&ctx).await?;
     let run = async {

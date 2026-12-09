@@ -29,6 +29,9 @@ pub use stop::{MAX_STOP_WAIT_SECS, StopReply, stop_store, wait_for_provider_exit
 
 /// Under the home: the holder's socket and private endpoint record.
 pub const DIRECTORY: &str = "agent-holder";
+/// Under the home: held exclusively, with the holder's pid in it, for as long
+/// as a holder owns the store ([`OwnerLock`]).
+pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
 const PROTOCOL: u32 = 8;
@@ -253,6 +256,79 @@ impl Drop for EndpointDirectory {
     }
 }
 
+/// The store's exclusive owner lock ([`OWNER_LOCK`]), held until dropped.
+/// The kernel releases it when the holder exits however it exits, so a lock
+/// this process takes proves that no live holder owns the home.
+pub struct OwnerLock {
+    _file: fs::File,
+    home: PathBuf,
+}
+
+impl OwnerLock {
+    /// Take `home`'s owner lock without waiting and record this pid in it.
+    /// Fails while another process holds it.
+    pub fn claim(home: &Path) -> anyhow::Result<Self> {
+        use std::io::Write as _;
+        let path = home.join(OWNER_LOCK);
+        let mut file = fsutil::private_options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        file.try_lock()
+            .map_err(|e| anyhow::anyhow!("another agent holder owns {}: {e}", path.display()))?;
+        file.set_len(0)?;
+        write!(file, "{}", std::process::id())?;
+        file.sync_all()?;
+        Ok(Self {
+            _file: file,
+            home: home.canonicalize()?,
+        })
+    }
+}
+
+/// Remove the endpoint a holder left behind when it died without a clean
+/// stop. Only the owner lock's holder may call this: no live holder can be
+/// serving there. Removes only the record and the socket; with anything else
+/// in the directory nothing is removed and the start stays fenced.
+fn clear_dead_endpoint(home: &Path, _owner: &OwnerLock) -> anyhow::Result<()> {
+    let path = home.join(DIRECTORY);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_dir(),
+        "{} is not an agent holder endpoint directory",
+        path.display()
+    );
+    for entry in fs::read_dir(&path)? {
+        let name = entry?.file_name();
+        ensure!(
+            name == RECORD || name == SOCKET,
+            "{} holds {name:?}, which no agent holder writes; leaving it for an operator",
+            path.display()
+        );
+    }
+    for name in [RECORD, SOCKET] {
+        match fs::remove_file(path.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    fs::remove_dir(&path).with_context(|| {
+        format!(
+            "clear the endpoint a dead agent holder left at {}",
+            path.display()
+        )
+    })?;
+    tracing::warn!(endpoint = %path.display(), "cleared the endpoint a dead agent holder left behind");
+    Ok(())
+}
+
 pub struct Listener {
     listener: UnixListener,
     owner: u32,
@@ -269,7 +345,20 @@ impl Listener {
     }
 
     /// Bind a controller endpoint to the actual persistent runtime database.
-    pub fn bind_for_store(agents: Arc<Agents>, store: &Path) -> anyhow::Result<Self> {
+    /// `owner` proves no live holder serves this home, so an endpoint left
+    /// by one that died is cleared first ([`clear_dead_endpoint`]).
+    pub fn bind_for_store(
+        agents: Arc<Agents>,
+        store: &Path,
+        owner: &OwnerLock,
+    ) -> anyhow::Result<Self> {
+        let home = agents.ctx.config.home.canonicalize()?;
+        ensure!(
+            owner.home == home,
+            "the owner lock is for {}, not {}",
+            owner.home.display(),
+            home.display()
+        );
         let store = store.canonicalize()?;
         let database = agents.ctx.db.with(|conn| {
             Ok(conn.query_row("PRAGMA database_list", [], |row| row.get::<_, String>(2))?)
@@ -278,6 +367,7 @@ impl Listener {
             !database.is_empty() && Path::new(&database).canonicalize()? == store,
             "agent holder runtime did not open the marked store"
         );
+        clear_dead_endpoint(&home, owner)?;
         Self::bind_endpoint(agents, Some(store))
     }
 

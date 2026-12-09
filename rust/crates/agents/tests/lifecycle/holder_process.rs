@@ -494,13 +494,16 @@ async fn fixture_process() -> anyhow::Result<()> {
     served
 }
 
-/// The durable holder: boot on the store file (restart recovery runs), then
-/// serve the endpoint until stdin closes or the test kills the process.
+/// The durable holder, as `paseo daemon holder-run` runs: take the owner
+/// lock, boot on the store file (restart recovery runs), then serve the
+/// endpoint until stdin closes or the test kills the process.
 async fn serve_store(home: &Path, store: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(home.join("agent-runtime"))?;
+    let owner = holder::OwnerLock::claim(home)?;
     let ctx = boot(home, Db::open(store)?).await?;
     let served = async {
         let agents = ctx.services.get::<Agents>().context("agent runtime")?;
-        let listener = holder::Listener::bind(agents)?;
+        let listener = holder::Listener::bind_for_store(agents, store, &owner)?;
         println!(
             "{READY_RECORD}{}",
             serde_json::to_string(&std::process::id())?
@@ -539,16 +542,19 @@ impl DurableHolder {
             let mut sink = Vec::new();
             let _ = stdout.read_to_end(&mut sink).await;
         });
-        let controller = holder::Controller::connect(home).await?;
+        let controller = holder::Controller::connect_to_store(home, &home.join("paseo.db")).await?;
         Ok((Self { child, _stop: stop }, controller))
     }
 
-    /// SIGKILL: no shutdown, no cleanup. The endpoint directory a dead
-    /// holder leaves fences the next one; the supervisor clears it.
+    /// SIGKILL: no shutdown, no cleanup. The endpoint stays behind for the
+    /// next holder, which clears it once it holds the owner lock.
     async fn kill(mut self, home: &Path) -> anyhow::Result<()> {
         self.child.start_kill()?;
         self.child.wait().await?;
-        std::fs::remove_dir_all(home.join(holder::DIRECTORY))?;
+        ensure!(
+            home.join(holder::DIRECTORY).join("endpoint.json").exists(),
+            "the killed holder left its endpoint"
+        );
         Ok(())
     }
 
@@ -736,6 +742,7 @@ async fn holder_killed_before_dispatch_sends_the_admitted_prompt_once() -> anyho
     let home = tempfile::tempdir()?;
     let home = home.path();
     write_config_with(home, ", FAKE_ACP_INIT_DELAY_MS = \"5000\"")?;
+    write_marker(home)?;
     let (holder, mut controller) = DurableHolder::start(home).await?;
     let (id, sent, queued) = admit_and_queue(&mut controller, FIRST).await?;
     tokio::time::timeout(TIMEOUT, async {
@@ -759,6 +766,7 @@ async fn holder_killed_before_dispatch_sends_the_admitted_prompt_once() -> anyho
         !timeline.iter().any(|(_, text)| text == "interrupted"),
         "the turn never reached the provider: {timeline:#?}"
     );
+    check_marker(home)?;
     holder.stop().await
 }
 
@@ -772,6 +780,7 @@ async fn holder_killed_mid_turn_never_sends_the_prompt_again() -> anyhow::Result
     let home = tempfile::tempdir()?;
     let home = home.path();
     write_config(home)?;
+    write_marker(home)?;
     let (holder, mut controller) = DurableHolder::start(home).await?;
     let (id, sent, queued) = admit_and_queue(&mut controller, FIRST).await?;
     until_sent(home, 1).await?;
@@ -788,5 +797,110 @@ async fn holder_killed_mid_turn_never_sends_the_prompt_again() -> anyhow::Result
         .collect();
     assert_eq!(ends.first().map(String::as_str), Some("interrupted"));
     assert_eq!(ends.iter().filter(|r| *r == "interrupted").count(), 1);
+    check_marker(home)?;
     holder.stop().await
+}
+
+/// The daemon's ownership marker (`agent-store.owner`): endpoint recovery
+/// never touches it.
+const MARKER: &str = "agent-store.owner";
+const MARKER_TEXT: &str = "marker written by the cutover";
+
+fn write_marker(home: &Path) -> anyhow::Result<()> {
+    Ok(std::fs::write(home.join(MARKER), MARKER_TEXT)?)
+}
+
+fn check_marker(home: &Path) -> anyhow::Result<()> {
+    assert_eq!(std::fs::read_to_string(home.join(MARKER))?, MARKER_TEXT);
+    Ok(())
+}
+
+/// While a holder serves, a second one on the same home fails to take the
+/// owner lock and leaves the first one's endpoint and lock as they are.
+#[tokio::test]
+async fn live_holder_refuses_a_second_owner() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    write_config(home)?;
+    write_marker(home)?;
+    let (holder, mut controller) = DurableHolder::start(home).await?;
+    let agent = controller
+        .create(json!({"workspace_id": WS, "provider": "fake"}), &phone())
+        .await?;
+    let record = home.join(holder::DIRECTORY).join("endpoint.json");
+    let endpoint = std::fs::read(&record)?;
+    let lock = std::fs::read_to_string(home.join(holder::OWNER_LOCK))?;
+
+    let second = tokio::time::timeout(
+        TIMEOUT,
+        fixture(home)?
+            .env(FIXTURE_STORE, home.join("paseo.db"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    ensure!(!second.status.success(), "a second holder started");
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    ensure!(!stdout.contains(READY_RECORD), "a second holder served");
+    ensure!(
+        format!("{stdout}{stderr}").contains("another agent holder owns"),
+        "{stdout}{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&record)?,
+        endpoint,
+        "the endpoint was touched"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(holder::OWNER_LOCK))?,
+        lock,
+        "the owner lock was rewritten"
+    );
+    check_marker(home)?;
+    // The first holder still answers on the same endpoint.
+    assert_eq!(controller.get(&agent.id).await?.id, agent.id);
+    let mut again = holder::Controller::connect_to_store(home, &home.join("paseo.db")).await?;
+    assert_eq!(again.get(&agent.id).await?.id, agent.id);
+    drop(again);
+    drop(controller);
+    holder.stop().await
+}
+
+/// An endpoint directory holding anything but the record and the socket is
+/// not cleared, even with the owner lock: the start stays fenced.
+#[tokio::test]
+async fn stale_endpoint_with_unknown_files_stays_fenced() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    write_config(home)?;
+    let stale = home.join(holder::DIRECTORY);
+    std::fs::create_dir_all(&stale)?;
+    std::fs::write(stale.join("endpoint.json"), "{}")?;
+    std::fs::write(stale.join("notes"), "keep me")?;
+    let refused = tokio::time::timeout(
+        TIMEOUT,
+        fixture(home)?
+            .env(FIXTURE_STORE, home.join("paseo.db"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    ensure!(
+        !refused.status.success(),
+        "a holder started on a fenced home"
+    );
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    ensure!(output.contains("which no agent holder writes"), "{output}");
+    assert_eq!(std::fs::read_to_string(stale.join("notes"))?, "keep me");
+    assert_eq!(std::fs::read_to_string(stale.join("endpoint.json"))?, "{}");
+    Ok(())
 }

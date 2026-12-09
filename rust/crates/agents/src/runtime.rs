@@ -449,9 +449,6 @@ struct State {
     /// written to the adapter. It stays first in the saved queue until then
     /// ([`AgentRt::admit`], [`AgentRt::settle_inflight`]).
     inflight: Option<Arc<Queued>>,
-    /// `inflight` was admitted before a restart: its user message may
-    /// already be in the timeline.
-    inflight_recovered: bool,
     /// A holder stop held this queue back between turns.
     holder_queue_paused: bool,
     /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
@@ -627,7 +624,6 @@ impl AgentRt {
                 live: None,
                 queue: VecDeque::new(),
                 inflight: None,
-                inflight_recovered: false,
                 holder_queue_paused: false,
                 turn: 0,
                 promoted: None,
@@ -1076,7 +1072,6 @@ impl AgentRt {
             .await
             .map_err(internal)?;
         st.inflight = Some(q);
-        st.inflight_recovered = false;
         let was = st.agent.status;
         st.agent = agent;
         let a = &st.agent;
@@ -1093,9 +1088,28 @@ impl AgentRt {
         if st.inflight.take().is_none() {
             return Ok(());
         }
-        st.inflight_recovered = false;
         let queue = st.queue.clone();
         self.replace_queue(st, queue, None).await
+    }
+
+    /// The in-flight prompt's provider switch is done: keep it in flight
+    /// without the switch, so recovery after a crash sends it without
+    /// switching again. Returns the prompt to send.
+    async fn switched_inflight(&self, st: &mut State, p: Prompt) -> Prompt {
+        let mut p = p;
+        p.switch = None;
+        let Some(q) = st.inflight.clone() else {
+            return p;
+        };
+        let mut q = Arc::unwrap_or_clone(q);
+        q.p.switch = None;
+        st.inflight = Some(Arc::new(q));
+        let queue = st.queue.clone();
+        if let Err(e) = self.replace_queue(st, queue, None).await {
+            // Recovery would then switch again before sending it.
+            tracing::warn!(agent = %st.agent.id, "could not save the switched prompt: {e}");
+        }
+        p
     }
 
     /// Start `p` with `busy` held: its turn, or first its provider switch.
@@ -1147,7 +1161,7 @@ impl AgentRt {
             let result = PromptResult {
                 prompt: id,
                 queued: true,
-                position: queue.len(),
+                position: queue.iter().filter(|q| !q.admitted).count(),
             };
             self.replace_queue(&mut st, queue, None).await?;
             return Ok(SwitchResult {
@@ -1155,14 +1169,33 @@ impl AgentRt {
                 prompt: Some(result),
             });
         }
+        // The prompt is admitted with its switch before the switch runs:
+        // after a crash from here until it reaches the provider, recovery
+        // switches and sends it, once ([`Self::admit`]).
+        let admitted = match prompt {
+            Some(mut p) => {
+                p.switch = Some(sw.clone());
+                let q = Queued {
+                    id: new_id("prm"),
+                    created_at: now_ms(),
+                    steer: false,
+                    admitted: false,
+                    p,
+                };
+                let id = q.id.clone();
+                let p = q.p.clone();
+                self.admit(&mut st, q, None).await?;
+                Some((id, p))
+            }
+            None => None,
+        };
         st.busy = true;
         drop(st);
         let switched = self.apply_switch(&sw).await;
         let mut st = self.st.lock().await;
-        let started = match (&switched, prompt) {
-            (Ok(()), Some(mut p)) if !st.agent.archived => {
-                let id = new_id("prm");
-                p.switch = None;
+        let started = match (&switched, admitted) {
+            (Ok(()), Some((id, p))) if !st.agent.archived => {
+                let p = self.switched_inflight(&mut st, p).await;
                 self.begin_turn(&mut st, &p).await;
                 let me = self.clone();
                 tokio::spawn(async move { me.turn_loop(p).await });
@@ -1172,9 +1205,18 @@ impl AgentRt {
                     position: 0,
                 })
             }
-            _ => {
+            (_, admitted) => {
+                // The prompt goes with the failed switch, unsent.
+                if admitted.is_some()
+                    && let Err(e) = self.settle_inflight(&mut st).await
+                {
+                    tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
+                }
                 // Prompts sent while the switch ran waited behind it.
                 self.run_next_or_idle(&mut st).await;
+                if admitted.is_some() && !st.busy {
+                    self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+                }
                 None
             }
         };
@@ -1215,8 +1257,7 @@ impl AgentRt {
             }
             match switched {
                 Ok(()) => {
-                    let mut p = p;
-                    p.switch = None;
+                    let p = self.switched_inflight(&mut st, p).await;
                     self.begin_turn(&mut st, &p).await;
                     drop(st);
                     self.turn_loop(p).await;
@@ -1230,15 +1271,21 @@ impl AgentRt {
                     )
                     .await;
                     let mut queue = st.queue.clone();
-                    // Back to waiting: no longer in flight.
-                    st.inflight = None;
-                    queue.push_front(Arc::new(Queued {
-                        id: new_id("prm"),
-                        created_at: now_ms(),
-                        steer: false,
-                        admitted: false,
-                        p,
-                    }));
+                    // Back to waiting, under the same id: no longer in flight.
+                    let waiting = match st.inflight.take() {
+                        Some(q) => Queued {
+                            admitted: false,
+                            ..Arc::unwrap_or_clone(q)
+                        },
+                        None => Queued {
+                            id: new_id("prm"),
+                            created_at: now_ms(),
+                            steer: false,
+                            admitted: false,
+                            p,
+                        },
+                    };
+                    queue.push_front(Arc::new(waiting));
                     if let Err(e) = self.replace_queue(&mut st, queue, None).await {
                         tracing::error!(agent = %st.agent.id, "could not keep the prompt of a failed switch: {e}");
                     }
@@ -1641,7 +1688,6 @@ impl AgentRt {
                 .remove(index)
                 .ok_or_else(|| ApiError::not_found("no queued prompt"))?,
         );
-        let recovered = q.admitted;
         q.admitted = true;
         let p = q.p.clone();
         let before = st.inflight.replace(Arc::new(q));
@@ -1649,7 +1695,6 @@ impl AgentRt {
             st.inflight = before;
             return Err(e);
         }
-        st.inflight_recovered = recovered;
         Ok(p)
     }
 
@@ -1810,14 +1855,13 @@ impl AgentRt {
             data["images"] = json!(p.images.len());
         }
         let prompt_id = st.inflight.as_ref().map(|q| q.id.clone());
-        // A prompt admitted before a restart may already show its message.
+        // A prompt admitted before a restart, or sent back to the queue by a
+        // failed switch, may already show its message.
         let shown = match &prompt_id {
-            Some(id) if st.inflight_recovered => {
-                store::user_message_shown(&self.ctx, &st.agent.id, id)
-                    .await
-                    .unwrap_or(false)
-            }
-            _ => false,
+            Some(id) => store::user_message_shown(&self.ctx, &st.agent.id, id)
+                .await
+                .unwrap_or(false),
+            None => false,
         };
         if let Some(id) = prompt_id {
             data["prompt"] = json!(id);

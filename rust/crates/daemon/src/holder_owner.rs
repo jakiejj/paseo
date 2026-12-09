@@ -6,13 +6,14 @@
 //! the daemon attaches to. It leaves the daemon's session, outlives daemon
 //! restarts and upgrades, and stops on the local stop request or SIGTERM.
 //! A clean stop shuts its providers down and removes the endpoint. Any other
-//! exit leaves the endpoint directory behind, which fences the next start
-//! until someone recovers the home.
+//! exit leaves the endpoint directory behind. The next holder clears it once
+//! it holds the owner lock, which proves the last one is gone, and its
+//! startup stops the adapters that holder left running before recovery.
+//! (`--holder-fixture-start` still starts no holder over a stale endpoint.)
 //!
 //! What it takes from the host is by stable id: the host id from the host
 //! database, and workspaces read from it without a writer.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use anyhow::{Context as _, ensure};
 use async_trait::async_trait;
 use paseo_agents::Agents;
-use paseo_agents::holder::Listener;
+use paseo_agents::holder::{Listener, OwnerLock};
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::services::WorkspaceService;
@@ -28,11 +29,11 @@ use paseo_core::{ApiError, ApiResult, Ctx, ScopeProvider, internal};
 use paseo_protocol::types::Workspace;
 
 /// Held, with the holder's pid in it, for as long as a holder owns the store.
-pub(crate) const OWNER_LOCK: &str = "agent-runtime/owner.lock";
+pub(crate) const OWNER_LOCK: &str = paseo_agents::holder::OWNER_LOCK;
 
 /// After a graceful stop, hold the lock until the process exits and the OS
 /// closes its final database connections, including those on Tokio tasks.
-static EXIT_OWNER: OnceLock<std::fs::File> = OnceLock::new();
+static EXIT_OWNER: OnceLock<OwnerLock> = OnceLock::new();
 
 /// Workspaces by stable id, read from the host database the daemon owns.
 struct HostWorkspaces(PathBuf);
@@ -75,20 +76,8 @@ impl ScopeProvider for HostCreatedBy {
 }
 
 /// Take the store's exclusive owner lock and record this pid in it.
-pub(crate) fn claim(home: &Path) -> anyhow::Result<std::fs::File> {
-    let path = home.join(OWNER_LOCK);
-    let mut file = paseo_core::fsutil::private_options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)?;
-    file.try_lock()
-        .map_err(|e| anyhow::anyhow!("another agent holder owns {}: {e}", path.display()))?;
-    file.set_len(0)?;
-    write!(file, "{}", std::process::id())?;
-    file.sync_all()?;
-    Ok(file)
+pub(crate) fn claim(home: &Path) -> anyhow::Result<OwnerLock> {
+    OwnerLock::claim(home)
 }
 
 /// Whether a holder process owns the store now.
@@ -236,7 +225,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;
-    let mut listener = Listener::bind_for_store(agents, &store)?;
+    let mut listener = Listener::bind_for_store(agents, &store, &owner)?;
     paseo_agents::start(&ctx).await?;
     tracing::info!(pid = std::process::id(), store = %store.display(), "agent holder serving");
     let served = tokio::select! {
