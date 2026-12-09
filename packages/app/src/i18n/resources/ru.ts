@@ -149,6 +149,9 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "Ожидаем ваш ответ — отправка его пропустит",
+    },
     autoHide: {
       latest: "К последним",
       message: "Сообщение",

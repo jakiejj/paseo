@@ -801,6 +801,8 @@ function ChatAgentContent({
   const { api: toastApi, toast: toastState, dismiss: dismissToast } = useToastHost();
   const { isArchivingAgent } = useArchiveAgent();
   const streamViewRef = useRef<AgentStreamViewHandle>(null);
+  // The pending card renders at the tail of the timeline, so the tail is where it is.
+  const scrollToPendingInput = useCallback(() => streamViewRef.current?.scrollToBottom(), []);
   const initAttemptTokenRef = useRef(0);
   const routeBottomAnchorRequestRef = useRef<{
     routeKey: string;
@@ -1166,6 +1168,7 @@ function ChatAgentContent({
       retryTimelineSync={retryTimelineSync}
       onAttentionInputFocus={attentionController.clearOnInputFocus}
       onAttentionPromptSend={attentionController.clearOnPromptSend}
+      onPendingInputPress={scrollToPendingInput}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
   );
@@ -1198,6 +1201,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   cwd,
   onAttentionInputFocus,
   onAttentionPromptSend,
+  onPendingInputPress,
   onOpenWorkspaceFile,
 }: {
   serverId: string;
@@ -1227,6 +1231,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   cwd: string;
   onAttentionInputFocus: () => void;
   onAttentionPromptSend: () => void;
+  onPendingInputPress: () => void;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const { t } = useTranslation();
@@ -1327,6 +1332,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         editingSession={composerEditingSession}
         onAttentionInputFocus={onAttentionInputFocus}
         onAttentionPromptSend={onAttentionPromptSend}
+        onPendingInputPress={onPendingInputPress}
         onComposerHeightChange={handleComposerHeightChange}
         onMessageSent={handleMessageSent}
       />
@@ -1819,6 +1825,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   editingSession,
   onAttentionInputFocus,
   onAttentionPromptSend,
+  onPendingInputPress,
   onComposerHeightChange,
   onMessageSent,
 }: {
@@ -1835,6 +1842,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   editingSession: ComposerEditingSession;
   onAttentionInputFocus: () => void;
   onAttentionPromptSend: () => void;
+  onPendingInputPress: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }) {
@@ -1864,6 +1872,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
     editingSession,
     onAttentionInputFocus,
     onAttentionPromptSend,
+    onPendingInputPress,
     onComposerHeightChange,
     onMessageSent,
   };
@@ -1885,6 +1894,7 @@ interface AgentComposerProps {
   editingSession: ComposerEditingSession;
   onAttentionInputFocus: () => void;
   onAttentionPromptSend: () => void;
+  onPendingInputPress: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }
@@ -1910,6 +1920,7 @@ function AgentComposer({
   editingSession,
   onAttentionInputFocus,
   onAttentionPromptSend,
+  onPendingInputPress,
   onComposerHeightChange,
   onMessageSent,
   workspaceId,
@@ -1949,6 +1960,7 @@ function AgentComposer({
         isSubmitLoading={isSubmitLoading}
         onAttentionInputFocus={onAttentionInputFocus}
         onAttentionPromptSend={onAttentionPromptSend}
+        onPendingInputPress={onPendingInputPress}
         onComposerHeightChange={onComposerHeightChange}
         onMessageSent={onMessageSent}
         onClientSlashCommand={onClientSlashCommand}

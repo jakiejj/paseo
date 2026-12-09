@@ -149,6 +149,9 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "Aguardando sua resposta — enviar vai ignorá-la",
+    },
     autoHide: {
       latest: "Ir para o mais recente",
       message: "Mensagem",

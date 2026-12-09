@@ -146,6 +146,9 @@ export const en = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "Waiting for your answer — sending will skip it",
+    },
     autoHide: {
       latest: "Jump to latest",
       message: "Message",

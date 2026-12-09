@@ -149,6 +149,9 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "Esperando tu respuesta — enviar la omitirá",
+    },
     autoHide: {
       latest: "Ir a lo más reciente",
       message: "Mensaje",

@@ -149,6 +149,9 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "回答待ちです — 送信するとスキップされます",
+    },
     autoHide: {
       latest: "最新へ移動",
       message: "メッセージ",

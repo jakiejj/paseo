@@ -148,6 +148,9 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "응답을 기다리는 중입니다 — 보내면 건너뜁니다",
+    },
     autoHide: {
       latest: "최신으로 이동",
       message: "메시지",

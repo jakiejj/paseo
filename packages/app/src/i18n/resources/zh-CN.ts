@@ -148,6 +148,9 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "正在等待你的回答——发送将跳过它",
+    },
     autoHide: {
       latest: "跳到最新",
       message: "消息",

@@ -184,6 +184,7 @@ import { forgeItemKey } from "@/composer/attachments/forge-item-key";
 import { RestoredAttachmentPill } from "@/composer/attachments/restored-pill";
 import type { RestoredQueuedMessage } from "@/composer/queue/actions";
 import { ComposerQueueTrack } from "@/composer/queue/track";
+import { PendingInputNotice } from "@/composer/pending-input-notice";
 import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
@@ -888,6 +889,8 @@ interface ComposerProps {
   onComposerHeightChange?: (height: number) => void;
   onAttentionInputFocus?: () => void;
   onAttentionPromptSend?: () => void;
+  /** Tapped on the pending-input notice: scrolls the timeline to the waiting card. */
+  onPendingInputPress?: () => void;
   /** Controlled agent controls rendered in input area (draft flows). */
   agentControls?: DraftAgentControlsProps;
   /** Extra styles merged onto the message input wrapper (e.g. elevated background). */
@@ -1215,6 +1218,7 @@ function ComposerContentImpl({
   onComposerHeightChange,
   onAttentionInputFocus,
   onAttentionPromptSend,
+  onPendingInputPress,
   agentControls,
   inputWrapperStyle,
   isCompactLayout: isCompactLayoutOverride,
@@ -2716,6 +2720,9 @@ function ComposerContentImpl({
             {/* Side chats open beside the conversation (`side-chat-panel.tsx`), not in the composer. */}
             {!isFullscreen && sendErrorNode}
 
+            {!isFullscreen && hasPendingPermission ? (
+              <PendingInputNotice onPress={onPendingInputPress} />
+            ) : null}
             <ComposerInputCap fullscreen={isFullscreen}>
               <ComposerAutocompleteBinding
                 text={textSource}

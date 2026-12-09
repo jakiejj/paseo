@@ -150,6 +150,9 @@ export const fr: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "En attente de votre réponse — l'envoi l'ignorera",
+    },
     autoHide: {
       latest: "Aller au plus récent",
       message: "Message",

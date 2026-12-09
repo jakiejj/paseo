@@ -148,6 +148,9 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    pendingInput: {
+      notice: "في انتظار ردك — الإرسال سيتجاوزه",
+    },
     autoHide: {
       latest: "الانتقال إلى الأحدث",
       message: "رسالة",
