@@ -124,9 +124,10 @@ export type SheetHomeBlock =
   | { kind: "mode"; layout: "radioList" | "subpage" };
 
 /**
- * The home page, top to bottom: thinking, the selects that fit inline, one card holding every
- * switch, action and row that opens a page, then mode. Mode is a list with icons, so it never
- * becomes pills.
+ * The home page, top to bottom: thinking, mode, then the feature controls: the selects that fit
+ * inline, then one card holding every switch, action and row that opens a page. That order is
+ * the order of the toolbar, the narrow-pane dialog and the Command Center too, so a control such as
+ * Fast sits after mode on every surface. Mode is a list with icons, so it never becomes pills.
  */
 export function layoutSheetHome(input: {
   thinkingItems: readonly ComposerControlItem[];
@@ -134,9 +135,22 @@ export function layoutSheetHome(input: {
   /** 0 when the agent has no modes. */
   modeChoiceCount: number;
 }): SheetHomeBlock[] {
+  const blocks: SheetHomeBlock[] = layoutSheetItems(input.thinkingItems);
+  if (input.modeChoiceCount > 0) {
+    blocks.push({
+      kind: "mode",
+      layout: input.modeChoiceCount > MAX_INLINE_CHOICES ? "subpage" : "radioList",
+    });
+  }
+  blocks.push(...layoutSheetItems(input.featureItems));
+  return blocks;
+}
+
+/** The items' inline selects, then one card holding the rest. */
+function layoutSheetItems(items: readonly ComposerControlItem[]): SheetHomeBlock[] {
   const inline: SheetHomeBlock[] = [];
   const rows: SheetHomeRow[] = [];
-  for (const item of [...input.thinkingItems, ...input.featureItems]) {
+  for (const item of items) {
     const layout = classifySheetControl(item);
     if (
       item.type === "select" &&
@@ -147,13 +161,5 @@ export function layoutSheetHome(input: {
       rows.push({ layout, item });
     }
   }
-  const blocks: SheetHomeBlock[] = [...inline];
-  if (rows.length > 0) blocks.push({ kind: "rows", rows });
-  if (input.modeChoiceCount > 0) {
-    blocks.push({
-      kind: "mode",
-      layout: input.modeChoiceCount > MAX_INLINE_CHOICES ? "subpage" : "radioList",
-    });
-  }
-  return blocks;
+  return rows.length > 0 ? [...inline, { kind: "rows", rows }] : inline;
 }

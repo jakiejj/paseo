@@ -112,7 +112,7 @@ function blockKey(block: SheetHomeBlock): string {
     case "radioList":
       return `${block.kind}:${block.item.id}`;
     case "rows":
-      return "rows";
+      return `rows:${block.rows[0]?.item.id ?? ""}`;
     case "mode":
       return "mode";
   }

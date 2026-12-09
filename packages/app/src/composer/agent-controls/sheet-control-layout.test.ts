@@ -141,22 +141,51 @@ describe("classifySheetControl", () => {
 });
 
 describe("layoutSheetHome", () => {
-  it("orders thinking slider, then inline selects, then one card of rows, then mode", () => {
+  it("orders thinking slider, then mode, then inline selects, then one card of rows", () => {
     const speed = select("speed", { choices: choices("Normal", "Flex", "Fast", "Ultrafast") });
     const blocks = layoutSheetHome({
       thinkingItems: [claudeThinking],
       featureItems: [toggle("plan"), speed, action("review")],
       modeChoiceCount: 3,
     });
-    expect(blocks.map((block) => block.kind)).toEqual(["slider", "pills", "rows", "mode"]);
-    expect(blocks[2]).toMatchObject({
+    expect(blocks.map((block) => block.kind)).toEqual(["slider", "mode", "pills", "rows"]);
+    expect(blocks[1]).toEqual({ kind: "mode", layout: "radioList" });
+    expect(blocks[3]).toMatchObject({
       kind: "rows",
       rows: [
         { layout: "switch", item: { id: "plan" } },
         { layout: "action", item: { id: "review" } },
       ],
     });
-    expect(blocks[3]).toEqual({ kind: "mode", layout: "radioList" });
+  });
+
+  // The toolbar, the narrow-pane dialog and the Command Center all put mode before the feature
+  // controls; the phone sheet keeps the same order whether Fast arrives as a select or a toggle.
+  it("puts mode before Fast however the provider describes Fast", () => {
+    const fastSelect = select("fast", { choices: choices("Off", "On") });
+    for (const fast of [fastSelect, toggle("fast_mode")]) {
+      const kinds = layoutSheetHome({
+        thinkingItems: [],
+        featureItems: [fast],
+        modeChoiceCount: 5,
+      }).map((block) => block.kind);
+      expect(kinds.indexOf("mode")).toBe(0);
+      expect(kinds.slice(1)).toHaveLength(1);
+    }
+  });
+
+  it("keeps a thinking list that needs its own page above mode", () => {
+    const thinking = select("thinking", { choices: choices("Low"), searchable: true });
+    const blocks = layoutSheetHome({
+      thinkingItems: [thinking],
+      featureItems: [toggle("fast_mode")],
+      modeChoiceCount: 3,
+    });
+    expect(blocks).toMatchObject([
+      { kind: "rows", rows: [{ item: { id: "thinking" } }] },
+      { kind: "mode" },
+      { kind: "rows", rows: [{ item: { id: "fast_mode" } }] },
+    ]);
   });
 
   it("puts a select that needs its own page in the card of rows", () => {

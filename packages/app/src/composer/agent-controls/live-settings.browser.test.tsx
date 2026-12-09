@@ -539,6 +539,11 @@ describe("live agent settings sheet (browser geometry & races)", () => {
       Math.round(lastPill.getBoundingClientRect().top),
     );
 
+    // The pills sit below the fold of the sheet's vertical scroll; bring them into view first,
+    // so the wheel below lands on the row.
+    track.scrollIntoView({ block: "center" });
+    await nextPaint();
+
     const horizontalScroller = track.parentElement?.parentElement;
     expect(horizontalScroller).toBeTruthy();
     if (!horizontalScroller) throw new Error("Missing horizontal scroller around pills control");
