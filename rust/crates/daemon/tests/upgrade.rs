@@ -16,12 +16,16 @@ mod fake_acp;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_agent_routes.rs"]
 mod holder_agent_routes;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
+#[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_boot.rs"]
 mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_cutover.rs"]
 mod holder_cutover;
+#[cfg(unix)]
+#[path = "upgrade/holder_enable.rs"]
+mod holder_enable;
 #[cfg(all(
     unix,
     feature = "holder-fixture",
@@ -30,7 +34,8 @@ mod holder_cutover;
 ))]
 #[path = "upgrade/holder_mixed.rs"]
 mod holder_mixed;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
+#[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -39,13 +44,15 @@ mod holder_reconnect;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_recovery.rs"]
 mod holder_recovery;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
+#[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_start.rs"]
 mod holder_start;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_stop.rs"]
 mod holder_stop;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
+#[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_upgrade.rs"]
 mod holder_upgrade;
 
@@ -60,7 +67,7 @@ use serde_json::json;
 const FAKE_ENV: &str = "PASEO_E2E_FAKE_ACP";
 
 fn main() -> ExitCode {
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     if std::env::var_os(holder_boot::FAKE_CODEX).is_some() {
         holder_boot::fake_codex::main();
         return ExitCode::SUCCESS;
@@ -79,7 +86,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     if std::env::var_os(holder_boot::OWNER).is_some() {
         return match rt.block_on(holder_boot::run_owner()) {
             Ok(()) => ExitCode::SUCCESS,
@@ -122,6 +129,10 @@ fn main() -> ExitCode {
             feature = "extras"
         ))]
         ("holder_fixture_keeps_host_services", 14),
+        #[cfg(unix)]
+        ("holder_config_cuts_over_on_upgrade", 15),
+        #[cfg(unix)]
+        ("holder_config_cutover_hands_back", 16),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -157,6 +168,10 @@ fn main() -> ExitCode {
                     feature = "extras"
                 ))]
                 14 => holder_mixed::keeps_host_services().await,
+                #[cfg(unix)]
+                15 => holder_enable::cuts_over_on_upgrade().await,
+                #[cfg(unix)]
+                16 => holder_enable::hands_back_after_cutover().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

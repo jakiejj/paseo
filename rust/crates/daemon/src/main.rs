@@ -287,10 +287,13 @@ enum DaemonCmd {
         /// agent resume, schedules, cluster, ET, forge polling or agent hooks).
         #[arg(long)]
         sandbox: bool,
+        /// Attach a marked home to its holder without `[holder] enabled`
+        /// (test builds only).
         #[cfg(all(unix, feature = "holder-fixture"))]
         #[arg(long, hide = true)]
         holder_fixture: bool,
-        /// Start the home's agent holder when none owns its store.
+        /// Start the home's agent holder when none owns its store, without
+        /// `[holder] enabled` (test builds only).
         #[cfg(all(unix, feature = "holder-fixture"))]
         #[arg(long, hide = true, requires = "holder_fixture")]
         holder_fixture_start: bool,
@@ -349,22 +352,28 @@ enum DaemonCmd {
     Anchor,
     /// Check, without taking its controller lease, that this binary attaches
     /// to the home's agent session holder (internal, for upgrades).
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     #[command(hide = true)]
     HolderProbe,
+    /// Say whether this binary can run this home in holder mode: its holder
+    /// protocol and the `[holder]` config it reads (internal, checked before
+    /// an upgrade's drain when the upgrade cuts the home over).
+    #[cfg(unix)]
+    #[command(hide = true)]
+    HolderCapable,
     /// Run the home's agent session holder (internal; the fixture daemon
     /// starts it).
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     #[command(hide = true)]
     HolderRun,
     /// Diagnose the home's agent session holder without changing anything,
     /// and say whether starting the daemon again is safe (internal; fixture
     /// builds only).
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     #[command(hide = true)]
     HolderStatus,
-    /// Stop the home's agent session holder (internal; fixture builds only).
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    /// Stop the home's agent session holder (internal).
+    #[cfg(unix)]
     #[command(hide = true)]
     HolderStop {
         /// Wait this long for active turns to finish: `90`, `90s` or `2m`
@@ -379,13 +388,17 @@ enum DaemonCmd {
         wait: Option<u64>,
     },
     /// Move this stopped home's agent store to the agent session holder
-    /// (internal; fixture builds only).
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    /// (internal; an upgrade runs it when `[holder] enabled` is set).
+    #[cfg(unix)]
     #[command(hide = true)]
     HolderCutover {
         /// Stop before publishing the ownership marker, as an interruption would.
         #[arg(long)]
         fail_before_marker: bool,
+        /// Change nothing: say whether the home passes the cutover's fences
+        /// now, as an upgrade checks before its drain. Safe on a running daemon.
+        #[arg(long, conflicts_with = "fail_before_marker")]
+        check: bool,
     },
     /// Show daemon diagnostics (`daemon.status`).
     Status,
@@ -790,9 +803,9 @@ async fn daemon_run(
     args: Vec<String>,
 ) -> anyhow::Result<i32> {
     use paseo_daemon::RunEnd;
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     let mut process = process;
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     let mut handed_back = false;
     #[cfg(unix)]
     let (mut link, received) = if handover {
@@ -833,15 +846,15 @@ async fn daemon_run(
             link: link.take(),
         };
         let end = paseo_daemon::run_with(config.clone(), opts).await;
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         if handed_back && let Err(e) = &end {
             paseo_daemon::upgrade::note_serve_again_failed(&config.home, e);
         }
         let end = end?;
         // Serving again after a handback attaches to the holder or fails closed.
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         {
-            process.holder_fixture_start = false;
+            process.holder_start = false;
         }
         match end {
             RunEnd::Stopped => {
@@ -873,7 +886,7 @@ async fn daemon_run(
                     Verdict::Stop => return Ok(0),
                     Verdict::Fail => {
                         tracing::info!("serving again after the failed upgrade");
-                        #[cfg(all(unix, feature = "holder-fixture"))]
+                        #[cfg(unix)]
                         {
                             handed_back = true;
                         }
@@ -982,7 +995,7 @@ async fn real_main() -> anyhow::Result<i32> {
             #[cfg(not(unix))]
             anyhow::bail!("the anchor needs a Unix host");
         }
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         Cmd::Daemon {
             cmd: DaemonCmd::HolderProbe,
         } => {
@@ -990,15 +1003,36 @@ async fn real_main() -> anyhow::Result<i32> {
             println!("{}{protocol}", paseo_daemon::upgrade::HOLDER_PROBE_OK);
             return Ok(0);
         }
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         Cmd::Daemon {
-            cmd: DaemonCmd::HolderCutover { fail_before_marker },
+            cmd: DaemonCmd::HolderCapable,
         } => {
+            println!(
+                "{}",
+                paseo_daemon::upgrade::holder_capable_line(
+                    paseo_daemon::HolderConfig::load(&config.home)?.enabled
+                )
+            );
+            return Ok(0);
+        }
+        #[cfg(unix)]
+        Cmd::Daemon {
+            cmd:
+                DaemonCmd::HolderCutover {
+                    fail_before_marker,
+                    check,
+                },
+        } => {
+            if *check {
+                paseo_daemon::holder_cutover::check(&config.home)?;
+                println!("holder-cutover check: ok");
+                return Ok(0);
+            }
             let report = paseo_daemon::holder_cutover::run(&config.home, *fail_before_marker)?;
             println!("holder-cutover {}", serde_json::to_string(&report)?);
             return Ok(0);
         }
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         Cmd::Daemon {
             cmd: DaemonCmd::HolderStatus,
         } => {
@@ -1013,14 +1047,14 @@ async fn real_main() -> anyhow::Result<i32> {
             );
             return Ok(0);
         }
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         Cmd::Daemon {
             cmd: DaemonCmd::HolderRun,
         } => {
             paseo_daemon::holder_run(config).await?;
             return Ok(0);
         }
-        #[cfg(all(unix, feature = "holder-fixture"))]
+        #[cfg(unix)]
         Cmd::Daemon {
             cmd: DaemonCmd::HolderStop { wait },
         } => {
@@ -1065,16 +1099,21 @@ async fn real_main() -> anyhow::Result<i32> {
             if *holder_fixture {
                 args.push("--holder-fixture".to_string());
             }
+            #[cfg(all(unix, not(feature = "holder-fixture")))]
+            let (holder_fixture, holder_fixture_start) = (&false, &false);
+            // `[holder] enabled`, read from disk like the daemon reads it.
+            #[cfg(unix)]
+            let holder_enabled = paseo_daemon::HolderConfig::load(&config.home)?.enabled;
             let process = paseo_daemon::upgrade::Process {
                 exe: exe.clone(),
                 child: *child,
                 sandbox: *sandbox,
-                #[cfg(all(unix, feature = "holder-fixture"))]
+                #[cfg(unix)]
                 holder_fixture: *holder_fixture,
                 // A handover candidate attaches to the running holder; only
                 // the service's own start may start one.
-                #[cfg(all(unix, feature = "holder-fixture"))]
-                holder_fixture_start: *holder_fixture_start && !*handover,
+                #[cfg(unix)]
+                holder_start: (*holder_fixture_start || holder_enabled) && !*handover && !*sandbox,
             };
             return daemon_run(config, process, *handover, args).await;
         }
@@ -1870,7 +1909,7 @@ fn install(config: &Config, print: bool) -> anyhow::Result<Output> {
 }
 
 /// `holder-stop --wait`: seconds, with an optional `s` or `m` suffix.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 fn parse_stop_wait(text: &str) -> Result<u64, String> {
     let (number, scale) = match text.strip_suffix('m') {
         Some(minutes) => (minutes, 60),

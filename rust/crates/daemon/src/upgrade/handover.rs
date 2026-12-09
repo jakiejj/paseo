@@ -141,7 +141,26 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             Err(e) => return fail_early(home, &plan, format!("database snapshot: {e}")),
         }
     };
-    rec = rec.with(UpgradeOutcome::Trial, None);
+    let mut cut_over = None;
+    if plan.cutover {
+        match cutover(home, &rec.attempt).await {
+            Ok(note) => cut_over = Some(note),
+            Err(e) => {
+                // Before the marker nothing changed and this daemon serves
+                // the home as before. After it, serving again attaches to the
+                // holder or fails closed with its diagnosis.
+                let _ = hand_back_db(home, &rec.attempt, &snap);
+                return finish_fail(
+                    home,
+                    &plan,
+                    &rec,
+                    format!("agent holder cutover: {e:#}"),
+                    false,
+                );
+            }
+        }
+    }
+    rec = rec.with(UpgradeOutcome::Trial, cut_over);
     rec.trial_ends_at = Some(super::now_ms() + i64::try_from(plan.trial_secs * 1000).unwrap_or(0));
     append(home, &rec);
     let spawned = spawn(&plan, listeners, args);
@@ -256,6 +275,26 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             finish_fail(home, &plan, &rec, reason, restored)
         }
     }
+}
+
+/// The upgrade's cutover, with this daemon stopped and the candidate not
+/// started: move the agent store to the holder ([`crate::holder_cutover`]),
+/// then start the holder from this binary, the build that serves again on a
+/// fail. The candidate attaches to it like any holder-attached candidate.
+/// Returns the note for the trial record.
+async fn cutover(home: &Path, attempt: &str) -> anyhow::Result<String> {
+    let (h, a) = (home.to_path_buf(), attempt.to_string());
+    let report =
+        tokio::task::spawn_blocking(move || crate::holder_cutover::run_for_upgrade(&h, &a))
+            .await??;
+    tracing::info!(store = %report.store, rows = ?report.rows, "upgrade: agent store cut over");
+    crate::holder_fixture::ensure_started(home, &home.join(crate::AGENT_STORE_OWNER_FILE))
+        .await
+        .context("start the agent holder after the cutover")?;
+    Ok(format!(
+        "cut over to the agent session holder (legacy snapshot {})",
+        report.legacy_snapshot
+    ))
 }
 
 fn fail_early(home: &Path, plan: &Plan, reason: String) -> Verdict {
@@ -854,7 +893,8 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "agent store ownership marker {} requires a daemon that supports the agent session holder",
+                "agent store ownership marker {} requires a daemon that supports the agent session holder, \
+                 with `[holder] enabled = true` in config.toml",
                 marker.display()
             )
         );

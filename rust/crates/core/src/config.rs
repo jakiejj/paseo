@@ -26,6 +26,7 @@ pub const SECTIONS: &[&str] = &[
     "workspace_caches",
     "dictation",
     "forge",
+    "holder",
     "llm",
     "notify",
     "plugins",

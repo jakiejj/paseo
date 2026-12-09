@@ -1,5 +1,5 @@
 //! `paseo daemon holder-status`: the state of a marked home's agent holder,
-//! and whether starting the daemon again is safe (fixture builds only).
+//! and whether starting the daemon again is safe.
 //!
 //! It reads; it never removes an endpoint, starts or signals a holder,
 //! touches the marker, or takes the controller lease. Lock owners come from
@@ -58,8 +58,8 @@ impl State {
     }
 }
 
-/// Whether `paseo daemon run --holder-fixture --holder-fixture-start` can
-/// be tried again now.
+/// Whether starting the daemon (`paseo daemon run` with `[holder] enabled`)
+/// can be tried again now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Retry {
@@ -247,7 +247,8 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
             Safe,
             "this home is not cut over to an agent holder; the legacy daemon owns its agents."
                 .into(),
-            "Start the daemon without --holder-fixture.".into(),
+            "Start the daemon; with `[holder] enabled = true`, its next upgrade cuts the home over."
+                .into(),
         );
     }
     if let Some(e) = &f.marker_error {
@@ -311,8 +312,8 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
                     "No daemon attaches or starts a holder while the stale endpoint is there, \
                      and nothing removes it automatically. Recovery is manual: an operator who \
                      has confirmed that no holder or adapter process of this home runs clears \
-                     agent-holder/; the next start with --holder-fixture-start then starts a \
-                     holder on the same store. {KEEP_MARKER}"
+                     agent-holder/; the next daemon start then starts a holder on the same \
+                     store. {KEEP_MARKER}"
                 ),
             );
         }
@@ -331,8 +332,8 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
             State::Stopped,
             Safe,
             format!("no holder owns the store and none left an endpoint. {adapters}"),
-            "Start the daemon with --holder-fixture --holder-fixture-start: it starts a holder \
-             on the same store, which first stops recorded adapters that are left."
+            "Start the daemon with `[holder] enabled = true`: it starts a holder on the same \
+             store, which first stops recorded adapters that are left."
                 .into(),
         );
     };
@@ -373,7 +374,7 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
             State::Serving,
             Safe,
             format!("holder pid {pid} owns the store and answers."),
-            "Starting the daemon with --holder-fixture attaches to it.".into(),
+            "Starting the daemon with `[holder] enabled = true` attaches to it.".into(),
         );
     }
     if !f.endpoint {

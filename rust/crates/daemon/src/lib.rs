@@ -14,24 +14,24 @@ pub mod diagnostics;
 pub mod dump;
 #[cfg(feature = "cluster")]
 pub mod et;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 mod holder_fixture;
 /// `paseo daemon holder-probe`: the passive check an upgrade runs against
 /// the candidate and the standby before the drain.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub use holder_fixture::probe as holder_probe;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub mod holder_cutover;
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 mod holder_owner;
 /// `paseo daemon holder-run`: the agent session holder of a marked home.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub use holder_owner::run as holder_run;
 /// `paseo daemon holder-stop`: stop the marked home's holder over its own socket.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub use holder_owner::stop as holder_stop;
 /// `paseo daemon holder-status`: the read-only diagnosis of a marked home's holder.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub mod holder_status;
 pub mod listeners;
 pub mod logfile;
@@ -100,25 +100,38 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     let sandbox = process.sandbox;
     let marker = config.home.join(AGENT_STORE_OWNER_FILE);
     let marked = agent_store_marked(&config.home)?;
-    #[cfg(all(unix, feature = "holder-fixture"))]
-    let fixture_boot = process.holder_fixture;
-    #[cfg(not(all(unix, feature = "holder-fixture")))]
-    let fixture_boot = false;
-    if marked && !fixture_boot {
+    #[cfg(unix)]
+    let holder_mode = {
+        anyhow::ensure!(
+            !process.holder_fixture || marked,
+            "the agent holder fixture requires a marked home"
+        );
+        // An unmarked home runs its agents in process whatever `[holder]`
+        // says: only an upgrade's cutover marks a home.
+        marked && (process.holder_fixture || HolderConfig::load(&config.home)?.enabled)
+    };
+    #[cfg(not(unix))]
+    let holder_mode = false;
+    if marked && !holder_mode {
         anyhow::bail!(
-            "agent store ownership marker {} requires a daemon that supports the agent session holder",
-            marker.display()
+            "agent store ownership marker {} requires a daemon that supports the agent session holder{}",
+            marker.display(),
+            if cfg!(unix) {
+                ", with `[holder] enabled = true` in config.toml"
+            } else {
+                ""
+            }
         );
     }
-    #[cfg(all(unix, feature = "holder-fixture"))]
-    let holder = if fixture_boot {
+    #[cfg(unix)]
+    let holder = if holder_mode {
         anyhow::ensure!(
-            marked && !sandbox,
-            "the agent holder fixture requires a marked home"
+            !sandbox,
+            "a sandboxed daemon does not attach to an agent holder"
         );
         // Fail closed with the diagnosis: a holder that may still run
         // providers is never replaced from here.
-        if process.holder_fixture_start
+        if process.holder_start
             && let Err(e) = holder_fixture::ensure_started(&config.home, &marker).await
         {
             return Err(holder_status::unavailable(&config.home, e).await);
@@ -139,7 +152,7 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     }
     db.migrate(&schemas)?;
     let ctx = Ctx::with_db(config, db)?;
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     if let Some(holder) = holder {
         let holder = std::sync::Arc::new(holder);
         // The holder issues and revokes the agents' tokens; it answers for
@@ -167,7 +180,7 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
     }
-    // A marked home (holder fixture): the host-owned services its front keeps.
+    // A marked home: the host-owned services its holder front keeps.
     if !sandbox && marked {
         #[cfg(feature = "extras")]
         paseo_extras::start_schedules(&ctx).await?;
@@ -188,6 +201,24 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     Ok(ctx)
 }
 
+/// `[holder]` in config.toml: run this home's agents in the agent session
+/// holder (`docs/agent-session-holder.md`). Off by default. With it on, the
+/// next `paseo daemon upgrade` cuts an unmarked home over, and a marked home
+/// attaches to its holder; a marked home refuses to start with it off.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HolderConfig {
+    pub enabled: bool,
+}
+
+impl HolderConfig {
+    /// Read from `config.toml` on disk, not a running daemon's copy: setting
+    /// it takes effect at the next upgrade or start without a restart.
+    pub fn load(home: &std::path::Path) -> anyhow::Result<Self> {
+        Config::load(home)?.section("holder")
+    }
+}
+
 /// Whether the storage cutover marked `home`'s agent store as owned by the
 /// agent session holder. Any marker entry counts, even if its contents or
 /// target are unavailable.
@@ -203,12 +234,12 @@ pub(crate) fn agent_store_marked(home: &std::path::Path) -> anyhow::Result<bool>
 
 /// Whether this daemon serves agents from an attached agent session holder
 /// instead of running them itself.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub(crate) fn holder_attached(ctx: &Ctx) -> bool {
     ctx.services.get::<holder_fixture::Front>().is_some()
 }
 
-#[cfg(not(all(unix, feature = "holder-fixture")))]
+#[cfg(not(unix))]
 pub(crate) fn holder_attached(_: &Ctx) -> bool {
     false
 }
@@ -266,7 +297,7 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     ctx.services.put(std::sync::Arc::new(
         paseo_core::clients::ClientRegistry::default(),
     ));
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
         // `daemon.update.apply` refuses a marked home; `daemon.upgrade.start`
         // probes the holder before it drains.
@@ -511,7 +542,7 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
 /// holder is only released: its agents and providers keep running.
 pub async fn shutdown(ctx: &Ctx) {
     ctx.cancel.cancel();
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[cfg(unix)]
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {
         holder.disconnect().await;
         tracing::info!("released the agent holder controller lease");

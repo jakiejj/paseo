@@ -40,6 +40,8 @@ The trial fails at the first of:
 
 A failed candidate's sha256 is skipped from then on. `--force` (`force` in the RPC) tries it again.
 
+With `[holder] enabled` on a home not yet cut over, the upgrade also cuts the home over to the agent session holder: checks before the drain, the cutover between the drain and the candidate's start. On a home already cut over, both binaries must attach to the running holder before the drain. See [turning the holder on](agent-session-holder.md#turning-it-on).
+
 ## Two daemons, one home
 
 Two daemons cannot run side by side on one home. The pid file, SQLite's single writer, the local socket, the pty-holder sockets and ports 7767 and 2022 all belong to one daemon. So the old daemon does not keep serving during the trial. It stays alive as a standby that serves nothing. It has released the pid file and closed its database, and it holds only the listening sockets.

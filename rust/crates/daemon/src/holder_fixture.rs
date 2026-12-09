@@ -1,4 +1,5 @@
-//! The marked-home daemon front used by the persistent holder integration test.
+//! The front of a marked home's daemon: its agent routes reach the agent
+//! session holder, and the agent runtime's other names are fenced.
 
 mod routes;
 
@@ -97,7 +98,7 @@ pub(crate) fn marked_store(home: &Path, marker: &Path) -> anyhow::Result<(PathBu
             && metadata.uid() == home_owner
             && metadata.nlink() == 1
             && metadata.mode() & 0o077 == 0,
-        "agent store ownership marker must name the private fixture store"
+        "agent store ownership marker must name the private agent store"
     );
     Ok((home, store))
 }
@@ -114,7 +115,8 @@ pub async fn probe(home: &Path) -> anyhow::Result<u32> {
 /// How long a starting holder may take to publish its endpoint.
 const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// `--holder-fixture-start`: make sure a holder owns the marked store
+/// The service's start of a marked home (`[holder] enabled`, or
+/// `--holder-fixture-start` in test builds): make sure a holder owns the marked store
 /// before the daemon attaches. A published endpoint is left to
 /// [`Front::connect`], which fails closed when it does not answer: that
 /// holder may still run providers. Only a clean home, with no endpoint and
@@ -407,7 +409,7 @@ impl Front {
             MethodOpts::internal("Archive every live agent in a workspace"),
             |_req, p: WorkspaceParams| async move {
                 Err::<Value, _>(ApiError::unavailable(format!(
-                    "cannot archive workspace {} while the holder fixture is active",
+                    "cannot archive workspace {} while the agent session holder owns this home's agents",
                     p.workspace_id
                 )))
             },

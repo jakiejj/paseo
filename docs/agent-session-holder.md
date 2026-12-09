@@ -40,6 +40,23 @@ Upgrade the runtime separately. Drain its active turns, persist queued prompts, 
 
 An operator stops the runtime with `paseo daemon holder-stop`. It talks to the runtime's own endpoint, so it works while the daemon is down, never takes the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle runtime: queued prompts stay in the store, providers stop, and the endpoint and owner lock are released before it reports success. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` pauses admission and queued dispatch while active turns finish, up to five minutes, then leaves the runtime serving if they have not. It never answers an approval or kills a provider.
 
+## Turning it on
+
+The holder is off by default. Turn it on for a home in its `config.toml`:
+
+```toml
+[holder]
+enabled = true
+```
+
+Nothing changes until the next `paseo daemon upgrade`, which is the ordinary CI deploy. That upgrade cuts the home over; `--rollback` never does. Before the drain, it refuses with `preflight_failed` when the home has something the holder cannot carry yet, when the candidate does not answer `paseo daemon holder-capable` with this build's holder protocol and `enabled true`, or when `[upgrade] canary` is on. The canary creates agents, which the trial cannot do through the holder yet. After the drain, the standby takes the pid lock, checks everything again including leftover provider processes, cuts the store over, publishes the marker and starts the holder from its own binary. Then it starts the candidate, which attaches like any holder-attached candidate. The trial record says `cut over to the agent session holder`, and `agent-runtime/legacy-<ms>.db` keeps a copy of the host database from before.
+
+A cutover that fails before the marker leaves the home as it was. The attempt fails, and the standby serves the in-process agents again. Once the marker exists, the holder may have written. A failed trial hands back the binary, not the storage: the standby serves again attached to the same holder. If the holder never started, the standby fails closed with the `paseo daemon holder-status` diagnosis, and the service's next start starts the holder. `daemon.upgrade.start` on a marked home probes the running holder from both binaries, as before.
+
+A marked home with `enabled` off refuses to start, because the legacy rows in `paseo.db` are stale. Turning the key off never takes a home back. A build from before `[holder]` rejects it as an unknown key, and that includes the installed CLI the deploy wrapper runs. Set the key only after every binary that may start on the host knows it, and after `paseo daemon holder-cutover --check` passes on the running home: until it does, every deploy stops at `preflight_failed`, and CI pauses after three.
+
+Code: `rust/crates/daemon/src/holder_cutover.rs` (fences), `upgrade/mod.rs` (`check_cutover`) and `upgrade/handover.rs` (`cutover`).
+
 ## Delivery and acceptance
 
 1. Extract an in-process interface around the existing agent runtime. Run the existing lifecycle, queue, permission, timeline, and provider checks against it before adding IPC.

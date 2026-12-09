@@ -1,5 +1,6 @@
 //! `paseo daemon holder-run`: the agent session holder of a marked home,
-//! started by a fixture daemon (`--holder-fixture-start`) when none runs.
+//! started by the daemon of a marked home (`[holder] enabled`) when none runs,
+//! or by an upgrade's standby right after the cutover.
 //!
 //! It owns the marked store exclusively ([`OWNER_LOCK`]), runs the agent
 //! runtime and its provider processes, and publishes the private endpoint

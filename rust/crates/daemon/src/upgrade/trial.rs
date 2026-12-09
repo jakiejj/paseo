@@ -160,7 +160,7 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
 /// A holder-attached candidate passes only while its holder answers the
 /// passive probe (no controller lease); a dead or hung holder fails the
 /// trial instead of being installed over.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 async fn holder_live(ctx: &Ctx) -> Result<(), String> {
     if !crate::holder_attached(ctx) {
         return Ok(());
@@ -171,7 +171,7 @@ async fn holder_live(ctx: &Ctx) -> Result<(), String> {
         .map_err(|e| format!("agent holder: {e:#}"))
 }
 
-#[cfg(not(all(unix, feature = "holder-fixture")))]
+#[cfg(not(unix))]
 async fn holder_live(_: &Ctx) -> Result<(), String> {
     Ok(())
 }

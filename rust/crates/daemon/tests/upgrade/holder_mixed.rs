@@ -425,6 +425,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     }
     ws.call("provider.list", json!({}), None).await?;
     fenced(&ws, "thread.list", json!({}), None).await?;
+    fenced(&ws, "thread.list", json!({}), Some(host_id.clone())).await?;
 
     // With the runtime's methods forwarded, the front runs a workspace
     // schedule: its agent is created in the holder, waited for and archived.

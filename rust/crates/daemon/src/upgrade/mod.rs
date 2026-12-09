@@ -212,7 +212,7 @@ pub fn append(home: &Path, rec: &UpgradeRecord) {
 /// Serving again after a failed trial did not work (a marked home whose
 /// holder died or stopped answering): add why to the failed attempt, so
 /// `paseo daemon upgrades` shows why no daemon runs.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 pub fn note_serve_again_failed(home: &Path, error: &anyhow::Error) {
     tracing::error!("serving again after the failed upgrade: {error:#}");
     if let Some(last) = history(home).pop()
@@ -266,11 +266,15 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// How this process runs, from `daemon run`'s hidden flags.
 #[derive(Debug, Clone, Default)]
 pub struct Process {
-    #[cfg(all(unix, feature = "holder-fixture"))]
+    /// `--holder-fixture` (test builds): attach a marked home to its holder
+    /// without the `[holder]` config.
+    #[cfg(unix)]
     pub holder_fixture: bool,
-    /// Start the home's agent holder first when none owns the store.
-    #[cfg(all(unix, feature = "holder-fixture"))]
-    pub holder_fixture_start: bool,
+    /// Start the marked home's agent holder first when none owns the store:
+    /// the service's own start, never a handover candidate or a standby
+    /// serving again.
+    #[cfg(unix)]
+    pub holder_start: bool,
     /// The stable path of this daemon's binary: where it stays after an
     /// upgrade installs it. Default: the running executable.
     pub exe: Option<PathBuf>,
@@ -448,6 +452,10 @@ pub struct Plan {
     pub peers: Vec<String>,
     /// Hosts already unreachable before handover, recorded and ignored.
     pub skipped_peers: Vec<SkippedPeer>,
+    /// `[holder] enabled` on an unmarked home: the standby cuts the home over
+    /// to the agent session holder and starts it before the candidate starts
+    /// (`handover::standby`).
+    pub cutover: bool,
 }
 
 /// The upgrade state of one daemon process, a service on the [`Ctx`].
@@ -663,12 +671,20 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         return Err(ApiError::conflict("a sandboxed daemon does not upgrade"));
     }
     let cfg = UpgradeConfig::load(ctx)?;
-    if cfg.canary && crate::holder_attached(ctx) {
+    // A rollback goes back to the previous build as it ran; only a new
+    // build cuts the home over.
+    let cutover = !p.rollback && cuts_over(ctx)?;
+    if cfg.canary && (crate::holder_attached(ctx) || cutover) {
         // The canary creates an agent; this daemon's agents live in the holder.
-        return Err(ApiError::conflict(
-            "the upgrade canary cannot run while an agent session holder owns the agents; \
+        return Err(ApiError::conflict(format!(
+            "the upgrade canary cannot run while an agent session holder owns the agents{}; \
              set [upgrade] canary = false",
-        ));
+            if cutover {
+                " (`[holder] enabled` cuts this home over during the upgrade)"
+            } else {
+                ""
+            }
+        )));
     }
     let install = install_for(&p, &up.process)?;
     let source = candidate_path(&p);
@@ -768,6 +784,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         drain_secs: cfg.drain_secs,
         peers: Vec::new(),
         skipped_peers: Vec::new(),
+        cutover,
     };
     let (ctx2, up2) = (ctx.clone(), up.clone());
     let skip_preflight = p.skip_preflight;
@@ -805,6 +822,21 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         && let Err(e) = check_holder(ctx, &plan.install.candidate_exe()).await
     {
         let reason = format!("agent holder: {e:#}");
+        plan.install.discard();
+        append(
+            &home,
+            &plan
+                .record
+                .with(UpgradeOutcome::PreflightFailed, Some(reason.clone())),
+        );
+        return Err(reason);
+    }
+    // Even without the preflight: a cutover needs a candidate that runs the
+    // marked home, and a home the holder can carry.
+    if plan.cutover
+        && let Err(e) = check_cutover(ctx, &plan.install.candidate_exe()).await
+    {
+        let reason = format!("agent holder cutover: {e:#}");
         plan.install.discard();
         append(
             &home,
@@ -882,21 +914,49 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
 }
 
 /// How long the holder probe of the candidate binary may take.
-#[cfg(all(unix, feature = "holder-fixture"))]
+#[cfg(unix)]
 const HOLDER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The passive holder check before a drain: this daemon (the standby on a
-/// fail) and the candidate binary must each authenticate to the running
-/// holder and speak its protocol. Neither takes the controller lease.
-#[cfg(all(unix, feature = "holder-fixture"))]
-async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
-    use anyhow::Context as _;
+/// Whether this upgrade cuts the home over to the agent session holder:
+/// `[holder] enabled` (read from disk) on a home not cut over yet.
+#[cfg(unix)]
+fn cuts_over(ctx: &Ctx) -> ApiResult<bool> {
     let home = &ctx.config.home;
-    let protocol = crate::holder_probe(home).await.context("this daemon")?;
-    let output = tokio::time::timeout(
+    let enabled = crate::HolderConfig::load(home)
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?
+        .enabled;
+    let marked = crate::agent_store_marked(home).map_err(internal)?;
+    Ok(enabled && !marked && !crate::holder_attached(ctx))
+}
+
+#[cfg(not(unix))]
+fn cuts_over(_: &Ctx) -> ApiResult<bool> {
+    Ok(false)
+}
+
+/// What `paseo daemon holder-capable` prints: this build's holder protocol
+/// and whether it reads `[holder] enabled = true`.
+#[cfg(unix)]
+pub fn holder_capable_line(enabled: bool) -> String {
+    format!(
+        "holder-capable protocol {} enabled {enabled}",
+        paseo_agents::holder::PROTOCOL
+    )
+}
+
+/// `daemon <cmd>` from the candidate binary on this home, with this
+/// daemon's `PASEO*` environment left out.
+#[cfg(unix)]
+async fn run_candidate(
+    home: &Path,
+    candidate: &Path,
+    cmd: &str,
+) -> anyhow::Result<std::process::Output> {
+    use anyhow::Context as _;
+    tokio::time::timeout(
         HOLDER_PROBE_TIMEOUT,
         tokio::process::Command::new(candidate)
-            .args(["daemon", "holder-probe"])
+            .args(["daemon", cmd])
             .env_clear()
             .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
             .env("PASEO_RS_HOME", home)
@@ -905,8 +965,48 @@ async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
             .output(),
     )
     .await
-    .context("the candidate's probe timed out")?
-    .with_context(|| format!("start {}", candidate.display()))?;
+    .with_context(|| format!("the candidate's {cmd} timed out"))?
+    .with_context(|| format!("start {}", candidate.display()))
+}
+
+/// The cutover check before a drain. The home must pass the cutover's
+/// fences now (live provider processes aside: this daemon's own run until
+/// the drain ends), and the candidate must speak this build's holder
+/// protocol and read `[holder] enabled = true`, or it could not serve the
+/// home the standby hands it. The cutover itself checks everything again
+/// once this daemon has stopped.
+#[cfg(unix)]
+async fn check_cutover(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
+    let home = ctx.config.home.clone();
+    tokio::task::spawn_blocking(move || crate::holder_cutover::check(&home)).await??;
+    let output = run_candidate(&ctx.config.home, candidate, "holder-capable").await?;
+    let expect = holder_capable_line(true);
+    let said = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        output.status.success() && said.trim() == expect,
+        "the candidate cannot run this home with the agent session holder ({}; expected {expect:?}, \
+         got {:?}): {}",
+        output.status,
+        said.trim(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn check_cutover(_: &Ctx, _: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("the agent session holder needs a Unix host")
+}
+
+/// The passive holder check before a drain: this daemon (the standby on a
+/// fail) and the candidate binary must each authenticate to the running
+/// holder and speak its protocol. Neither takes the controller lease.
+#[cfg(unix)]
+async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let home = &ctx.config.home;
+    let protocol = crate::holder_probe(home).await.context("this daemon")?;
+    let output = run_candidate(home, candidate, "holder-probe").await?;
     let expect = format!("{HOLDER_PROBE_OK}{protocol}");
     anyhow::ensure!(
         output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == expect,
@@ -917,7 +1017,7 @@ async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(unix, feature = "holder-fixture")))]
+#[cfg(not(unix))]
 async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<()> {
     anyhow::bail!("this build cannot attach to an agent session holder")
 }

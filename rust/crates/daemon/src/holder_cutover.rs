@@ -1,5 +1,7 @@
-//! `paseo daemon holder-cutover`: the offline storage cutover of a home to
-//! the agent session holder (fixture builds only).
+//! The storage cutover of a home to the agent session holder. An upgrade
+//! runs it ([`run_for_upgrade`], from the standby between its drain and the
+//! candidate's start) when `[holder] enabled` is set; `paseo daemon
+//! holder-cutover` runs it offline.
 //!
 //! Order, each step before the next:
 //! 1. Take the daemon's pid lock for the whole cutover, so no daemon runs or
@@ -45,6 +47,51 @@ pub struct Report {
 /// Run the cutover. `fail_before_marker` stops after the store is in place
 /// and before the marker, as an interruption would.
 pub fn run(home: &Path, fail_before_marker: bool) -> anyhow::Result<Report> {
+    run_with(home, None, fail_before_marker)
+}
+
+/// The cutover inside upgrade `attempt`, whose unfinished record it allows.
+/// The standby runs it after its own run stopped, before the candidate starts.
+pub fn run_for_upgrade(home: &Path, attempt: &str) -> anyhow::Result<Report> {
+    run_with(home, Some(attempt), false)
+}
+
+/// What the cutover would refuse now, without changing anything: run by a
+/// daemon before its upgrade drains. Live provider processes are left to
+/// the cutover itself, after the drain stopped them.
+pub fn check(home: &Path) -> anyhow::Result<()> {
+    let home = home.canonicalize()?;
+    ensure!(
+        !crate::agent_store_marked(&home)?,
+        "{} is already cut over",
+        home.display()
+    );
+    let (legacy, _) = sources(&home)?;
+    fence(&legacy, false)
+}
+
+/// The home is free for a holder, and its host database and host id.
+fn sources(home: &Path) -> anyhow::Result<(std::path::PathBuf, String)> {
+    ensure!(
+        !claimed(home)? && !home.join(paseo_agents::holder::DIRECTORY).exists(),
+        "an agent holder owns or published an endpoint for this home"
+    );
+    let legacy = home.join("paseo.db");
+    let owner = std::fs::metadata(home)?.uid();
+    let meta = std::fs::symlink_metadata(&legacy).context("the host database")?;
+    ensure!(
+        meta.is_file() && meta.uid() == owner && meta.nlink() == 1,
+        "the host database must be a single regular file owned by the home's owner"
+    );
+    let host = host_id(home)?;
+    Ok((legacy, host))
+}
+
+fn run_with(
+    home: &Path,
+    attempt: Option<&str>,
+    fail_before_marker: bool,
+) -> anyhow::Result<Report> {
     let home = home.canonicalize()?;
     let marker = home.join(crate::AGENT_STORE_OWNER_FILE);
     if crate::agent_store_marked(&home)? {
@@ -60,6 +107,7 @@ pub fn run(home: &Path, fail_before_marker: bool) -> anyhow::Result<Report> {
         .context("the cutover needs the daemon stopped")?;
     if let Some(last) = crate::upgrade::history(&home).pop()
         && !last.outcome.finished()
+        && Some(last.attempt.as_str()) != attempt
     {
         bail!(
             "upgrade {} is {:?}; finish it before the cutover",
@@ -68,20 +116,8 @@ pub fn run(home: &Path, fail_before_marker: bool) -> anyhow::Result<Report> {
         );
     }
     paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
-    ensure!(
-        !claimed(&home)? && !home.join(paseo_agents::holder::DIRECTORY).exists(),
-        "an agent holder owns or published an endpoint for this home"
-    );
-
-    let legacy = home.join("paseo.db");
-    let owner = std::fs::metadata(&home)?.uid();
-    let meta = std::fs::symlink_metadata(&legacy).context("the host database")?;
-    ensure!(
-        meta.is_file() && meta.uid() == owner && meta.nlink() == 1,
-        "the host database must be a single regular file owned by the home's owner"
-    );
-    let host = host_id(&home)?;
-    fence(&legacy)?;
+    let (legacy, host) = sources(&home)?;
+    fence(&legacy, true)?;
 
     // The legacy rows stay in the host database; this copy is for recovery
     // even if the host database moves on.
@@ -147,8 +183,9 @@ pub fn run(home: &Path, fail_before_marker: bool) -> anyhow::Result<Report> {
     })
 }
 
-/// Refuse homes whose agents depend on what the holder does not carry yet.
-fn fence(legacy: &Path) -> anyhow::Result<()> {
+/// Refuse homes whose agents depend on what the holder does not carry yet,
+/// and, with `live`, homes where a legacy provider process still runs.
+fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
     let c = Connection::open_with_flags(legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     let rows = |table: &str, filter: &str| -> anyhow::Result<i64> {
@@ -210,6 +247,9 @@ fn fence(legacy: &Path) -> anyhow::Result<()> {
     let n = rows("threads", "")?;
     ensure!(n == 0, "{n} threads row(s) need the in-process daemon");
     // A provider the legacy daemon left running would be a second owner.
+    if !live {
+        return Ok(());
+    }
     let mut live = Vec::new();
     if rows("agent_processes", "")? > 0 {
         let mut q = c.prepare("SELECT pid FROM agent_processes")?;
