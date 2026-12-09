@@ -40,6 +40,8 @@ Give the agent runtime its own installed binary version, schema upgrades, and lo
 
 Upgrade the runtime separately. Drain its active turns, persist queued prompts, and transfer exclusive store and provider ownership before resuming dispatch. Permit runtime handback only to a build that can read the current agent store and continue from its durable queue. If a runtime upgrade cannot preserve a running turn, wait for it or surface an explicit interruption through existing recovery behavior. A host reboot, runtime crash, or provider exit uses provider recovery.
 
+Give no wait on the runtime a fixed deadline: not its start, its stop, a reply, or a candidate's probe of it. A loaded host stalls a healthy runtime for minutes. A wait goes on while the process runs and shows CPU time, disk wait or new output, for at most ten minutes. It fails after three minutes with no sign of progress, and at once when the process exits or is stopped by a signal or a debugger. Code: `rust/crates/agents/src/runtime/holder/progress.rs`.
+
 ## Turning it on
 
 `[holder] enabled = true` in a home's `config.toml` turns the holder on; it is off by default. The next ordinary `paseo daemon upgrade` cuts the home over between its drain and the candidate's start, and `--rollback` never does. Once the ownership marker exists, a failed trial hands back the binary, not the storage, and turning the key off never takes the home back: a marked home with `enabled` off refuses to start, because the legacy rows in `paseo.db` are stale. The canary creates agents, which the trial cannot do through the holder yet, so a home with the holder on needs `[upgrade] canary = false`.

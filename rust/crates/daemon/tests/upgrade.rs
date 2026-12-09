@@ -124,6 +124,8 @@ fn main() -> ExitCode {
         ("holder_fixture_stops_gracefully", 13),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_daemons_race_to_recover", 17),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_daemon_waits_for_a_slow_holder", 18),
         #[cfg(all(
             unix,
             feature = "holder-fixture",
@@ -165,6 +167,8 @@ fn main() -> ExitCode {
                 13 => holder_stop::stops_gracefully().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 17 => holder_start::daemons_race_to_recover().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                18 => holder_start::daemon_waits_for_a_slow_holder().await,
                 #[cfg(all(
                     unix,
                     feature = "holder-fixture",

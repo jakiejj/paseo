@@ -913,10 +913,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     Ok(())
 }
 
-/// How long the holder probe of the candidate binary may take.
-#[cfg(unix)]
-const HOLDER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Whether this upgrade cuts the home over to the agent session holder:
 /// `[holder] enabled` (read from disk) on a home not cut over yet.
 #[cfg(unix)]
@@ -945,7 +941,9 @@ pub fn holder_capable_line(enabled: bool) -> String {
 }
 
 /// `daemon <cmd>` from the candidate binary on this home, with this
-/// daemon's `PASEO*` environment left out.
+/// daemon's `PASEO*` environment left out. No fixed deadline: a loaded host
+/// can take minutes to load a debug binary, so it runs while it makes
+/// progress ([`paseo_agents::holder::Patience::HOLDER`]).
 #[cfg(unix)]
 async fn run_candidate(
     home: &Path,
@@ -953,20 +951,26 @@ async fn run_candidate(
     cmd: &str,
 ) -> anyhow::Result<std::process::Output> {
     use anyhow::Context as _;
-    tokio::time::timeout(
-        HOLDER_PROBE_TIMEOUT,
-        tokio::process::Command::new(candidate)
-            .args(["daemon", cmd])
-            .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
-            .env("PASEO_RS_HOME", home)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+    let child = tokio::process::Command::new(candidate)
+        .args(["daemon", cmd])
+        .env_clear()
+        .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
+        .env("PASEO_RS_HOME", home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("start {}", candidate.display()))?;
+    let what = format!("the candidate's {cmd}");
+    paseo_agents::holder::patiently(
+        &what,
+        child.id(),
+        paseo_agents::holder::Patience::HOLDER,
+        child.wait_with_output(),
     )
-    .await
-    .with_context(|| format!("the candidate's {cmd} timed out"))?
-    .with_context(|| format!("start {}", candidate.display()))
+    .await?
+    .with_context(|| format!("run {}", candidate.display()))
 }
 
 /// The cutover check before a drain. The home must pass the cutover's

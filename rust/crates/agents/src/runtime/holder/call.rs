@@ -308,7 +308,10 @@ impl CallClient {
             ack.lease == self.lease && peer_pid(&stream)? == self.pid,
             "agent holder call socket changed owner"
         );
-        tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, request, MAX_REQUEST)).await??;
+        patiently("the agent holder", self.pid, Patience::HOLDER, async {
+            write_frame(&mut stream, request, MAX_REQUEST).await
+        })
+        .await??;
         Ok(stream)
     }
 
@@ -351,8 +354,10 @@ impl CallClient {
                 workspace_id: workspace_id.into(),
             })
             .await?;
-        let reply = tokio::time::timeout(
-            IO_TIMEOUT,
+        let reply = patiently(
+            "the agent holder",
+            self.pid,
+            Patience::HOLDER,
             read_frame::<ApiResult<bool>>(&mut stream, MAX_RESPONSE),
         )
         .await??;
@@ -376,8 +381,10 @@ impl CallClient {
                 caller: caller.clone(),
             })
             .await?;
-        let first = tokio::time::timeout(
-            IO_TIMEOUT,
+        let first = patiently(
+            "the agent holder",
+            self.pid,
+            Patience::HOLDER,
             read_frame::<ApiResult<Snapshot>>(&mut stream, MAX_CALL_RESPONSE),
         )
         .await???;

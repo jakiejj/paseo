@@ -497,3 +497,73 @@ async fn race(home: &Path) -> anyhow::Result<()> {
     ensure!(!alive(provider), "the dead holder's provider still runs");
     Ok(())
 }
+
+/// How long the slowed holder takes to publish its endpoint: past the fixed
+/// 20 s the daemon used to allow.
+const SLOW_START: Duration = Duration::from_secs(25);
+
+/// A holder that takes longer to start than any fixed deadline would allow
+/// (a loaded host stalls it with no CPU and no output) is still waited on,
+/// because it runs; the daemon then serves through it.
+pub async fn daemon_waits_for_a_slow_holder() -> anyhow::Result<()> {
+    let temp = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp")?;
+    let home = temp.path().canonicalize()?;
+    let home = home.as_path();
+    let result = slow(home).await;
+    if result.is_err() {
+        for log in ["agent-runtime/holder.log", "daemon.log"] {
+            let text = std::fs::read_to_string(home.join(log)).unwrap_or_default();
+            let tail: Vec<_> = text.lines().rev().take(30).collect();
+            eprintln!(
+                "--- {log}\n{}",
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            );
+        }
+    }
+    for pid in holder_runs(home) {
+        let _ = signal(pid, "-KILL");
+    }
+    result
+}
+
+async fn slow(home: &Path) -> anyhow::Result<()> {
+    marked_home(home, "").await?;
+    let started = std::time::Instant::now();
+    let mut daemon = command(
+        home,
+        &[
+            "daemon",
+            "run",
+            "--holder-fixture",
+            "--holder-fixture-start",
+        ],
+    )
+    .env(
+        "PASEO_HOLDER_FIXTURE_START_DELAY_MS",
+        SLOW_START.as_millis().to_string(),
+    )
+    .stdout(std::fs::File::create(home.join("daemon-slow.out"))?)
+    .stderr(std::fs::File::create(home.join("daemon-slow.err"))?)
+    .spawn()?;
+    let local = unix_client(home, &mut daemon).await?;
+    ensure!(
+        started.elapsed() >= SLOW_START,
+        "the daemon served before the slowed holder published its endpoint"
+    );
+    let holder = holder_pid(home)?;
+    ensure!(
+        alive(holder) && holder_runs(home) == vec![holder],
+        "one holder"
+    );
+    let listed = local.call("agent.list", json!({}), None).await?;
+    ensure!(
+        listed.is_array() || listed.is_object(),
+        "agent.list through the holder: {listed}"
+    );
+    local.shutdown().await;
+    stop(home, daemon).await?;
+    ensure!(alive(holder), "the holder outlived the daemon");
+    signal(holder, "-TERM")?;
+    until("the holder to stop", || !alive(holder)).await?;
+    Ok(())
+}

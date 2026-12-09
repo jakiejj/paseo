@@ -163,14 +163,21 @@ pub async fn stop(home: &Path, wait_secs: u64) -> anyhow::Result<()> {
     let pid = paseo_agents::holder::stop_store(&home, &store, wait_secs)
         .await?
         .or(before);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while claimed(&home)? && (pid.is_none() || recorded_pid() == pid) {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await
-    .context("the agent holder acknowledged its stop but still owns the store")?
+    // Stopping providers and closing the store can take minutes on a loaded
+    // host: wait while the holder runs and makes progress, not a fixed time.
+    let mut progress = paseo_agents::holder::Progress::new(
+        "the stopping agent holder",
+        pid,
+        Some(home.join(crate::holder_fixture::HOLDER_LOG)),
+        paseo_agents::holder::Patience::HOLDER,
+    );
+    while claimed(&home)? && (pid.is_none() || recorded_pid() == pid) {
+        progress
+            .check()
+            .context("the agent holder acknowledged its stop but still owns the store")?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Ok(())
 }
 
 /// The store keeps the host's id, so agent refs, lineage and sources agree
@@ -210,6 +217,15 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let marker = config.home.join(crate::AGENT_STORE_OWNER_FILE);
     let (home, store) = crate::holder_fixture::marked_store(&config.home, &marker)?;
     let owner = claim(&home)?;
+    // Fixture: a start slowed down as a loaded host slows it (no CPU, no
+    // output), with the owner lock taken and no endpoint yet.
+    #[cfg(feature = "holder-fixture")]
+    if let Some(ms) = std::env::var("PASEO_HOLDER_FIXTURE_START_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
     let host = host_id(&home)?;
     check_store(&store, Some(&host))?;
     let db = Db::open(&store)?;

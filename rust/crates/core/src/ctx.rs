@@ -66,19 +66,26 @@ pub static MIGRATIONS: Migrations = Migrations {
 
 /// This host's id (`hst_<16 hex>`), created on first use and kept in `meta`.
 pub fn host_id(db: &Db) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+    use rusqlite::OptionalExtension as _;
     db.migrate(&[&MIGRATIONS])?;
     db.with(|c| {
-        let existing: Option<String> = c
-            .query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| r.get(0))
-            .ok();
-        match existing {
-            Some(id) => Ok(id),
-            None => {
-                let id = new_id("hst");
-                c.execute("INSERT INTO meta (k, v) VALUES ('host_id', ?1)", [&id])?;
-                Ok(id)
-            }
+        let read = |c: &rusqlite::Connection| {
+            c.query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+        };
+        if let Some(id) = read(c)? {
+            return Ok(id);
         }
+        // Another process (the CLI, the daemon) may make it at the same
+        // time: the first insert wins and every caller reads that one.
+        c.execute(
+            "INSERT OR IGNORE INTO meta (k, v) VALUES ('host_id', ?1)",
+            [new_id("hst")],
+        )?;
+        read(c)?.context("the host id was not stored")
     })
 }
 

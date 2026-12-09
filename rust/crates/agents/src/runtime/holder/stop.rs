@@ -11,12 +11,13 @@ use tokio::net::UnixStream;
 use tokio::sync::RwLock;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
-use super::{IO_TIMEOUT, MAX_RESPONSE, peer_pid, read_frame, read_record, say_hello, write_frame};
+use super::{
+    IO_TIMEOUT, MAX_RESPONSE, Patience, patiently, peer_pid, read_frame, read_record, say_hello,
+    write_frame,
+};
 use crate::runtime::{Agents, DRAIN_HOLDER};
 
 pub const MAX_STOP_WAIT_SECS: u64 = 300;
-/// Separate from the requested turn deadline to allow orderly provider exit.
-const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
@@ -44,20 +45,27 @@ pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Re
         ack.stop_supported,
         "this agent holder does not support holder-stop"
     );
-    timeout(
-        Duration::from_secs(wait_secs) + STOP_REPLY_TIMEOUT,
-        read_frame::<Result<(), String>>(&mut stream, MAX_RESPONSE),
-    )
-    .await
-    .context("the agent holder did not confirm its stop")?
-    .context("the agent holder closed the stop connection before confirming its stop")?
-    .map_err(anyhow::Error::msg)?;
+    let mut reply = std::pin::pin!(read_frame::<Result<(), String>>(&mut stream, MAX_RESPONSE));
+    // The requested wait for turns, then the providers' exit and the store's
+    // close, for as long as the holder runs and makes progress: a loaded
+    // host can take minutes.
+    let reply = match timeout(Duration::from_secs(wait_secs), &mut reply).await {
+        Ok(reply) => reply,
+        Err(_) => patiently("the stopping agent holder", pid, Patience::HOLDER, reply)
+            .await
+            .context("the agent holder did not confirm its stop")?,
+    };
+    reply
+        .context("the agent holder closed the stop connection before confirming its stop")?
+        .map_err(anyhow::Error::msg)?;
     Ok(pid)
 }
 
 /// Confirm that the process groups the holder owned exited after shutdown.
+/// Bounded by the holder's stall time: on a loaded host an exit that was
+/// already signalled can take that long to be reaped.
 pub async fn wait_for_provider_exit(groups: &[u32]) -> anyhow::Result<()> {
-    timeout(Duration::from_secs(5), async {
+    timeout(Patience::HOLDER.stall, async {
         while groups.iter().copied().any(crate::procs::group_alive) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

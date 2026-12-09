@@ -2014,6 +2014,7 @@ dependencies = [
  "paseo-protocol",
  "rand 0.9.5",
  "rusqlite",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

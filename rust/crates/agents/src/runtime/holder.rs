@@ -24,6 +24,9 @@ pub use super::{Image, PendingPermission, RespondParams};
 use crate::PromptResult;
 pub use call::{CallClient, LeaseExpired, RemoteMethod};
 
+mod progress;
+pub use progress::{Patience, Progress, Seen, patiently};
+
 mod stop;
 pub use stop::{MAX_STOP_WAIT_SECS, StopReply, stop_store, wait_for_provider_exit};
 
@@ -897,7 +900,10 @@ impl Controller {
                 .stream
                 .take()
                 .context("agent holder connection closed")?;
-            let exchanged = tokio::time::timeout(IO_TIMEOUT, async {
+            // As long as the holder runs and makes progress: a loaded host
+            // stalls it for minutes, and a fixed deadline would cut a request
+            // it is still applying.
+            let exchanged = patiently("the agent holder", self.link.pid, Patience::HOLDER, async {
                 write_frame(&mut stream, &request, MAX_REQUEST).await?;
                 read_frame::<ApiResult<T>>(&mut stream, MAX_RESPONSE).await
             })
@@ -908,7 +914,7 @@ impl Controller {
                     return Ok(result?);
                 }
                 Ok(Err(e)) => anyhow::Error::from(e),
-                Err(e) => anyhow::Error::from(e),
+                Err(e) => e,
             };
             // Dropped, so a later read never takes the reply to this request.
             drop(stream);
@@ -1035,21 +1041,25 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
 async fn say_hello(home: &Path, hello: &Hello) -> anyhow::Result<(UnixStream, HelloAck)> {
     let owner = fs::metadata(home)?.uid();
     let socket = home.join(DIRECTORY).join(SOCKET);
-    tokio::time::timeout(IO_TIMEOUT, async {
-        let mut stream = UnixStream::connect(socket).await?;
-        ensure!(
-            stream.peer_cred()?.uid() == owner,
-            "agent holder peer does not own the endpoint"
-        );
+    let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(socket)).await??;
+    ensure!(
+        stream.peer_cred()?.uid() == owner,
+        "agent holder peer does not own the endpoint"
+    );
+    // The holder reads hellos one at a time; on a loaded host it may take
+    // minutes. Wait while it runs and makes progress.
+    let peer = peer_pid(&stream)?;
+    let ack = patiently("the agent holder's hello", peer, Patience::HOLDER, async {
         write_frame(&mut stream, hello, MAX_HELLO).await?;
         let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
         ensure!(
             ack.protocol == PROTOCOL,
             "incompatible agent holder protocol"
         );
-        anyhow::Ok((stream, ack))
+        anyhow::Ok(ack)
     })
-    .await?
+    .await??;
+    Ok((stream, ack))
 }
 
 fn peer_pid(stream: &UnixStream) -> anyhow::Result<Option<u32>> {

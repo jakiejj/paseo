@@ -31,6 +31,8 @@ tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 subtle = "2.6"
+# Holder waits without /proc check that a process lives (src/runtime/holder/progress.rs).
+rustix = { version = "1", features = ["process"] }
 
 [features]
 # Holder fixture fault injection (dropped replies). Never in packaged builds.

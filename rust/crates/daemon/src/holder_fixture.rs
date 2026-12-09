@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
 use paseo_agents::holder::{
-    Controller, DIRECTORY, Image, RECORD, RemoteMethod, RespondParams, SOCKET, authorize_create,
+    Controller, DIRECTORY, Image, Patience, Progress, RECORD, RemoteMethod, RespondParams, SOCKET,
+    authorize_create,
 };
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
@@ -112,8 +113,8 @@ pub async fn probe(home: &Path) -> anyhow::Result<u32> {
         .context("probe the marked agent holder")
 }
 
-/// How long a starting holder may take to publish its endpoint.
-const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Under the home: the holder's stdout and stderr.
+pub(crate) const HOLDER_LOG: &str = "agent-runtime/holder.log";
 
 /// The service's start of a marked home (`[holder] enabled`, or
 /// `--holder-fixture-start` in test builds): make sure a holder owns the
@@ -169,7 +170,7 @@ pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
     let log = paseo_core::fsutil::private_options()
         .create(true)
         .append(true)
-        .open(home.join("agent-runtime/holder.log"))?;
+        .open(home.join(HOLDER_LOG))?;
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .args(["daemon", "holder-run"])
         .env("PASEO_RS_HOME", &home)
@@ -217,15 +218,29 @@ fn published_by_owner(home: &Path) -> bool {
 }
 
 /// Wait for a holder's endpoint record, other than `stale` (a dead
-/// holder's). When `child` exits having lost the owner lock to another
-/// holder, wait for that one's endpoint instead.
+/// holder's). No fixed deadline: a loaded host can take minutes to start a
+/// holder, so the wait goes on while the holder that will publish the record
+/// runs and makes progress, within [`Patience::HOLDER`]. It fails at once
+/// when that holder exits. When `child` exits having lost the owner lock to
+/// another holder, wait for that one's endpoint instead.
 async fn wait_for_endpoint(
     home: &Path,
     stale: Option<&[u8]>,
     mut child: Option<&mut std::process::Child>,
 ) -> anyhow::Result<()> {
     let record = home.join(DIRECTORY).join(RECORD);
-    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let lock = home.join(crate::holder_owner::OWNER_LOCK);
+    let lock_owner = || crate::holder_status::lock_owner(&lock).ok().flatten();
+    let pid = child
+        .as_deref()
+        .map(std::process::Child::id)
+        .or_else(lock_owner);
+    let mut progress = Progress::new(
+        "the starting agent holder",
+        pid,
+        Some(home.join(HOLDER_LOG)),
+        Patience::HOLDER,
+    );
     loop {
         if let Ok(bytes) = std::fs::read(&record)
             && stale != Some(bytes.as_slice())
@@ -242,11 +257,17 @@ async fn wait_for_endpoint(
             tracing::info!("another agent holder took the store; attaching to it");
             child = None;
         }
-        ensure!(
-            tokio::time::Instant::now() < deadline,
-            "no agent holder endpoint after {}s",
-            START_TIMEOUT.as_secs()
-        );
+        if child.is_none() {
+            // Another start's holder, which owns the lock until it exits.
+            ensure!(
+                crate::holder_owner::claimed(home)?,
+                "the agent holder that owned the store exited without publishing its endpoint"
+            );
+            progress.follow(lock_owner());
+        }
+        // A holder seen gone is caught above on the next look: its child
+        // exit, or the owner lock it released.
+        progress.check()?;
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }

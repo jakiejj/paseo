@@ -58,6 +58,7 @@ impl Db {
     /// Open (or create) the database at `path` and apply [`MIGRATIONS`].
     /// Sets aside a file from before v3.0 and refuses one from a newer build.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let _first = first_open_lock(path)?;
         set_aside_pre_migrations(path)?;
         // Create the file 0600 before SQLite does; SQLite gives the -wal and
         // -shm files the main file's mode.
@@ -108,8 +109,9 @@ impl Db {
     }
 
     fn setup(conn: Connection) -> anyhow::Result<Self> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS schema_migrations (owner TEXT PRIMARY KEY, version INTEGER NOT NULL);",
         )?;
         conn.pragma_update(None, "user_version", FORMAT_VERSION)?;
@@ -244,6 +246,31 @@ impl Db {
     }
 }
 
+/// How long a statement waits for another process's lock. Generous: a
+/// loaded host stalls fsync for over a minute, and a writer in another
+/// process (the CLI minting a token, the holder) holds its lock that long.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Orders the opens of one database file across processes until it is set
+/// up: setting aside an old file, creating it, switching it to WAL and
+/// stamping it. Unordered, the CLI minting its bootstrap token and the
+/// daemon's first start race on a new file: `PRAGMA journal_mode=WAL` fails
+/// at once with `database is locked` while another connection has the file
+/// open (SQLite does not wait on the busy handler for it), and an opener can
+/// read the other's half-made file as one from before migrations and set it
+/// aside. Held by a lock file beside the database, never by a lock on the
+/// database itself, whose bytes SQLite locks.
+fn first_open_lock(path: &Path) -> anyhow::Result<std::fs::File> {
+    let lock = crate::fsutil::private_options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(with_suffix(path, "-open-lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// `path` with `suffix` appended (`paseo.db` + `-wal`).
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
@@ -298,7 +325,7 @@ fn set_aside_pre_migrations(path: &Path) -> anyhow::Result<Option<PathBuf>> {
         // Read-write so a leftover WAL is applied, then checkpointed into
         // the main file when this connection closes.
         let c = Connection::open(path)?;
-        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        c.busy_timeout(BUSY_TIMEOUT)?;
         let version = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let tables: i64 = c.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
@@ -385,6 +412,42 @@ mod tests {
             let p = dir.path().join(format!("paseo.db{suffix}"));
             let mode = std::fs::metadata(&p)?.permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{}", p.display());
+        }
+        Ok(())
+    }
+
+    /// A CLI minting its bootstrap token opens `paseo.db` while the daemon's
+    /// first start creates it: every opener of a new file succeeds, and they
+    /// agree on one host id.
+    #[test]
+    fn concurrent_first_opens_agree() -> anyhow::Result<()> {
+        for round in 0..40 {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("paseo.db");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(6));
+            let openers: Vec<_> = (0..6)
+                .map(|_| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        let db = Db::open(&path)?;
+                        crate::ctx::host_id(&db)
+                    })
+                })
+                .collect();
+            let mut ids = Vec::new();
+            for opener in openers {
+                let id = opener.join().expect("opener panicked");
+                ids.push(id.map_err(|e| anyhow::anyhow!("round {round}: {e:#}"))?);
+            }
+            ids.dedup();
+            assert_eq!(ids.len(), 1, "round {round}: host ids {ids:?}");
+            assert!(
+                std::fs::read_dir(dir.path())?
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().contains(".bak")),
+                "round {round}: a new database was set aside"
+            );
         }
         Ok(())
     }
