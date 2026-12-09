@@ -285,7 +285,7 @@ impl CallClient {
             pid: link.pid,
             lease: link.lease,
             hello: Arc::new(Hello {
-                protocol: PROTOCOL,
+                protocol: protocol(),
                 secret: link.secret.clone(),
                 store: link.store.clone(),
                 probe: false,

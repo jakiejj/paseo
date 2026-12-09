@@ -39,6 +39,24 @@ pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
 pub const RECORD: &str = "endpoint.json";
 pub const SOCKET: &str = "s";
 pub const PROTOCOL: u32 = 9;
+
+/// The holder protocol this process speaks: [`PROTOCOL`], or, in a
+/// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
+/// a candidate that looks like a protocol bump.
+pub fn protocol() -> u32 {
+    #[cfg(feature = "holder-fault")]
+    {
+        static FAULT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *FAULT.get_or_init(|| {
+            std::env::var("PASEO_HOLDER_FAULT_PROTOCOL")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(PROTOCOL)
+        })
+    }
+    #[cfg(not(feature = "holder-fault"))]
+    PROTOCOL
+}
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -396,7 +414,7 @@ impl Listener {
             "agent holder socket owner does not own the Paseo home"
         );
         let hello = Hello {
-            protocol: PROTOCOL,
+            protocol: protocol(),
             secret: ids::secret(32),
             store,
             probe: false,
@@ -461,7 +479,7 @@ impl Listener {
             let hello =
                 tokio::time::timeout(IO_TIMEOUT, read_frame::<Hello>(&mut stream, MAX_HELLO)).await;
             let Ok(Ok(hello)) = hello else { continue };
-            if hello.protocol != PROTOCOL
+            if hello.protocol != protocol()
                 || hello.store != self.hello.store
                 || !bool::from(hello.secret.as_bytes().ct_eq(self.hello.secret.as_bytes()))
             {
@@ -480,7 +498,7 @@ impl Listener {
                     None
                 };
                 let ack = HelloAck {
-                    protocol: PROTOCOL,
+                    protocol: protocol(),
                     lease: granted,
                     refused,
                     stop_supported: false,
@@ -508,7 +526,7 @@ impl Listener {
             if hello.probe || refused.is_some() {
                 // Passive: the current controller keeps its lease.
                 let ack = HelloAck {
-                    protocol: PROTOCOL,
+                    protocol: protocol(),
                     lease: granted,
                     refused,
                     stop_supported: allow_stop,
@@ -563,7 +581,7 @@ async fn serve_controller(
 ) -> anyhow::Result<()> {
     let _cancel_on_disconnect = lease.clone().drop_guard();
     let ack = HelloAck {
-        protocol: PROTOCOL,
+        protocol: protocol(),
         lease: granted,
         refused: None,
         stop_supported: false,
@@ -1030,7 +1048,7 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
         "agent holder endpoint does not own the marked store"
     );
     ensure!(
-        hello.protocol == PROTOCOL,
+        hello.protocol == protocol(),
         "incompatible agent holder protocol {}",
         hello.protocol
     );
@@ -1053,7 +1071,7 @@ async fn say_hello(home: &Path, hello: &Hello) -> anyhow::Result<(UnixStream, He
         write_frame(&mut stream, hello, MAX_HELLO).await?;
         let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
         ensure!(
-            ack.protocol == PROTOCOL,
+            ack.protocol == protocol(),
             "incompatible agent holder protocol"
         );
         anyhow::Ok(ack)

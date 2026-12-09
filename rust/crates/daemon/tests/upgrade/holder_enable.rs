@@ -28,7 +28,7 @@ use super::holder_upgrade::{clean_env, command_of, local, owner, record};
 
 const UPGRADE: &str =
     "\n[upgrade]\ntrial_secs = 2\ndrain_secs = 5\nhealth_every_secs = 1\ncanary = false\n";
-const ENABLED: &str = "\n[holder]\nenabled = true\n";
+pub(super) const ENABLED: &str = "\n[holder]\nenabled = true\n";
 const FIRST: &str = "first turn, in process";
 const BLOCKED: &str = "needs permission after the cutover";
 const QUEUED: &str = "queued across the next deploy";
@@ -41,11 +41,11 @@ pub async fn hands_back_after_cutover() -> anyhow::Result<()> {
     isolated(|home| Box::pin(async move { hand_back(&home).await })).await
 }
 
-type Body = std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>>>>;
+pub(super) type Body = std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>>>>;
 
 /// Run `body` on a temp home; on failure print its history and logs, and
 /// always kill what it left running.
-async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> anyhow::Result<()> {
+pub(super) async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pe").tempdir_in("/tmp")?;
     let home = temp.path().canonicalize()?;
     let result = body(home.clone()).await;
@@ -72,7 +72,7 @@ async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> anyhow::Resu
     result
 }
 
-fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
+pub(super) fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
     let log = home.join("codex.log");
     std::fs::write(
@@ -93,7 +93,7 @@ fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cli(bin: &Path, home: &Path, args: &[&str]) -> Command {
+pub(super) fn cli(bin: &Path, home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(bin);
     command.args(args);
     clean_env(&mut command, home);
@@ -104,7 +104,7 @@ fn cli(bin: &Path, home: &Path, args: &[&str]) -> Command {
 /// What the Linux deploy wrapper does: start the upgrade with the installed
 /// CLI and read the attempt from its JSON. Then the follower's wait, whose
 /// exit status says whether the attempt passed.
-async fn deploy(
+pub(super) async fn deploy(
     bin: &Path,
     home: &Path,
     candidate: &Path,
@@ -123,7 +123,7 @@ async fn deploy(
 
 /// The deploy wrapper's start: `paseo --json daemon upgrade`, and the attempt
 /// from its JSON.
-async fn start_deploy(
+pub(super) async fn start_deploy(
     bin: &Path,
     home: &Path,
     candidate: &Path,
@@ -146,7 +146,7 @@ async fn start_deploy(
     Ok(attempt)
 }
 
-async fn idle(client: &Client, id: &str) -> anyhow::Result<Agent> {
+pub(super) async fn idle(client: &Client, id: &str) -> anyhow::Result<Agent> {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             let agent = get(client, id).await?;

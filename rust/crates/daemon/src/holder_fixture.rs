@@ -122,6 +122,17 @@ pub(crate) const HOLDER_LOG: &str = "agent-runtime/holder.log";
 /// recovery. The lock admits one holder; a start whose holder loses it waits
 /// for the winner's endpoint.
 pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
+    ensure_started_with(home, marker, None).await
+}
+
+/// [`ensure_started`] with the holder run by `exe` instead of this build: a
+/// holder protocol bump starts the candidate's holder
+/// ([`crate::upgrade::holder_bump`]). That build checks the store itself.
+pub(crate) async fn ensure_started_with(
+    home: &Path,
+    marker: &Path,
+    exe: Option<&Path>,
+) -> anyhow::Result<()> {
     let (home, store) = marked_store(home, marker)?;
     let endpoint = home.join(DIRECTORY);
     // Read before checking the lock: a record read while no holder owns the
@@ -159,14 +170,20 @@ pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
         }
         (None, false) => {}
     }
-    crate::holder_owner::check_store(&store, None)?;
+    if exe.is_none() {
+        crate::holder_owner::check_store(&store, None)?;
+    }
     // The holder pins the store to this host id; a fresh home has none yet.
     paseo_core::ctx::host_id(&paseo_core::db::Db::open(&home.join("paseo.db"))?)?;
     let log = paseo_core::fsutil::private_options()
         .create(true)
         .append(true)
         .open(home.join(HOLDER_LOG))?;
-    let mut child = std::process::Command::new(std::env::current_exe()?)
+    let exe = match exe {
+        Some(exe) => exe.to_path_buf(),
+        None => std::env::current_exe()?,
+    };
+    let mut child = std::process::Command::new(exe)
         .args(["daemon", "holder-run"])
         .env("PASEO_RS_HOME", &home)
         .stdin(std::process::Stdio::null())

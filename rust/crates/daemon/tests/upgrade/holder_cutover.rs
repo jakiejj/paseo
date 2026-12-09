@@ -228,6 +228,8 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         install: home.join("bin/paseo").display().to_string(),
         trial_ends_at: None,
         db_restored: false,
+        holder_bump: None,
+        agent_store_restored: false,
         peers_reachable_before: Vec::new(),
         peers_skipped: Vec::new(),
     };

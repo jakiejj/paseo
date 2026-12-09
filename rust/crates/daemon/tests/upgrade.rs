@@ -21,6 +21,9 @@ mod holder_agent_routes;
 #[path = "upgrade/holder_boot.rs"]
 mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_bump.rs"]
+mod holder_bump;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_cutover.rs"]
 mod holder_cutover;
 #[cfg(unix)]
@@ -142,6 +145,10 @@ fn main() -> ExitCode {
         ("holder_config_cutover_hands_back", 16),
         #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
         ("holder_fixture_delivers_agent_events", 21),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_bumps_holder_protocol", 19),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_bump_hands_back", 20),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -187,6 +194,10 @@ fn main() -> ExitCode {
                 16 => holder_enable::hands_back_after_cutover().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
                 21 => holder_events::delivers_agent_events().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                19 => holder_bump::bumps_and_passes().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                20 => holder_bump::hands_back().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

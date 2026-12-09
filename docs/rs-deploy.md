@@ -40,7 +40,7 @@ The trial fails at the first of:
 
 A failed candidate's sha256 is skipped from then on. `--force` (`force` in the RPC) tries it again.
 
-With `[holder] enabled`, an upgrade of a home not yet cut over also moves its agents to the agent session holder, and every upgrade of a home already cut over checks that both binaries attach to the running holder. See [Turning on the agent session holder](#turning-on-the-agent-session-holder).
+With `[holder] enabled`, an upgrade of a home not yet cut over also moves its agents to the agent session holder, and every upgrade of a home already cut over checks that both binaries attach to the running holder, or replaces the holder when the candidate speaks another holder protocol. See [Turning on the agent session holder](#turning-on-the-agent-session-holder) and [Holder protocol bumps](#holder-protocol-bumps).
 
 ## Two daemons, one home
 
@@ -93,10 +93,22 @@ The [agent session holder](agent-session-holder.md) runs a home's agents in a pr
 - **A cutover that fails before the marker** ends the attempt as `fail` with `agent holder cutover: …`. The standby serves the home in process, as before.
 - **After the marker,** a failed trial hands back the binary, not the storage. The standby serves again attached to the same holder. A restored `paseo.db` (`db_restored`) leaves the agents alone: they live in the holder's store.
 - **A holder that did not start** leaves the standby unable to serve. It exits with the `paseo daemon holder-status` diagnosis, and the service's next start starts the holder.
-- **`paseo daemon upgrade --rollback`** never cuts a home over. On a home that is cut over, every candidate, a rollback included, must attach to the running holder: before the drain, the running daemon and the candidate both probe it, and a build that cannot attach fails with `preflight_failed` (`agent holder: the candidate cannot attach`).
+- **`paseo daemon upgrade --rollback`** never cuts a home over. On a home that is cut over, every candidate, a rollback included, must attach to the running holder or be a [holder protocol bump](#holder-protocol-bumps): before the drain, the running daemon and the candidate both probe it, and a build that can do neither fails with `preflight_failed` (`agent holder: the candidate cannot attach`).
 - **There is no way back to in-process agents.** A cut-over home with `enabled` off refuses to start, because the agent rows in `paseo.db` are stale. Keep the marker.
 
 A failed or refused attempt skips that build's sha256 from then on, as for any upgrade; retry it with `--force`. CI counts `preflight_failed` as a failed deploy, so three refusals in a row pause the host's deploys ([rs-ci.md](rs-ci.md)).
+
+### Holder protocol bumps
+
+A candidate that speaks another holder protocol than the running holder cannot attach to it, so the upgrade replaces the holder too. Before the drain, when the candidate's `holder-probe` fails, the running daemon runs the candidate's `paseo daemon holder-capable`. If it reports another protocol and `enabled true`, the attempt is a bump and its records carry `holder_bump: {from, to}`. Any other probe failure stays `preflight_failed`. After the drain, the standby:
+
+- stops the holder with `holder-stop`, waiting up to `drain_secs` for active turns and retrying while an approval is pending. If the holder still refuses, the standby sends SIGTERM, the holder's clean stop, which interrupts what still runs;
+- snapshots the agent store to `upgrade/<attempt>.agents.db`;
+- starts the holder from the candidate binary on the same store, then starts the candidate. The new holder's startup recovers the agents as after a restart: an interrupted turn ends as interrupted (or resumes with `[agents] resume_on_startup`), and queued prompts run.
+
+The trial record's reason reads `agent holder protocol <from> to <to>: the old holder …`. Nothing serves while the old holder stops, so a bump can add up to `drain_secs` of downtime.
+
+On a pass the candidate's holder stays. On a fail or a stop, the standby stops the candidate's holder the same way, through the candidate's `holder-stop`. If its own build no longer reads the agent store, it moves the store to `upgrade/<attempt>.failed.agents.db` and restores the snapshot (`agent_store_restored`). It then starts its own holder and serves again. A daemon that starts after a standby died mid-bump stops a holder of another protocol with SIGTERM and restores the store the same way before it starts its holder. A `--rollback` across a protocol change is a bump the other way. A cutover still needs a candidate with the running build's protocol.
 
 ### Recovering the holder
 
@@ -114,7 +126,7 @@ A failed or refused attempt skips that build's sha256 from then on, as for any u
 
 No daemon starts a second holder beside one that may still run providers, and none removes the marker.
 
-The holder outlives the service: the systemd unit `paseo daemon install` writes has `KillMode=process` and its launchd plist `AbandonProcessGroup`, so stopping the service stops only the daemon. To stop the holder, stop the service first, then run `paseo daemon holder-stop`. It talks to the holder's own endpoint without the daemon and without taking the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle holder: queued prompts stay in the store, providers stop, and it prints `agent holder stopped` once the holder has released its endpoint and owner lock. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` (`90`, `90s`, `2m`; up to 5 minutes) pauses new prompts and queued dispatch while the active turns finish, then leaves the holder serving if they have not. It never answers an approval or kills a provider. The service's next start starts a holder from the installed binary. Until then, a holder keeps the binary it started from across upgrades.
+The holder outlives the service: the systemd unit `paseo daemon install` writes has `KillMode=process` and its launchd plist `AbandonProcessGroup`, so stopping the service stops only the daemon. To stop the holder, stop the service first, then run `paseo daemon holder-stop`. It talks to the holder's own endpoint without the daemon and without taking the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle holder: queued prompts stay in the store, providers stop, and it prints `agent holder stopped` once the holder has released its endpoint and owner lock. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` (`90`, `90s`, `2m`; up to 5 minutes) pauses new prompts and queued dispatch while the active turns finish, then leaves the holder serving if they have not. It never answers an approval or kills a provider. The service's next start starts a holder from the installed binary. Until then, a holder keeps the binary it started from across upgrades, except for a [holder protocol bump](#holder-protocol-bumps), which replaces it.
 
 ### If the check refuses
 

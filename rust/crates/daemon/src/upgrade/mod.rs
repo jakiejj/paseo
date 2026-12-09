@@ -21,6 +21,8 @@
 
 #[cfg(unix)]
 pub mod handover;
+#[cfg(unix)]
+mod holder_bump;
 pub mod preflight;
 #[cfg(unix)]
 pub mod trial;
@@ -151,12 +153,31 @@ pub struct UpgradeRecord {
     /// writes made during the trial are in `upgrade/<attempt>.failed.db`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub db_restored: bool,
+    /// The candidate speaks another agent session holder protocol: the
+    /// standby replaces the holder too (`holder_bump`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_bump: Option<HolderBump>,
+    /// After a fail in a holder protocol bump: the candidate's holder had
+    /// left the agent store unreadable to the previous binary, so its
+    /// snapshot was restored and the store from the trial is in
+    /// `upgrade/<attempt>.failed.agents.db`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_store_restored: bool,
     /// Peers reachable immediately before the handover, which must recover by trial end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers_reachable_before: Vec<String>,
     /// Peers already offline before the handover; ignored by the trial check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers_skipped: Vec<SkippedPeer>,
+}
+
+/// The holder protocols of a holder protocol bump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HolderBump {
+    /// The running holder's, which this daemon speaks.
+    pub from: u32,
+    /// The candidate's.
+    pub to: u32,
 }
 
 /// A peer excluded from the trial's before/after reachability comparison.
@@ -773,6 +794,8 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         install: install.dest().display().to_string(),
         trial_ends_at: None,
         db_restored: false,
+        holder_bump: None,
+        agent_store_restored: false,
         peers_reachable_before: Vec::new(),
         peers_skipped: Vec::new(),
     };
@@ -817,9 +840,14 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         return Err(reason);
     }
     // Even without the preflight: both the candidate and this daemon, which
-    // serves again on a fail, must attach to the running holder.
+    // serves again on a fail, must attach to the running holder, unless the
+    // candidate runs holder mode with another protocol (a holder protocol
+    // bump: the standby replaces the holder).
     if crate::holder_attached(ctx)
         && let Err(e) = check_holder(ctx, &plan.install.candidate_exe()).await
+        && let Err(e) = holder_bump(ctx, &plan.install.candidate_exe(), e)
+            .await
+            .map(|bump| plan.record.holder_bump = Some(bump))
     {
         let reason = format!("agent holder: {e:#}");
         plan.install.discard();
@@ -936,7 +964,7 @@ fn cuts_over(_: &Ctx) -> ApiResult<bool> {
 pub fn holder_capable_line(enabled: bool) -> String {
     format!(
         "holder-capable protocol {} enabled {enabled}",
-        paseo_agents::holder::PROTOCOL
+        paseo_agents::holder::protocol()
     )
 }
 
@@ -950,9 +978,35 @@ async fn run_candidate(
     candidate: &Path,
     cmd: &str,
 ) -> anyhow::Result<std::process::Output> {
+    run_candidate_with(
+        home,
+        candidate,
+        &[cmd],
+        paseo_agents::holder::Patience::HOLDER.limit,
+    )
+    .await
+}
+
+/// [`run_candidate`] with arguments, for a command that may wait idle for up
+/// to `limit` (a holder stop's `--wait`): it may run that long with no sign
+/// of progress, and never less patiently than a holder probe.
+#[cfg(unix)]
+async fn run_candidate_with(
+    home: &Path,
+    candidate: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> anyhow::Result<std::process::Output> {
     use anyhow::Context as _;
+    let holder = paseo_agents::holder::Patience::HOLDER;
+    let patience = paseo_agents::holder::Patience {
+        limit: limit.max(holder.limit),
+        stall: limit.max(holder.stall),
+    };
+    let cmd = args.first().copied().unwrap_or_default();
     let child = tokio::process::Command::new(candidate)
-        .args(["daemon", cmd])
+        .arg("daemon")
+        .args(args)
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
         .env("PASEO_RS_HOME", home)
@@ -963,14 +1017,9 @@ async fn run_candidate(
         .spawn()
         .with_context(|| format!("start {}", candidate.display()))?;
     let what = format!("the candidate's {cmd}");
-    paseo_agents::holder::patiently(
-        &what,
-        child.id(),
-        paseo_agents::holder::Patience::HOLDER,
-        child.wait_with_output(),
-    )
-    .await?
-    .with_context(|| format!("run {}", candidate.display()))
+    paseo_agents::holder::patiently(&what, child.id(), patience, child.wait_with_output())
+        .await?
+        .with_context(|| format!("run {}", candidate.display()))
 }
 
 /// The cutover check before a drain. The home must pass the cutover's
@@ -1024,6 +1073,33 @@ async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
 #[cfg(not(unix))]
 async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<()> {
     anyhow::bail!("this build cannot attach to an agent session holder")
+}
+
+/// After the candidate failed [`check_holder`] (`attach`): the bump when it
+/// is one ([`holder_bump::detect`]), else that failure.
+#[cfg(unix)]
+async fn holder_bump(
+    ctx: &Ctx,
+    candidate: &Path,
+    attach: anyhow::Error,
+) -> anyhow::Result<HolderBump> {
+    match holder_bump::detect(&ctx.config.home, candidate).await {
+        Ok(Some(bump)) => {
+            tracing::info!(
+                from = bump.from,
+                to = bump.to,
+                "upgrade: holder protocol bump; the standby replaces the agent holder"
+            );
+            Ok(bump)
+        }
+        Ok(None) => Err(attach),
+        Err(e) => Err(attach.context(format!("holder protocol bump check: {e:#}"))),
+    }
+}
+
+#[cfg(not(unix))]
+async fn holder_bump(_: &Ctx, _: &Path, attach: anyhow::Error) -> anyhow::Result<HolderBump> {
+    Err(attach)
 }
 
 /// What `paseo daemon holder-probe` prints, followed by the protocol.
@@ -1151,6 +1227,8 @@ mod tests {
             install: "/x/paseo".into(),
             trial_ends_at: None,
             db_restored: false,
+            holder_bump: None,
+            agent_store_restored: false,
             peers_reachable_before: vec!["hst_online".into()],
             peers_skipped: vec![SkippedPeer {
                 id: "hst_sleeping".into(),

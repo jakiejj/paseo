@@ -159,6 +159,23 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             }
         }
     }
+    if let Some(bump) = rec.holder_bump {
+        let drain = Duration::from_secs(plan.drain_secs);
+        let exe = plan.install.candidate_exe();
+        match super::holder_bump::hand_over(home, &rec.attempt, bump, &exe, drain).await {
+            Ok(note) => cut_over = Some(note),
+            Err(e) => {
+                let _ = hand_back_db(home, &rec.attempt, &snap);
+                return finish_fail(
+                    home,
+                    &plan,
+                    &rec,
+                    format!("agent holder protocol bump: {e:#}"),
+                    false,
+                );
+            }
+        }
+    }
     rec = rec.with(UpgradeOutcome::Trial, cut_over);
     rec.trial_ends_at = Some(super::now_ms() + i64::try_from(plan.trial_secs * 1000).unwrap_or(0));
     append(home, &rec);
@@ -167,13 +184,9 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
         Ok(x) => x,
         Err(e) => {
             let _ = hand_back_db(home, &rec.attempt, &snap);
-            return finish_fail(
-                home,
-                &plan,
-                &rec,
-                format!("start the candidate: {e:#}"),
-                false,
-            );
+            let reason = format!("start the candidate: {e:#}");
+            let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
+            return finish_fail(home, &plan, &rec, reason, false);
         }
     };
     let pid = child.id();
@@ -195,7 +208,8 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     Ok(Msg::Stop) => {
                         wait_exit(&mut child, Duration::from_secs(plan.drain_secs) + EXIT_SLACK).await;
                         let _ = hand_back_db(home, &rec.attempt, &snap);
-                        append(home, &rec.with(UpgradeOutcome::Aborted, Some("the candidate was stopped during its trial".into())));
+                        let reason = holder_back(home, &plan, &mut rec, 0, "the candidate was stopped during its trial".into()).await;
+                        append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                         plan.install.discard();
                         return Verdict::Stop;
                     }
@@ -214,14 +228,16 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             _ = recv(&mut term) => {
                 forward_stop(&mut child).await;
                 let _ = hand_back_db(home, &rec.attempt, &snap);
-                append(home, &rec.with(UpgradeOutcome::Aborted, Some("the service stopped during the trial".into())));
+                let reason = holder_back(home, &plan, &mut rec, 0, "the service stopped during the trial".into()).await;
+                append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                 plan.install.discard();
                 return Verdict::Stop;
             }
             _ = recv(&mut int) => {
                 forward_stop(&mut child).await;
                 let _ = hand_back_db(home, &rec.attempt, &snap);
-                append(home, &rec.with(UpgradeOutcome::Aborted, Some("interrupted during the trial".into())));
+                let reason = holder_back(home, &plan, &mut rec, 0, "interrupted during the trial".into()).await;
+                append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                 plan.install.discard();
                 return Verdict::Stop;
             }
@@ -233,6 +249,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                 append(home, &rec.with(UpgradeOutcome::Pass, None));
                 let _ = write.write_all(&encode(&Msg::Installed)).await;
                 let _ = std::fs::remove_file(&snap);
+                super::holder_bump::passed(home, &rec.attempt);
                 Verdict::Pass
             }
             Err(e) => {
@@ -252,6 +269,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     kill(&mut child).await;
                 }
                 let restored = hand_back_db(home, &rec.attempt, &snap).unwrap_or(false);
+                let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
                 finish_fail(home, &plan, &rec, reason, restored)
             }
         },
@@ -271,6 +289,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     false
                 }
             };
+            let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
             finish_fail(home, &plan, &rec, reason, restored)
         }
     }
@@ -294,6 +313,31 @@ async fn cutover(home: &Path, attempt: &str) -> anyhow::Result<String> {
         "cut over to the agent session holder (legacy snapshot {})",
         report.legacy_snapshot
     ))
+}
+
+/// After a fail or a stop in a holder protocol bump, before the candidate
+/// is discarded: this build's holder runs the agents again
+/// ([`super::holder_bump::hand_back`], waiting at most `wait_secs` for the
+/// candidate holder's turns). Returns `reason` with what went wrong there.
+async fn holder_back(
+    home: &Path,
+    plan: &Plan,
+    rec: &mut UpgradeRecord,
+    wait_secs: u64,
+    reason: String,
+) -> String {
+    if rec.holder_bump.is_none() {
+        return reason;
+    }
+    let exe = plan.install.candidate_exe();
+    let back =
+        super::holder_bump::hand_back(home, &rec.attempt, &exe, Duration::from_secs(wait_secs))
+            .await;
+    rec.agent_store_restored = back.restored;
+    match back.error {
+        Some(error) => format!("{reason}; {error}"),
+        None => reason,
+    }
 }
 
 fn fail_early(home: &Path, plan: &Plan, reason: String) -> Verdict {
@@ -568,12 +612,21 @@ pub fn recover_interrupted(home: &Path) {
     } else {
         false
     };
+    // A standby that died in a holder protocol bump may have left the
+    // candidate's holder running.
+    let agents_restored = last.holder_bump.is_some()
+        && matches!(
+            last.outcome,
+            UpgradeOutcome::Draining | UpgradeOutcome::Trial
+        )
+        && super::holder_bump::recover(home, &last.attempt);
     if !last.outcome.finished() {
         let mut r = last.with(
             UpgradeOutcome::Aborted,
             Some(format!("the daemon restarted during the {:?} step", last.outcome).to_lowercase()),
         );
         r.db_restored = restored;
+        r.agent_store_restored = agents_restored;
         append(home, &r);
     } else if restored {
         let mut r = last.clone();
@@ -730,6 +783,8 @@ mod tests {
             install: home.join("paseo").display().to_string(),
             trial_ends_at: Some(2),
             db_restored: false,
+            holder_bump: None,
+            agent_store_restored: false,
             peers_reachable_before: Vec::new(),
             peers_skipped: Vec::new(),
         };

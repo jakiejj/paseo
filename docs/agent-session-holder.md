@@ -48,7 +48,7 @@ Give no wait on the runtime a fixed deadline: not its start, its stop, a reply, 
 
 `[holder] enabled = true` in a home's `config.toml` turns the holder on; it is off by default. The next ordinary `paseo daemon upgrade` cuts the home over between its drain and the candidate's start, and `--rollback` never does. Once the ownership marker exists, a failed trial hands back the binary, not the storage, and turning the key off never takes the home back: a marked home with `enabled` off refuses to start, because the legacy rows in `paseo.db` are stale. The canary creates agents, which the trial cannot do through the holder yet, so a home with the holder on needs `[upgrade] canary = false`.
 
-[Turning on the agent session holder](rs-deploy.md#turning-on-the-agent-session-holder) is the operator procedure: the order of steps, what a rollback or handback does, recovery with `paseo daemon holder-status` and `paseo daemon holder-stop`, and what to do when the cutover check refuses.
+[Turning on the agent session holder](rs-deploy.md#turning-on-the-agent-session-holder) is the operator procedure: the order of steps, what a rollback or handback does, how an upgrade replaces the holder when the holder protocol changes, recovery with `paseo daemon holder-status` and `paseo daemon holder-stop`, and what to do when the cutover check refuses.
 
 Code: `rust/crates/daemon/src/holder_cutover.rs` (fences), `upgrade/mod.rs` (`check_cutover`) and `upgrade/handover.rs` (`cutover`).
 

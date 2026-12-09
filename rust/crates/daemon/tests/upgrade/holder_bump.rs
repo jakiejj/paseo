@@ -1,0 +1,375 @@
+//! Holder protocol bumps on a home cut over with `[holder] enabled`: the
+//! candidate speaks another agent session holder protocol, so it cannot
+//! attach to the running holder, and the upgrade replaces the holder too
+//! (`paseo_daemon::upgrade`'s `holder_bump`). The candidate is this build
+//! behind a script that sets `PASEO_HOLDER_FAULT_PROTOCOL`, which a
+//! `holder-fixture` build reads. The installed build is such a script too:
+//! a process inherits the variable, so each build sets its own.
+//!
+//! - [`bumps_and_passes`]: an ordinary deploy, preflight included, while a
+//!   turn waits on its approval with a prompt queued. The old holder cannot
+//!   stop gracefully within `drain_secs`, so it gets SIGTERM; the candidate's
+//!   holder recovers the interrupted turn and runs the queue in the same
+//!   provider session. A `--rollback` deploy then bumps back down.
+//! - [`hands_back`]: the trial fails after the candidate's holder left the
+//!   store in a format this build does not read. The standby stops that
+//!   holder, restores the store snapshot, starts its own holder and serves
+//!   again.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use paseo_core::client::Client;
+use paseo_daemon::upgrade::{HolderBump, UpgradeOutcome, history};
+use paseo_protocol::types::{Agent, AgentStatus};
+use serde_json::{Value, json};
+
+use super::holder_boot::{STORE, TIMEOUT, provider_requests};
+use super::holder_enable::{ENABLED, cli, config, deploy, idle, isolated, start_deploy};
+use super::holder_prompt::{count, turn_texts};
+use super::holder_start::{alive, get, holder_pid, signal};
+use super::holder_upgrade::{command_of, local, owner, record};
+
+const FIRST: &str = "first turn, in the holder";
+const BLOCKED: &str = "needs permission across the bump";
+const QUEUED: &str = "queued across the bump";
+const AFTER: &str = "after the bump";
+const BACK: &str = "after the bump back";
+
+pub async fn bumps_and_passes() -> anyhow::Result<()> {
+    isolated(|home| Box::pin(async move { pass(&home).await })).await
+}
+
+pub async fn hands_back() -> anyhow::Result<()> {
+    isolated(|home| Box::pin(async move { fail(&home).await })).await
+}
+
+/// A home cut over to the holder by a deploy, served from `bin`, with an
+/// idle agent that has a provider session.
+struct Home {
+    bin: PathBuf,
+    serving: u32,
+    holder: u32,
+    protocol: u32,
+    id: String,
+    session: String,
+}
+
+async fn cut_over(home: &Path) -> anyhow::Result<Home> {
+    let port = super::free_port()?;
+    std::fs::create_dir(home.join("work"))?;
+    config(home, port, "")?;
+    let protocol = base_protocol(home).await?;
+    let build = candidate(home, protocol)?;
+    let bin = home.join("bin/paseo");
+    std::fs::copy(&build, &bin)?;
+    cli(&bin, home, &["daemon", "run"])
+        .stdout(std::fs::File::create(home.join("daemon.out"))?)
+        .stderr(std::fs::File::create(home.join("daemon.err"))?)
+        .kill_on_drop(false)
+        .spawn()?;
+    local(home).await?.shutdown().await;
+    config(home, port, ENABLED)?;
+    let (attempt, passed) = deploy(&bin, home, &build, "cutover", &["--skip-preflight"]).await?;
+    ensure!(
+        passed,
+        "the cutover did not pass: {:?}",
+        outcome(home, &attempt)
+    );
+    ensure!(endpoint_protocol(home)? == protocol);
+    let client = local(home).await?;
+    let opened = client
+        .call("project.open", json!({"path": home.join("work")}), None)
+        .await?;
+    let workspace = opened["workspace"]["id"].as_str().context("workspace")?;
+    let created: Agent = serde_json::from_value(
+        client
+            .call(
+                "agent.create",
+                json!({"workspace_id": workspace, "provider": "codex", "prompt": FIRST}),
+                None,
+            )
+            .await?,
+    )?;
+    let session = idle(&client, &created.id)
+        .await?
+        .session_id
+        .context("no provider session")?;
+    client.shutdown().await;
+    Ok(Home {
+        bin,
+        serving: owner(home).context("no daemon")?,
+        holder: holder_pid(home)?,
+        protocol,
+        id: created.id,
+        session,
+    })
+}
+
+/// This build's holder protocol.
+async fn base_protocol(home: &Path) -> anyhow::Result<u32> {
+    let said = cli(
+        Path::new(env!("CARGO_BIN_EXE_paseo")),
+        home,
+        &["daemon", "holder-capable"],
+    )
+    .output()
+    .await?;
+    let said = String::from_utf8_lossy(&said.stdout);
+    Ok(said
+        .trim()
+        .strip_prefix("holder-capable protocol ")
+        .and_then(|rest| rest.split(' ').next())
+        .with_context(|| format!("holder-capable said {said:?}"))?
+        .parse()?)
+}
+
+/// This build, speaking holder protocol `protocol`.
+fn candidate(home: &Path, protocol: u32) -> anyhow::Result<PathBuf> {
+    let real = home.join("bin/paseo-real");
+    std::fs::create_dir_all(home.join("bin"))?;
+    if !real.exists() {
+        std::fs::copy(env!("CARGO_BIN_EXE_paseo"), &real)?;
+    }
+    let script = home.join(format!("bin/paseo-protocol-{protocol}"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nPASEO_HOLDER_FAULT_PROTOCOL={protocol} exec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )?;
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(script)
+}
+
+/// The protocol in the running holder's endpoint record.
+fn endpoint_protocol(home: &Path) -> anyhow::Result<u32> {
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(home.join("agent-holder/endpoint.json"))?)?;
+    Ok(u32::try_from(
+        record["protocol"].as_u64().context("no protocol")?,
+    )?)
+}
+
+fn outcome(home: &Path, attempt: &str) -> Vec<paseo_daemon::upgrade::UpgradeRecord> {
+    history(home)
+        .into_iter()
+        .filter(|r| r.attempt == attempt)
+        .collect()
+}
+
+/// The trial record's note on the holder replacement.
+fn bump_note(home: &Path, attempt: &str) -> anyhow::Result<String> {
+    outcome(home, attempt)
+        .into_iter()
+        .find(|r| r.outcome == UpgradeOutcome::Trial)
+        .and_then(|r| r.reason)
+        .with_context(|| format!("no trial note: {:?}", outcome(home, attempt)))
+}
+
+async fn prompt(client: &Client, id: &str, text: &str, op: &str) -> anyhow::Result<Value> {
+    Ok(client
+        .call(
+            "agent.prompt",
+            json!({"id": id, "text": text, "op": op}),
+            None,
+        )
+        .await?)
+}
+
+async fn pass(home: &Path) -> anyhow::Result<()> {
+    let h = cut_over(home).await?;
+    let bumped = h.protocol + 1;
+    let candidate = candidate(home, bumped)?;
+
+    // A turn waiting on its approval, a prompt queued behind it.
+    let client = local(home).await?;
+    prompt(&client, &h.id, BLOCKED, "blocked-once").await?;
+    tokio::time::timeout(TIMEOUT, async {
+        while get(&client, &h.id).await?.status != AgentStatus::Blocked {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("the turn did not block on its permission")??;
+    let accepted = prompt(&client, &h.id, QUEUED, "queued-once").await?;
+    ensure!(accepted["position"] == 1, "{accepted}");
+    client.shutdown().await;
+
+    // The ordinary deploy of a build with another holder protocol.
+    let (attempt, passed) = deploy(&h.bin, home, &candidate, "bump", &[]).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the bump did not pass: {records:?}");
+    let last = records.last().context("no record")?;
+    ensure!(
+        last.holder_bump
+            == Some(HolderBump {
+                from: h.protocol,
+                to: bumped
+            }),
+        "{last:?}"
+    );
+    let note = bump_note(home, &attempt)?;
+    ensure!(
+        note.contains(&format!("agent holder protocol {} to {bumped}", h.protocol))
+            && note.contains("SIGTERM"),
+        "{note}"
+    );
+    let holder = holder_pid(home)?;
+    ensure!(holder != h.holder && alive(holder) && !alive(h.holder));
+    ensure!(endpoint_protocol(home)? == bumped);
+    ensure!(!home.join(format!("upgrade/{attempt}.agents.db")).exists());
+    let serving = owner(home).context("no daemon")?;
+    ensure!(serving != h.serving && command_of(serving).contains("paseo-real"));
+
+    // The interrupted turn ends, its queue runs, in the same provider session.
+    let client = local(home).await?;
+    let agent = idle(&client, &h.id).await?;
+    ensure!(
+        agent.session_id.as_deref() == Some(h.session.as_str()),
+        "{agent:?}"
+    );
+    let pending = client
+        .call("agent.permissions", json!({"id": h.id}), None)
+        .await?;
+    ensure!(pending.as_array().is_some_and(Vec::is_empty), "{pending}");
+    prompt(&client, &h.id, AFTER, "after-bump").await?;
+    idle(&client, &h.id).await?;
+    client.shutdown().await;
+    let calls = provider_requests(home)?;
+    assert_eq!(count(&calls, "thread/start"), 1, "one provider session");
+    let turns = turn_texts(&calls);
+    let expected = [FIRST, BLOCKED, QUEUED, AFTER];
+    ensure!(
+        turns.len() == expected.len() && turns.iter().zip(expected).all(|(t, e)| t.contains(e)),
+        "provider turns {turns:?}, expected {expected:?}"
+    );
+
+    // Back to the previous build: a bump the other way.
+    let install = h.bin.display().to_string();
+    let started = cli(
+        &h.bin,
+        home,
+        &[
+            "--json",
+            "daemon",
+            "upgrade",
+            "--rollback",
+            "--install",
+            &install,
+            "--label",
+            "rollback",
+            "--skip-preflight",
+        ],
+    )
+    .output()
+    .await?;
+    ensure!(started.status.success(), "rollback: {started:?}");
+    let started: Value = serde_json::from_slice(&started.stdout)?;
+    let attempt = started["attempt"].as_str().context("attempt")?.to_owned();
+    let done = record(home, &attempt, |r| r.outcome.finished()).await?;
+    ensure!(done.outcome == UpgradeOutcome::Pass, "{done:?}");
+    ensure!(
+        done.holder_bump
+            == Some(HolderBump {
+                from: bumped,
+                to: h.protocol
+            }),
+        "{done:?}"
+    );
+    ensure!(endpoint_protocol(home)? == h.protocol);
+    let back = holder_pid(home)?;
+    ensure!(back != holder && alive(back) && !alive(holder));
+    let client = local(home).await?;
+    prompt(&client, &h.id, BACK, "after-rollback").await?;
+    let agent = idle(&client, &h.id).await?;
+    ensure!(agent.session_id.as_deref() == Some(h.session.as_str()));
+    client.shutdown().await;
+    let calls = provider_requests(home)?;
+    assert_eq!(count(&calls, "thread/start"), 1, "one provider session");
+    ensure!(turn_texts(&calls).last().is_some_and(|t| t.contains(BACK)));
+    Ok(())
+}
+
+async fn fail(home: &Path) -> anyhow::Result<()> {
+    let h = cut_over(home).await?;
+    let bumped = h.protocol + 1;
+    let candidate = candidate(home, bumped)?;
+    let attempt = start_deploy(
+        &h.bin,
+        home,
+        &candidate,
+        "bump-then-fail",
+        &["--skip-preflight", "--trial-secs", "600"],
+    )
+    .await?;
+    record(home, &attempt, |r| r.outcome == UpgradeOutcome::Trial).await?;
+    let theirs = holder_pid(home)?;
+    ensure!(theirs != h.holder && alive(theirs) && !alive(h.holder));
+    ensure!(endpoint_protocol(home)? == bumped);
+    let trial = local(home).await?;
+    let child = owner(home).context("trial candidate")?;
+    ensure!(child != h.serving && command_of(child).contains("--child"));
+    trial.shutdown().await;
+
+    // The candidate's holder leaves a store this build does not read.
+    {
+        let store = rusqlite::Connection::open(home.join(STORE))?;
+        store.busy_timeout(Duration::from_secs(5))?;
+        store.pragma_update(None, "user_version", 1_000_000)?;
+    }
+    signal(child, "-KILL")?;
+    let failed = record(home, &attempt, |r| r.outcome.finished()).await?;
+    ensure!(failed.outcome == UpgradeOutcome::Fail, "{failed:?}");
+    ensure!(
+        failed.holder_bump
+            == Some(HolderBump {
+                from: h.protocol,
+                to: bumped
+            })
+            && failed.agent_store_restored,
+        "{failed:?}"
+    );
+    ensure!(
+        !failed
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("handback")),
+        "{failed:?}"
+    );
+    ensure!(
+        home.join(format!("upgrade/{attempt}.failed.agents.db"))
+            .exists()
+    );
+    ensure!(!home.join(format!("upgrade/{attempt}.agents.db")).exists());
+
+    // The standby serves again with its own holder on the restored store.
+    let client = local(home).await?;
+    ensure!(owner(home) == Some(h.serving), "the standby does not serve");
+    let ours = holder_pid(home)?;
+    ensure!(ours != theirs && alive(ours) && !alive(theirs));
+    ensure!(endpoint_protocol(home)? == h.protocol);
+    let agent = get(&client, &h.id).await?;
+    ensure!(
+        agent.session_id.as_deref() == Some(h.session.as_str()),
+        "{agent:?}"
+    );
+    prompt(&client, &h.id, AFTER, "after-handback").await?;
+    idle(&client, &h.id).await?;
+    client.shutdown().await;
+    let calls = provider_requests(home)?;
+    assert_eq!(count(&calls, "thread/start"), 1, "one provider session");
+    let turns = turn_texts(&calls);
+    ensure!(
+        turns.len() == 2 && turns[0].contains(FIRST) && turns[1].contains(AFTER),
+        "provider turns {turns:?}"
+    );
+    ensure!(
+        std::fs::read_to_string(&h.bin)?.contains(&format!("PROTOCOL={} ", h.protocol)),
+        "the failed candidate was installed"
+    );
+    Ok(())
+}
