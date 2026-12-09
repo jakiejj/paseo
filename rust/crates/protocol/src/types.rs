@@ -126,6 +126,9 @@ pub struct Workspace {
 pub enum PopulateMethod {
     /// macOS APFS `clonefile(2)`: copy-on-write, ignored files included.
     Clonefile,
+    /// btrfs subvolume snapshot of the source, or of a base subvolume
+    /// kept in step with it: copy-on-write, ignored files included.
+    Snapshot,
     /// Linux `FICLONE` per file (btrfs, XFS with reflink, bcachefs).
     Ficlone,
     /// Windows block cloning per file (ReFS, Dev Drive).

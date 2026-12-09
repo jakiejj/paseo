@@ -143,6 +143,7 @@ const COPY: Cloner = Cloner {
     method: PopulateMethod::Ficlone,
     file: byte_copy,
     tree: None,
+    snapshot: None,
 };
 
 /// Copies until it reaches `src/`, then fails as a clone across devices
@@ -159,6 +160,24 @@ fn exdev_in_src(src: &Path, dst: &Path) -> io::Result<()> {
 fn platform_here() -> Option<Cloner> {
     let tmp = tempfile::tempdir().expect("temp dir");
     PLATFORM.filter(|c| probe(*c, tmp.path()))
+}
+
+/// Whether the platform populates by snapshot under `dir` (btrfs, with
+/// the `btrfs` CLI on `PATH`).
+fn snapshots_in(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::btrfs::is_btrfs(dir)
+            && std::process::Command::new("btrfs")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        false
+    }
 }
 
 fn assert_tracked_files(dest: &Path) {
@@ -190,7 +209,11 @@ async fn platform_clone_brings_ignored_files_and_leaves_no_changes() -> anyhow::
     let r = repo().await?;
     let dest = r.root.join("ws");
     let p = add_with(&r.jj, &r.spec(&dest, "paseo-ws"), PLATFORM).await?;
-    let expected = platform_here().map_or(PopulateMethod::Checkout, |c| c.method);
+    let expected = match platform_here() {
+        None => PopulateMethod::Checkout,
+        Some(_) if snapshots_in(&r.root) => PopulateMethod::Snapshot,
+        Some(c) => c.method,
+    };
     assert_eq!(p.method, expected);
     #[cfg(target_os = "macos")]
     assert_eq!(p.method, PopulateMethod::Clonefile, "temp dir is on APFS");
@@ -417,8 +440,14 @@ async fn bench() -> anyhow::Result<()> {
         );
     }
     let no_modules = ["node_modules/".to_string()];
-    let runs: [(Option<Cloner>, &[String]); 3] =
-        [(PLATFORM, &[]), (PLATFORM, &no_modules), (None, &[])];
+    // The first platform run builds the snapshot base where there is one;
+    // the second shows the steady state.
+    let runs: [(Option<Cloner>, &[String]); 4] = [
+        (PLATFORM, &[]),
+        (PLATFORM, &[]),
+        (PLATFORM, &no_modules),
+        (None, &[]),
+    ];
     for (i, (cloner, exclude)) in runs.into_iter().enumerate() {
         let dest = tmp.path().join(format!("ws{i}"));
         let name = format!("paseo-bench-{}-{i}", std::process::id());
@@ -444,5 +473,142 @@ async fn bench() -> anyhow::Result<()> {
         );
         jj(&src, &["workspace", "forget", &name]);
     }
+    Ok(())
+}
+
+/// A btrfs mount for the snapshot tests: the temp dir, or
+/// `PASEO_TEST_REFLINK_DIR`, whichever is btrfs.
+#[cfg(target_os = "linux")]
+fn btrfs_dir() -> Option<PathBuf> {
+    std::env::var_os("PASEO_TEST_REFLINK_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([std::env::temp_dir()])
+        .find(|d| snapshots_in(d))
+}
+
+#[cfg(target_os = "linux")]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// The base subvolume follows the source between populates: edits, new and
+/// removed files, a retargeted symlink, a file turned folder, a mode change.
+/// Each workspace is its own subvolume, and removing it is `remove_dir_all`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(dir) = btrfs_dir() else {
+        return Ok(());
+    };
+    let r = repo_in(&dir).await?;
+    let modules = r.main.join("node_modules");
+    std::os::unix::fs::symlink("pkg/index.js", modules.join("tool"))?;
+    write(&modules.join("thing"), "a file\n");
+
+    let one = r.root.join("one");
+    let p = add_with(&r.jj, &r.spec(&one, "paseo-one"), PLATFORM).await?;
+    assert_eq!(p.method, PopulateMethod::Snapshot);
+    assert!(
+        super::btrfs::is_subvolume(&one),
+        "the workspace is a subvolume"
+    );
+    assert_tracked_files(&one);
+    assert_eq!(read(&one.join(".env")), "SECRET=1\n");
+    assert_eq!(read(&one.join("node_modules/tool")), "module.exports = 1\n");
+    assert_eq!(changes(&one), "");
+    let list = jj(&one, &["workspace", "list"]);
+    assert!(list.contains("paseo-one (current):"), "{list}");
+
+    // Same size, so only the mtime tells the sync it changed.
+    write(&modules.join("pkg/index.js"), "module.exports = 2\n");
+    write(&modules.join("new/index.js"), "new\n");
+    std::fs::remove_file(r.main.join(".env"))?;
+    std::fs::remove_file(modules.join("tool"))?;
+    std::os::unix::fs::symlink("new/index.js", modules.join("tool"))?;
+    std::fs::remove_file(modules.join("thing"))?;
+    write(&modules.join("thing/inside"), "a folder now\n");
+    set_mode(&modules.join("new/index.js"), 0o755);
+
+    let two = r.root.join("two");
+    let p = add_with(&r.jj, &r.spec(&two, "paseo-two"), PLATFORM).await?;
+    assert_eq!(p.method, PopulateMethod::Snapshot);
+    assert_tracked_files(&two);
+    assert_eq!(
+        read(&two.join("node_modules/pkg/index.js")),
+        "module.exports = 2\n"
+    );
+    assert_eq!(read(&two.join("node_modules/tool")), "new\n");
+    assert!(!two.join(".env").exists());
+    assert_eq!(
+        read(&two.join("node_modules/thing/inside")),
+        "a folder now\n"
+    );
+    let mode = std::fs::metadata(two.join("node_modules/new/index.js"))?
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(changes(&two), "");
+    // The first workspace kept its own copy.
+    assert_eq!(
+        read(&one.join("node_modules/pkg/index.js")),
+        "module.exports = 1\n"
+    );
+
+    std::fs::remove_dir_all(&one)?;
+    assert!(!one.exists());
+
+    // A fork of a snapshot workspace snapshots it directly and carries its
+    // work, with its own `.jj` rather than the source's.
+    write(&two.join("a.txt"), "forked\n");
+    let three = r.root.join("three");
+    let spec = AddWorkspace {
+        source: &two,
+        clean: false,
+        ..r.spec(&three, "paseo-three")
+    };
+    let p = add_with(&r.jj, &spec, PLATFORM).await?;
+    assert_eq!(p.method, PopulateMethod::Snapshot);
+    assert_eq!(read(&three.join("a.txt")), "forked\n");
+    let list = jj(&three, &["workspace", "list"]);
+    assert!(list.contains("paseo-three (current):"), "{list}");
+    assert!(changes(&three).contains("M a.txt"));
+    assert!(
+        changes(&two).contains("M a.txt"),
+        "the source keeps its work"
+    );
+    Ok(())
+}
+
+/// A base whose source is gone is removed by the next populate under the
+/// same parent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bases_of_gone_sources_are_removed() -> anyhow::Result<()> {
+    let Some(dir) = btrfs_dir() else {
+        return Ok(());
+    };
+    let r = repo_in(&dir).await?;
+    let fork_source = r.root.join("plain");
+    write(&fork_source.join("a.txt"), "x\n");
+    let bases = || -> Vec<String> {
+        std::fs::read_dir(&r.root)
+            .expect("root")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(".paseo-base-") && !n.ends_with(".lock"))
+            .collect()
+    };
+    let none = super::exclude_matcher(&r.main, &[])?;
+    // A plain directory as the source makes a second base.
+    let made = r.root.join("made");
+    std::fs::create_dir(&made)?;
+    super::btrfs::populate(&fork_source, &made, &none)?;
+    assert_eq!(read(&made.join("a.txt")), "x\n");
+    assert_eq!(bases().len(), 1);
+    std::fs::remove_dir_all(&fork_source)?;
+    add_with(&r.jj, &r.spec(&r.root.join("ws"), "paseo-ws"), PLATFORM).await?;
+    assert_eq!(bases().len(), 1, "the gone source's base was removed");
     Ok(())
 }

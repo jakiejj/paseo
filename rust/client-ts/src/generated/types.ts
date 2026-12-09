@@ -1722,6 +1722,11 @@ export interface Populate {
 export type PopulateMethod =
   /** macOS APFS `clonefile(2)`: copy-on-write, ignored files included. */
   | "clonefile"
+  /**
+   * btrfs subvolume snapshot of the source, or of a base subvolume
+   * kept in step with it: copy-on-write, ignored files included.
+   */
+  | "snapshot"
   /** Linux `FICLONE` per file (btrfs, XFS with reflink, bcachefs). */
   | "ficlone"
   /** Windows block cloning per file (ReFS, Dev Drive). */

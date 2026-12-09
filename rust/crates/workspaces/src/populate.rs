@@ -3,7 +3,8 @@
 //! 1. **Add empty**: `jj workspace add --sparse-patterns empty`, which
 //!    writes no files.
 //! 2. **Populate**: clone the source workspace into the new one with the
-//!    filesystem's copy-on-write call, ignored files included. Without one
+//!    filesystem's copy-on-write call, ignored files included: a btrfs
+//!    snapshot where it can ([`btrfs`]), else a per-file clone. Without one
 //!    (another device, ext4, tmpfs) this step is skipped.
 //! 3. **Adopt**: `jj sparse reset` (or `set`). jj keeps every file already
 //!    on disk that matches, and writes the rest from the store.
@@ -94,6 +95,17 @@ pub(crate) async fn add_with(
     let source = spec.source.to_path_buf();
     let roots: Option<Vec<PathBuf>> = spec.sparse.map(|s| s.iter().map(PathBuf::from).collect());
     let method = blocking(move || {
+        if let (Some(snapshot), None) = (platform.and_then(|c| c.snapshot), &roots) {
+            match snapshot(&source, &dest, &exclude) {
+                Ok(()) => return Ok(PopulateMethod::Snapshot),
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    tracing::debug!(dest = %dest.display(), "no snapshot populate: {e}");
+                }
+                Err(e) => {
+                    tracing::warn!(dest = %dest.display(), "snapshot populate failed, cloning per file: {e}");
+                }
+            }
+        }
         let Some(cloner) = platform.and_then(|c| detect(c, &source, &dest)) else {
             return Ok(PopulateMethod::Checkout);
         };
@@ -177,13 +189,21 @@ pub(crate) struct Cloner {
     pub file: fn(&Path, &Path) -> io::Result<()>,
     /// Clone a whole directory tree in one call, where the platform can.
     pub tree: Option<fn(&Path, &Path) -> io::Result<()>>,
+    /// Fill a new workspace (`source`, `dest`, `exclude`) by filesystem
+    /// snapshot, tried before the per-file walk when there are no sparse
+    /// paths. `Unsupported` means this pair can't, and leaves `dest` as is.
+    pub snapshot: Option<SnapshotFn>,
 }
+
+/// [`Cloner::snapshot`]: `(source, dest, exclude)`.
+pub(crate) type SnapshotFn = fn(&Path, &Path, &Gitignore) -> io::Result<()>;
 
 #[cfg(target_os = "macos")]
 pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Clonefile,
     file: reflink,
     tree: Some(reflink),
+    snapshot: None,
 });
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -191,6 +211,10 @@ pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Ficlone,
     file: reflink,
     tree: None,
+    #[cfg(target_os = "linux")]
+    snapshot: Some(btrfs::populate),
+    #[cfg(not(target_os = "linux"))]
+    snapshot: None,
 });
 
 #[cfg(windows)]
@@ -198,6 +222,7 @@ pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
     method: PopulateMethod::Refs,
     file: reflink,
     tree: None,
+    snapshot: None,
 });
 
 #[cfg(not(any(
@@ -416,6 +441,9 @@ pub(crate) fn clone_into(
     )?;
     Ok(Some(cloner.method))
 }
+
+#[cfg(target_os = "linux")]
+mod btrfs;
 
 #[cfg(test)]
 mod tests;

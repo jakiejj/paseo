@@ -32,6 +32,7 @@ fn cow() -> Option<Cloner> {
         method: PopulateMethod::Ficlone,
         file: copy_file,
         tree: None,
+        snapshot: None,
     })
 }
 
