@@ -129,7 +129,16 @@ fi
 
 # The label is what the staged bundle's daemon reports (`paseo --version`).
 LABEL=$("$STAGE/Contents/Resources/bin/paseo" --version | awk '{print $2}')
-OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "$LABEL")
+# The build is done. A daemon that refuses to start the upgrade (a conflict, a config it
+# rejects) is not a build failure: say so on the marker line, and exit 3.
+REFUSAL=$(mktemp)
+if ! OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "$LABEL" 2>"$REFUSAL"); then
+  REASON=$(tr '\n' ' ' <"$REFUSAL" | cut -c1-300); rm -f "$REFUSAL"
+  log "$C: the daemon refused to start the upgrade: $REASON"
+  echo "REFUSED $C $REASON" >&3
+  exit 3
+fi
+rm -f "$REFUSAL"
 ATTEMPT=$(printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
 cp "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
 log "$C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, trial of [upgrade] trial_secs)"

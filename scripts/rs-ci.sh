@@ -86,6 +86,15 @@ marker_attempt() {
   echo "$id"
 }
 
+# A deploy wrapper that built the commit but whose upgrade the daemon refused to start prints
+# "REFUSED <commit> <reason>" and exits 3. Prints the reason, fails when there is no such line.
+marker_refused() {
+  local line
+  line=$(grep '^REFUSED ' <<<"$1" | tail -1) || return 1
+  [ -n "$line" ] || return 1
+  cut -d' ' -f3- <<<"$line"
+}
+
 # Waits for an attempt's final outcome by reading the local history (this host's file). Prints the
 # outcome, or "timeout" after RS_CI_WAIT_SECS (default 3h). Never waits on a guessed id.
 wait_attempt() {
@@ -179,7 +188,12 @@ if [ "$ROLE" = m1 ]; then
   log "deploying bundle $c from bakery"
   # The bundle was built from $c, so its build revision is $c.
   export PASEO_BUILD_REVISION=$c
-  if OUT=$("$DEPLOY" "$out" 2>>"$LOG") && ATT=$(marker_attempt "$OUT"); then
+  OUT=$("$DEPLOY" "$out" 2>>"$LOG"); rc=$?
+  if [ $rc = 3 ] && WHY=$(marker_refused "$OUT"); then
+    # Not a bad bundle: the next tick tries it again.
+    [ "$(get "verdict.$c" | cut -d' ' -f1)" = refused ] || ntfy "M1 daemon refused bundle $c: $WHY"
+    record "$c" refused "$WHY"
+  elif [ $rc = 0 ] && ATT=$(marker_attempt "$OUT"); then
     date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
     if [ "$(wait_attempt "$ATT")" = pass ]; then
       put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
@@ -213,8 +227,27 @@ if [ $(( $(date +%s) - ${LAST_DEPLOY:-0} )) -lt "$MIN_GAP" ]; then
 fi
 [ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; put seen "$SEEN"; exit 0; }
 
+# A commit whose upgrade the daemon refused is tried again once the gap has passed since then.
+if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
+  && [ $(( $(date +%s) - $(get refused_at || echo 0) )) -lt "$MIN_GAP" ]; then
+  put seen "$SEEN"
+  exit 0
+fi
+
 log "building $TARGET"
-if ! OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); then
+OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); rc=$?
+if [ $rc = 3 ] && WHY=$(marker_refused "$OUT"); then
+  # Built, but the daemon would not start the upgrade (a conflict such as the canary on a holder
+  # home, or a config it rejects). The commit is not at fault: it is not skipped, does not count
+  # toward the pause, and is tried again after the gap. One alert per commit.
+  log "$TARGET: the daemon refused to start the upgrade: $WHY"
+  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] || ntfy "daemon refused the upgrade to $TARGET on $ROLE: $WHY"
+  record "$TARGET" refused "$WHY"
+  date +%s > "$STATE/refused_at"
+  put seen "$SEEN"
+  exit 1
+fi
+if [ $rc != 0 ]; then
   log "deploy wrapper failed; see $LOG"
   # The deploy wrapper builds, then starts the upgrade. A build failure ends here.
   ENDS=$(tail -40 "$LOG" | grep -iE "error|failed" | tail -3 | tr '\n' ' ' | cut -c1-300)

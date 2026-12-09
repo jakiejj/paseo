@@ -110,7 +110,16 @@ fi
 
 # The label is what the built binary reports (`paseo --version`), the same string the daemon shows.
 LABEL=$("$TARGET/deploy/paseo" --version | awk '{print $2}')
-OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$LABEL")
+# The build is done. A daemon that refuses to start the upgrade (a conflict, a config it
+# rejects) is not a build failure: say so on the marker line, and exit 3.
+REFUSAL=$(mktemp)
+if ! OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$LABEL" 2>"$REFUSAL"); then
+  REASON=$(tr '\n' ' ' <"$REFUSAL" | cut -c1-300); rm -f "$REFUSAL"
+  log "$C: the daemon refused to start the upgrade: $REASON"
+  echo "REFUSED $C $REASON" >&3
+  exit 3
+fi
+rm -f "$REFUSAL"
 ATTEMPT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
 log "deploy $C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, trial of [upgrade] trial_secs)"
 # The follower runs in its own unit: pass this shell's PATH (node, cargo) explicitly.
