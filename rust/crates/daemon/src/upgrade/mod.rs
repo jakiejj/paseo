@@ -638,6 +638,18 @@ pub struct UpgradeParams {
     /// Try a candidate an earlier attempt failed.
     #[serde(default)]
     pub force: bool,
+    /// The attempt's id (`upg_` and 16 hex digits), chosen by the caller so
+    /// it can follow the attempt in the history when the reply is lost:
+    /// staging a large binary on a loaded host can outlast the connection.
+    /// Default: a new id.
+    #[serde(default)]
+    pub attempt: Option<String>,
+}
+
+/// Whether `id` has the form of an attempt id: `upg_` and 16 hex digits.
+pub fn valid_attempt_id(id: &str) -> bool {
+    id.strip_prefix("upg_")
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -713,6 +725,16 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
     let Some(candidate) = p.candidate.clone() else {
         return Err(ApiError::bad_request("give a candidate, or rollback"));
     };
+    if let Some(id) = &p.attempt {
+        if !valid_attempt_id(id) {
+            return Err(ApiError::bad_request(format!(
+                "attempt {id:?} is not an attempt id (upg_ and 16 hex digits)"
+            )));
+        }
+        if history(&ctx.config.home).iter().any(|r| &r.attempt == id) {
+            return Err(ApiError::conflict(format!("attempt {id} already exists")));
+        }
+    }
     if !Path::new(&candidate).is_absolute() {
         return Err(ApiError::bad_request("candidate must be an absolute path"));
     }
@@ -804,7 +826,10 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
             )));
         }
     }
-    let attempt = paseo_core::ids::new_id("upg");
+    let attempt = p
+        .attempt
+        .clone()
+        .unwrap_or_else(|| paseo_core::ids::new_id("upg"));
     let record = UpgradeRecord {
         attempt: attempt.clone(),
         outcome: UpgradeOutcome::Preflight,
@@ -1224,9 +1249,17 @@ pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
             // The RPC observes the result. Disconnecting must not cancel staging
             // after the daemon has claimed the upgrade slot.
             async move {
-                tokio::spawn(async move { start(&req.ctx, &up, p).await })
+                let started = tokio::spawn(async move { start(&req.ctx, &up, p).await })
                     .await
-                    .map_err(internal)?
+                    .map_err(internal)?;
+                // Fixture: the reply is lost once the attempt started, as when
+                // a stalled host outlasts the caller's connection.
+                #[cfg(feature = "holder-fixture")]
+                if started.is_ok() && std::env::var_os("PASEO_UPGRADE_FIXTURE_LOSE_REPLY").is_some()
+                {
+                    return Err(ApiError::unavailable("connection closed (fixture)"));
+                }
+                started
             }
         },
     );
@@ -1254,6 +1287,19 @@ mod tests {
                 ("claude".to_string(), Some("haiku".to_string())),
             ]
         );
+    }
+
+    #[test]
+    fn attempt_ids_are_checked() {
+        assert!(valid_attempt_id(&paseo_core::ids::new_id("upg")));
+        for bad in [
+            "upg_123",
+            "agt_0123456789abcdef",
+            "upg_0123456789abcdeg",
+            "upg_0123456789abcdef0",
+        ] {
+            assert!(!valid_attempt_id(bad), "{bad}");
+        }
     }
 
     #[test]

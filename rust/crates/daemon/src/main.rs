@@ -943,6 +943,36 @@ fn describe(r: &paseo_daemon::upgrade::UpgradeRecord) -> String {
 }
 
 /// `daemon upgrade --wait`: follow the attempt in the local history.
+/// After `daemon.upgrade.start` lost its connection: the record of attempt
+/// `attempt` once the daemon appends it, waiting while the daemon runs and
+/// makes progress (staging a large binary on a loaded host takes minutes).
+/// Fails when the daemon exits, stalls, or never records it, as an older
+/// daemon that ignores the chosen id does not.
+async fn follow_started(
+    home: &std::path::Path,
+    attempt: &str,
+) -> anyhow::Result<paseo_daemon::upgrade::UpgradeRecord> {
+    let pid = paseo_daemon::pidfile::running(home)?;
+    let mut progress = paseo_agents::holder::Progress::new(
+        "the daemon staging the upgrade",
+        pid,
+        Some(home.join(paseo_daemon::logfile::LOG_FILE)),
+        paseo_agents::holder::Patience::PROCESS,
+    );
+    loop {
+        if let Some(r) = paseo_daemon::upgrade::history(home)
+            .into_iter()
+            .find(|r| r.attempt == attempt)
+        {
+            return Ok(r);
+        }
+        if progress.check()? == paseo_agents::holder::Seen::Gone {
+            anyhow::bail!("the daemon exited before recording upgrade {attempt}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 async fn wait_upgrade(
     home: &std::path::Path,
     attempt: &str,
@@ -1292,7 +1322,10 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             if candidate.is_none() && !rollback {
                 anyhow::bail!("give a candidate, or --rollback");
             }
-            let r = api
+            // Ours, so the attempt can be followed in this host's history
+            // when the reply is lost.
+            let chosen = paseo_core::ids::new_id("upg");
+            let started = api
                 .call(
                     "daemon.upgrade.start",
                     json!({
@@ -1303,9 +1336,29 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                         "trial_secs": trial_secs,
                         "skip_preflight": skip_preflight,
                         "force": force,
+                        "attempt": chosen,
                     }),
                 )
-                .await?;
+                .await;
+            let r = match started {
+                Ok(r) => r,
+                // The connection dropped while the daemon staged the
+                // candidate (a loaded host can stall it past the idle
+                // timeout); the upgrade goes on without us.
+                Err(e)
+                    if api.host.is_none()
+                        && e.downcast_ref::<paseo_core::ApiError>().is_some_and(|e| {
+                            e.code == paseo_protocol::error::code::UNAVAILABLE
+                        }) =>
+                {
+                    eprintln!("{e:#}; following {chosen} in this host's upgrade history");
+                    let record = follow_started(&Config::home_dir(), &chosen)
+                        .await
+                        .map_err(|f| f.context(format!("{e:#}")))?;
+                    serde_json::json!({ "attempt": chosen, "record": record })
+                }
+                Err(e) => return Err(e),
+            };
             let attempt = r["attempt"].as_str().unwrap_or_default().to_string();
             if wait {
                 if api.host.is_some() {

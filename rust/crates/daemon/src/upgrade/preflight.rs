@@ -22,8 +22,13 @@ use paseo_core::Ctx;
 use paseo_core::client::Client;
 use serde_json::{Value, json};
 
-const START_TIMEOUT: Duration = Duration::from_secs(60);
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the sandbox candidate may take to start and to answer a call:
+/// while it runs and makes progress (a loaded host stalls a healthy start or
+/// list for minutes), at most ten minutes, and three without any progress.
+/// The upgrade bounds the whole preflight on top.
+const PATIENCE: paseo_agents::holder::Patience = paseo_agents::holder::Patience::PROCESS;
+/// How long a terminal in the sandbox may take to print.
+const TERMINAL_OUTPUT: Duration = Duration::from_secs(120);
 
 /// Tables a copy must not act on.
 const WIPED: &[&str] = &[
@@ -103,7 +108,7 @@ async fn copy_db(ctx: &Ctx, home: &Path) -> anyhow::Result<usize> {
         .await?;
     paseo_core::fsutil::restrict(&dest, 0o600)?;
     tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
-        let c = rusqlite::Connection::open(&dest)?;
+        let c = paseo_core::db::connect(&dest, rusqlite::OpenFlags::default())?;
         for t in WIPED {
             let exists: bool = c.query_row(
                 "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name=?1",
@@ -132,7 +137,13 @@ async fn check(
     expect_workspaces: Option<usize>,
 ) -> anyhow::Result<()> {
     let sock = home.join(paseo_core::server::SOCKET_FILE);
-    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let pid = child.id();
+    let mut starting = paseo_agents::holder::Progress::new(
+        format!("the candidate, with no answer on {}", sock.display()),
+        pid,
+        Some(home.join(crate::logfile::LOG_FILE)),
+        PATIENCE,
+    );
     let client = loop {
         if let Some(status) = child.try_wait()? {
             bail!("the candidate exited at startup ({status}): {}", tail(home));
@@ -140,22 +151,20 @@ async fn check(
         if let Ok(c) = Client::connect_unix(&sock).await {
             break c;
         }
-        if tokio::time::Instant::now() >= deadline {
-            bail!(
-                "no answer on {} after {}s",
-                sock.display(),
-                START_TIMEOUT.as_secs()
-            );
-        }
+        starting.check()?;
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     let call = |m: &'static str, p: Value| {
         let client = &client;
         async move {
-            tokio::time::timeout(CALL_TIMEOUT, client.call(m, p, None))
-                .await
-                .map_err(|_| anyhow::anyhow!("{m}: no answer in {}s", CALL_TIMEOUT.as_secs()))?
-                .map_err(|e| anyhow::anyhow!("{m}: {e}"))
+            paseo_agents::holder::patiently(
+                &format!("the candidate answering {m}"),
+                pid,
+                PATIENCE,
+                client.call(m, p, None),
+            )
+            .await?
+            .map_err(|e| anyhow::anyhow!("{m}: {e}"))
         }
     };
     call("daemon.status", json!({})).await?;
@@ -197,7 +206,7 @@ async fn check(
         .or_else(|| t["terminal"]["id"].as_str())
         .context("terminal.create returned no id")?
         .to_string();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + TERMINAL_OUTPUT;
     loop {
         let cap = call("terminal.capture", json!({ "id": id })).await?;
         if cap.to_string().contains("preflight-42") {

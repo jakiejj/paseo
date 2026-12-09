@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 /// The file layout this build writes in `PRAGMA user_version`. Files with a
 /// lower format are from before migrations and are set aside; files with a
@@ -67,7 +67,7 @@ impl Db {
             .create(true)
             .truncate(false)
             .open(path)?;
-        let conn = Connection::open(path)?;
+        let conn = connect(path, OpenFlags::default())?;
         let db = Self::setup(conn)?;
         // Files made by an older build may be wider; tighten all three.
         for suffix in ["", "-wal", "-shm"] {
@@ -88,7 +88,7 @@ impl Db {
         if !path.exists() {
             return Ok(());
         }
-        let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let c = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let format: i32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if format > FORMAT_VERSION {
             anyhow::bail!("database format {format} is newer than this build's {FORMAT_VERSION}");
@@ -108,8 +108,9 @@ impl Db {
         Self::setup(Connection::open_in_memory()?)
     }
 
-    fn setup(conn: Connection) -> anyhow::Result<Self> {
+    fn setup(mut conn: Connection) -> anyhow::Result<Self> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS schema_migrations (owner TEXT PRIMARY KEY, version INTEGER NOT NULL);",
@@ -246,10 +247,26 @@ impl Db {
     }
 }
 
-/// How long a statement waits for another process's lock. Generous: a
-/// loaded host stalls fsync for over a minute, and a writer in another
-/// process (the CLI minting a token, the holder) holds its lock that long.
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a statement waits for another connection's lock. Generous: a
+/// loaded host stalls disk writes for minutes, and a writer in this or
+/// another process (the CLI minting a token, the holder) holds its lock
+/// that long. At 5 s, Bakery's daemon exited at startup with `database is
+/// locked` in 4 of 10 starts while I/O was stalled 75-95% of the time.
+pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Open a database file that other connections may write. Every statement
+/// waits [`BUSY_TIMEOUT`] for their locks, and a writable connection's
+/// `transaction()` takes the write lock at `BEGIN`: a deferred transaction
+/// that reads before it writes fails at once with `database is locked` when
+/// another connection committed in between (WAL does not retry it).
+pub fn connect(path: impl AsRef<Path>, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    let mut c = Connection::open_with_flags(path, flags)?;
+    c.busy_timeout(BUSY_TIMEOUT)?;
+    if !flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        c.set_transaction_behavior(TransactionBehavior::Immediate);
+    }
+    Ok(c)
+}
 
 /// Orders the opens of one database file across processes until it is set
 /// up: setting aside an old file, creating it, switching it to WAL and
@@ -324,8 +341,7 @@ fn set_aside_pre_migrations(path: &Path) -> anyhow::Result<Option<PathBuf>> {
     let (version, has_tables): (i32, bool) = {
         // Read-write so a leftover WAL is applied, then checkpointed into
         // the main file when this connection closes.
-        let c = Connection::open(path)?;
-        c.busy_timeout(BUSY_TIMEOUT)?;
+        let c = connect(path, OpenFlags::default())?;
         let version = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let tables: i64 = c.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
@@ -449,6 +465,73 @@ mod tests {
                 "round {round}: a new database was set aside"
             );
         }
+        Ok(())
+    }
+
+    /// Another process holds the write lock past SQLite's default 5 s (a
+    /// loaded host stalls its disk writes): a write here waits for it.
+    #[test]
+    fn a_write_waits_out_a_long_lock() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("paseo.db");
+        let db = Db::open(&path)?;
+        let (locked, release) = (
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+            std::time::Duration::from_secs(7),
+        );
+        let holder = {
+            let (path, locked) = (path.clone(), locked.clone());
+            std::thread::spawn(move || -> anyhow::Result<()> {
+                let mut c = connect(&path, OpenFlags::default())?;
+                let tx = c.transaction()?;
+                tx.execute("INSERT INTO kv VALUES ('other', '1')", [])?;
+                locked.wait();
+                std::thread::sleep(release);
+                tx.commit()?;
+                Ok(())
+            })
+        };
+        locked.wait();
+        let started = std::time::Instant::now();
+        db.with(|c| Ok(c.execute("INSERT INTO kv VALUES ('mine', '1')", [])?))?;
+        assert!(started.elapsed() >= std::time::Duration::from_secs(5));
+        holder.join().expect("lock holder panicked")?;
+        assert_eq!(db.kv_get_now("other")?.as_deref(), Some("1"));
+        Ok(())
+    }
+
+    /// A transaction that reads, then writes after another connection
+    /// committed: deferred, WAL refuses it at once with `database is
+    /// locked`; here it took the write lock at `BEGIN`, so the other writer
+    /// waits instead and both land.
+    #[test]
+    fn a_read_then_write_transaction_survives_a_concurrent_commit() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("paseo.db");
+        let db = Db::open(&path)?;
+        db.with(|c| Ok(c.execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (0);")?))?;
+        let read = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let other = {
+            let (path, read) = (path.clone(), read.clone());
+            std::thread::spawn(move || -> anyhow::Result<()> {
+                let c = connect(&path, OpenFlags::default())?;
+                read.wait();
+                c.execute("UPDATE t SET n = n + 10", [])?;
+                Ok(())
+            })
+        };
+        db.with(|c| {
+            let tx = c.transaction()?;
+            let n: i64 = tx.query_row("SELECT n FROM t", [], |r| r.get(0))?;
+            read.wait();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            tx.execute("UPDATE t SET n = ?1", [n + 1])?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        other.join().expect("other writer panicked")?;
+        let n: i64 = db.with(|c| Ok(c.query_row("SELECT n FROM t", [], |r| r.get(0))?))?;
+        assert_eq!(n, 11);
         Ok(())
     }
 

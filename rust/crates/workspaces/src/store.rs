@@ -585,9 +585,7 @@ pub async fn workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
 /// writer: for a process that does not own that database, such as the agent
 /// session holder, which keeps workspace references by stable id.
 pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> {
-    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(internal)?;
-    c.busy_timeout(std::time::Duration::from_secs(5))
+    let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(internal)?;
     let q = format!("SELECT {WS_COLS} FROM workspaces WHERE id=?1");
     c.query_row(&q, [id], ws_row)
@@ -599,9 +597,7 @@ pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> 
 /// [`created_by`] from the host database at `path`, read without a writer:
 /// for the agent holder, which does not own the workspaces.
 pub fn read_created_by(path: &std::path::Path, id: &str, agent: &str) -> ApiResult<bool> {
-    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(internal)?;
-    c.busy_timeout(std::time::Duration::from_secs(5))
+    let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(internal)?;
     c.query_row(
         "SELECT 1 FROM workspaces WHERE id=?1 AND created_by=?2",

@@ -304,7 +304,7 @@ fn terminate(home: &Path) -> anyhow::Result<()> {
 /// `VACUUM INTO` a private copy of the stopped holder's store.
 fn snapshot_store(store: &Path, dest: &Path) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(dest);
-    let c = rusqlite::Connection::open(store)?;
+    let c = paseo_core::db::connect(store, rusqlite::OpenFlags::default())?;
     c.execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
     paseo_core::fsutil::restrict(dest, 0o600)?;
     Ok(())

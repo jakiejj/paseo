@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
+use rusqlite::OpenFlags;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
 
 /// Stands in for every secret value.
@@ -17,11 +17,10 @@ pub const REDACTED: &str = "<redacted>";
 pub fn dump(home: &Path, tables: &[String]) -> anyhow::Result<Value> {
     let path = home.join("paseo.db");
     anyhow::ensure!(path.exists(), "no database at {}", path.display());
-    let conn = Connection::open_with_flags(
+    let conn = paseo_core::db::connect(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     let names: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
         .query_map([], |r| r.get(0))?

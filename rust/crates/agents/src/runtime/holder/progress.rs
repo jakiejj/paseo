@@ -19,7 +19,10 @@ pub struct Patience {
 
 impl Patience {
     /// A holder starting, stopping or answering one request.
-    pub const HOLDER: Self = Self {
+    pub const HOLDER: Self = Self::PROCESS;
+    /// Any daemon process doing one step: starting, staging an upgrade,
+    /// answering a call.
+    pub const PROCESS: Self = Self {
         limit: Duration::from_secs(600),
         stall: Duration::from_secs(180),
     };

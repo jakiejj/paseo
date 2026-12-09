@@ -275,6 +275,11 @@ export interface Methods {
     params: T.ClusterUpdateParams;
     result: T.ClusterUpdateResult;
   };
+  /** Connected clients: identity, device, and the address each connected from */
+  "daemon.clients.list": {
+    params: T.Empty;
+    result: T.ClientsList;
+  };
   /** Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status */
   "daemon.diagnostics": {
     params: T.DiagnosticsParams;
@@ -309,6 +314,11 @@ export interface Methods {
   "dictation.finish": {
     params: T.SessionParams;
     result: T.TextResult;
+  };
+  /** Transcribe the recent audio of an active dictation clip */
+  "dictation.preview": {
+    params: T.SessionParams;
+    result: T.PreviewResult;
   };
   /** Start a dictation clip; stream audio on the returned channel */
   "dictation.start": {
@@ -850,6 +860,16 @@ export interface Methods {
     params: T.IssueParams;
     result: T.WebCodeResult;
   };
+  /** Count UI feature uses reported by a client */
+  "usage.features.record": {
+    params: T.RecordParams;
+    result: T.RecordResult;
+  };
+  /** Feature and RPC use counts, all-time or for the last N days */
+  "usage.features.report": {
+    params: T.ReportParams;
+    result: T.ReportResult;
+  };
   /** Usage reports. Each one is first sent as a call event {id, event:"usage.report", data} as soon as it is ready */
   "usage.list": {
     params: T.UsageListParams;
@@ -965,6 +985,12 @@ export interface Topics {
     params: T.CloneTopicParams;
     snapshot: T.CloneProgress;
     delta: T.CloneProgress;
+  };
+  /** Connected clients, live: the list, then the list after each change */
+  "daemon.clients": {
+    params: T.Empty;
+    snapshot: unknown;
+    delta: unknown;
   };
   /** forge.status of a workspace, polled every 60 s and after each push; delta = full new status */
   "forge.status": {
@@ -1117,6 +1143,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "cluster.rename": { perm: "client", mcp: false, doc: "Rename this host: its config, and its member record on every peer" },
   "cluster.unlink": { perm: "client", mcp: false, doc: "Remove a link; cluster.link can add it again" },
   "cluster.update": { perm: "client", mcp: false, doc: "Update every host to a version, one at a time, waiting for each to rejoin; stops at the first failure" },
+  "daemon.clients.list": { perm: "client", mcp: false, doc: "Connected clients: identity, device, and the address each connected from" },
   "daemon.diagnostics": { perm: "client", mcp: false, doc: "Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status" },
   "daemon.status": { perm: "client", mcp: false, doc: "Daemon process diagnostics: version, uptime, paths, counts, providers" },
   "daemon.update.apply": { perm: "client", mcp: false, doc: "Download a release, verify its signature, swap the binary in and restart into it" },
@@ -1124,6 +1151,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "daemon.upgrade.start": { perm: "client", mcp: false, doc: "Switch this host to a new daemon binary: preflight, drain, hand over, trial; installs it on a pass, goes back on a fail (see daemon.status last_upgrade)" },
   "dictation.cancel": { perm: "client", mcp: false, doc: "Drop a dictation clip" },
   "dictation.finish": { perm: "client", mcp: false, doc: "Wait for the uploaded clip and transcribe it" },
+  "dictation.preview": { perm: "client", mcp: false, doc: "Transcribe the recent audio of an active dictation clip" },
   "dictation.start": { perm: "client", mcp: false, doc: "Start a dictation clip; stream audio on the returned channel" },
   "et.session.create": { perm: "client", mcp: false, doc: "Credential for one Eternal Terminal session on this host's embedded ET server" },
   "file.download": { perm: "client", mcp: false, doc: "Read a chunk of a file as base64 (max 4 MiB per call)" },
@@ -1232,6 +1260,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "token.list": { perm: "client", mcp: false, doc: "List tokens" },
   "token.revoke": { perm: "client", mcp: false, doc: "Revoke a token by id or name" },
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
+  "usage.features.record": { perm: "client", mcp: false, doc: "Count UI feature uses reported by a client" },
+  "usage.features.report": { perm: "client", mcp: false, doc: "Feature and RPC use counts, all-time or for the last N days" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
   "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
@@ -1256,6 +1286,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "agents": { perm: "client", mcp: false, doc: "Agents: snapshot then upsert deltas" },
   "attention": { perm: "client", mcp: false, doc: "Attention items: snapshot then upsert/remove deltas" },
   "clone": { perm: "client", mcp: false, doc: "Progress of a `project.clone` started with this `clone_id`" },
+  "daemon.clients": { perm: "client", mcp: false, doc: "Connected clients, live: the list, then the list after each change" },
   "forge.status": { perm: "client", mcp: false, doc: "forge.status of a workspace, polled every 60 s and after each push; delta = full new status" },
   "fs.file": { perm: "agent", mcp: false, doc: "A file's content: snapshot = file.read result, delta = new content" },
   "hosts": { perm: "client", mcp: false, doc: "Collection of hosts with reachability" },

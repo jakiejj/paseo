@@ -21,6 +21,8 @@ export interface AddParams {
 
 export interface AdvisorProfiles {
   profiles: DelegationProfile[];
+  /** Each usage report a listed profile references, by id; absent when none applies. */
+  usage?: Record<string, unknown>;
 }
 
 export interface Agent {
@@ -459,8 +461,15 @@ export type ChecksState =
   | "none";
 
 export interface Choice {
+  /**
+   * Modes only: the app's color tier for the mode (`dangerous` for one that approves
+   * without asking).
+   */
+  color_tier?: string;
   default_thinking_option_id?: string;
   description?: string;
+  /** Modes only: the app's icon name for the mode. */
+  icon?: string;
   id: string;
   /**
    * The adapter's current choice when it reported the list: for a catalog,
@@ -493,6 +502,36 @@ export interface ClearParams {
 export interface ClearResult {
   /** How many items were cleared. */
   cleared: number;
+}
+
+/** One connected client, as `daemon.clients.list` lists it. Display strings are cleaned. */
+export interface ClientSession {
+  appKind?: string;
+  appVersion?: string;
+  browserName?: string;
+  clientType?: string;
+  /** When the connection completed its hello, unix milliseconds. */
+  connectedAtMs: number;
+  /** `client:<principal>:<client id>` when the client sent an id. */
+  deviceKey?: string;
+  deviceModel?: string;
+  ipSource?: string;
+  name?: string;
+  osName?: string;
+  osVersion?: string;
+  platform?: string;
+  /** The principal the connection authenticated as (its token name). */
+  principalId: string;
+  /** The address the daemon observed the client from; absent on the local socket. */
+  remoteIp?: string;
+  /** This connection, for the life of the daemon. */
+  sessionId: string;
+  /** `local` for the local socket, `direct` for a network connection. */
+  transport: string;
+}
+
+export interface ClientsList {
+  sessions: ClientSession[];
 }
 
 export interface CloneParams {
@@ -615,6 +654,11 @@ export interface ConflictView {
   sides: ConflictSide[];
 }
 
+export interface Count {
+  id: string;
+  n: number;
+}
+
 export interface CreateDirParams {
   /** The new directory's name: one path component. */
   name: string;
@@ -643,7 +687,10 @@ export interface DaemonBuild {
 }
 
 export interface DaemonStatus {
-  /** Active (unarchived) agents; null when the count failed. */
+  /**
+   * Active (unarchived) agents: the last count, which may be a moment
+   * old; null before the first count answered.
+   */
   agents: number | null;
   /**
    * This daemon's binary (`paseo daemon upgrade`): its sha256, and the
@@ -681,7 +728,10 @@ export interface DaemonStatus {
   version: string;
   /** `version` plus the build revision: what the CLI and apps display. */
   version_label: string;
-  /** Active (unarchived) workspaces; null when the count failed. */
+  /**
+   * Active (unarchived) workspaces: the last count, which may be a moment
+   * old; null before the first count answered.
+   */
   workspaces: number | null;
 }
 
@@ -712,6 +762,7 @@ export interface DelegationProfile {
   provider: string;
   systemPrompt: string | null;
   thinkingOptionId: string | null;
+  usageReportIds?: string[];
 }
 
 /** `{deleted: id}`: what `agent.delete` / `provider.profiles.delete` removed. */
@@ -1017,6 +1068,14 @@ export interface Heartbeat {
   every_ms: number;
   name: string;
   prompt: string;
+}
+
+/** The holder protocols of a holder protocol bump. */
+export interface HolderBump {
+  /** The running holder's, which this daemon speaks. */
+  from: number;
+  /** The candidate's. */
+  to: number;
 }
 
 /** A connected pty-holder, for `paseo daemon status`. */
@@ -1721,6 +1780,10 @@ export interface PostResult {
 
 export type PrState = "open" | "closed" | "merged";
 
+export interface PreviewResult {
+  text: string | null;
+}
+
 /** Presentation and launch values used by the shared profile editor. */
 export interface Profile {
   color?: string;
@@ -1921,6 +1984,12 @@ export interface PromptResult {
 export interface ProviderInfo {
   available: boolean;
   /**
+   * The mode new agents start in, when the provider's plugin declares one (its default
+   * unattended mode, `ProviderPlugin::auto_accept_mode`). The modes' `is_default` only says
+   * what a session last reported.
+   */
+  default_mode?: string;
+  /**
    * What the provider's plugin reports about it: why it cannot run, or
    * facts that help when it fails (several lines).
    */
@@ -2062,6 +2131,16 @@ export interface RebaseParams {
   workspace_id: string;
 }
 
+export interface RecordParams {
+  counts: Count[];
+  /** The app's full registry, sent on the first call of a connection. */
+  registry?: string[] | null;
+}
+
+export interface RecordResult {
+  accepted: number;
+}
+
 export interface ReloadParams {
   /** Restart only this external plugin; all of them when absent. */
   id?: string | null;
@@ -2095,6 +2174,15 @@ export interface ReportEntry {
   source_label: string;
   /** ISO-8601, when an available report arrived. */
   successful_at?: string;
+}
+
+export interface ReportParams {
+  since_days?: number | null;
+}
+
+export interface ReportResult {
+  registry: string[];
+  rows: Row[];
 }
 
 /** `terminal.resize` intent (docs/terminal-performance.md, size ownership). */
@@ -2191,6 +2279,14 @@ export interface RewindUndone {
   agent: Agent;
   /** Child agents the rewind archived, now back in the listing. */
   restored_agents: string[];
+}
+
+/** One row of a report. */
+export interface Row {
+  count: number;
+  key: string;
+  /** Epoch ms of the last use: exact for all-time, the bucket's day start for a window. */
+  lastUsedAt: number | null;
 }
 
 /** A merged rule, ready to detect and clone. */
@@ -2393,6 +2489,12 @@ export interface SkillsStatus {
   targets: string[];
 }
 
+/** A peer excluded from the trial's before/after reachability comparison. */
+export interface SkippedPeer {
+  id: string;
+  reason: string;
+}
+
 export interface SlashCommand {
   /** The adapter's hint for the text after the command, empty for none. */
   argument_hint: string;
@@ -2432,11 +2534,13 @@ export interface SquashParams {
 export interface StartParams {
   /** Audio MIME type; defaults to `audio/ogg` (Opus). */
   mime?: string | null;
+  preview?: boolean;
 }
 
 export interface StartResult {
   /** Upload channel: send binary frames on it, the last with the END flag. */
   channel: number;
+  preview?: boolean;
   session: string;
 }
 
@@ -2861,7 +2965,11 @@ export type TimelineKind =
   | "permission"
   /** `{text}` */
   | "system"
-  /** `{message, code?}` */
+  /**
+   * `{message, code?, provider_unavailable?}` — `provider_unavailable`
+   * (`auth`, `usage_limit`, `rate_limit`) when the provider said, with a
+   * structured code, that it cannot run turns now.
+   */
   | "error"
   /**
    * `{reason, cancelled_by?}` turn boundary: `end_turn`, `cancelled`,
@@ -3000,6 +3108,13 @@ export type UpgradeOutcome =
 
 export interface UpgradeParams {
   /**
+   * The attempt's id (`upg_` and 16 hex digits), chosen by the caller so
+   * it can follow the attempt in the history when the reply is lost:
+   * staging a large binary on a loaded host can outlast the connection.
+   * Default: a new id.
+   */
+  attempt?: string | null;
+  /**
    * Path, on this host, of the new `paseo` binary, or of a macOS app
    * bundle holding it. Not needed with `rollback`.
    */
@@ -3029,6 +3144,13 @@ export interface UpgradeParams {
  * current state.
  */
 export interface UpgradeRecord {
+  /**
+   * After a fail in a holder protocol bump: the candidate's holder had
+   * left the agent store unreadable to the previous binary, so its
+   * snapshot was restored and the store from the trial is in
+   * `upgrade/<attempt>.failed.agents.db`.
+   */
+  agent_store_restored?: boolean;
   attempt: string;
   /**
    * After a fail: the candidate had migrated the database past what the
@@ -3039,9 +3161,24 @@ export interface UpgradeRecord {
   /** Unix millis, once the outcome is final. */
   ended_at?: number;
   from: DaemonBuild;
+  /**
+   * The candidate speaks another agent session holder protocol: the
+   * standby replaces the holder too (`holder_bump`).
+   */
+  holder_bump?: HolderBump;
+  /**
+   * A fail that says nothing about the build: the trial's canary found
+   * no provider that could run a turn (no quota, signed out, rate
+   * limited). Its sha256 is not skipped, and CI does not count it.
+   */
+  inconclusive?: boolean;
   /** The stable path the candidate replaces on a pass. */
   install: string;
   outcome: UpgradeOutcome;
+  /** Peers reachable immediately before the handover, which must recover by trial end. */
+  peers_reachable_before?: string[];
+  /** Peers already offline before the handover; ignored by the trial check. */
+  peers_skipped?: SkippedPeer[];
   reason?: string;
   /** Unix millis. */
   started_at: number;

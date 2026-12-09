@@ -170,8 +170,7 @@ fn recorded(c: &Connection) -> rusqlite::Result<Vec<Row>> {
 /// The adapter process groups recorded in the database at `path` that
 /// [`reap`] would stop now, read without changing it.
 pub fn live_recorded(path: &std::path::Path) -> anyhow::Result<Vec<u32>> {
-    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    c.busy_timeout(Duration::from_secs(5))?;
+    let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let table: bool = c.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='agent_processes'",
         [],

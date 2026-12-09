@@ -153,6 +153,8 @@ fn main() -> ExitCode {
         ("holder_fixture_bumps_holder_protocol", 19),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_bump_hands_back", 20),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("upgrade_cli_follows_a_lost_reply", 24),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -206,6 +208,8 @@ fn main() -> ExitCode {
                 19 => holder_bump::bumps_and_passes().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 20 => holder_bump::hands_back().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                24 => cli_follows_a_lost_reply().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });
@@ -258,17 +262,36 @@ async fn start_with(lie: bool, drain_secs: u64) -> anyhow::Result<Host> {
 }
 
 async fn start_at(lie: bool, drain_secs: u64, exe: &Path) -> anyhow::Result<Host> {
-    start_cfg(lie, drain_secs, exe, "", "canary_provider = \"fake\"\n").await
+    start_env(lie, drain_secs, exe, &[]).await
+}
+
+/// [`start_at`], with `env` set on the daemon.
+async fn start_env(
+    lie: bool,
+    drain_secs: u64,
+    exe: &Path,
+    env: &[(&str, &str)],
+) -> anyhow::Result<Host> {
+    start_cfg(
+        lie,
+        drain_secs,
+        exe,
+        "",
+        "canary_provider = \"fake\"\n",
+        env,
+    )
+    .await
 }
 
 /// `providers`: more `[agents.providers.*]` sections; `canary`: the
-/// `[upgrade]` lines that pick the canary.
+/// `[upgrade]` lines that pick the canary; `env`: set on the daemon.
 async fn start_cfg(
     lie: bool,
     drain_secs: u64,
     exe: &Path,
     providers: &str,
     canary: &str,
+    env: &[(&str, &str)],
 ) -> anyhow::Result<Host> {
     let dir = tempfile::Builder::new().prefix("pu").tempdir_in("/tmp")?;
     let home = dir.path().join("h");
@@ -298,6 +321,7 @@ async fn start_cfg(
             std::env::vars().filter(|(k, _)| !k.starts_with("PASEO") && !k.starts_with("FAKE_ACP")),
         )
         .env("PASEO_RS_HOME", &home)
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::null())
         .stdout(std::fs::File::create(dir.path().join("out.log"))?)
         .stderr(std::fs::File::create(dir.path().join("err.log"))?)
@@ -686,6 +710,7 @@ async fn canary_falls_back() -> anyhow::Result<()> {
         Path::new("bin/paseo"),
         &unavailable_providers()?,
         "canary_providers = [\"codex\", \"limited\", \"fake\"]\n",
+        &[],
     )
     .await?;
     let c = h.client().await?;
@@ -727,6 +752,7 @@ async fn canary_inconclusive() -> anyhow::Result<()> {
         Path::new("bin/paseo"),
         &unavailable_providers()?,
         "canary_providers = [\"codex\", \"limited\"]\n",
+        &[],
     )
     .await?;
     let c = h.client().await?;
@@ -925,5 +951,52 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
     let attempt = next["attempt"].as_str().context("retry attempt")?;
     let record = h.outcome(attempt, Duration::from_secs(60)).await?;
     anyhow::ensure!(record.outcome == UpgradeOutcome::Pass, "{record:?}");
+    h.stop().await
+}
+
+/// `paseo daemon upgrade --wait` whose `daemon.upgrade.start` reply is lost
+/// after the attempt started (the fixture answers `unavailable`, as a
+/// connection that a stalled host outlasted): the CLI follows the attempt it
+/// named in this host's history to its outcome instead of failing.
+#[cfg(all(unix, feature = "holder-fixture"))]
+async fn cli_follows_a_lost_reply() -> anyhow::Result<()> {
+    let h = start_env(
+        false,
+        30,
+        Path::new("bin/paseo"),
+        &[("PASEO_UPGRADE_FIXTURE_LOSE_REPLY", "1")],
+    )
+    .await?;
+    let out = tokio::process::Command::new(&h.bin)
+        .args(["--json", "daemon", "upgrade"])
+        .arg(&h.bin)
+        .arg("--install")
+        .arg(&h.bin)
+        .args(["--force", "--skip-preflight", "--trial-secs", "4", "--wait"])
+        .env("PASEO_RS_HOME", &h.home)
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(180), out).await??;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    anyhow::ensure!(
+        out.status.success(),
+        "the CLI failed ({}): {stderr}",
+        out.status
+    );
+    anyhow::ensure!(
+        stderr.contains("following upg_"),
+        "the CLI did not follow the attempt: {stderr}"
+    );
+    let record: paseo_daemon::upgrade::UpgradeRecord = serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("stdout: {}", String::from_utf8_lossy(&out.stdout)))?;
+    anyhow::ensure!(
+        record.outcome == paseo_daemon::upgrade::UpgradeOutcome::Pass,
+        "{record:?}"
+    );
+    anyhow::ensure!(
+        stderr.contains(&record.attempt),
+        "followed another attempt than {}: {stderr}",
+        record.attempt
+    );
     h.stop().await
 }

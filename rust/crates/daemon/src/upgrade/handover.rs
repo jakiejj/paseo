@@ -95,7 +95,7 @@ fn snapshot(home: &Path, attempt: &str) -> anyhow::Result<PathBuf> {
     let _ = std::fs::remove_file(&dest);
     let db = home.join("paseo.db");
     if db.exists() {
-        let c = rusqlite::Connection::open(&db)?;
+        let c = paseo_core::db::connect(&db, rusqlite::OpenFlags::default())?;
         c.execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
         paseo_core::fsutil::restrict(&dest, 0o600)?;
     }

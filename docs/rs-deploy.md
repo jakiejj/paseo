@@ -16,7 +16,7 @@ The wrappers build the commit (default `fork/main`), start the upgrade and retur
 
 Do not wait for the verdict from inside an agent's turn. The drain waits for running turns, so a turn blocked on `daemon upgrade --wait` holds the upgrade until the drain cap. The wrappers return right after the start for this reason.
 
-Once the daemon accepts an upgrade, it owns the attempt. You can close the CLI or stop waiting while the trial continues. Follow an attempt with `paseo daemon upgrades [--wait <attempt>]` or `paseo daemon status`. `daemon.status` reports `build`, `previous_build` and `last_upgrade` for the app.
+Once the daemon accepts an upgrade, it owns the attempt. You can close the CLI or stop waiting while the trial continues. Follow an attempt with `paseo daemon upgrades [--wait <attempt>]` or `paseo daemon status`. `daemon.status` reports `build`, `previous_build` and `last_upgrade` for the app. Its agent and workspace counts are the last ones it saw, so status answers while those lists wait behind startup recovery on a loaded host. The CLI names the attempt it starts, so when its connection drops while the daemon stages a large candidate, it follows that attempt in the local history instead of failing.
 
 The first deploy of a build that has `daemon upgrade` has to go through the old path, because the running daemon does not know the method. The Linux wrapper falls back to `paseo-rs-deploy.legacy` by itself.
 

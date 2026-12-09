@@ -28,7 +28,7 @@ use std::path::Path;
 use anyhow::{Context as _, bail, ensure};
 use paseo_agents::cutover::copy_store;
 use paseo_core::db::Db;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 use serde::Serialize;
 
 use crate::holder_owner::{check_store, claimed, host_id, pin_host_id};
@@ -126,7 +126,7 @@ fn run_with(
         crate::upgrade::now_ms()
     ));
     {
-        let c = Connection::open_with_flags(&legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let c = paseo_core::db::connect(&legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         c.execute("VACUUM INTO ?1", [snapshot.to_string_lossy()])?;
     }
     paseo_core::fsutil::restrict(&snapshot, 0o600)?;
@@ -186,8 +186,7 @@ fn run_with(
 /// Refuse homes whose agents depend on what the holder does not carry yet,
 /// and, with `live`, homes where a legacy provider process still runs.
 fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
-    let c = Connection::open_with_flags(legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    let c = paseo_core::db::connect(legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let rows = |table: &str, filter: &str| -> anyhow::Result<i64> {
         let exists: bool = c.query_row(
             "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name=?1",
@@ -263,7 +262,7 @@ fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
 /// The final store, reopened, has the copied row counts and the source still has them.
 fn verify_rows(legacy: &Path, store: &Path, rows: &BTreeMap<String, i64>) -> anyhow::Result<()> {
     for path in [legacy, store] {
-        let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let c = paseo_core::db::connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         for (table, expected) in rows {
             let n: i64 = c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
             ensure!(

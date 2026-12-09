@@ -106,11 +106,7 @@ pub(crate) fn check_store(store: &Path, host: Option<&str>) -> anyhow::Result<()
             store,
             &[&paseo_core::ctx::MIGRATIONS, &paseo_agents::MIGRATIONS],
         )?;
-        let db = rusqlite::Connection::open_with_flags(
-            store,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let db = paseo_core::db::connect(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         ensure!(check == "ok", "quick_check: {check}");
         let meta: bool = db.query_row(
@@ -140,12 +136,11 @@ pub(crate) fn check_store(store: &Path, host: Option<&str>) -> anyhow::Result<()
 
 /// The host id in the daemon's database.
 pub(crate) fn host_id(home: &Path) -> anyhow::Result<String> {
-    let db = rusqlite::Connection::open_with_flags(
+    let db = paseo_core::db::connect(
         home.join("paseo.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .context("open the host database")?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.query_row("SELECT v FROM meta WHERE k='host_id'", [], |r| r.get(0))
         .context("the host database has no host id")
 }
