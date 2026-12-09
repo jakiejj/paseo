@@ -11,7 +11,6 @@ const en = {
     recent: "Recent",
     favorite: "Add to favorites",
     unfavorite: "Remove from favorites",
-    showMore: "Show {{count}} more",
     recentTitle: "Recent workspaces",
     recentDescription:
       "Workspaces with activity this recent are listed under Recent; the rest stay in their project",
@@ -210,7 +209,6 @@ const es: RustV2Resources = {
     recent: "Recientes",
     favorite: "Añadir a favoritos",
     unfavorite: "Quitar de favoritos",
-    showMore: "Mostrar {{count}} más",
     recentTitle: "Espacios de trabajo recientes",
     recentDescription:
       "Los espacios con actividad en este plazo aparecen en Recientes; el resto se queda en su proyecto",
@@ -409,7 +407,6 @@ const fr: RustV2Resources = {
     recent: "Récents",
     favorite: "Ajouter aux favoris",
     unfavorite: "Retirer des favoris",
-    showMore: "Afficher {{count}} de plus",
     recentTitle: "Espaces de travail récents",
     recentDescription:
       "Les espaces actifs dans ce délai apparaissent dans Récents ; les autres restent dans leur projet",
@@ -609,7 +606,6 @@ const ptBR: RustV2Resources = {
     recent: "Recentes",
     favorite: "Adicionar aos favoritos",
     unfavorite: "Remover dos favoritos",
-    showMore: "Mostrar mais {{count}}",
     recentTitle: "Espaços de trabalho recentes",
     recentDescription:
       "Espaços de trabalho com atividade nesse período aparecem em Recentes; o resto fica no projeto",
@@ -806,7 +802,6 @@ const ja: RustV2Resources = {
     recent: "最近",
     favorite: "お気に入りに追加",
     unfavorite: "お気に入りから削除",
-    showMore: "あと{{count}}件を表示",
     recentTitle: "最近のワークスペース",
     recentDescription:
       "この期間内にアクティビティのあるワークスペースを「最近」に表示し、それ以外はプロジェクトに残します",
@@ -1004,7 +999,6 @@ const ko: RustV2Resources = {
     recent: "최근",
     favorite: "즐겨찾기에 추가",
     unfavorite: "즐겨찾기에서 제거",
-    showMore: "{{count}}개 더 보기",
     recentTitle: "최근 워크스페이스",
     recentDescription:
       "이 기간 안에 활동한 워크스페이스는 ‘최근’에 표시되고, 나머지는 프로젝트에 남습니다",
@@ -1202,7 +1196,6 @@ const zhCN: RustV2Resources = {
     recent: "最近",
     favorite: "加入收藏",
     unfavorite: "取消收藏",
-    showMore: "再显示 {{count}} 个",
     recentTitle: "最近的工作区",
     recentDescription: "在此时长内有活动的工作区列在“最近”中，其余留在所属项目中",
     recent24h: "24 小时",
@@ -1397,7 +1390,6 @@ const ru: RustV2Resources = {
     recent: "Недавние",
     favorite: "Добавить в избранное",
     unfavorite: "Убрать из избранного",
-    showMore: "Показать ещё {{count}}",
     recentTitle: "Недавние рабочие области",
     recentDescription:
       "Рабочие пространства с активностью за этот срок показываются в «Недавних», остальные остаются в проекте",
@@ -1594,7 +1586,6 @@ const ar: RustV2Resources = {
     recent: "الأخيرة",
     favorite: "إضافة إلى المفضلة",
     unfavorite: "إزالة من المفضلة",
-    showMore: "عرض {{count}} أخرى",
     recentTitle: "مساحات العمل الحديثة",
     recentDescription:
       "تظهر مساحات العمل التي نشطت خلال هذه المدة في «الأخيرة»، وتبقى البقية في مشروعها",

@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
+import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
   splitPinnedSidebarGroups,
   type PinnedSidebarGroups,
@@ -25,6 +26,9 @@ import {
   unfoldedSectionWorkspaces,
   type SidebarSections,
 } from "./sidebar-sections";
+import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
+
+const UNGROUPED_GROUP_KEY = "all";
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -53,6 +57,9 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  workspaceSort: SidebarSort;
+  /** False when a host predates the Created and Last prompt times. */
+  workspaceSortSupported: boolean;
   pinnedCollapsed: boolean;
   favoritesCollapsed: boolean;
   recentCollapsed: boolean;
@@ -68,6 +75,8 @@ export interface SidebarProjectionInput {
   /** The Recent window; null turns the section off (always on TypeScript builds). */
   recentWindowMs: number | null;
   retainedRecentWorkspaceKey?: string | null;
+  /** The Workspaces section is folded to its header, so none of its rows are reachable. */
+  workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
@@ -112,20 +121,9 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
       collapsed: input.recentCollapsed,
     },
   ];
-  if (input.groupMode === "project") {
-    shortcutSections.push(
-      ...sections.projects.map((project) => ({
-        workspaces: project.workspaces,
-        collapsed: input.projectsHidden || input.collapsedProjectKeys.has(project.viewKey),
-      })),
-    );
-  } else {
-    shortcutSections.push(
-      ...workspaceGroups.map((group) => ({
-        workspaces: group.rows,
-        collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
-      })),
-    );
+  // Nothing under a folded Workspaces header is on screen to walk to.
+  if (!input.workspacesCollapsed) {
+    shortcutSections.push(...workspaceSections(input, sections, workspaceGroups));
   }
 
   return {
@@ -137,7 +135,28 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   };
 }
 
-/** Project mode keeps its project headers and groups nothing; status mode groups the rows. */
+function workspaceSections(
+  input: SidebarProjectionInput,
+  sections: SidebarSections,
+  workspaceGroups: SidebarWorkspaceGroup[],
+): SidebarShortcutSection[] {
+  if (input.groupMode === "project") {
+    return sections.projects.map((project) => ({
+      workspaces: project.workspaces,
+      collapsed: input.projectsHidden || input.collapsedProjectKeys.has(project.viewKey),
+    }));
+  }
+  return workspaceGroups.map((group) => ({
+    workspaces: group.rows,
+    // A headerless group has no control to collapse it.
+    collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
+  }));
+}
+
+/**
+ * Project mode keeps its project headers and groups nothing; status mode groups the rows; no
+ * grouping puts every row in one group that has no header.
+ */
 function buildWorkspaceGroups(
   input: SidebarProjectionInput,
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
@@ -149,5 +168,20 @@ function buildWorkspaceGroups(
       return statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
       );
+    case "none":
+      return unpinnedWorkspaces.length === 0
+        ? []
+        : [
+            {
+              key: UNGROUPED_GROUP_KEY,
+              label: "",
+              rows: sortUngroupedWorkspaces(
+                unpinnedWorkspaces,
+                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+                input.projectNamesByViewKey,
+              ),
+              leading: null,
+            },
+          ];
   }
 }

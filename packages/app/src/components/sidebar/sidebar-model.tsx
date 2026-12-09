@@ -78,6 +78,7 @@ export function SidebarModelProvider({
   const list = useSidebarWorkspacesList({ enabled: modelActive });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
@@ -99,6 +100,9 @@ export function SidebarModelProvider({
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
   const recentWindow = useSidebarViewStore((state) => state.recentWindow);
+  const workspacesCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaces,
+  );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
@@ -202,6 +206,9 @@ export function SidebarModelProvider({
     () => foldedKeysFor(expandedRecentProjectKeys, list.projects),
     [list.projects, expandedRecentProjectKeys],
   );
+  // Rust builds put the Workspaces header above every project-mode section, so folding it folds
+  // them all.
+  const sectionsFolded = isRustDaemonAdapterBuild && groupMode === "project" && workspacesCollapsed;
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
@@ -210,9 +217,11 @@ export function SidebarModelProvider({
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
       projectNamesByViewKey: list.projectNamesByViewKey,
       groupMode,
-      pinnedCollapsed,
-      favoritesCollapsed,
-      recentCollapsed,
+      workspaceSort,
+      workspaceSortSupported: list.workspaceSortSupported,
+      pinnedCollapsed: pinnedCollapsed || sectionsFolded,
+      favoritesCollapsed: favoritesCollapsed || sectionsFolded,
+      recentCollapsed: recentCollapsed || sectionsFolded,
       foldedFavoriteProjectKeys,
       foldedRecentProjectKeys,
       projectsHidden: isRustDaemonAdapterBuild && !showAllProjects,
@@ -221,6 +230,7 @@ export function SidebarModelProvider({
       // Recent is a Rust-build section; TypeScript builds keep plain project groups.
       recentWindowMs: isRustDaemonAdapterBuild ? recentWindowMs(recentWindow) : null,
       retainedRecentWorkspaceKey,
+      workspacesCollapsed,
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       t,
@@ -238,9 +248,13 @@ export function SidebarModelProvider({
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       groupMode,
+      workspaceSort,
+      list.workspaceSortSupported,
       list.projectNamesByViewKey,
       filteredProjects,
       pinnedCollapsed,
+      sectionsFolded,
+      workspacesCollapsed,
       pinnedKeys,
       pinnedWorkspaceOrder,
       filteredWorkspaceEntriesByKey,

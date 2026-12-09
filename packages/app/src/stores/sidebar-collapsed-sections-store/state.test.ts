@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
+import type { StateStorage } from "zustand/middleware";
+import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import {
   type CollapsedProjectsState,
   foldedKeysFor,
   isSectionProjectFolded,
   mergePersistedCollapsedProjects,
+  PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
   setProjectCollapsed,
   setSectionProjectExpanded,
+  toggleArchivedExpanded,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
   toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
+  toggleWorkspacesCollapsed,
 } from "@/stores/sidebar-collapsed-sections-store/state";
 
 function emptyState(): CollapsedProjectsState {
@@ -24,6 +29,8 @@ function emptyState(): CollapsedProjectsState {
     showAllProjects: false,
     expandedFavoriteProjectKeys: new Set(),
     expandedRecentProjectKeys: new Set(),
+    collapsedWorkspaces: false,
+    expandedArchived: false,
   };
 }
 
@@ -97,6 +104,8 @@ describe("persistence", () => {
       collapsedPinned: true,
       expandedFavoriteProjectKeys: new Set(["alpha"]),
       expandedRecentProjectKeys: new Set(),
+      collapsedWorkspaces: true,
+      expandedArchived: true,
     };
     expect(serializeCollapsedProjects(state)).toEqual({
       expandedProjectKeys: ["project-a"],
@@ -107,6 +116,8 @@ describe("persistence", () => {
       collapsedFavorites: false,
       collapsedRecent: false,
       showAllProjects: false,
+      collapsedWorkspaces: true,
+      expandedArchived: true,
     });
   });
 
@@ -118,6 +129,20 @@ describe("persistence", () => {
     expect(Array.from(restored.expandedRecentProjectKeys)).toEqual(["beta"]);
     expect(restored.expandedFavoriteProjectKeys.size).toBe(0);
     expect(isSectionProjectFolded(restored, "recent", ["beta"])).toBe(false);
+  });
+
+  it("toggles and restores the Workspaces section collapse flag", () => {
+    expect(toggleWorkspacesCollapsed(emptyState()).collapsedWorkspaces).toBe(true);
+
+    const restored = mergePersistedCollapsedProjects({ collapsedWorkspaces: true }, emptyState());
+    expect(restored.collapsedWorkspaces).toBe(true);
+  });
+
+  it("starts with the archived group closed and remembers that it was opened", () => {
+    expect(toggleArchivedExpanded(emptyState()).expandedArchived).toBe(true);
+
+    const restored = mergePersistedCollapsedProjects({ expandedArchived: true }, emptyState());
+    expect(restored.expandedArchived).toBe(true);
   });
 
   it("does not read a save from before folding was the default, so every project starts folded", () => {
@@ -137,5 +162,51 @@ describe("persistence", () => {
       emptyState(),
     );
     expect(restored.expandedProjectKeys.size).toBe(0);
+  });
+});
+
+function storedCollapsedSections(state: Record<string, unknown>) {
+  const values = new Map([["sidebar-collapsed-sections", JSON.stringify({ state, version: 0 })]]);
+  const backing: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => void values.set(name, value),
+    removeItem: (name) => void values.delete(name),
+  };
+  return createValidatedPersistStorage(backing, PersistedCollapsedProjectsSchema);
+}
+
+async function restore(state: Record<string, unknown>): Promise<CollapsedProjectsState> {
+  const stored = await storedCollapsedSections(state).getItem("sidebar-collapsed-sections");
+  return mergePersistedCollapsedProjects(stored?.state, emptyState());
+}
+
+describe("sidebar collapsed sections across versions", () => {
+  it("keeps what v0.20 saved, except its folded projects: status groups and Pinned", async () => {
+    const restored = await restore({
+      collapsedProjectKeys: ["project-a"],
+      collapsedWorkspaceGroupKeys: ["done"],
+      collapsedPinned: true,
+    });
+
+    expect(restored.expandedProjectKeys.size).toBe(0);
+    expect(Array.from(restored.collapsedWorkspaceGroupKeys)).toEqual(["done"]);
+    expect(restored.collapsedPinned).toBe(true);
+    expect(restored.collapsedWorkspaces).toBe(false);
+    expect(restored.expandedArchived).toBe(false);
+  });
+
+  it("keeps it all when a newer build saved a section this build does not know", async () => {
+    const restored = await restore({
+      expandedProjectKeys: ["project-a"],
+      collapsedPinned: true,
+      collapsedWorkspaces: true,
+      expandedArchived: true,
+      collapsedSectionFromANewerBuild: true,
+    });
+
+    expect(Array.from(restored.expandedProjectKeys)).toEqual(["project-a"]);
+    expect(restored.collapsedPinned).toBe(true);
+    expect(restored.collapsedWorkspaces).toBe(true);
+    expect(restored.expandedArchived).toBe(true);
   });
 });

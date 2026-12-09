@@ -16,6 +16,9 @@ export interface CollapsedProjectsState {
   /** Projects expanded inside Favorites and inside Recent (same default as above), per section. */
   expandedFavoriteProjectKeys: Set<string>;
   expandedRecentProjectKeys: Set<string>;
+  collapsedWorkspaces: boolean;
+  /** The Archived group starts closed, so what is remembered is that it was opened. */
+  expandedArchived: boolean;
 }
 
 /** The Rust sidebar sections whose project groups fold. */
@@ -47,24 +50,29 @@ export interface PersistedCollapsedProjects {
   showAllProjects?: boolean;
   foldedFavoriteProjectKeys?: string[];
   foldedRecentProjectKeys?: string[];
+  collapsedWorkspaces?: boolean;
+  expandedArchived?: boolean;
 }
 
-export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProjects> =
-  z.strictObject({
-    expandedProjectKeys: z.array(z.string()).optional(),
-    expandedFavoriteProjectKeys: z.array(z.string()).optional(),
-    expandedRecentProjectKeys: z.array(z.string()).optional(),
-    collapsedProjectKeys: z.array(z.string()).optional(),
-    collapsedWorkspaceGroupKeys: z.array(z.string()).optional(),
-    // COMPAT(sidebarWorkspaceGroupCollapse): added in v0.4.0, remove after 2027-02-14.
-    collapsedStatusGroupKeys: z.array(z.string()).optional(),
-    collapsedPinned: z.boolean().optional(),
-    collapsedFavorites: z.boolean().optional(),
-    collapsedRecent: z.boolean().optional(),
-    showAllProjects: z.boolean().optional(),
-    foldedFavoriteProjectKeys: z.array(z.string()).optional(),
-    foldedRecentProjectKeys: z.array(z.string()).optional(),
-  });
+// Not strict: a newer build saves sections this one does not know, and a strict schema would
+// throw away every folded project with them when someone goes back a version.
+export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProjects> = z.object({
+  expandedProjectKeys: z.array(z.string()).optional(),
+  expandedFavoriteProjectKeys: z.array(z.string()).optional(),
+  expandedRecentProjectKeys: z.array(z.string()).optional(),
+  collapsedProjectKeys: z.array(z.string()).optional(),
+  collapsedWorkspaceGroupKeys: z.array(z.string()).optional(),
+  // COMPAT(sidebarWorkspaceGroupCollapse): added in v0.4.0, remove after 2027-02-14.
+  collapsedStatusGroupKeys: z.array(z.string()).optional(),
+  collapsedPinned: z.boolean().optional(),
+  collapsedFavorites: z.boolean().optional(),
+  collapsedRecent: z.boolean().optional(),
+  showAllProjects: z.boolean().optional(),
+  foldedFavoriteProjectKeys: z.array(z.string()).optional(),
+  foldedRecentProjectKeys: z.array(z.string()).optional(),
+  collapsedWorkspaces: z.boolean().optional(),
+  expandedArchived: z.boolean().optional(),
+});
 
 export function toggleSectionCollapsed(
   state: CollapsedProjectsState,
@@ -156,6 +164,14 @@ export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedP
   return { ...state, showAllProjects: !state.showAllProjects };
 }
 
+export function toggleWorkspacesCollapsed(state: CollapsedProjectsState): CollapsedProjectsState {
+  return { ...state, collapsedWorkspaces: !state.collapsedWorkspaces };
+}
+
+export function toggleArchivedExpanded(state: CollapsedProjectsState): CollapsedProjectsState {
+  return { ...state, expandedArchived: !state.expandedArchived };
+}
+
 /** Show more: flip a project between folded and expanded, under every alias of its group. */
 export function toggleProjectCollapsed(
   state: CollapsedProjectsState,
@@ -201,6 +217,8 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
   showAllProjects: boolean;
+  collapsedWorkspaces: boolean;
+  expandedArchived: boolean;
 } {
   return {
     expandedProjectKeys: Array.from(state.expandedProjectKeys),
@@ -211,6 +229,8 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
     collapsedFavorites: state.collapsedFavorites,
     collapsedRecent: state.collapsedRecent,
     showAllProjects: state.showAllProjects,
+    collapsedWorkspaces: state.collapsedWorkspaces,
+    expandedArchived: state.expandedArchived,
   };
 }
 
@@ -239,19 +259,13 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
       persisted.collapsedStatusGroupKeys ??
       Array.from(current.collapsedWorkspaceGroupKeys),
   );
-  const restoredPinned = persisted.collapsedPinned ?? current.collapsedPinned;
-  const restoredFavorites = persisted.collapsedFavorites ?? current.collapsedFavorites;
-  const restoredRecent = persisted.collapsedRecent ?? current.collapsedRecent;
-  const restoredShowAll = persisted.showAllProjects ?? current.showAllProjects;
+  const restoredFlags = restoreSectionFlags(persisted, current);
   if (
     areSetsEqual(current.expandedProjectKeys, restoredExpanded) &&
     areSetsEqual(current.expandedFavoriteProjectKeys, restoredExpandedFavorites) &&
     areSetsEqual(current.expandedRecentProjectKeys, restoredExpandedRecent) &&
     areSetsEqual(current.collapsedWorkspaceGroupKeys, restoredWorkspaceGroups) &&
-    current.collapsedPinned === restoredPinned &&
-    current.collapsedFavorites === restoredFavorites &&
-    current.collapsedRecent === restoredRecent &&
-    current.showAllProjects === restoredShowAll
+    SECTION_FLAGS.every((flag) => current[flag] === restoredFlags[flag])
   ) {
     return current;
   }
@@ -261,11 +275,29 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
     expandedFavoriteProjectKeys: restoredExpandedFavorites,
     expandedRecentProjectKeys: restoredExpandedRecent,
     collapsedWorkspaceGroupKeys: restoredWorkspaceGroups,
-    collapsedPinned: restoredPinned,
-    collapsedFavorites: restoredFavorites,
-    collapsedRecent: restoredRecent,
-    showAllProjects: restoredShowAll,
+    ...restoredFlags,
   };
+}
+
+/** The sections' one-flag states, each restored from the save or kept as it is. */
+const SECTION_FLAGS = [
+  "collapsedPinned",
+  "collapsedFavorites",
+  "collapsedRecent",
+  "showAllProjects",
+  "collapsedWorkspaces",
+  "expandedArchived",
+] as const satisfies readonly (keyof CollapsedProjectsState & keyof PersistedCollapsedProjects)[];
+
+type SectionFlag = (typeof SECTION_FLAGS)[number];
+
+function restoreSectionFlags(
+  persisted: PersistedCollapsedProjects,
+  current: CollapsedProjectsState,
+): Record<SectionFlag, boolean> {
+  const flags = {} as Record<SectionFlag, boolean>;
+  for (const flag of SECTION_FLAGS) flags[flag] = persisted[flag] ?? current[flag];
+  return flags;
 }
 
 function deserializeCollapsedKeys(value: string[]): Set<string> {

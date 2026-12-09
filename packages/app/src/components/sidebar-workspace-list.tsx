@@ -1,13 +1,15 @@
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
+import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
+import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
   Text,
-  ScrollView,
   type GestureResponderEvent,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
@@ -34,7 +36,7 @@ import {
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { density, densityIconBox, densityIconProps } from "@/styles/density";
+import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -46,7 +48,6 @@ import Settings from "lucide-react-native/icons/settings";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
 import {
@@ -81,6 +82,7 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
+  flattenSectionGroups,
   unfoldedSectionWorkspaces,
   type SidebarSectionGroup,
   type SidebarSections,
@@ -102,8 +104,14 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import {
+  SidebarListExtentProvider,
+  SidebarListScroll,
+  useSidebarGroupReveal,
+} from "@/components/sidebar/sidebar-list-scroll";
+import { SidebarArchivedGroup } from "@/sidebar-archived-group";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
@@ -113,7 +121,12 @@ import {
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import {
+  SidebarSectionBody,
+  SidebarSectionHeader,
+} from "@/components/sidebar/sidebar-section-header";
+import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
+import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import {
   SidebarFoldedHostDot,
   SidebarFoldedIdleDot,
@@ -129,9 +142,9 @@ import {
   headerIndicatorShownWhen,
   type FoldedHeaderIndicator,
 } from "@/components/sidebar/folded-project-status";
-import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import {
   createWorkspaceVisibilityPolicy,
+  selectCollapsedRow,
   selectSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
@@ -162,7 +175,6 @@ import {
   SidebarWorkspaceTrailingContent,
   useSidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
-import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -275,10 +287,6 @@ interface SidebarWorkspaceListProps {
   onWorkspacePress?: () => void;
   onAddProject?: () => void;
   onImportSession?: () => void;
-  listFooterComponent?: ReactElement | null;
-  // Rendered inside the scroll area, below the Pinned section and above the workspace
-  // list. Holds the "Workspaces" section header so pinned items sit above it.
-  listHeaderComponent?: ReactElement | null;
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
@@ -456,6 +464,7 @@ function ProjectRowTrailingActions({
   settingsTarget,
   projectPath,
   isHovered,
+  chevron,
   onBeginWorkspaceSetup,
   workspaceTargets,
   onBeginWorkspaceSetupAt,
@@ -469,6 +478,7 @@ function ProjectRowTrailingActions({
   settingsTarget: { serverId: string; projectId: string } | null;
   projectPath: string;
   isHovered: boolean;
+  chevron: "expand" | "collapse" | null;
   onBeginWorkspaceSetup: () => void;
   workspaceTargets: readonly SidebarProjectHostTarget[];
   onBeginWorkspaceSetupAt: (target: SidebarProjectHostTarget) => void;
@@ -504,20 +514,19 @@ function ProjectRowTrailingActions({
           testID={`sidebar-project-new-worktree-blocked-${projectViewKey}`}
         />
       ) : null}
-      {onRemoveProject ? (
-        <View
-          style={!actionsVisible && styles.projectKebabButtonHidden}
-          pointerEvents={actionsVisible ? "auto" : "none"}
-        >
-          <ProjectKebabMenu
-            projectViewKey={projectViewKey}
-            settingsTarget={settingsTarget}
-            projectPath={projectPath}
-            onRemoveProject={onRemoveProject}
-            removeProjectStatus={removeProjectStatus}
-          />
-        </View>
+      {/* A pointer reaches the project menu by right-click; touch has no right-click. */}
+      {onRemoveProject && revealsWithoutHover ? (
+        <ProjectKebabMenu
+          projectViewKey={projectViewKey}
+          settingsTarget={settingsTarget}
+          projectPath={projectPath}
+          onRemoveProject={onRemoveProject}
+          removeProjectStatus={removeProjectStatus}
+        />
       ) : null}
+      {/* A project that opens its only workspace has no fold; its slot stays so the '+' keeps
+          its column. */}
+      <SidebarGroupChevron collapsed={chevron === "expand"} hidden={chevron === null} />
     </View>
   );
 }
@@ -1053,47 +1062,16 @@ function NewWorkspaceGhostRow({
       }) as Href,
     );
   }, [displayName, onWorkspacePress, worktreeTarget]);
-  const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.newWorkspaceGhostRow,
-      hovered && !pressed && styles.newWorkspaceGhostRowHovered,
-    ],
-    [],
-  );
-
   return (
-    <Pressable
-      accessibilityRole={platformIsWeb ? undefined : "button"}
+    <SidebarGroupLink
+      label={t("sidebar.workspace.actions.newWorkspace")}
+      icon={Plus}
       accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
         projectName: displayName,
       })}
       onPress={handlePress}
-      style={rowStyle}
-      highlightStyle={styles.newWorkspaceGhostRowPressed}
       testID={`sidebar-project-new-workspace-row-${project.viewKey}`}
-    >
-      {({ hovered, pressed }) => (
-        <>
-          <View style={styles.newWorkspaceGhostIconSlot}>
-            <DensityIcon
-              icon={Plus}
-              size="sm"
-              color={hovered || pressed ? "foreground" : "foregroundMuted"}
-            />
-          </View>
-          <Text
-            style={
-              hovered || pressed
-                ? styles.newWorkspaceGhostTextHovered
-                : styles.newWorkspaceGhostText
-            }
-            numberOfLines={1}
-          >
-            {t("sidebar.workspace.actions.newWorkspace")}
-          </Text>
-        </>
-      )}
-    </Pressable>
+    />
   );
 }
 
@@ -1239,14 +1217,17 @@ function ProjectHeaderRow({
 
   const projectRowStyle = useMemo(
     () => [
+      sidebarGroupStyles.header,
       styles.projectRow,
       isDragging && styles.projectRowDragging,
       selected && styles.sidebarRowSelected,
-      isHovered && styles.projectRowHovered,
+      isHovered && sidebarGroupStyles.headerHovered,
     ],
     [isDragging, selected, isHovered],
   );
 
+  // A project that opens its only workspace has no fold to report.
+  const expanded = chevron === null ? undefined : chevron === "collapse";
   const rowChildren = (
     <>
       <View style={styles.projectRowLeft}>
@@ -1256,13 +1237,11 @@ function ProjectHeaderRow({
           statusBucket={null}
           projectViewKey={project.viewKey}
           backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
-          chevron={chevron}
-          showChevron={isHovered && chevron !== null}
           isArchiving={isArchiving}
         />
 
         <View style={styles.projectTitleGroup}>
-          <Text style={styles.projectTitle} numberOfLines={1}>
+          <Text style={sidebarGroupStyles.name} numberOfLines={1}>
             {displayName}
           </Text>
         </View>
@@ -1276,6 +1255,7 @@ function ProjectHeaderRow({
         settingsTarget={settingsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
+        chevron={chevron}
         onBeginWorkspaceSetup={handleBeginWorkspaceSetup}
         workspaceTargets={workspaceTargets}
         onBeginWorkspaceSetupAt={beginWorkspaceSetupAt}
@@ -1301,8 +1281,9 @@ function ProjectHeaderRow({
       >
         <PressHighlight
           accessibilityRole="button"
+          aria-expanded={expanded}
           style={projectRowStyle}
-          highlightStyle={styles.projectRowPressed}
+          highlightStyle={sidebarGroupStyles.headerPressed}
           onHighlightChange={setIsHighlighted}
           onPressIn={interaction.handlePressIn}
           onTouchMove={interaction.handleTouchMove}
@@ -1328,8 +1309,9 @@ function ProjectHeaderRow({
         <ContextMenuTrigger
           enabledOnMobile={false}
           accessibilityRole="button"
+          aria-expanded={expanded}
           style={projectRowStyle}
-          highlightStyle={styles.projectRowPressed}
+          highlightStyle={sidebarGroupStyles.headerPressed}
           onHighlightChange={setIsHighlighted}
           onPressIn={interaction.handlePressIn}
           onTouchMove={interaction.handleTouchMove}
@@ -1942,6 +1924,7 @@ function ProjectBlock({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
+  const groupReveal = useSidebarGroupReveal();
   const promptTimestampEntries = useMemo(() => {
     if (!showPromptTimestamp) return null;
     const entries = new Map<string, SidebarWorkspaceEntry>();
@@ -1956,10 +1939,12 @@ function ProjectBlock({
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
     canToggle: canToggleWorkspaces,
+    hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: project.workspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
+    collapsed,
     policy: visibilityPolicy,
   });
   const activeServerId = activeWorkspaceSelection?.serverId ?? null;
@@ -2056,15 +2041,25 @@ function ProjectBlock({
   });
 
   const handleToggleCollapsed = useCallback(() => {
+    if (collapsed) groupReveal.expanding();
     onToggleCollapsed(project.aliases);
-  }, [onToggleCollapsed, project.aliases]);
+  }, [collapsed, groupReveal, onToggleCollapsed, project.aliases]);
 
   const handleToggleWorkspacesExpanded = useCallback(() => {
     onToggleWorkspacesExpanded(project.viewKey);
   }, [onToggleWorkspacesExpanded, project.viewKey]);
 
   let projectChildren = null;
-  if (!collapsed) {
+  if (collapsed) {
+    projectChildren = leadingWorkspace ? (
+      <View
+        testID={`sidebar-workspace-list-${project.viewKey}`}
+        style={styles.workspaceListContainer}
+      >
+        {renderWorkspaceRow(leadingWorkspace)}
+      </View>
+    ) : null;
+  } else {
     if (project.workspaces.length > 0) {
       const leadingWorkspaceRow = leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null;
       projectChildren = (
@@ -2097,12 +2092,10 @@ function ProjectBlock({
             </View>
           )}
           {canToggleWorkspaces ? (
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={workspacesExpanded}
+              hiddenCount={hiddenWorkspaceCount}
               onPress={handleToggleWorkspacesExpanded}
-              hiddenCount={
-                project.workspaces.length - visibleWorkspaces.length - (leadingWorkspace ? 1 : 0)
-              }
               testID={`sidebar-project-show-more-${project.viewKey}`}
             />
           ) : null}
@@ -2122,9 +2115,12 @@ function ProjectBlock({
 
   return (
     <View
+      ref={groupReveal.ref}
+      onLayout={groupReveal.onLayout}
+      collapsable={false}
       role="group"
       accessibilityLabel={displayName}
-      style={projectChildren ? styles.projectBlockExpanded : undefined}
+      style={sidebarGroupStyles.block}
     >
       <ProjectHeaderRow
         project={project}
@@ -2362,6 +2358,7 @@ function SidebarSectionList({
   title,
   testID,
   section,
+  ruled,
   collapsed,
   onToggle,
   groups,
@@ -2379,6 +2376,8 @@ function SidebarSectionList({
   title: string;
   testID: string;
   section: FoldableSidebarSection;
+  /** False when nothing sits above it in the list and the nav separator already draws the line. */
+  ruled: boolean;
   collapsed: boolean;
   onToggle: () => void;
   groups: readonly SidebarSectionGroup[];
@@ -2393,23 +2392,31 @@ function SidebarSectionList({
   onWorkspacePress?: () => void;
   onWorktreeCreated?: (workspaceId: string) => void;
 }) {
+  const foldMenu = useMemo(
+    () => <SidebarFoldMenu section={section} testID={`${testID}-fold-menu`} />,
+    [section, testID],
+  );
   if (groups.length === 0) return null;
   return (
-    <View style={styles.pinnedSection} testID={testID}>
+    <View testID={testID}>
       <SidebarSectionHeader
         title={title}
         collapsed={collapsed}
         onToggle={onToggle}
+        ruled={ruled}
+        actions={foldMenu}
         testID={`${testID}-header`}
-      >
-        <SidebarFoldMenu section={section} testID={`${testID}-fold-menu`} />
-      </SidebarSectionHeader>
+      />
       {collapsed ? null : (
-        <View style={styles.workspaceListContainer}>
+        <SidebarSectionBody first="groupHeader">
           {groups.map((group) => {
             const folded = foldedProjectKeys.has(group.projectViewKey);
             return (
-              <View key={group.projectViewKey} testID={`${testID}-project-${group.projectViewKey}`}>
+              <View
+                key={group.projectViewKey}
+                style={sidebarGroupStyles.block}
+                testID={`${testID}-project-${group.projectViewKey}`}
+              >
                 <SidebarSectionProjectHeader
                   section={section}
                   project={projectByViewKey.get(group.projectViewKey) ?? null}
@@ -2432,7 +2439,7 @@ function SidebarSectionList({
               </View>
             );
           })}
-        </View>
+        </SidebarSectionBody>
       )}
     </View>
   );
@@ -2456,13 +2463,16 @@ export function SidebarWorkspaceList({
   onWorkspacePress,
   onAddProject,
   onImportSession,
-  listFooterComponent,
-  listHeaderComponent,
   parentGestureRef,
   dragGestureHostActive,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
   const hosts = useHosts();
+  // The height the list and Archived share: Archived may take half of it.
+  const [space, setSpace] = useState<number | null>(null);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    setSpace(event.nativeEvent.layout.height);
+  }, []);
   const rowItems = useSidebarRowItems();
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
   // "off", `shouldShowSidebarHostLabels` is the automatic "there is only one host so it says
@@ -2529,7 +2539,6 @@ export function SidebarWorkspaceList({
         supportsPinningByServerId={supportsPinningByServerId}
         onToggleWorkspacePin={onToggleWorkspacePin}
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
-        listHeaderComponent={listHeaderComponent}
         sidebarFilterEmpty={sidebarFilterEmpty}
         parentGestureRef={parentGestureRef}
         dragGestureHostActive={dragGestureHostActive}
@@ -2547,8 +2556,6 @@ export function SidebarWorkspaceList({
         onWorkspacePress={onWorkspacePress}
         onAddProject={onAddProject}
         onImportSession={onImportSession}
-        listFooterComponent={listFooterComponent}
-        listHeaderComponent={listHeaderComponent}
         sidebarFilterEmpty={sidebarFilterEmpty}
         hasActiveProjectFilter={hasActiveProjectFilter}
         parentGestureRef={parentGestureRef}
@@ -2562,7 +2569,22 @@ export function SidebarWorkspaceList({
       />
     );
 
-  return content;
+  // Archived sits outside the scroll, so it stays above the footer at every scroll position. The
+  // toast stage ends on Archived's top edge, so a toast never covers it.
+  return (
+    <View style={styles.container} onLayout={handleLayout}>
+      <SidebarListExtentProvider>
+        <View style={styles.listArea}>{content}</View>
+        <SidebarArchivedGroup
+          space={space}
+          hostBadgeByServerId={hostBadgeByServerId}
+          onNavigate={onWorkspacePress}
+        >
+          <SidebarToastStage />
+        </SidebarArchivedGroup>
+      </SidebarListExtentProvider>
+    </View>
+  );
 }
 
 /**
@@ -2582,7 +2604,6 @@ function SidebarGroupedModeList({
   supportsPinningByServerId,
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
-  listHeaderComponent,
   sidebarFilterEmpty,
   parentGestureRef,
   dragGestureHostActive,
@@ -2597,7 +2618,6 @@ function SidebarGroupedModeList({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
-  listHeaderComponent?: ReactElement | null;
   sidebarFilterEmpty: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
@@ -2624,7 +2644,6 @@ function SidebarGroupedModeList({
       supportsPinningByServerId={supportsPinningByServerId}
       onToggleWorkspacePin={onToggleWorkspacePin}
       onPinnedWorkspaceReorder={onPinnedWorkspaceReorder}
-      listHeaderComponent={listHeaderComponent}
       sidebarFilterEmpty={sidebarFilterEmpty}
       parentGestureRef={parentGestureRef}
       dragGestureHostActive={dragGestureHostActive}
@@ -2644,8 +2663,6 @@ function ProjectModeList({
   onWorkspacePress,
   onAddProject,
   onImportSession,
-  listFooterComponent,
-  listHeaderComponent,
   sidebarFilterEmpty,
   hasActiveProjectFilter,
   parentGestureRef,
@@ -2726,6 +2743,11 @@ function ProjectModeList({
   );
   // Rust builds list Favorites and Recent first; the project groups wait behind Show more.
   const projectsHidden = isRustDaemonAdapterBuild && !showAllProjects;
+  const workspacesCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaces,
+  );
+  // Rust builds put the Workspaces header above every section, so folding it folds them all.
+  const sectionsFolded = isRustDaemonAdapterBuild && workspacesCollapsed;
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
   const showPromptTimestamp = useSidebarViewStore((state) => state.workspaceSort === "lastPrompt");
@@ -2772,11 +2794,38 @@ function ProjectModeList({
     leadingItem: leadingPinnedChat,
     visibleItems: visiblePinnedChats,
     canToggle: canTogglePinnedChats,
+    hiddenCount: hiddenPinnedChatCount,
   } = useLimitedSidebarGroup({
     items: pinnedChats,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: pinnedChatsExpanded,
+    collapsed: pinnedCollapsed,
   });
+  // The open workspace's row stays under a folded Workspaces header, from the rows it folds.
+  const workspacesPeek = useMemo(() => {
+    if (!workspacesCollapsed) return null;
+    const projectRows = unpinnedProjects.flatMap((project) => project.workspaces);
+    return selectCollapsedRow(
+      sectionsFolded
+        ? [
+            ...flattenSectionGroups(favorites),
+            ...pinnedChats,
+            ...flattenSectionGroups(recent),
+            ...projectRows,
+          ]
+        : projectRows,
+      selectionEnabled ? activeWorkspaceSelection : null,
+    );
+  }, [
+    activeWorkspaceSelection,
+    favorites,
+    pinnedChats,
+    recent,
+    sectionsFolded,
+    selectionEnabled,
+    unpinnedProjects,
+    workspacesCollapsed,
+  ]);
 
   // What Fold all acts on: the projects this list shows, read when the command runs.
   const projectByViewKey = useMemo(
@@ -2834,14 +2883,28 @@ function ProjectModeList({
   );
   // What Fold all and Unfold all act on: the project rows on screen. A collapsed section, Show
   // more while closed, and the project list behind a filter's empty state draw none.
+  // A folded Workspaces header hides its rows the same way; the global actions still reach them.
   const showsProjectList = !projectsHidden && !sidebarFilterEmpty;
   const foldTargets = useMemo<SidebarFoldTargets>(
     () => ({
-      favorites: favoritesCollapsed ? [] : favorites.map((group) => group.projectAliases),
-      recent: recentCollapsed ? [] : recent.map((group) => group.projectAliases),
-      projects: showsProjectList ? unpinnedProjects.map((project) => project.aliases) : [],
+      favorites:
+        favoritesCollapsed || sectionsFolded ? [] : favorites.map((group) => group.projectAliases),
+      recent: recentCollapsed || sectionsFolded ? [] : recent.map((group) => group.projectAliases),
+      projects:
+        showsProjectList && !workspacesCollapsed
+          ? unpinnedProjects.map((project) => project.aliases)
+          : [],
     }),
-    [favorites, favoritesCollapsed, recent, recentCollapsed, unpinnedProjects, showsProjectList],
+    [
+      favorites,
+      favoritesCollapsed,
+      recent,
+      recentCollapsed,
+      sectionsFolded,
+      unpinnedProjects,
+      showsProjectList,
+      workspacesCollapsed,
+    ],
   );
   const allFoldTargets = useMemo<SidebarFoldTargets>(
     () => ({
@@ -2868,7 +2931,9 @@ function ProjectModeList({
     recentCollapsed,
     foldedRecentProjectKeys,
     projectsHidden,
-    pinnedCollapsed,
+    sectionsFolded,
+    workspacesCollapsed,
+    workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
@@ -2885,39 +2950,41 @@ function ProjectModeList({
     return registerSidebarVisibleWorkspaceKeysReader(() => {
       const current = visibleOrderInputRef.current;
       const keys: string[] = [];
-      if (!current.favoritesCollapsed) {
-        for (const item of unfoldedSectionWorkspaces(
-          current.favorites,
-          current.foldedFavoriteProjectKeys,
-        )) {
-          keys.push(item.workspaceKey);
+      if (!current.sectionsFolded) {
+        if (!current.favoritesCollapsed) {
+          for (const item of unfoldedSectionWorkspaces(
+            current.favorites,
+            current.foldedFavoriteProjectKeys,
+          )) {
+            keys.push(item.workspaceKey);
+          }
         }
-      }
-      if (!current.pinnedCollapsed) {
         if (current.leadingPinnedChat) keys.push(current.leadingPinnedChat.workspaceKey);
         for (const item of current.visiblePinnedChats) {
           keys.push(item.workspaceKey);
         }
-      }
-      if (!current.recentCollapsed) {
-        for (const item of unfoldedSectionWorkspaces(
-          current.recent,
-          current.foldedRecentProjectKeys,
-        )) {
-          keys.push(item.workspaceKey);
+        if (!current.recentCollapsed) {
+          for (const item of unfoldedSectionWorkspaces(
+            current.recent,
+            current.foldedRecentProjectKeys,
+          )) {
+            keys.push(item.workspaceKey);
+          }
         }
       }
-      if (current.projectsHidden) return keys;
+      if (current.workspacesPeek) {
+        keys.push(current.workspacesPeek.workspaceKey);
+        return keys;
+      }
+      if (current.workspacesCollapsed || current.projectsHidden) return keys;
       const policy = current.visibilityPolicy;
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       for (const project of current.unpinnedProjects) {
-        if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
-          continue;
-        }
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
           items: project.workspaces,
           selection,
           expanded: current.expandedProjectKeys.has(project.viewKey),
+          collapsed: current.collapsedProjectKeys.has(project.viewKey),
           policy,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -3144,7 +3211,8 @@ function ProjectModeList({
     [renderProjectBlock],
   );
 
-  const renderPinnedChatRow = useCallback(
+  // A row that names its project, for rows with no project header above them.
+  const renderLabelledRow = useCallback(
     (
       workspace: SidebarWorkspacePlacement,
       input?: {
@@ -3197,8 +3265,8 @@ function ProjectModeList({
 
   const renderSectionRow = useCallback(
     (workspace: SidebarWorkspacePlacement) =>
-      renderPinnedChatRow(workspace, { underProjectLabel: true }),
-    [renderPinnedChatRow],
+      renderLabelledRow(workspace, { underProjectLabel: true }),
+    [renderLabelledRow],
   );
 
   const renderPinnedChat = useCallback(
@@ -3208,13 +3276,13 @@ function ProjectModeList({
       isActive,
       dragHandleProps,
     }: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => {
-      return renderPinnedChatRow(workspace, {
+      return renderLabelledRow(workspace, {
         drag,
         isDragging: isActive,
         dragHandleProps,
       });
     },
-    [renderPinnedChatRow],
+    [renderLabelledRow],
   );
 
   const projectList = (
@@ -3243,10 +3311,10 @@ function ProjectModeList({
       <>
         <View style={styles.showMoreRow}>
           <View style={styles.showMoreToggle}>
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={!projectsHidden}
-              onPress={toggleShowAllProjects}
               hiddenCount={hiddenProjectWorkspaceCount}
+              onPress={toggleShowAllProjects}
               testID="sidebar-projects-show-more"
             />
           </View>
@@ -3259,53 +3327,59 @@ function ProjectModeList({
     projectBody = projectList;
   }
 
-  /* The header carries the display menu, which is the only way back out of a filter, so it
-    stays for as long as a filter is what emptied the list. It is absent only when the
-    sidebar is genuinely empty, where a section heading would sit over nothing.
-    Every filter that can empty this branch needs a term here: a project filter pinned to a
-    project whose chats are all pinned leaves `unpinnedProjects` empty, and without its term
-    the header would go with it, taking the only route back to the filter page. */
-  const listHeader =
-    unpinnedProjects.length > 0 ||
-    hasActiveHostFilter ||
-    hasActiveProjectFilter ||
-    sidebarFilterEmpty
-      ? listHeaderComponent
-      : null;
+  const showWorkspacesHeader = shouldShowWorkspacesHeader({
+    projects: unpinnedProjects.length,
+    sections: favorites.length + pinnedChats.length + recent.length,
+    filtered: hasActiveHostFilter || hasActiveProjectFilter || sidebarFilterEmpty,
+  });
+  const headerOnTop = isRustDaemonAdapterBuild && showWorkspacesHeader;
+  const rules = sectionRules({
+    headerOnTop,
+    favorites: favorites.length > 0,
+    pinned: pinnedChats.length > 0,
+    recent: recent.length > 0,
+  });
+  const workspacesPeekBody = workspacesPeek ? (
+    <SidebarSectionBody first="row" last="row">
+      {renderLabelledRow(workspacesPeek)}
+    </SidebarSectionBody>
+  ) : null;
 
-  const content = (
-    <>
-      {/* Rust builds: the header heads every section, since all of them are workspaces. */}
-      {isRustDaemonAdapterBuild ? listHeader : null}
-      <SidebarSectionList
-        title={t("rustV2.workspaceList.favorites")}
-        testID="sidebar-favorites-section"
-        section="favorites"
-        collapsed={favoritesCollapsed}
-        onToggle={toggleFavoritesCollapsed}
-        groups={favorites}
-        renderRow={renderSectionRow}
-        foldedProjectKeys={foldedFavoriteProjectKeys}
-        onToggleProjectFold={toggleSectionProjectFold}
-        projectIconByProjectViewKey={projectIconByProjectViewKey}
-        projectByViewKey={projectByViewKey}
-        indicatorByViewKey={favoritesIndicatorByViewKey}
-        supportsMultiplicityByServerId={supportsMultiplicityByServerId}
-        activeWorkspaceSelection={activeWorkspaceSelection}
-        onWorkspacePress={onWorkspacePress}
-        onWorktreeCreated={handleWorktreeCreated}
-      />
-      {pinnedChats.length > 0 ? (
-        <View style={styles.pinnedSection} testID="sidebar-pinned-section">
-          <SidebarSectionHeader
-            title={t("sidebar.pinned.title")}
-            collapsed={pinnedCollapsed}
-            onToggle={togglePinnedCollapsed}
-            testID="sidebar-pinned-section-header"
-          />
-          {pinnedCollapsed ? null : (
-            <>
-              {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
+  const favoritesSection = (
+    <SidebarSectionList
+      title={t("rustV2.workspaceList.favorites")}
+      testID="sidebar-favorites-section"
+      section="favorites"
+      ruled={rules.favorites}
+      collapsed={favoritesCollapsed}
+      onToggle={toggleFavoritesCollapsed}
+      groups={favorites}
+      renderRow={renderSectionRow}
+      foldedProjectKeys={foldedFavoriteProjectKeys}
+      onToggleProjectFold={toggleSectionProjectFold}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      projectByViewKey={projectByViewKey}
+      indicatorByViewKey={favoritesIndicatorByViewKey}
+      supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+      activeWorkspaceSelection={activeWorkspaceSelection}
+      onWorkspacePress={onWorkspacePress}
+      onWorktreeCreated={handleWorktreeCreated}
+    />
+  );
+  const pinnedSection =
+    pinnedChats.length > 0 ? (
+      <View testID="sidebar-pinned-section">
+        <SidebarSectionHeader
+          title={t("sidebar.pinned.title")}
+          collapsed={pinnedCollapsed}
+          onToggle={togglePinnedCollapsed}
+          ruled={rules.pinned}
+          testID="sidebar-pinned-section-header"
+        />
+        {pinnedCollapsed && !leadingPinnedChat ? null : (
+          <SidebarSectionBody first="row" last={canTogglePinnedChats ? "link" : "row"}>
+            {leadingPinnedChat ? renderLabelledRow(leadingPinnedChat) : null}
+            {pinnedCollapsed ? null : (
               <DraggableList
                 testID="sidebar-pinned-list"
                 data={visiblePinnedChats}
@@ -3320,65 +3394,166 @@ function ProjectModeList({
                 gestureHostPresented={dragGestureHostActive}
                 containerStyle={styles.workspaceListContainer}
               />
-              {canTogglePinnedChats ? (
-                <SidebarGroupToggleRow
-                  expanded={pinnedChatsExpanded}
-                  onPress={togglePinnedChatsExpanded}
-                  testID="sidebar-pinned-show-more"
-                />
-              ) : null}
-            </>
-          )}
-        </View>
-      ) : null}
-      <SidebarSectionList
-        title={t("rustV2.workspaceList.recent")}
-        testID="sidebar-recent-section"
-        section="recent"
-        collapsed={recentCollapsed}
-        onToggle={toggleRecentCollapsed}
-        groups={recent}
-        renderRow={renderSectionRow}
-        foldedProjectKeys={foldedRecentProjectKeys}
-        onToggleProjectFold={toggleSectionProjectFold}
-        projectIconByProjectViewKey={projectIconByProjectViewKey}
-        projectByViewKey={projectByViewKey}
-        indicatorByViewKey={recentIndicatorByViewKey}
-        supportsMultiplicityByServerId={supportsMultiplicityByServerId}
-        activeWorkspaceSelection={activeWorkspaceSelection}
-        onWorkspacePress={onWorkspacePress}
-        onWorktreeCreated={handleWorktreeCreated}
-      />
-      {isRustDaemonAdapterBuild ? null : listHeader}
-      {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
-      {listFooterComponent}
-      <SidebarToastClearance />
-    </>
+            )}
+            {canTogglePinnedChats ? (
+              <SidebarShowMoreLink
+                expanded={pinnedChatsExpanded}
+                hiddenCount={hiddenPinnedChatCount}
+                onPress={togglePinnedChatsExpanded}
+                testID="sidebar-pinned-show-more"
+              />
+            ) : null}
+          </SidebarSectionBody>
+        )}
+      </View>
+    ) : null;
+  const recentSection = (
+    <SidebarSectionList
+      title={t("rustV2.workspaceList.recent")}
+      testID="sidebar-recent-section"
+      section="recent"
+      ruled={rules.recent}
+      collapsed={recentCollapsed}
+      onToggle={toggleRecentCollapsed}
+      groups={recent}
+      renderRow={renderSectionRow}
+      foldedProjectKeys={foldedRecentProjectKeys}
+      onToggleProjectFold={toggleSectionProjectFold}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      projectByViewKey={projectByViewKey}
+      indicatorByViewKey={recentIndicatorByViewKey}
+      supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+      activeWorkspaceSelection={activeWorkspaceSelection}
+      onWorkspacePress={onWorkspacePress}
+      onWorktreeCreated={handleWorktreeCreated}
+    />
   );
+
+  const content = renderProjectModeSections({
+    favorites: favoritesSection,
+    pinned: pinnedSection,
+    recent: recentSection,
+    workspaces: sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody,
+    workspacesPeek: workspacesPeekBody,
+    showWorkspacesHeader,
+    headerOnTop,
+    workspacesHeaderRuled: rules.workspaces,
+    workspacesCollapsed,
+  });
 
   return (
     <View style={styles.container}>
-      {platformIsNative ? (
-        <NestableScrollContainer
-          {...nativeScrollGestureProps}
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-project-workspace-list-scroll"
-        >
-          {content}
-        </NestableScrollContainer>
-      ) : (
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-project-workspace-list-scroll"
-        >
-          {content}
-        </ScrollView>
-      )}
+      <SidebarListScroll
+        nativeScrollProps={nativeScrollGestureProps}
+        testID="sidebar-project-workspace-list-scroll"
+      >
+        {content}
+      </SidebarListScroll>
     </View>
+  );
+}
+
+/**
+ * The Workspaces header carries the display menu, which is the only way back out of a filter, so
+ * it stays for as long as a filter is what emptied the list. It is absent only when the sidebar is
+ * genuinely empty, where a section heading would sit over nothing. Every filter that can empty the
+ * list needs a term in `filtered`: a project filter pinned to a project whose chats are all pinned
+ * leaves no project rows, and without its term the header would go with it, taking the only route
+ * back to the filter page. Rust builds put the header above every section, so a row in any of
+ * them keeps it.
+ */
+function shouldShowWorkspacesHeader(input: {
+  projects: number;
+  sections: number;
+  filtered: boolean;
+}): boolean {
+  const rows = isRustDaemonAdapterBuild ? input.projects + input.sections : input.projects;
+  return rows > 0 || input.filtered;
+}
+
+/** A section header draws its rule unless nothing sits above it and the nav separator does. */
+function sectionRules(input: {
+  headerOnTop: boolean;
+  favorites: boolean;
+  pinned: boolean;
+  recent: boolean;
+}) {
+  return {
+    favorites: input.headerOnTop,
+    pinned: input.headerOnTop || input.favorites,
+    recent: input.headerOnTop || input.favorites || input.pinned,
+    workspaces: !input.headerOnTop && (input.favorites || input.pinned || input.recent),
+  };
+}
+
+/**
+ * Project mode's sections in order. Rust builds put the Workspaces header above every section,
+ * since all of them are workspaces, and folding it folds them all. Elsewhere it heads the project
+ * groups below Favorites, Pinned and Recent. A folded header keeps the open workspace's row.
+ */
+function renderProjectModeSections({
+  favorites,
+  pinned,
+  recent,
+  workspaces,
+  workspacesPeek,
+  showWorkspacesHeader,
+  headerOnTop,
+  workspacesHeaderRuled,
+  workspacesCollapsed,
+}: {
+  favorites: ReactNode;
+  pinned: ReactNode;
+  recent: ReactNode;
+  /** The project groups, or the empty state that stands in for them. */
+  workspaces: ReactNode;
+  workspacesPeek: ReactNode;
+  showWorkspacesHeader: boolean;
+  headerOnTop: boolean;
+  workspacesHeaderRuled: boolean;
+  workspacesCollapsed: boolean;
+}): ReactElement {
+  if (!showWorkspacesHeader) {
+    return (
+      <>
+        {favorites}
+        {pinned}
+        {recent}
+        {workspaces}
+      </>
+    );
+  }
+  // Rust builds open the project groups with the Show more link.
+  const workspacesBody = (
+    <SidebarSectionBody first={headerOnTop ? "link" : "groupHeader"}>
+      {workspaces}
+    </SidebarSectionBody>
+  );
+  if (headerOnTop) {
+    return (
+      <>
+        <WorkspacesSectionHeader ruled={false} />
+        {workspacesCollapsed ? (
+          workspacesPeek
+        ) : (
+          <>
+            {favorites}
+            {pinned}
+            {recent}
+            {workspacesBody}
+          </>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      {favorites}
+      {pinned}
+      {recent}
+      <WorkspacesSectionHeader ruled={workspacesHeaderRuled} />
+      {workspacesCollapsed ? workspacesPeek : workspacesBody}
+    </>
   );
 }
 
@@ -3386,16 +3561,9 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
   },
-  list: {
+  listArea: {
     flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: theme.spacing[2],
-    // Optical inset: aligns the visible Pinned/Workspaces glyph edge with the
-    // Schedules icon across the divider; their layout boxes have different insets.
-    paddingTop: 2,
-    // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
-    paddingBottom: theme.spacing[4],
+    minHeight: 0,
   },
   projectListContainer: {
     width: "100%",
@@ -3409,83 +3577,11 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-  pinnedSection: {
-    marginBottom: theme.spacing[1],
-  },
-  // Three times the gap a row keeps from its neighbour, so the break between two groups reads as
-  // a break rather than as one more row of pitch. Kept equal to `statusGroupBlockExpanded` — the
-  // two groupings are the same list under a different heading and must not breathe differently.
-  //
-  // Padding on the block rather than margin, and only while it has children: the gap belongs to
-  // the rows underneath the header, so a collapsed project gives it back and a column of collapsed
-  // headers closes up to the pitch of a list instead of staying spaced for content that is gone.
-  projectBlockExpanded: {
-    paddingBottom: theme.spacing[3],
-  },
   workspaceListContainer: {},
-  // Kept in step with `workspaceRow` above. It stands in a project's list where a workspace row
-  // would be, so it takes that row's geometry and both of its fills.
-  //
-  // The one departure is the extra left padding: it only ever renders under its project header, so
-  // the step in reads as belonging to that project. Padding rather than margin, so the hover and
-  // pressed fills stay the same box as every other row in the sidebar.
-  newWorkspaceGhostRow: {
-    minHeight: density.rowHeight,
-    marginBottom: theme.spacing[0.5],
-    paddingVertical: theme.spacing[2],
-    paddingLeft: theme.spacing[4],
-    paddingRight: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  newWorkspaceGhostRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  newWorkspaceGhostRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  // The width of a workspace row's status slot, so the label lands on the same rail as the
-  // titles above it.
-  newWorkspaceGhostIconSlot: {
-    width: densityIconBox("md"),
-    height: densityIconBox("md"),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  newWorkspaceGhostText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  newWorkspaceGhostTextHovered: {
-    fontSize: theme.fontSize.base,
-    minWidth: 0,
-    flexShrink: 1,
-    color: theme.colors.foreground,
-  },
+  // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
   projectRow: {
     position: "relative",
-    minHeight: density.rowHeight,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
-    marginBottom: theme.spacing[1],
-    flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  projectRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  projectRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   projectRowDragging: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
@@ -3521,13 +3617,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     flex: 1,
     minWidth: 0,
-  },
-  projectTitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    minWidth: 0,
-    flexShrink: 1,
   },
   projectActionButton: {
     flexDirection: "row",
@@ -3567,24 +3656,17 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: 2,
     flexShrink: 0,
-    // MoreVertical paints only around the center of its 14px SVG. Keep the 24px controls,
-    // but pull their painted edge through the unused view-box space onto the row rail.
-    marginRight: -6,
   },
   projectKebabButton: {
-    // Larger on touch so the kebab is an easy tap target. The negative margins keep its
-    // dots on the same rail as the 24px pointer box and the row at its 44px height.
+    // Larger on touch so the kebab is an easy tap target. The negative margin keeps the row at
+    // its 44px height.
     width: bySizing({ touch: 32, pointer: 24 }),
     height: bySizing({ touch: 32, pointer: 24 }),
-    marginRight: bySizing({ touch: -4, pointer: 0 }),
     marginVertical: bySizing({ touch: -4, pointer: 0 }),
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-  },
-  projectKebabButtonHidden: {
-    opacity: 0,
   },
   projectKebabButtonHovered: {
     backgroundColor: theme.colors.interactionHighlight,
@@ -3615,7 +3697,7 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[0.5],
     paddingVertical: theme.spacing[2],
     paddingLeft: theme.spacing[2],
-    paddingRight: theme.spacing[3],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
     flexDirection: "column",
     alignItems: "stretch",

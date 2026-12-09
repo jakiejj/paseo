@@ -1,5 +1,5 @@
 import { recordFeatureUse } from "@/feature-usage";
-import type { WorkspaceSort } from "@/projects/workspace-structure";
+import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
   useAppSettings,
@@ -27,8 +27,8 @@ export interface SidebarDisplayPreferences {
   showBackground: boolean;
   toggleBackground: () => void;
   grouping: SidebarGroupMode;
-  workspaceSort: WorkspaceSort;
-  setWorkspaceSort: (sort: WorkspaceSort) => void;
+  workspaceSort: SidebarSort;
+  setWorkspaceSort: (sort: SidebarSort) => void;
   setGrouping: (mode: SidebarGroupMode) => void;
   titleSource: WorkspaceTitleSource;
   setTitleSource: (source: WorkspaceTitleSource) => void;
@@ -69,7 +69,7 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSortState = useSidebarViewStore((state) => state.setWorkspaceSort);
   const setWorkspaceSort = useCallback(
-    (sort: WorkspaceSort) => {
+    (sort: SidebarSort) => {
       recordFeatureUse("sidebar.sort");
       setWorkspaceSortState(sort);
     },

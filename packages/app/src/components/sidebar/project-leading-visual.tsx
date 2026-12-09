@@ -1,9 +1,9 @@
+import type { ReactNode } from "react";
 import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
+import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { HostConnectionDot } from "@/components/host-status-dot";
 import type { HostDotStatus } from "@/components/sidebar/folded-project-status";
@@ -59,8 +59,8 @@ const needsInputColorMapping = (theme: Theme) => ({
 });
 
 /**
- * Leading slot of a sidebar project row: chevron on hover, archive spinner while removing,
- * otherwise the project icon carrying the project's aggregate workspace status.
+ * Leading slot of a sidebar project row: archive spinner while removing, otherwise the project
+ * icon carrying the project's aggregate workspace status.
  */
 export function ProjectLeadingVisual({
   displayName,
@@ -68,8 +68,6 @@ export function ProjectLeadingVisual({
   statusBucket,
   projectViewKey,
   backdrop,
-  chevron = null,
-  showChevron = false,
   isArchiving = false,
 }: {
   displayName: string;
@@ -79,18 +77,8 @@ export function ProjectLeadingVisual({
   projectViewKey: string;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
-  chevron?: "expand" | "collapse" | null;
-  showChevron?: boolean;
   isArchiving?: boolean;
 }) {
-  if (showChevron && chevron !== null) {
-    return (
-      <View style={styles.projectLeadingVisualSlot}>
-        <ProjectInlineChevron chevron={chevron} />
-      </View>
-    );
-  }
-
   if (isArchiving) {
     return (
       <View style={styles.projectLeadingVisualSlot} testID="project-status-indicator-archiving">
@@ -138,6 +126,7 @@ export function ProjectStatusIndicator({
   hostName = null,
   backdrop,
   loading = false,
+  archived = false,
   testID,
 }: {
   iconDataUri: string | null;
@@ -150,6 +139,8 @@ export function ProjectStatusIndicator({
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
+  /** An archived workspace has no status: no badge, and the icon recedes with the row. */
+  archived?: boolean;
   testID?: string;
 }) {
   const placeholderInitial = projectIconPlaceholderLabelFromDisplayName(displayName)
@@ -161,10 +152,15 @@ export function ProjectStatusIndicator({
   const badgeBucket = loading ? "running" : statusBucket;
   const badgeContent = getProjectStatusBadgeContent(badgeBucket);
   const badgeKind = projectStatusBadgeKind({ statusBucket, hostDot, loading });
-  const bucketBadge =
-    badgeContent === null || badgeBucket === null ? null : (
+  // An archived workspace has no status, so its corner stays empty.
+  let cornerBadge: ReactNode = null;
+  if (!archived && badgeKind === "host" && hostDot) {
+    cornerBadge = <ProjectHostBadge hostDot={hostDot} hostName={hostName} backdrop={backdrop} />;
+  } else if (!archived && badgeContent !== null && badgeBucket !== null) {
+    cornerBadge = (
       <ProjectStatusBadge content={badgeContent} statusBucket={badgeBucket} backdrop={backdrop} />
     );
+  }
 
   return (
     <View
@@ -177,16 +173,14 @@ export function ProjectStatusIndicator({
       }
     >
       <View style={styles.projectIconBox}>
-        <ProjectIcon
-          iconDataUri={iconDataUri}
-          placeholderInitial={placeholderInitial}
-          projectViewKey={projectViewKey}
-        />
-        {badgeKind === "host" && hostDot ? (
-          <ProjectHostBadge hostDot={hostDot} hostName={hostName} backdrop={backdrop} />
-        ) : (
-          bucketBadge
-        )}
+        <View style={archived && archivedRowRecedes(backdrop) && archivedMarkStyles.receded}>
+          <ProjectIcon
+            iconDataUri={iconDataUri}
+            placeholderInitial={placeholderInitial}
+            projectViewKey={projectViewKey}
+          />
+        </View>
+        {cornerBadge}
       </View>
     </View>
   );
@@ -291,16 +285,6 @@ function ProjectIcon({
       uniProps={projectIconProps}
     />
   );
-}
-
-function ProjectInlineChevron({ chevron }: { chevron: "expand" | "collapse" | null }) {
-  if (chevron === null) {
-    return null;
-  }
-  if (chevron === "collapse") {
-    return <ChevronDown size={14} color="#9ca3af" />;
-  }
-  return <ChevronRight size={14} color="#9ca3af" />;
 }
 
 function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle {

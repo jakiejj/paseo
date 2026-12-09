@@ -158,18 +158,19 @@ import {
 } from "@/screens/workspace/workspace-route-state";
 import {
   canSyncVisibleAgents,
-  usePostRestoreWorkspaceRouteState,
-} from "@/screens/workspace/use-post-restore-handoff";
+  usePostUnarchiveWorkspaceRouteState,
+} from "@/screens/workspace/use-post-unarchive-handoff";
 import {
-  type PostRestoreRevealHolds,
-  PostRestoreRevealHoldsProvider,
-} from "@/screens/workspace/post-restore-reveal-holds";
+  type PostUnarchiveRevealHolds,
+  PostUnarchiveRevealHoldsProvider,
+} from "@/screens/workspace/post-unarchive-reveal-holds";
 import {
   renderWorkspaceRouteGate,
   WorkspaceLoading,
 } from "@/screens/workspace/workspace-route-state-views";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
+import { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "@/archived-workspaces";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -450,6 +451,7 @@ interface WorkspaceHeaderTitleBarProps {
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
   normalizedServerId: string;
+  normalizedWorkspaceId: string;
   showWorkspaceSetup: boolean;
   importAgentDisabled: boolean;
   copyPathDisabled: boolean;
@@ -466,6 +468,7 @@ function WorkspaceHeaderTitleBar({
   isSubtitleDistinct,
   currentBranchName,
   normalizedServerId,
+  normalizedWorkspaceId,
   showWorkspaceSetup,
   importAgentDisabled,
   copyPathDisabled,
@@ -494,6 +497,8 @@ function WorkspaceHeaderTitleBar({
       {actionsInBar ? null : (
         <View style={styles.compactHeaderMenuCluster}>
           <WorkspaceHeaderMenuDesktop
+            normalizedServerId={normalizedServerId}
+            normalizedWorkspaceId={normalizedWorkspaceId}
             currentBranchName={currentBranchName}
             showWorkspaceSetup={showWorkspaceSetup}
             importAgentDisabled={importAgentDisabled}
@@ -723,6 +728,7 @@ function useResolvedWorkspaceRouteState(input: {
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
   recovery: WorkspaceRecoveryModel;
+  isLookingUpArchive: boolean;
 }): WorkspaceRouteState {
   const hostSnapshot = useHostRuntimeSnapshot(input.serverId);
   const hasRestoredCachedDirectory = useSessionStore(
@@ -739,6 +745,7 @@ function useResolvedWorkspaceRouteState(input: {
         hasHydratedWorkspaces: input.hasHydratedWorkspaces,
         hasRestoredCachedDirectory,
         recovery: input.recovery,
+        isLookingUpArchive: input.isLookingUpArchive,
       }),
     [
       input.hostName,
@@ -749,16 +756,21 @@ function useResolvedWorkspaceRouteState(input: {
       input.hasHydratedWorkspaces,
       hasRestoredCachedDirectory,
       input.recovery,
+      input.isLookingUpArchive,
     ],
   );
 }
 
-function shouldInspectWorkspaceRecovery(
-  hasHydratedWorkspaces: boolean,
-  workspace: WorkspaceDescriptor | null,
-  pendingOpenTarget: WorkspaceTabTarget | null,
-): boolean {
-  return pendingOpenTarget?.kind === "agent" && hasHydratedWorkspaces && workspace === null;
+function shouldInspectWorkspaceRecovery(input: {
+  hasHydratedWorkspaces: boolean;
+  workspace: WorkspaceDescriptor | null;
+  pendingOpenTarget: WorkspaceTabTarget | null;
+  archive: ArchivedWorkspaceLookup;
+}): boolean {
+  if (!input.hasHydratedWorkspaces || input.workspace !== null) return false;
+  // A lookup the host failed leaves the question open, and inspection can ask it again.
+  if (input.archive.workspace !== null || input.archive.failed) return true;
+  return input.pendingOpenTarget?.kind === "agent";
 }
 
 function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
@@ -1168,14 +1180,20 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaces,
     workspaceExists: workspaceDescriptor !== null,
   });
+  const archive = useArchivedWorkspace(
+    workspaceDescriptor
+      ? null
+      : { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId },
+  );
   const workspaceRecovery = useWorkspaceRecovery({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
-    enabled: shouldInspectWorkspaceRecovery(
+    enabled: shouldInspectWorkspaceRecovery({
       hasHydratedWorkspaces,
-      workspaceDescriptor,
+      workspace: workspaceDescriptor,
       pendingOpenTarget,
-    ),
+      archive,
+    }),
   });
 
   const selectWorkspaceAgentVisibility = useMemo(
@@ -1267,6 +1285,7 @@ function WorkspaceScreenContent({
     workspace: workspaceDescriptor,
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
+    isLookingUpArchive: archive.pending,
   });
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
     isCheckoutStatusLoading,
@@ -1464,7 +1483,7 @@ function WorkspaceScreenContent({
     isHoldingHandoff,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
-  } = usePostRestoreWorkspaceRouteState({
+  } = usePostUnarchiveWorkspaceRouteState({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
     persistenceKey,
@@ -2838,11 +2857,12 @@ function WorkspaceScreenContent({
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
     state: displayedWorkspaceRouteState,
+    isRouteFocused,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
-      onRecoverWorkspace: workspaceRecovery.restore,
+      onUnarchiveWorkspace: workspaceRecovery.unarchive,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,
     },
   });
@@ -2954,6 +2974,7 @@ function WorkspaceScreenContent({
                 isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
                 currentBranchName={currentBranchName}
                 normalizedServerId={normalizedServerId}
+                normalizedWorkspaceId={normalizedWorkspaceId}
                 showWorkspaceSetup={showWorkspaceSetup}
                 importAgentDisabled={!canOpenImportSheet}
                 copyPathDisabled={!workspaceDirectory}
@@ -2976,6 +2997,7 @@ function WorkspaceScreenContent({
       headerRight,
       isWorkspaceHeaderLoading,
       normalizedServerId,
+      normalizedWorkspaceId,
       openImportSheet,
       showScreenHeader,
       showWorkspaceSetup,
@@ -3471,7 +3493,7 @@ function WorkspaceScreenContent({
   );
 
   return (
-    <PostRestoreOverlayShell
+    <PostUnarchiveOverlayShell
       isHoldingHandoff={isHoldingHandoff}
       revealHolds={revealHolds}
       overlay={gatedWorkspaceScreen}
@@ -3490,12 +3512,12 @@ function WorkspaceScreenContent({
       >
         {renderedWorkspaceScreen}
       </WorkspaceMarkdownLinks>
-    </PostRestoreOverlayShell>
+    </PostUnarchiveOverlayShell>
   );
 }
 
-/** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
-function PostRestoreOverlayShell({
+/** Keeps mounted workspace chrome hidden beneath the unarchiving gate during layout settle. */
+function PostUnarchiveOverlayShell({
   isHoldingHandoff,
   revealHolds,
   overlay,
@@ -3504,7 +3526,7 @@ function PostRestoreOverlayShell({
   children,
 }: {
   isHoldingHandoff: boolean;
-  revealHolds: PostRestoreRevealHolds;
+  revealHolds: PostUnarchiveRevealHolds;
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
@@ -3512,17 +3534,19 @@ function PostRestoreOverlayShell({
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postRestoreOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost}>
       {showContent ? (
         <View
           style={
-            isHoldingHandoff ? styles.postRestoreHiddenContent : styles.postRestoreVisibleContent
+            isHoldingHandoff
+              ? styles.postUnarchiveHiddenContent
+              : styles.postUnarchiveVisibleContent
           }
           pointerEvents={isHoldingHandoff ? "none" : "auto"}
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostRestoreRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
+          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
             <WorkspaceContentProviders
               key={workspaceKey}
               workspaceKey={workspaceKey}
@@ -3530,10 +3554,10 @@ function PostRestoreOverlayShell({
             >
               {children}
             </WorkspaceContentProviders>
-          </PostRestoreRevealHoldsProvider>
+          </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}
-      {overlay ? <View style={styles.postRestoreOverlay}>{overlay}</View> : null}
+      {overlay ? <View style={styles.postUnarchiveOverlay}>{overlay}</View> : null}
     </View>
   );
 }
@@ -3765,23 +3789,23 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
   },
-  postRestoreOverlayHost: {
+  postUnarchiveOverlayHost: {
     flex: 1,
     minHeight: 0,
     position: "relative",
     // Isolate the overlay stacking context so the left sidebar overlay stays above gated screens on web.
     zIndex: 0,
   },
-  postRestoreVisibleContent: {
+  postUnarchiveVisibleContent: {
     flex: 1,
     minHeight: 0,
   },
-  postRestoreHiddenContent: {
+  postUnarchiveHiddenContent: {
     flex: 1,
     minHeight: 0,
     ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
   },
-  postRestoreOverlay: {
+  postUnarchiveOverlay: {
     ...StyleSheet.absoluteFill,
     zIndex: 1,
     backgroundColor: theme.colors.surface0,

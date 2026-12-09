@@ -178,6 +178,7 @@ export function openRemoteHostForm(options: {
 export interface AddHostOptions {
   method?: AddHostMethod;
   onAdded?: (serverId: string) => void;
+  onDismiss?: () => void;
   /** Fills in the ET tunnel step's address (Add cluster given an et:// address). */
   etAddress?: string;
 }
@@ -215,11 +216,13 @@ export function createAddHostFlow() {
         step.setState({ method: "etTunnel" });
       },
       close() {
-        if (store.getState().session === session) store.setState({ session: null });
+        if (store.getState().session !== session) return;
+        store.setState({ session: null });
+        options.onDismiss?.();
       },
       complete({ serverId }: { serverId: string }) {
         if (store.getState().session !== session) return;
-        session.close();
+        store.setState({ session: null });
         options.onAdded?.(serverId);
       },
     };

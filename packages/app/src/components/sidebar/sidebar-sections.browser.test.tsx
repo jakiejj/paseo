@@ -350,7 +350,10 @@ describe("sidebar sections", () => {
 
   it("orders project rows by the timestamp shown for Last prompt and Last turn", async () => {
     click("sidebar-projects-show-more");
-    act(() => useSidebarViewStore.setState({ workspaceSort: "lastPrompt", recentWindow: "off" }));
+    // A block body: a persisted store's setState returns its write, and act would await it.
+    act(() => {
+      useSidebarViewStore.setState({ workspaceSort: "lastPrompt", recentWindow: "off" });
+    });
     update([
       workspace("touched", "alpha", {
         lastUserMessageAt: new Date(NOW - 7 * HOUR),
@@ -370,7 +373,9 @@ describe("sidebar sections", () => {
       expect(time("old-a")).toBe("5h");
       expect(time("touched")).toBe("7h");
     });
-    act(() => useSidebarViewStore.getState().setWorkspaceSort("lastTurn"));
+    act(() => {
+      useSidebarViewStore.getState().setWorkspaceSort("lastTurn");
+    });
     await vi.waitFor(() => {
       expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf("old-a"));
       expect(time("touched")).toBe("2h");
@@ -711,7 +716,8 @@ describe("sidebar sections", () => {
     spy.mockRestore();
   });
 
-  it("every section header carries the kebab, as Show more's headers do", () => {
+  // A pointer reaches the project menu by right-click; the kebab is for touch screens only.
+  it("every section header opens the project menu, as Show more's headers do", () => {
     const groups = document.querySelectorAll<HTMLElement>(
       '[data-testid^="sidebar-favorites-section-header-project-"]',
     );
@@ -720,7 +726,16 @@ describe("sidebar sections", () => {
       const viewKey = header.dataset.testid!.slice(
         "sidebar-favorites-section-header-project-".length,
       );
-      expect(byTestId(`sidebar-project-kebab-${viewKey}`)).not.toBeNull();
+      const row = header.querySelector<HTMLElement>(
+        `[data-testid="sidebar-project-row-${viewKey}"]`,
+      );
+      expect(row).not.toBeNull();
+      act(() => {
+        row!.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+        );
+      });
+      expect(byTestId(`sidebar-project-context-menu-${viewKey}`)).not.toBeNull();
     }
   });
 });

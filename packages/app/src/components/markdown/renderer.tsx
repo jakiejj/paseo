@@ -50,6 +50,7 @@ import {
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
+import { useMarkdownOccurrenceContext } from "./occurrence-context";
 
 import { MermaidFence, splitMermaidFences } from "./fence/mermaid";
 
@@ -96,6 +97,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
+  occurrenceKey?: string;
   /** Native only: extra items in the text selection menu. */
   contextMenuItems?: TextContextMenuItem[];
   /**
@@ -115,7 +118,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const [split] = useState(createStreamingMarkdownSplitter);
   const [stabilizeTail] = useState(() => createStreamingMarkdownStabilizer().stabilize);
   // Head and tail are one message: an image keeps its acquisition when its block moves into the head.
-  const imageOccurrence = useId();
+  const ownOccurrence = useId();
+  const occurrenceContext = useMarkdownOccurrenceContext();
+  const imageOccurrence = props.occurrenceKey ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
@@ -219,6 +224,7 @@ const MarkdownPart = memo(function MarkdownPart({
   forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
+  occurrenceKey: _occurrenceKey,
   imageOccurrence,
   contextMenuItems,
   onTextSelectionChange,

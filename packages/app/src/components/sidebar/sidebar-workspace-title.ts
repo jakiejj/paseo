@@ -40,10 +40,7 @@ export function resolveSidebarWorkspaceAccessibilityLabel(input: {
 
 /** The row title: the workspace's own title, or `host · folder` when its group spans placements. */
 export function resolveSidebarRowTitle(input: {
-  workspace: Pick<
-    SidebarWorkspaceEntry,
-    "name" | "currentBranch" | "workspaceDirectory" | "spansPlacements"
-  >;
+  workspace: Pick<SidebarWorkspaceEntry, "name" | "currentBranch">;
   workspaceTitleSource: WorkspaceTitleSource;
   hostBadge?: Pick<HostBadgeModel, "label"> | null;
 }): string {

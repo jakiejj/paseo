@@ -380,6 +380,9 @@ const StoredWorkspaceSchema = z.strictObject({
   // Required, with null for a daemon that does not send it: a row cached without the key would
   // restore as "waiting on nothing" and the current cursor would never bring the count back.
   waitingOn: z.number().int().nonnegative().nullable(),
+  // Required for the same reason as waitingOn: a row cached without it would restore with no
+  // heartbeats under a current cursor.
+  heartbeatCount: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -756,7 +759,7 @@ function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
-  if (agent.turn.phase === "idle") return { phase: "idle" };
+  if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
     phase: "open",
     turnId: agent.turn.turnId,
@@ -861,6 +864,7 @@ function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
     createdAt: stored.createdAt ?? undefined,
     waitingOn: stored.waitingOn ?? undefined,
     latestTab: stored.latestTab ?? undefined,
+    heartbeatCount: stored.heartbeatCount ?? undefined,
   });
 }
 
@@ -889,6 +893,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     waitingOn: workspace.waitingOn ?? null,
+    heartbeatCount: workspace.heartbeatCount ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,
