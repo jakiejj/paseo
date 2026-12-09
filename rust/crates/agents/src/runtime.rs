@@ -16,11 +16,11 @@ use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::{BoxFuture, Shared};
 use futures::stream::BoxStream;
-use paseo_core::attention;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::project_config::ProjectConfig;
 use paseo_core::services::LlmService;
 use paseo_core::{ApiError, ApiResult, Ctx, SubEvent, agent_ref, internal};
+use paseo_core::{agent_api, attention};
 use paseo_protocol::CollectionDelta;
 use paseo_protocol::types::{
     Agent, AgentStatus, AttentionKind, TimelineItem, TimelineKind, Workspace,
@@ -1906,9 +1906,10 @@ impl AgentRt {
         }
     }
 
+    /// Through the agent's events: the daemon applies them to its table.
     async fn clear_attention(&self, agent_id: &str, kinds: &[AttentionKind]) -> ApiResult<()> {
         for k in kinds {
-            attention::clear(&self.ctx, None, Some(agent_id.to_string()), Some(*k)).await?;
+            attention::clear_for_agent(&self.ctx, agent_id, Some(*k)).await;
         }
         Ok(())
     }
@@ -2027,13 +2028,21 @@ impl AgentRt {
                         st.agent.title.clone(),
                     );
                     drop(st);
-                    let _ =
-                        attention::raise(&self.ctx, AttentionKind::AgentError, &id, &ws, &title)
-                            .await;
-                    self.ctx.events.emit(
+                    attention::raise_for_agent(
+                        &self.ctx,
+                        AttentionKind::AgentError,
+                        &id,
+                        &ws,
+                        &title,
+                    )
+                    .await;
+                    agent_api::record(
+                        &self.ctx,
+                        &id,
                         "agent.error",
                         json!({"agent_id": id, "workspace_id": ws, "message": message}),
-                    );
+                    )
+                    .await;
                     return;
                 }
             };
@@ -2055,10 +2064,13 @@ impl AgentRt {
             // for this. `rev` is the saved turn-end item's (the last rev
             // written): `agent.rewind {files}` finds the checkpoint of the
             // last turn it keeps by it.
-            self.ctx.events.emit(
+            agent_api::record(
+                &self.ctx,
+                &st.agent.id,
                 "agent.turn_finished",
                 json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason, "rev": st.rev}),
-            );
+            )
+            .await;
             if let Some(next) = self.pop_queue(&mut st).await {
                 if next.switch.is_some() {
                     // Its provider switch first; that task runs its turn.
@@ -2082,15 +2094,18 @@ impl AgentRt {
             if reason == "cancelled" {
                 return;
             }
-            self.ctx.events.emit(
+            agent_api::record(
+                &self.ctx,
+                &id,
                 "agent.finished",
                 json!({"agent_id": id, "workspace_id": ws, "title": title}),
-            );
+            )
+            .await;
             // Always raised: the app clears it when the user is looking at
             // the agent. An open timeline subscription says nothing about
             // that (the app keeps it after navigating away).
-            let _ =
-                attention::raise(&self.ctx, AttentionKind::AgentFinished, &id, &ws, &title).await;
+            attention::raise_for_agent(&self.ctx, AttentionKind::AgentFinished, &id, &ws, &title)
+                .await;
             return;
         }
     }
@@ -2960,7 +2975,7 @@ impl AgentRt {
             .await;
             let title = format!("{}: {title}", st.agent.title);
             // Under the lock, so an answer cannot clear it first.
-            let _ = attention::raise(
+            attention::raise_for_agent(
                 &self.ctx,
                 AttentionKind::PermissionPending,
                 &st.agent.id,
@@ -2971,10 +2986,13 @@ impl AgentRt {
             (st.agent.id.clone(), st.agent.workspace_id.clone(), title)
         };
         // Lifecycle hooks (`permission_requested`) need the workspace.
-        self.ctx.events.emit(
+        agent_api::record(
+            &self.ctx,
+            &agent_id,
             "agent.permission",
             json!({"agent_id": agent_id, "workspace_id": workspace_id, "title": title, "request_id": request_id}),
-        );
+        )
+        .await;
         Some((request_id, rx))
     }
 
@@ -3372,7 +3390,7 @@ impl AgentRt {
             .revoke_agent(&agent.id)
             .await
             .map_err(internal)?;
-        attention::clear(&self.ctx, None, Some(agent.id.clone()), None).await?;
+        attention::clear_for_agent(&self.ctx, &agent.id, None).await;
         Ok(agent)
     }
 
@@ -3546,7 +3564,7 @@ impl AgentRt {
     }
 
     async fn notify_recovery_error(&self, agent: &Agent, message: &str) {
-        let _ = attention::raise(
+        attention::raise_for_agent(
             &self.ctx,
             AttentionKind::AgentError,
             &agent.id,
@@ -3554,10 +3572,13 @@ impl AgentRt {
             &agent.title,
         )
         .await;
-        self.ctx.events.emit(
+        agent_api::record(
+            &self.ctx,
+            &agent.id,
             "agent.error",
             json!({"agent_id": agent.id, "workspace_id": agent.workspace_id, "message": message}),
-        );
+        )
+        .await;
     }
 
     /// Reserve the runtime before returning from startup so incoming calls
@@ -4191,10 +4212,13 @@ impl Agents {
         }
         tracing::info!(agent = %agent.id, provider = %agent.provider, "agent created");
         // Lifecycle hooks (`agent_started`) listen for this.
-        self.ctx.events.emit(
+        agent_api::record(
+            &self.ctx,
+            &agent.id,
             "agent.started",
             json!({"agent_id": agent.id, "workspace_id": agent.workspace_id, "provider": agent.provider}),
-        );
+        )
+        .await;
         Ok(rt)
     }
 
@@ -4297,13 +4321,25 @@ impl Agents {
                 rt.start_recovery(reprompt).await;
             }
         }
-        // No request survives a restart, so a `permission_pending` item left
-        // on an agent that was not mid-turn (an unanswered async question)
-        // is stale.
-        for a in attention::list(&self.ctx).await? {
-            if a.kind == AttentionKind::PermissionPending
-                && let Ok(rt) = self.runtime(&a.target).await
-            {
+        // No request survives a restart, so an open permission left on an
+        // agent that was not mid-turn (an unanswered async question) is
+        // stale, and so is its `permission_pending` item. The item may be in
+        // this process's table from before the daemon applied attention
+        // from agent events.
+        let mut orphaned: std::collections::BTreeSet<String> =
+            store::open_permission_agents(&self.ctx)
+                .await?
+                .into_iter()
+                .collect();
+        orphaned.extend(
+            attention::list(&self.ctx)
+                .await?
+                .into_iter()
+                .filter(|a| a.kind == AttentionKind::PermissionPending)
+                .map(|a| a.target),
+        );
+        for id in orphaned {
+            if let Ok(rt) = self.runtime(&id).await {
                 rt.close_orphaned_permissions().await;
             }
         }
@@ -4344,7 +4380,7 @@ impl Agents {
         };
         paseo_core::lock(&self.map).remove(&id);
         let _ = self.ctx.auth.revoke_agent(&id).await;
-        attention::clear(&self.ctx, None, Some(id.clone()), None).await?;
+        attention::clear_for_agent(&self.ctx, &id, None).await;
         self.ctx
             .changes
             .write(move |tx| {

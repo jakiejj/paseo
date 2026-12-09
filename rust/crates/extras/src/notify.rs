@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use paseo_core::agent_api::{AgentApi, Listener};
 use paseo_core::events::Event;
 use paseo_core::protocol::types::{AttentionKind, HostInfo};
 use paseo_core::services::WorkspaceService;
@@ -36,6 +37,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::NotifyConfig;
 
+/// The seen check, title lookups and POST of one notification.
+type Push = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// The agent events that notify.
+const AGENT_KINDS: &[&str] = &["agent.finished", "agent.permission", "agent.error"];
 /// Repeats of the same notification for one agent or terminal inside this window are dropped.
 const DEBOUNCE: Duration = Duration::from_secs(10);
 /// A finished, failed or blocked agent is pushed only if its attention item
@@ -66,8 +72,11 @@ pub struct Notifier {
     settings: Mutex<Settings>,
     /// Held across `apply`'s read, patch and store.
     apply_lock: tokio::sync::Mutex<()>,
-    /// Subscribed in `register`, before other crates start: agent recovery
-    /// emits `agent.error` for turns a restart cut off before `spawn` runs.
+    /// When `register` ran, before other crates start: agent recovery
+    /// records `agent.error` for turns a restart cut off before `spawn` runs,
+    /// and a first run follows agent events from here.
+    since_ms: i64,
+    /// Subscribed in `register`, for the same reason (terminal attention).
     rx: Mutex<Option<tokio::sync::broadcast::Receiver<Event>>>,
 }
 
@@ -155,6 +164,7 @@ pub fn register(
         opted_in: AtomicBool::new(opted_in),
         settings: Mutex::new(settings),
         apply_lock: tokio::sync::Mutex::new(()),
+        since_ms: paseo_core::ids::now_ms(),
         rx: Mutex::new(Some(ctx.events.subscribe())),
     });
     let st = n.clone();
@@ -507,9 +517,23 @@ impl Notifier {
         Ok(())
     }
 
-    /// Listen for agent events until the daemon stops, starting from those
-    /// emitted since `register`.
+    /// Listen until the daemon stops, starting from the events since
+    /// `register`. Agent events come through the agent interface, wherever
+    /// the runtime runs, and each is pushed once across daemon restarts and
+    /// replacements; terminal attention comes from this daemon's event bus.
     pub fn spawn(self: Arc<Self>) {
+        let n = self.clone();
+        paseo_core::agent_api::follow(
+            &self.ctx,
+            Listener::durable("notify", AGENT_KINDS).since(self.since_ms),
+            move |ev| {
+                let ev = Event {
+                    kind: ev.kind,
+                    data: ev.data,
+                };
+                n.clone().on_event(ev).unwrap_or_else(|| Box::pin(async {}))
+            },
+        );
         let mut rx = lock(&self.rx)
             .take()
             .unwrap_or_else(|| self.ctx.events.subscribe());
@@ -521,7 +545,13 @@ impl Notifier {
                     ev = rx.recv() => ev,
                 };
                 match ev {
-                    Ok(ev) => self.clone().on_event(ev),
+                    // Agent events come from `follow` above.
+                    Ok(ev) if ev.kind.starts_with("agent.") => {}
+                    Ok(ev) => {
+                        if let Some(push) = self.clone().on_event(ev) {
+                            tokio::spawn(push);
+                        }
+                    }
                     Err(RecvError::Lagged(n)) => tracing::warn!("notifier skipped {n} events"),
                     Err(RecvError::Closed) => return,
                 }
@@ -530,8 +560,8 @@ impl Notifier {
     }
 
     /// Filters synchronously (watched, debounce) so ordering is stable; the
-    /// seen check, the title lookups and the POST run in their own task.
-    fn on_event(self: Arc<Self>, ev: Event) {
+    /// returned push does the seen check, the title lookups and the POST.
+    fn on_event(self: Arc<Self>, ev: Event) -> Option<Push> {
         let data = ev.data.clone();
         let str_at = move |k: &str| data.get(k).and_then(Value::as_str).map(String::from);
         let terminal = ev.kind == "attention.raised"
@@ -546,19 +576,17 @@ impl Notifier {
                 Some("needs_input") => ("Terminal needs input", "keyboard"),
                 _ => ("Terminal waiting", "keyboard"),
             },
-            _ => return,
+            _ => return None,
         };
         if !self.enabled() {
-            return;
+            return None;
         }
         let target = if terminal {
             str_at("target")
         } else {
             str_at("agent_id")
         };
-        let Some(target) = target else {
-            return;
-        };
+        let target = target?;
         // A terminal's item is reused when its reason changes, so the reason
         // is part of the key: finished then needs_input is two pushes.
         let key = if terminal {
@@ -576,9 +604,9 @@ impl Notifier {
         let push_key = format!("{key}:{target}");
         // Agents wait for their attention item instead (see SEEN_GRACE).
         if (terminal && self.ctx.is_watched(&target)) || !self.debounce(&push_key) {
-            return;
+            return None;
         }
-        tokio::spawn(async move {
+        Some(Box::pin(async move {
             // The attention item this push is for: the raised one for a
             // terminal, the open one after the grace for an agent.
             let item = match seen_kind {
@@ -652,7 +680,7 @@ impl Notifier {
                     tracing::warn!(kind = %key, target = %target, "notification failed: {}", e.message)
                 }
             }
-        });
+        }))
     }
 
     fn debounce(&self, key: &str) -> bool {
@@ -697,23 +725,18 @@ impl Notifier {
     /// `<provider> finished in <workspace title>`: the provider's display
     /// name and the workspace title, never the agent's title.
     async fn body(&self, kind: &str, agent_id: &str, workspace_id: Option<String>) -> String {
-        let agent = self
-            .ctx
-            .call_internal::<Value>("agent.get", json!({"id": agent_id}))
-            .await
-            .ok();
-        let field = |k: &str| {
+        let agent = self.ctx.agent_get(&Caller::Internal, agent_id).await.ok();
+        let field = |f: fn(&paseo_core::agent_api::AgentView) -> &str| {
             agent
                 .as_ref()
-                .and_then(|a| a.get(k))
-                .and_then(Value::as_str)
+                .map(f)
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
         let workspace_id = workspace_id
             .filter(|w| !w.is_empty())
-            .or_else(|| field("workspace_id"));
-        let provider = match field("provider") {
+            .or_else(|| field(|a| &a.workspace_id));
+        let provider = match field(|a| &a.provider) {
             Some(p) => self.provider_name(&p).await,
             None => "Agent".into(),
         };
@@ -812,6 +835,7 @@ mod tests {
         )?;
         let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
         let mut reg = ctx.new_registry();
+        paseo_core::agent_api::register_events(&mut reg);
         let n = register(&ctx, &mut reg, reqwest::Client::new())?;
         ctx.install_registry(reg);
         n.clone().spawn();
@@ -831,8 +855,13 @@ mod tests {
             let ctx = ctx.clone();
             async move {
                 attention::raise(&ctx, AttentionKind::AgentFinished, agent, "", "").await?;
-                ctx.events
-                    .emit("agent.finished", json!({"agent_id": agent}));
+                paseo_core::agent_api::record(
+                    &ctx,
+                    agent,
+                    "agent.finished",
+                    json!({"agent_id": agent}),
+                )
+                .await;
                 anyhow::Ok(())
             }
         };
@@ -894,10 +923,12 @@ mod tests {
         )?;
         let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
         let mut reg = ctx.new_registry();
+        paseo_core::agent_api::register_events(&mut reg);
         let n = register(&ctx, &mut reg, reqwest::Client::new())?;
         ctx.install_registry(reg);
         attention::raise(&ctx, AttentionKind::AgentError, "agt_1", "", "").await?;
-        ctx.events.emit("agent.error", json!({"agent_id": "agt_1"}));
+        paseo_core::agent_api::record(&ctx, "agt_1", "agent.error", json!({"agent_id": "agt_1"}))
+            .await;
         n.clone().spawn();
         for _ in 0..200 {
             if !lock(&bodies).is_empty() {

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
-use paseo_core::{ApiError, ApiResult, Ctx, lock};
+use paseo_core::{ApiError, ApiResult, Caller, Ctx, lock};
 use paseo_plugin::UsageSource;
 use paseo_plugin::usage::{
     ProfileTarget, ProfileUsage, ProfileUsageReport, ScopeKind, UsageAccount, UsageReport,
@@ -716,18 +716,10 @@ fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-#[derive(Deserialize)]
-struct AgentInfo {
-    provider: String,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-/// An agent's provider and model, via `agent.get` (no dependency on paseo-agents).
+/// An agent's provider and model, through the agent interface.
 async fn agent_session(ctx: &Ctx, agent_id: &str) -> ApiResult<(String, Option<String>)> {
-    let a: AgentInfo = ctx
-        .call_internal("agent.get", json!({ "id": agent_id }))
-        .await?;
+    use paseo_core::agent_api::AgentApi;
+    let a = ctx.agent_get(&Caller::Internal, agent_id).await?;
     Ok((a.provider, a.model))
 }
 

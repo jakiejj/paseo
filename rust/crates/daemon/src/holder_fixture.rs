@@ -66,11 +66,6 @@ struct QueuePromptParams {
 /// `unavailable` ([`paseo_core::Registry::fence`]).
 const FENCED: &str = "not served while the agent session holder owns this home's agents";
 
-#[derive(Deserialize, JsonSchema)]
-struct WorkspaceParams {
-    workspace_id: String,
-}
-
 fn holder_error(error: anyhow::Error) -> ApiError {
     error.downcast::<ApiError>().unwrap_or_else(|error| {
         ApiError::unavailable(format!(
@@ -496,16 +491,6 @@ impl Front {
         for prefix in ["agent.", "provider.", "profiles."] {
             reg.fence(prefix, FENCED);
         }
-        reg.method(
-            "agent.archive_workspace",
-            MethodOpts::internal("Archive every live agent in a workspace"),
-            |_req, p: WorkspaceParams| async move {
-                Err::<Value, _>(ApiError::unavailable(format!(
-                    "cannot archive workspace {} while the agent session holder owns this home's agents",
-                    p.workspace_id
-                )))
-            },
-        );
         self.register_forwarded(reg);
     }
 }

@@ -1,5 +1,11 @@
 //! Attention (D5): one table for "something wants you". Feeds the app badge,
 //! notifications and the CLI. Topic `attention` is a collection keyed by id.
+//!
+//! The table is the daemon's. Terminals raise their items directly. The
+//! agent runtime records its raises and clears as `agent.attention` agent
+//! events ([`raise_for_agent`], [`clear_for_agent`]) and the daemon applies
+//! them ([`start_projection`]), whether the runtime runs in-process or in the
+//! agent session holder.
 
 use paseo_protocol::types::{Attention, AttentionKind, AttentionReason};
 use rusqlite::params;
@@ -8,6 +14,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use serde_json::json;
+
+use crate::agent_api::{self, AgentEvent, Listener};
 use crate::ids::{new_id, now_ms};
 use crate::registry::{Empty, MethodOpts, Registry};
 use crate::{ApiResult, Ctx, internal};
@@ -122,6 +131,71 @@ pub async fn clear(
         .await
         .map_err(internal)?;
     Ok(ids.len())
+}
+
+/// The agent event that carries the runtime's attention changes.
+pub const AGENT_ATTENTION: &str = "agent.attention";
+
+/// The agent runtime raises an item for `agent_id` (see the module docs).
+pub async fn raise_for_agent(
+    ctx: &Ctx,
+    kind: AttentionKind,
+    agent_id: &str,
+    workspace_id: &str,
+    title: &str,
+) {
+    let data = json!({
+        "op": "raise", "kind": kind, "target": agent_id,
+        "workspace_id": workspace_id, "title": title,
+    });
+    agent_api::record(ctx, agent_id, AGENT_ATTENTION, data).await;
+}
+
+/// The agent runtime clears `agent_id`'s items: one kind, or all of them.
+pub async fn clear_for_agent(ctx: &Ctx, agent_id: &str, kind: Option<AttentionKind>) {
+    let data = json!({"op": "clear", "kind": kind, "target": agent_id});
+    agent_api::record(ctx, agent_id, AGENT_ATTENTION, data).await;
+}
+
+/// Apply the agent runtime's attention changes to this daemon's table, in
+/// order. Call once, after the registry is installed.
+pub fn start_projection(ctx: &Ctx) {
+    let listener = Listener::durable("attention", &[AGENT_ATTENTION]).ordered();
+    let c = ctx.clone();
+    agent_api::follow(ctx, listener, move |ev| apply(c.clone(), ev));
+}
+
+async fn apply(ctx: Ctx, ev: AgentEvent) {
+    #[derive(Deserialize)]
+    struct Change {
+        op: String,
+        kind: Option<AttentionKind>,
+        target: String,
+        #[serde(default)]
+        workspace_id: String,
+        #[serde(default)]
+        title: String,
+    }
+    let c: Change = match serde_json::from_value(ev.data) {
+        Ok(c) => c,
+        Err(e) => return tracing::warn!("agent attention change unreadable: {e}"),
+    };
+    let res = match (c.op.as_str(), c.kind) {
+        ("raise", Some(kind)) => raise(&ctx, kind, &c.target, &c.workspace_id, &c.title)
+            .await
+            .map(drop),
+        ("clear", kind) => clear(&ctx, None, Some(c.target), kind).await.map(drop),
+        _ => Ok(()),
+    };
+    if let Err(e) = res {
+        tracing::warn!("agent attention change not applied: {}", e.message);
+    }
+}
+
+/// Until the projection applied every agent attention change recorded so
+/// far in `ctx`'s own log (in-process runtimes; tests). Immediate without one.
+pub async fn settled(ctx: &Ctx) -> ApiResult<()> {
+    agent_api::settled(ctx, "attention").await
 }
 
 pub async fn list(ctx: &Ctx) -> ApiResult<Vec<Attention>> {

@@ -26,6 +26,9 @@ mod holder_cutover;
 #[cfg(unix)]
 #[path = "upgrade/holder_enable.rs"]
 mod holder_enable;
+#[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
+#[path = "upgrade/holder_events.rs"]
+mod holder_events;
 #[cfg(all(
     unix,
     feature = "holder-fixture",
@@ -137,6 +140,8 @@ fn main() -> ExitCode {
         ("holder_config_cuts_over_on_upgrade", 15),
         #[cfg(unix)]
         ("holder_config_cutover_hands_back", 16),
+        #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
+        ("holder_fixture_delivers_agent_events", 21),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -180,6 +185,8 @@ fn main() -> ExitCode {
                 15 => holder_enable::cuts_over_on_upgrade().await,
                 #[cfg(unix)]
                 16 => holder_enable::hands_back_after_cutover().await,
+                #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
+                21 => holder_events::delivers_agent_events().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

@@ -93,6 +93,8 @@ impl Setup<'_> {
         config.home = tmp.path().join("home");
         let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
         let mut reg = ctx.new_registry();
+        // Where the agent runtime records its events (turn checkpoints).
+        paseo_core::agent_api::register_events(&mut reg);
         paseo_workspaces::init(&ctx, &mut reg).await?;
         extra(&mut reg);
         ctx.install_registry(reg);

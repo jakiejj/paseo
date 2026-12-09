@@ -34,11 +34,20 @@ pub(super) fn command(home: &Path, args: &[&str]) -> Command {
         .args(args)
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("PASEO")))
+        // Not the agent shims of a Paseo this test may run under: a shim
+        // waits for the working-copy lock the daemon holds while it runs jj.
+        .env("PATH", path_without_shims())
         .env("HOME", home)
         .env("PASEO_RS_HOME", home)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     command
+}
+
+fn path_without_shims() -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path).filter(|d| !d.ends_with("shims"));
+    std::env::join_paths(dirs).unwrap_or(path)
 }
 
 pub(super) fn daemon(home: &Path, run: usize) -> anyhow::Result<Child> {

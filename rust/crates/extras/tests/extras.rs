@@ -96,10 +96,13 @@ fn find_agent<'a>(hits: &'a [Hit], agent_id: &str) -> anyhow::Result<&'a Hit> {
 /// What the agents crate does when a turn ends: the event, then the
 /// attention item the push waits for.
 async fn emit_finished(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Result<()> {
-    ctx.events.emit(
+    paseo_core::agent_api::record(
+        ctx,
+        agent_id,
         "agent.finished",
         json!({"agent_id": agent_id, "workspace_id": "wks_1", "title": title}),
-    );
+    )
+    .await;
     paseo_core::attention::raise(ctx, AttentionKind::AgentFinished, agent_id, "wks_1", title)
         .await?;
     Ok(())
@@ -116,10 +119,13 @@ async fn emit_permission(ctx: &Ctx, agent_id: &str, title: &str) -> anyhow::Resu
         title,
     )
     .await?;
-    ctx.events.emit(
+    paseo_core::agent_api::record(
+        ctx,
+        agent_id,
         "agent.permission",
         json!({"agent_id": agent_id, "workspace_id": "wks_1", "title": title}),
-    );
+    )
+    .await;
     Ok(())
 }
 
@@ -133,6 +139,7 @@ async fn daemon(
     let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
     paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
+    paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&ctx, &mut reg).await?;
     assert!(
         reg.scalar_results().is_empty(),
@@ -542,6 +549,7 @@ async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     // Off until the user opts in with notify.test. notify.test awaits I/O
     // before opting in, which lets the notifier drop `early` first.
     emit_finished(&ctx, "agt_early", "early").await?;
+    paseo_core::agent_api::settled(&ctx, "notify").await?;
     let r = ctx
         .call_local(client(), "notify.test", Value::Null, None, None)
         .await?;
@@ -833,6 +841,7 @@ async fn notify_config_set_turns_on_and_persists() -> anyhow::Result<()> {
         let ctx2 = Ctx::with_db(Config::load(dir.path())?, db)?;
         paseo_core::secrets::use_sqlite(&ctx2);
         let mut reg = ctx2.new_registry();
+        paseo_core::agent_api::register_events(&mut reg);
         paseo_extras::init(&ctx2, &mut reg).await?;
         ctx2.install_registry(reg);
         ctx2
@@ -866,6 +875,7 @@ async fn notifications_forced_off_by_config() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
     // notify.test posts over HTTP, which lets the notifier drop `x` first.
     emit_finished(&ctx, "agt_u", "x").await?;
+    paseo_core::agent_api::settled(&ctx, "notify").await?;
     let r = ctx
         .call_local(client(), "notify.test", Value::Null, None, None)
         .await?;
@@ -1090,6 +1100,7 @@ async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     };
     let ctx2 = reopen(&ctx, dir.path())?;
     let mut reg = ctx2.new_registry();
+    paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&ctx2, &mut reg).await?;
     ctx2.install_registry(reg);
     let r = get(&ctx2).await?;
@@ -1099,6 +1110,7 @@ async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     );
     let peer2 = reopen(&peer, peer_dir.path())?;
     let mut reg = peer2.new_registry();
+    paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&peer2, &mut reg).await?;
     peer2.install_registry(reg);
     assert_eq!(get(&peer2).await?["enabled"], true);
@@ -1155,6 +1167,7 @@ async fn cluster_host(name: &str, toml: &str) -> anyhow::Result<ClusterHost> {
     paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
     paseo_cluster::init(&ctx, &mut reg).await?;
+    paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
     paseo_cluster::start(&ctx).await?;
@@ -1233,6 +1246,7 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     // Off on the peer until the opt-in: `early` is dropped (the sentinel
     // after the opt-in proves the notifier already handled it).
     emit_finished(&b.ctx, "agt_early", "early").await?;
+    paseo_core::agent_api::settled(&b.ctx, "notify").await?;
     let r = call(&a, "notify.test", Value::Null).await?;
     assert_eq!(r["topic"], topic.as_str());
     assert_eq!(r["enabled"], true);
@@ -1401,13 +1415,18 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         }
         v
     };
-    ctx.events.emit(
+    let rec = |agent: &'static str, kind: &'static str, data: Value| {
+        let ctx = ctx.clone();
+        async move { paseo_core::agent_api::record(&ctx, agent, kind, data).await }
+    };
+    rec(
+        "agt_1",
         "agent.finished",
         with(json!({"agent_id": "agt_1", "workspace_id": "wks_1", "title": "LEAK_prompt_first_line"})),
-    );
+    )
+    .await;
     // As the runtime emits it: no title, the error text in `message`.
-    ctx.events
-        .emit("agent.error", with(json!({"agent_id": "agt_2"})));
+    rec("agt_2", "agent.error", with(json!({"agent_id": "agt_2"}))).await;
     // The runtime raises these with the events; a push waits for them.
     for (kind, agent) in [
         (AttentionKind::AgentFinished, "agt_1"),
@@ -1424,10 +1443,12 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         "LEAK_tool_call",
     )
     .await?;
-    ctx.events.emit(
+    rec(
+        "agt_3",
         "agent.permission",
         with(json!({"agent_id": "agt_3", "title": "LEAK_tool_call", "request_id": "r1"})),
-    );
+    )
+    .await;
     for (terminal, title) in [
         ("trm_1", "LEAK me@box: ~/src/secret"),
         ("trm_2", "LEAK vim secret.rs"),
@@ -1522,6 +1543,7 @@ async fn daemon_on(toml: &str, db: Db) -> anyhow::Result<(tempfile::TempDir, Ctx
     let ctx = Ctx::with_db(Config::load(dir.path())?, db)?;
     paseo_core::secrets::use_sqlite(&ctx);
     let mut reg = ctx.new_registry();
+    paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
     Ok((dir, ctx))

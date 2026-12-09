@@ -894,10 +894,18 @@ async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     tracing::info!(workspace_id = %id, kind = ?w.kind, bookmark = ?w.bookmark, path = %w.path, "workspace archive started");
     setup::forget(ctx, id).await;
     for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
-        match ctx
-            .call_internal::<Value>(method, json!({ "workspace_id": id }))
-            .await
-        {
+        let done = if method == "agent.archive_workspace" {
+            // Through the agent interface, wherever this host's agents run.
+            use paseo_core::agent_api::AgentApi;
+            ctx.agent_archive_workspace(&Caller::Internal, id)
+                .await
+                .map(drop)
+        } else {
+            ctx.call_internal::<Value>(method, json!({ "workspace_id": id }))
+                .await
+                .map(drop)
+        };
+        match done {
             Ok(_) => {}
             // Stripped builds and tests run without those crates.
             Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => {}

@@ -839,6 +839,9 @@ async fn boot_with(
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
+    // What the daemon starts: agent attention reaches its table through the
+    // agent events.
+    paseo_core::attention::start_projection(&ctx);
     let events = ctx.events.subscribe();
     paseo_agents::start(&ctx).await?;
     Ok((ctx, events))
@@ -906,7 +909,9 @@ async fn until<F: Fn() -> bool>(what: &str, f: F) -> anyhow::Result<()> {
     anyhow::bail!("timed out waiting for {what}")
 }
 
+/// Once the daemon applied every attention change recorded so far.
 async fn attention(ctx: &Ctx) -> anyhow::Result<Vec<(AttentionKind, String)>> {
+    paseo_core::attention::settled(ctx).await?;
     Ok(paseo_core::attention::list(ctx)
         .await?
         .into_iter()

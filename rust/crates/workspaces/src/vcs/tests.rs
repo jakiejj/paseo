@@ -734,10 +734,13 @@ fn file_at(dir: &Path, rev: &str, path: &str) -> String {
 async fn turn_end_labels_the_operation_with_the_workspace_files() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     write(&e.repo.join("a.txt"), "turn one\n");
-    e.ctx.events.emit(
+    paseo_core::agent_api::record(
+        &e.ctx,
+        "agt_1",
         "agent.turn_finished",
         json!({"agent_id": "agt_1", "workspace_id": wid, "reason": "end_turn", "rev": 7}),
-    );
+    )
+    .await;
     let op = wait_for_op(&e, &wid, |o| o["kind"] == "turn").await?;
     assert_eq!(op["agent_id"], "agt_1", "{op}");
     // The turn's edit was snapshotted into the labelled operation.

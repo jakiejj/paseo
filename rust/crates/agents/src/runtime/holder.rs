@@ -38,7 +38,7 @@ pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
 /// In [`DIRECTORY`]: the endpoint record and the socket.
 pub const RECORD: &str = "endpoint.json";
 pub const SOCKET: &str = "s";
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.

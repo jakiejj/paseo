@@ -29,12 +29,13 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
+use paseo_core::agent_api::{AgentApi, AgentView};
 use paseo_core::ids::new_id;
 use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, SubEvent, Subscription, internal, lock,
 };
 use paseo_jj::Jj;
-use paseo_protocol::types::{Agent, AgentStatus, Project, Workspace};
+use paseo_protocol::types::{Project, Workspace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -480,25 +481,14 @@ async fn agents_to_hand_off(
     ctx: &Ctx,
     caller: &Caller,
     workspace_id: &str,
-) -> ApiResult<Vec<Agent>> {
-    let v = ctx
-        .call(
-            caller,
-            None,
-            "agent.list",
-            json!({"workspace_id": workspace_id, "archived": false}),
-        )
+) -> ApiResult<Vec<AgentView>> {
+    let agents = ctx
+        .agent_list(caller, Some(workspace_id), Some(false))
         .await?;
-    let agents: Vec<Agent> = serde_json::from_value(v).map_err(internal)?;
     let busy: Vec<String> = agents
         .iter()
-        .filter(|a| {
-            matches!(
-                a.status,
-                AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
-            )
-        })
-        .map(|a| format!("{} ({}, {})", a.title, a.id, status_str(a.status)))
+        .filter(|a| a.busy())
+        .map(|a| format!("{} ({}, {})", a.title, a.id, status_str(&a.status)))
         .collect();
     if !busy.is_empty() {
         return Err(ApiError::conflict(format!(
@@ -509,14 +499,10 @@ async fn agents_to_hand_off(
     Ok(agents)
 }
 
-fn status_str(s: AgentStatus) -> &'static str {
+fn status_str(s: &str) -> &str {
     match s {
-        AgentStatus::Starting => "starting",
-        AgentStatus::Idle => "idle",
-        AgentStatus::Running => "running",
-        AgentStatus::Blocked => "waiting for a permission",
-        AgentStatus::Error => "error",
-        AgentStatus::Closed => "closed",
+        "blocked" => "waiting for a permission",
+        s => s,
     }
 }
 
@@ -526,18 +512,13 @@ fn status_str(s: AgentStatus) -> &'static str {
 async fn hand_off(
     ctx: &Ctx,
     caller: &Caller,
-    a: &Agent,
+    a: &AgentView,
     host: &str,
     workspace_id: &str,
 ) -> HandedOff {
-    let params = json!({
-        "id": a.id,
-        "to": {"host": host, "workspace_id": workspace_id},
-        "mode": "full",
-    });
-    match ctx.call(caller, None, "agent.handoff", params).await {
-        Ok(v) => {
-            let to = v["id"].as_str().map(|id| format!("{host}/{id}"));
+    match ctx.agent_handoff(caller, &a.id, host, workspace_id).await {
+        Ok(id) => {
+            let to = (!id.is_empty()).then(|| format!("{host}/{id}"));
             tracing::info!(agent = %a.id, to = ?to, "agent handed off with its workspace");
             HandedOff {
                 id: a.id.clone(),

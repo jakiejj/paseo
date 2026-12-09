@@ -22,7 +22,6 @@ use notify::{RecursiveMode, Watcher};
 use paseo_core::ids::now_ms;
 use paseo_core::protocol::CollectionChange;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Done, MethodOpts, Registry, internal, lock};
-use paseo_protocol::types::{Agent, AgentStatus};
 use rusqlite::{Connection, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -575,18 +574,17 @@ async fn op_log(
     }
 }
 
-/// Agents of the workspace that are in a turn. Asked of the agents crate
-/// through the registry; a build without it has none.
+/// Agents of the workspace that are in a turn, through the agent interface;
+/// a build without agents has none.
 async fn running_agents(ctx: &Ctx, workspace_id: &str) -> ApiResult<Vec<String>> {
+    use paseo_core::agent_api::AgentApi;
     match ctx
-        .call_internal::<Vec<Agent>>("agent.list", json!({ "workspace_id": workspace_id }))
+        .agent_list(&Caller::Internal, Some(workspace_id), Some(false))
         .await
     {
         Ok(all) => Ok(all
             .into_iter()
-            .filter(|a| {
-                !a.archived && matches!(a.status, AgentStatus::Running | AgentStatus::Blocked)
-            })
+            .filter(|a| matches!(a.status.as_str(), "running" | "blocked"))
             .map(|a| a.id)
             .collect()),
         Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => Ok(vec![]),
@@ -739,28 +737,17 @@ async fn unlabel(ctx: &Ctx, vcs: &Vcs, op_id: &str) -> ApiResult<()> {
 // ---------------------------------------------------------------- turn checkpoints
 
 /// Label the operation at the end of every agent turn in a jj workspace
-/// (`kind: turn`), from the agents crate's `agent.turn_finished` event.
+/// (`kind: turn`), from the `agent.turn_finished` agent event. Durable: a
+/// turn that ends while no daemon runs (the agent session holder keeps
+/// working through a daemon replacement) is labelled once the next daemon
+/// starts, with the workspace as it is then.
 pub fn spawn_turn_labels(ctx: &Ctx, vcs: Arc<Vcs>) {
-    let mut rx = ctx.events.subscribe();
-    let ctx = ctx.clone();
-    tokio::spawn(async move {
-        loop {
-            let ev = tokio::select! {
-                _ = ctx.cancel.cancelled() => return,
-                ev = rx.recv() => ev,
-            };
-            match ev {
-                Ok(ev) if ev.kind == "agent.turn_finished" => {
-                    tokio::spawn(label_turn(ctx.clone(), vcs.clone(), ev.data));
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!("turn checkpoints missed {n} events");
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            }
-        }
-    });
+    let c = ctx.clone();
+    paseo_core::agent_api::follow(
+        ctx,
+        paseo_core::agent_api::Listener::durable("turn-checkpoints", &["agent.turn_finished"]),
+        move |ev| label_turn(c.clone(), vcs.clone(), ev.data),
+    );
 }
 
 async fn label_turn(ctx: Ctx, vcs: Arc<Vcs>, data: Value) {
@@ -769,12 +756,13 @@ async fn label_turn(ctx: Ctx, vcs: Arc<Vcs>, data: Value) {
     if workspace_id.is_empty() {
         return;
     }
-    let Ok(w) = store::workspace(&ctx, workspace_id).await else {
-        return;
+    let w = match store::workspace(&ctx, workspace_id).await {
+        Ok(w) => w,
+        Err(e) => return tracing::debug!("turn checkpoint {workspace_id}: {}", e.message),
     };
     // Not a jj workspace (yet): nothing to label.
     if w.archived || !Path::new(&w.path).join(".jj").is_dir() || vcs.jj().is_err() {
-        return;
+        return tracing::debug!("turn checkpoint {workspace_id}: not a jj workspace");
     }
     let jw = match jj_ws(&ctx, &Caller::Internal, &vcs, workspace_id).await {
         Ok(jw) => jw,

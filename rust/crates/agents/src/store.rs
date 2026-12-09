@@ -407,6 +407,21 @@ pub async fn recovery_candidates(ctx: &Ctx) -> ApiResult<Vec<(Agent, bool)>> {
         .collect()
 }
 
+/// Agents with a permission request still open in their timeline.
+pub async fn open_permission_agents(ctx: &Ctx) -> ApiResult<Vec<String>> {
+    let kind = enum_str(TimelineKind::Permission);
+    ctx.db
+        .call(move |c| {
+            let mut stmt =
+                c.prepare("SELECT DISTINCT agent_id FROM timeline_items WHERE kind=?1 AND done=0")?;
+            Ok(stmt
+                .query_map([kind], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .map_err(internal)
+}
+
 pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
     c.execute("DELETE FROM timeline_items WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM timeline_retirements WHERE agent_id=?1", [id])?;

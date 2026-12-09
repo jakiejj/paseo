@@ -79,7 +79,17 @@ async fn hand_back(ctx: &Ctx, link: &Link, reason: String) {
 }
 
 async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String> {
-    let mut events = ctx.events.subscribe();
+    // Through the agent interface: the in-process runtime's errors or the
+    // agent session holder's.
+    let (error_tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
+    let following = paseo_core::agent_api::follow(
+        ctx,
+        paseo_core::agent_api::Listener::live("upgrade-trial", &["agent.error"]),
+        move |ev| {
+            let _ = error_tx.send(ev.data);
+            async {}
+        },
+    );
     let end = tokio::time::Instant::now() + Duration::from_secs(link.trial_secs);
     let probe = Probe::new(ctx).await?;
     let canary = {
@@ -109,13 +119,7 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
                     break Err(format!("{errors} error(s) or panic(s) in the daemon log"));
                 }
             }
-            ev = events.recv() => match ev {
-                Ok(e) if e.kind == "agent.error" => {
-                    break Err(format!("agent error: {}", e.data));
-                }
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(_) => {}
-            },
+            Some(data) = errors.recv() => break Err(format!("agent error: {data}")),
             r = async {
                 match canary.as_mut() {
                     Some(c) => c.await,
@@ -131,6 +135,7 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
             }
         }
     };
+    following.stop();
     probe.close().await;
     res?;
     holder_live(ctx).await?;

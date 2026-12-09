@@ -1,6 +1,7 @@
 //! Lifecycle hooks (V11): `[hooks]` in the project config, gated by project
-//! trust like `worktree.setup`. The runner listens on the event bus, so the
-//! crates that emit the events know nothing about hooks:
+//! trust like `worktree.setup`. The runner follows agent events through the
+//! agent interface ([`crate::agent_api::follow`]) and the rest on the event
+//! bus, so the crates that emit the events know nothing about hooks:
 //!
 //! | Event                 | Hook                             | `PASEO_STATUS`        |
 //! | --------------------- | -------------------------------- | --------------------- |
@@ -19,7 +20,10 @@
 //! `PASEO_CHANGE` (the new working copy's change id) for `working_copy_changed`. A hook gets
 //! [`HOOK_TIMEOUT`], after which its whole process group is killed. Its
 //! output goes to the daemon log. Hooks run after the event, on their own
-//! task: a slow or failing hook never holds up or fails the event.
+//! task: a slow or failing hook never holds up or fails the event. An agent
+//! event's hooks run once, also when the daemon restarts or is replaced
+//! between the event and its hooks; a restart in the middle of a hook runs
+//! it again.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -30,6 +34,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Ctx;
+use crate::agent_api::{self, Listener};
 use crate::events::Event;
 use crate::project_config::{self, LifecycleHooks};
 
@@ -134,8 +139,31 @@ fn firings(ev: &Event) -> Vec<Firing> {
     }
 }
 
+/// The agent events that fire hooks.
+const AGENT_KINDS: &[&str] = &[
+    "agent.finished",
+    "agent.turn_finished",
+    "agent.error",
+    "agent.started",
+    "agent.permission",
+];
+
 /// Start the hook runner. Call once, after the registry is installed.
 pub fn start(ctx: &Ctx) {
+    let c = ctx.clone();
+    agent_api::follow(ctx, Listener::durable("hooks", AGENT_KINDS), move |ev| {
+        let ev = Event {
+            kind: ev.kind,
+            data: ev.data,
+        };
+        let fires = firings(&ev)
+            .into_iter()
+            .map(|f| fire(c.clone(), f))
+            .collect::<Vec<_>>();
+        async move {
+            futures::future::join_all(fires).await;
+        }
+    });
     let mut rx = ctx.events.subscribe();
     let ctx = ctx.clone();
     tokio::spawn(async move {
@@ -151,6 +179,10 @@ pub fn start(ctx: &Ctx) {
                     Err(RecvError::Closed) => return,
                 },
             };
+            // Agent events come from `follow` above, wherever the runtime runs.
+            if ev.kind.starts_with("agent.") {
+                continue;
+            }
             for f in firings(&ev) {
                 tokio::spawn(fire(ctx.clone(), f));
             }
@@ -369,7 +401,13 @@ mod tests {
              working_copy_changed = 'echo \"$PASEO_HOOK [$PASEO_AGENT] $PASEO_STATUS $PASEO_CHANGE\" >> wc.log'\n",
         )?;
         let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
-        ctx.install_registry(ctx.new_registry());
+        let mut reg = ctx.new_registry();
+        agent_api::register_events(&mut reg);
+        ctx.install_registry(reg);
+        let rec = |kind: &'static str, data: Value| {
+            let ctx = ctx.clone();
+            async move { agent_api::record(&ctx, "agt_1", kind, data).await }
+        };
         let ws: Workspace = serde_json::from_value(json!({
             "id": "wks_1", "project_id": "prj_1", "kind": "main",
             "path": path, "title": "t", "archived": false,
@@ -380,46 +418,47 @@ mod tests {
         start(&ctx);
 
         // Untrusted: nothing runs.
-        ctx.events.emit(
+        rec(
             "agent.finished",
             json!({"agent_id": "agt_1", "workspace_id": "wks_1"}),
-        );
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!path.join("finished.log").exists());
 
         project_config::set_trust(&ctx, &path, false).await?;
-        ctx.events.emit(
+        rec(
             "agent.finished",
             json!({"agent_id": "agt_1", "workspace_id": "wks_1", "title": "x"}),
-        );
+        )
+        .await;
         assert_eq!(
             wait_for(&path.join("finished.log")).await?,
             format!("agent_finished agt_1 wks_1 idle {}\n", path.display())
         );
 
         // A failing command does not stop the next one.
-        ctx.events.emit(
+        rec(
             "agent.turn_finished",
             json!({"agent_id": "agt_1", "workspace_id": "wks_1", "reason": "cancelled"}),
-        );
+        )
+        .await;
         assert_eq!(wait_for(&path.join("turns.log")).await?, "cancelled\n");
 
         ctx.events
             .emit("workspace.archived", json!({"workspace_id": "wks_1"}));
         assert_eq!(wait_for(&path.join("archived.log")).await?, "[] archived\n");
 
-        ctx.events.emit(
+        rec(
             "agent.started",
             json!({"agent_id": "agt_2", "workspace_id": "wks_1", "provider": "claude"}),
-        );
+        )
+        .await;
         assert_eq!(
             wait_for(&path.join("started.log")).await?,
             "agent_started agt_2 started\n"
         );
-        ctx.events.emit(
-            "agent.permission",
-            json!({"agent_id": "agt_2", "workspace_id": "wks_1", "title": "A: Run ls", "request_id": "r1"}),
-        );
+        rec("agent.permission", json!({"agent_id": "agt_2", "workspace_id": "wks_1", "title": "A: Run ls", "request_id": "r1"})).await;
         assert_eq!(
             wait_for(&path.join("perm.log")).await?,
             "permission_requested agt_2 pending A: Run ls\n"

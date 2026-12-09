@@ -170,6 +170,9 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     }
     let reg = registry_with(&ctx, process).await?;
     ctx.install_registry(reg);
+    // Agent events and attention through the agent interface, in-process or
+    // from the agent session holder.
+    paseo_core::attention::start_projection(&ctx);
     paseo_core::hooks::start(&ctx);
     paseo_terminals::start(&ctx).await?;
     if !marked {

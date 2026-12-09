@@ -889,6 +889,8 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
 
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     register_v12(reg, &agents);
+    // The runtime's events, for host services (`AgentApi::agent_events`).
+    paseo_core::agent_api::register_events(reg);
     let a = agents.clone();
     reg.method(
         "provider.list",
