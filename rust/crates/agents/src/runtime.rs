@@ -28,6 +28,7 @@ use paseo_protocol::types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -151,6 +152,32 @@ pub struct Source {
 }
 
 impl Prompt {
+    /// What a retry of an `agent.prompt` `op` must match: everything the
+    /// caller sent and who sent it. The source agent's title is left out; a
+    /// rename between the attempts changes it.
+    pub(crate) fn fingerprint(&self) -> String {
+        let images: Vec<(&str, &str)> = self
+            .images
+            .iter()
+            .map(|i| (i.mime.as_str(), i.base64.as_str()))
+            .collect();
+        let source = self
+            .source
+            .as_ref()
+            .map(|s| (s.host.as_str(), s.agent_id.as_str()));
+        // A tuple serializes as an array, so the bytes do not depend on map ordering.
+        let canonical = serde_json::to_string(&(
+            "prompt-op-v1",
+            &self.text,
+            images,
+            &self.sender,
+            source,
+            &self.switch,
+        ))
+        .unwrap_or_default();
+        format!("{:x}", Sha256::digest(canonical.as_bytes()))
+    }
+
     /// The text the adapter receives.
     fn wire_text(&self) -> String {
         match &self.source {
@@ -231,6 +258,33 @@ pub struct PromptResult {
     pub position: usize,
 }
 
+/// An `agent.prompt` `op`'s stored receipt (`prompt_ops.result`): the result
+/// a retry gets back and the [`Prompt::fingerprint`] the retry must match.
+/// Builds that read the row as a bare [`PromptResult`] ignore the extra key.
+/// A receipt saved before fingerprints existed matches any retry.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PromptReceipt {
+    #[serde(flatten)]
+    pub result: PromptResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+/// An `agent.prompt` `op` being admitted: its key and its prompt's fingerprint.
+pub(crate) struct PromptOp<'a> {
+    pub key: &'a str,
+    pub fingerprint: String,
+}
+
+impl PromptOp<'_> {
+    fn receipt(&self, result: &PromptResult) -> PromptReceipt {
+        PromptReceipt {
+            result: result.clone(),
+            fingerprint: Some(self.fingerprint.clone()),
+        }
+    }
+}
+
 /// Longest `text` preview in [`QueuedPrompt`], in characters.
 const QUEUE_PREVIEW: usize = 200;
 
@@ -257,6 +311,12 @@ pub struct QueuedPrompt {
     pub position: usize,
 }
 
+/// The saved queue: the in-flight prompt, if any, then the waiting ones.
+fn queue_json(inflight: Option<&Arc<Queued>>, queue: &VecDeque<Arc<Queued>>) -> ApiResult<String> {
+    let rows: Vec<&Queued> = inflight.into_iter().chain(queue).map(Arc::as_ref).collect();
+    serde_json::to_string(&rows).map_err(internal)
+}
+
 /// A prompt in [`State::queue`].
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued {
@@ -268,11 +328,17 @@ struct Queued {
     /// before this field existed read as `false`.
     #[serde(default)]
     steer: bool,
+    /// Its turn has begun and the adapter may not have it yet: the
+    /// in-flight prompt ([`State::inflight`]), saved first in the queue so a
+    /// restart sends it once. Never listed in `agent.queue`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    admitted: bool,
 }
 
 fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
     queue
         .iter()
+        .filter(|q| !q.admitted)
         .enumerate()
         .map(|(i, q)| {
             let text = if q.p.text.chars().count() > QUEUE_PREVIEW {
@@ -379,6 +445,13 @@ struct State {
     tl: Timeline,
     live: Option<Live>,
     queue: VecDeque<Arc<Queued>>,
+    /// The prompt whose turn has begun but which `run_turn` has not yet
+    /// written to the adapter. It stays first in the saved queue until then
+    /// ([`AgentRt::admit`], [`AgentRt::settle_inflight`]).
+    inflight: Option<Arc<Queued>>,
+    /// `inflight` was admitted before a restart: its user message may
+    /// already be in the timeline.
+    inflight_recovered: bool,
     /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
     turn: u64,
     /// The queued prompt that preempted this turn (`agent.queue.promote`).
@@ -551,6 +624,8 @@ impl AgentRt {
                 tl,
                 live: None,
                 queue: VecDeque::new(),
+                inflight: None,
+                inflight_recovered: false,
                 turn: 0,
                 promoted: None,
                 busy: false,
@@ -901,40 +976,122 @@ impl AgentRt {
         self.prompt_with_op(p, None).await
     }
 
-    pub async fn prompt_with_op(
+    /// Send `p`, or queue it behind a running turn. With `op`, its receipt is
+    /// saved before the prompt can reach the provider: with the queue when
+    /// it waits ([`Self::replace_queue`]), else when it is admitted
+    /// ([`Self::admit`]).
+    pub(crate) async fn prompt_with_op(
         self: &Arc<Self>,
         p: Prompt,
-        op: Option<&str>,
+        op: Option<&PromptOp<'_>>,
     ) -> ApiResult<PromptResult> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
-        let id = new_id("prm");
+        let q = Queued {
+            id: new_id("prm"),
+            created_at: now_ms(),
+            steer: false,
+            admitted: false,
+            p,
+        };
+        let id = q.id.clone();
         if st.busy || self.draining() {
             let mut queue = st.queue.clone();
-            queue.push_back(Arc::new(Queued {
-                id: id.clone(),
-                created_at: now_ms(),
-                steer: false,
-                p,
-            }));
+            queue.push_back(Arc::new(q));
             let result = PromptResult {
                 prompt: id,
                 queued: true,
-                position: queue.len(),
+                position: queue.iter().filter(|q| !q.admitted).count(),
             };
-            self.replace_queue(&mut st, queue, op.map(|op| (op, &result)))
+            let receipt = op.map(|op| (op.key, op.receipt(&result)));
+            self.replace_queue(&mut st, queue, receipt.as_ref().map(|(k, r)| (*k, r)))
                 .await?;
             return Ok(result);
         }
-        st.busy = true;
-        self.start_turn(&mut st, p).await;
-        Ok(PromptResult {
+        let result = PromptResult {
             prompt: id,
             queued: false,
             position: 0,
-        })
+        };
+        let p = q.p.clone();
+        let receipt = op.map(|op| (op.key, op.receipt(&result)));
+        self.admit(&mut st, q, receipt.as_ref().map(|(k, r)| (*k, r)))
+            .await?;
+        st.busy = true;
+        self.start_turn(&mut st, p).await;
+        Ok(result)
+    }
+
+    /// Admit `q` for a turn that starts now: in one transaction, save it as
+    /// the in-flight prompt (first in the saved queue), the agent's turn
+    /// status and, with `receipt`, its op's receipt. `run_turn` takes it out
+    /// of the saved queue as it writes it to the adapter
+    /// ([`Self::settle_inflight`]). After a crash before that, restart
+    /// recovery sends it, once; after, recovery reports the turn as
+    /// interrupted and nothing sends it again. An op retry gets the receipt
+    /// either way.
+    async fn admit(
+        &self,
+        st: &mut State,
+        mut q: Queued,
+        receipt: Option<(&str, &PromptReceipt)>,
+    ) -> ApiResult<()> {
+        if st.deleted {
+            return Err(ApiError::not_found("agent is gone"));
+        }
+        q.admitted = true;
+        let q = Arc::new(q);
+        let queue = queue_json(Some(&q), &st.queue)?;
+        let mut agent = st.agent.clone();
+        // As `begin_turn` sets it, which then saves the same status again.
+        let live = st.live.as_ref().is_some_and(|l| !l.conn.is_closed());
+        agent.status = if live {
+            AgentStatus::Running
+        } else {
+            AgentStatus::Starting
+        };
+        agent.updated_at = now_ms();
+        let receipt = receipt
+            .map(|(key, r)| Ok::<_, serde_json::Error>((key.to_owned(), serde_json::to_string(r)?)))
+            .transpose()
+            .map_err(internal)?;
+        let (row, auto_title) = (agent.clone(), st.auto_title);
+        self.ctx
+            .changes
+            .write(move |tx| {
+                store::save_agent(tx, &row, auto_title)?;
+                store::set_queue(tx, &row.id, &queue)?;
+                if let Some((key, receipt)) = &receipt {
+                    store::write_prompt_op(tx, &row.id, key, receipt)?;
+                }
+                tx.upsert(AGENTS_TOPIC, &row)?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)?;
+        st.inflight = Some(q);
+        st.inflight_recovered = false;
+        let was = st.agent.status;
+        st.agent = agent;
+        let a = &st.agent;
+        if a.status != was {
+            tracing::info!(agent = %a.id, provider = %a.provider, from = ?was, to = ?a.status, "agent status");
+        }
+        self.watch.send_replace(st.agent.clone());
+        Ok(())
+    }
+
+    /// The in-flight prompt has reached the adapter, or its turn ended
+    /// without sending it: drop it from the saved queue.
+    async fn settle_inflight(&self, st: &mut State) -> ApiResult<()> {
+        if st.inflight.take().is_none() {
+            return Ok(());
+        }
+        st.inflight_recovered = false;
+        let queue = st.queue.clone();
+        self.replace_queue(st, queue, None).await
     }
 
     /// Start `p` with `busy` held: its turn, or first its provider switch.
@@ -956,7 +1113,6 @@ impl AgentRt {
         self: &Arc<Self>,
         sw: ProviderSwitch,
         prompt: Option<Prompt>,
-        op: Option<&str>,
     ) -> ApiResult<SwitchResult> {
         if !self.providers.exists(&sw.provider) {
             return Err(ApiError::bad_request(format!(
@@ -981,6 +1137,7 @@ impl AgentRt {
                 id: id.clone(),
                 created_at: now_ms(),
                 steer: false,
+                admitted: false,
                 p,
             }));
             let result = PromptResult {
@@ -988,8 +1145,7 @@ impl AgentRt {
                 queued: true,
                 position: queue.len(),
             };
-            self.replace_queue(&mut st, queue, op.map(|op| (op, &result)))
-                .await?;
+            self.replace_queue(&mut st, queue, None).await?;
             return Ok(SwitchResult {
                 agent: st.agent.clone(),
                 prompt: Some(result),
@@ -1047,6 +1203,9 @@ impl AgentRt {
             let switched = self.apply_switch(&sw).await;
             let mut st = self.st.lock().await;
             if st.agent.archived {
+                if let Err(e) = self.settle_inflight(&mut st).await {
+                    tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
+                }
                 st.busy = false;
                 return;
             }
@@ -1067,10 +1226,13 @@ impl AgentRt {
                     )
                     .await;
                     let mut queue = st.queue.clone();
+                    // Back to waiting: no longer in flight.
+                    st.inflight = None;
                     queue.push_front(Arc::new(Queued {
                         id: new_id("prm"),
                         created_at: now_ms(),
                         steer: false,
+                        admitted: false,
                         p,
                     }));
                     if let Err(e) = self.replace_queue(&mut st, queue, None).await {
@@ -1418,10 +1580,9 @@ impl AgentRt {
         &self,
         st: &mut State,
         queue: VecDeque<Arc<Queued>>,
-        op: Option<(&str, &PromptResult)>,
+        op: Option<(&str, &PromptReceipt)>,
     ) -> ApiResult<()> {
-        let json = serde_json::to_string(&queue.iter().map(Arc::as_ref).collect::<Vec<_>>())
-            .map_err(internal)?;
+        let json = queue_json(st.inflight.as_ref(), &queue)?;
         store::save_queue(&self.ctx, &st.agent.id, json, op).await?;
         st.queue = queue;
         self.publish_queue(st);
@@ -1452,13 +1613,40 @@ impl AgentRt {
         if st.queue.is_empty() || self.draining() {
             return None;
         }
-        match self.remove_queue_at(st, 0).await {
-            Ok(q) => Some(Arc::unwrap_or_clone(q).p),
+        match self.take_queued(st, 0).await {
+            Ok(p) => Some(p),
             Err(e) => {
                 tracing::error!(agent = %st.agent.id, "could not take queued prompt: {e}");
                 None
             }
         }
+    }
+
+    /// Take the queued prompt at `index` for the turn that starts now: it
+    /// becomes the in-flight prompt, still first in the saved queue
+    /// ([`Self::admit`]).
+    async fn take_queued(&self, st: &mut State, index: usize) -> ApiResult<Prompt> {
+        let mut queue = st.queue.clone();
+        let mut q = Arc::unwrap_or_clone(
+            queue
+                .remove(index)
+                .ok_or_else(|| ApiError::not_found("no queued prompt"))?,
+        );
+        let recovered = q.admitted;
+        q.admitted = true;
+        let p = q.p.clone();
+        let before = st.inflight.replace(Arc::new(q));
+        if let Err(e) = self.replace_queue(st, queue, None).await {
+            st.inflight = before;
+            return Err(e);
+        }
+        st.inflight_recovered = recovered;
+        Ok(p)
+    }
+
+    /// Prompts wait in the saved queue, the in-flight one included.
+    async fn has_saved_queue(&self) -> bool {
+        !self.st.lock().await.queue.is_empty()
     }
 
     /// The queued prompts, next first (`agent.queue`).
@@ -1480,7 +1668,7 @@ impl AgentRt {
         let i = st
             .queue
             .iter()
-            .position(|q| q.id == prompt)
+            .position(|q| q.id == prompt && !q.admitted)
             .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
         if !st.busy && self.draining() {
             return Err(ApiError::conflict(
@@ -1488,12 +1676,12 @@ impl AgentRt {
             ));
         }
         if !st.busy {
-            let q = Arc::unwrap_or_clone(self.remove_queue_at(&mut st, i).await?);
             let Some(me) = self.me.upgrade() else {
                 return Err(ApiError::not_found("agent is gone"));
             };
+            let p = self.take_queued(&mut st, i).await?;
             st.busy = true;
-            me.start_turn(&mut st, q.p).await;
+            me.start_turn(&mut st, p).await;
             let queue = queue_list(&st.queue);
             drop(st);
             return Ok(PromoteResult {
@@ -1503,7 +1691,9 @@ impl AgentRt {
             });
         }
         let mut queue = st.queue.clone();
-        queue.make_contiguous()[..=i].rotate_right(1);
+        // Behind a prompt still in flight from before a restart.
+        let first = queue.iter().take_while(|q| q.admitted).count();
+        queue.make_contiguous()[first..=i].rotate_right(1);
         self.replace_queue(&mut st, queue, None).await?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, by, "queued prompt promoted");
@@ -1577,7 +1767,7 @@ impl AgentRt {
         let i = st
             .queue
             .iter()
-            .position(|q| q.id == prompt)
+            .position(|q| q.id == prompt && !q.admitted)
             .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
         self.remove_queue_at(&mut st, i).await?;
         Ok(queue_list(&st.queue))
@@ -1596,7 +1786,22 @@ impl AgentRt {
         if !p.images.is_empty() {
             data["images"] = json!(p.images.len());
         }
-        self.push(st, TimelineKind::UserMessage, data).await;
+        let prompt_id = st.inflight.as_ref().map(|q| q.id.clone());
+        // A prompt admitted before a restart may already show its message.
+        let shown = match &prompt_id {
+            Some(id) if st.inflight_recovered => {
+                store::user_message_shown(&self.ctx, &st.agent.id, id)
+                    .await
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
+        if let Some(id) = prompt_id {
+            data["prompt"] = json!(id);
+        }
+        if !shown {
+            self.push(st, TimelineKind::UserMessage, data).await;
+        }
         let prompted_at = Some(now_ms());
         self.update(st, |a| {
             a.last_turn_at = prompted_at;
@@ -1702,6 +1907,10 @@ impl AgentRt {
             }
             let mut st = self.st.lock().await;
             st.in_turn = false;
+            // A turn that ended before its prompt was sent.
+            if let Err(e) = self.settle_inflight(&mut st).await {
+                tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
+            }
             let effects = st.tl.end_turn();
             self.apply(&mut st, effects).await;
             if st.agent.archived {
@@ -1862,9 +2071,14 @@ impl AgentRt {
         let gate = self.send_gate.lock().await;
         {
             let mut st = self.st.lock().await;
+            // The prompt leaves the saved queue before it is written: after
+            // a crash past this point recovery reports the turn as
+            // interrupted and never sends it again.
+            let settled = self.settle_inflight(&mut st).await;
             if st.cancelled {
                 return Ok("cancelled".into());
             }
+            settled?;
             // Text that arrived since the user message (out-of-turn output
             // while the adapter started) is not part of this reply.
             st.in_turn = true;
@@ -3221,11 +3435,17 @@ impl AgentRt {
     /// items are closed and it ends with `turn_end {reason: "interrupted"}`.
     /// With `notify` (the turn will not be resumed) the agent also raises
     /// an `agent_error` attention item, so the user knows to pick it up.
+    /// A turn whose prompt never reached the adapter (it is still in flight,
+    /// first in the saved queue) was not interrupted: recovery sends it.
     async fn recover(&self, notify: bool) {
         let mut st = self.st.lock().await;
         if let Ok(closed) = store::open_items_closed(&self.ctx, &st.agent.id).await {
             let effects = closed.into_iter().map(Effect::both).collect();
             self.apply(&mut st, effects).await;
+        }
+        if st.queue.front().is_some_and(|q| q.admitted) {
+            self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+            return;
         }
         self.push(
             &mut st,
@@ -3975,7 +4195,8 @@ impl Agents {
         for (a, interrupted) in candidates {
             let rt = self.runtime(&a.id).await?;
             let will_reprompt = interrupted && cfg.resume_on_startup && a.session_id.is_some();
-            let has_queued_work = !rt.queue().is_empty();
+            // The saved queue, with a prompt still in flight before the restart.
+            let has_queued_work = rt.has_saved_queue().await;
             if interrupted {
                 rt.recover(!will_reprompt && !has_queued_work).await;
                 interrupted_count += 1;
@@ -5264,6 +5485,7 @@ mod queued_persistence_tests {
                 switch: None,
             },
             steer: true,
+            admitted: false,
         };
         let mut old = serde_json::to_value(vec![row]).expect("serialize");
         old[0].as_object_mut().expect("object").remove("steer");

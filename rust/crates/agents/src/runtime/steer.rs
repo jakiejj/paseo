@@ -56,6 +56,7 @@ impl AgentRt {
             created_at: now_ms(),
             p,
             steer: true,
+            admitted: false,
         };
         let r = self.run_next(q).await?;
         Ok(SteerResult {
@@ -85,7 +86,7 @@ impl AgentRt {
                 let i = st
                     .queue
                     .iter()
-                    .position(|q| q.id == prompt)
+                    .position(|q| q.id == prompt && !q.admitted)
                     .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
                 // A provider switch cannot go into the running turn.
                 if st.queue[i].p.switch.is_some() {
@@ -143,7 +144,7 @@ impl AgentRt {
             let mut queue = st.queue.clone();
             // Steers that fell back earlier stay in front of this one, so the
             // queue runs them in the order they were sent.
-            let at = queue.iter().take_while(|q| q.steer).count();
+            let at = queue.iter().take_while(|q| q.steer || q.admitted).count();
             queue.insert(at, Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;
             return Ok(PromptResult {
@@ -152,8 +153,10 @@ impl AgentRt {
                 position: at + 1,
             });
         }
+        let p = q.p.clone();
+        self.admit(&mut st, q, None).await?;
         st.busy = true;
-        self.start_turn(&mut st, q.p).await;
+        self.start_turn(&mut st, p).await;
         Ok(PromptResult {
             prompt: id,
             queued: false,

@@ -144,11 +144,42 @@ fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn save_queue(
+/// Save an agent's prompt queue, with the receipt of the `op` that queued
+/// a prompt in the same transaction.
+/// Write an agent's saved prompt queue (JSON).
+pub(crate) fn set_queue(c: &Connection, id: &str, queue: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        c.execute(
+            "UPDATE agents SET prompt_queue=?2 WHERE id=?1",
+            params![id, queue]
+        )? == 1,
+        "agent no longer exists"
+    );
+    Ok(())
+}
+
+/// Whether the timeline shows the user message of prompt `prompt`.
+pub(crate) async fn user_message_shown(ctx: &Ctx, agent_id: &str, prompt: &str) -> ApiResult<bool> {
+    let (agent_id, prompt) = (agent_id.to_string(), prompt.to_string());
+    ctx.db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM timeline_items WHERE agent_id=?1
+                   AND kind='user_message' AND retired_by IS NULL
+                   AND json_extract(data, '$.prompt')=?2)",
+                [agent_id, prompt],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .map_err(internal)
+}
+
+pub(crate) async fn save_queue(
     ctx: &Ctx,
     id: &str,
     queue: String,
-    op: Option<(&str, &super::runtime::PromptResult)>,
+    op: Option<(&str, &super::runtime::PromptReceipt)>,
 ) -> ApiResult<()> {
     let id = id.to_string();
     let op = op
@@ -160,13 +191,7 @@ pub async fn save_queue(
     ctx.db
         .call(move |c| {
             let tx = c.transaction()?;
-            anyhow::ensure!(
-                tx.execute(
-                    "UPDATE agents SET prompt_queue=?2 WHERE id=?1",
-                    params![id, queue]
-                )? == 1,
-                "agent no longer exists"
-            );
+            set_queue(&tx, &id, &queue)?;
             if let Some((key, result)) = op {
                 write_prompt_op(&tx, &id, &key, &result)?;
             }
@@ -227,7 +252,8 @@ pub async fn agent_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Agent>> {
 /// How long a prompt `op` is remembered: long enough for any reconnect retry.
 const PROMPT_OP_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
 
-/// The result an earlier `agent.prompt` with this `op` returned.
+/// The receipt an earlier `agent.prompt` with this `op` saved
+/// ([`super::runtime::PromptReceipt`]).
 pub async fn prompt_op(ctx: &Ctx, agent_id: &str, op: &str) -> ApiResult<Option<Value>> {
     let (agent_id, op) = (agent_id.to_string(), op.to_string());
     let row: Option<String> = ctx
@@ -246,16 +272,14 @@ pub async fn prompt_op(ctx: &Ctx, agent_id: &str, op: &str) -> ApiResult<Option<
         .transpose()
 }
 
-/// Record `agent.prompt`'s `op` and its result; drops ones past the TTL.
-pub async fn save_prompt_op(ctx: &Ctx, agent_id: &str, op: &str, result: &Value) -> ApiResult<()> {
-    let (agent_id, op, result) = (agent_id.to_string(), op.to_string(), result.to_string());
-    ctx.db
-        .call(move |c| write_prompt_op(c, &agent_id, &op, &result))
-        .await
-        .map_err(internal)
-}
-
-fn write_prompt_op(c: &Connection, agent_id: &str, op: &str, result: &str) -> anyhow::Result<()> {
+/// Record `agent.prompt`'s `op` and its receipt; drops ones past the TTL.
+/// Callers write it in the transaction that admits the prompt.
+pub(crate) fn write_prompt_op(
+    c: &Connection,
+    agent_id: &str,
+    op: &str,
+    result: &str,
+) -> anyhow::Result<()> {
     let now = paseo_core::ids::now_ms();
     c.execute(
         "DELETE FROM prompt_ops WHERE created_at < ?1",

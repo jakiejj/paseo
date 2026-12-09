@@ -208,16 +208,23 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
         accepted,
         "a retried op returns the stored result"
     );
-    // The owner's op record lives in the holder store, not the daemon's.
+    // The owner's op record lives in the holder store, not the daemon's:
+    // reusing its op for another prompt is refused there.
     let owner_op = ws
         .call(
             "agent.prompt",
             json!({"id": initial.id, "text": "ignored", "op": "fixture-queue"}),
             None,
         )
-        .await?;
-    assert_eq!(owner_op["prompt"], blocked[0]["id"]);
-    assert_eq!(owner_op["position"], 1);
+        .await
+        .expect_err("the owner's op with another prompt");
+    assert_eq!(owner_op.code, "conflict", "{owner_op:?}");
+    assert!(
+        owner_op
+            .message
+            .contains("already used for a different prompt"),
+        "{owner_op:?}"
+    );
 
     // The holder owns lineage: an agent may prompt only its descendants.
     let agent = Client::connect(&ws_url, &agent_token).await?;

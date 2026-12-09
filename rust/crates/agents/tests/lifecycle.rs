@@ -2341,6 +2341,194 @@ async fn prompt_with_op_is_idempotent() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn prompt_op_reused_for_another_prompt_is_refused() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    let prompts = || {
+        e.log()
+            .iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .count()
+    };
+    let first = e
+        .call(
+            "agent.prompt",
+            json!({"id": a.id, "text": "hang", "op": "p-1"}),
+        )
+        .await?;
+    assert_eq!(first["queued"], false);
+    // Sent right away, then queued behind that turn: both receipts check
+    // the input.
+    let queued = e
+        .call(
+            "agent.prompt",
+            json!({"id": a.id, "text": "later", "op": "p-2"}),
+        )
+        .await?;
+    assert_eq!(queued["queued"], true);
+    for (op, text) in [("p-1", "something else"), ("p-2", "hang")] {
+        let reused = e
+            .call("agent.prompt", json!({"id": a.id, "text": text, "op": op}))
+            .await;
+        assert_eq!(
+            reused.err().map(|e| e.code),
+            Some("conflict".into()),
+            "{op} with other text"
+        );
+    }
+    let image = json!([{"mime": "image/png", "base64": RED_PNG}]);
+    let reused = e
+        .call(
+            "agent.prompt",
+            json!({"id": a.id, "text": "hang", "images": image, "op": "p-1"}),
+        )
+        .await;
+    assert_eq!(reused.err().map(|e| e.code), Some("conflict".into()));
+    // The same input is still a retry.
+    let retry = e
+        .call(
+            "agent.prompt",
+            json!({"id": a.id, "text": "hang", "op": "p-1"}),
+        )
+        .await?;
+    assert_eq!(retry, first);
+    let retry = e
+        .call(
+            "agent.prompt",
+            json!({"id": a.id, "text": "later", "op": "p-2"}),
+        )
+        .await?;
+    assert_eq!(retry, queued);
+    let queue = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(queue.as_array().map(Vec::len), Some(1), "{queue}");
+    until("hang prompt", || prompts() == 1).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(prompts(), 1, "refused reuses send nothing");
+    // Cancel also drops the queue, so nothing else is sent.
+    e.call("agent.cancel", json!({"id": a.id})).await?;
+    e.wait(&a.id).await?;
+    assert_eq!(prompts(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn prompt_op_receipt_without_fingerprint_still_answers_retries() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let a: Agent = serde_json::from_value(
+        ctx.call_local(
+            phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake"}),
+            None,
+            None,
+        )
+        .await?,
+    )?;
+    // A receipt an earlier build saved: the bare result.
+    let old = json!({"prompt": "prm_old", "queued": false, "position": 0});
+    rusqlite::Connection::open(&db_path)?.execute(
+        "INSERT INTO prompt_ops (agent_id, op, result, created_at) VALUES (?1, 'p-old', ?2, ?3)",
+        rusqlite::params![a.id, old.to_string(), paseo_core::ids::now_ms()],
+    )?;
+    let retry = ctx
+        .call_local(
+            phone(),
+            "agent.prompt",
+            json!({"id": a.id, "text": "anything", "op": "p-old"}),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(retry, old);
+    assert!(
+        read_log(dir.path())
+            .iter()
+            .all(|m| m["method"] != "session/prompt")
+    );
+    Ok(())
+}
+
+/// The daemon stops after admitting an op-keyed prompt and before the
+/// provider has it. The prompt and its receipt were saved first, so the next
+/// daemon sends it once, and a retry gets the receipt and sends nothing.
+/// (`holder_process` covers SIGKILL at both points.)
+#[tokio::test]
+async fn prompt_op_admitted_before_a_crash_is_sent_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(dir.path(), ", FAKE_ACP_INIT_DELAY_MS = \"2000\"")?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx1 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let call = |ctx: &Ctx, m: &'static str, p: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(phone(), m, p, None, None).await }
+    };
+    let a: Agent = serde_json::from_value(
+        call(
+            &ctx1,
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake"}),
+        )
+        .await?,
+    )?;
+    let prompt = json!({"id": a.id, "text": "hi", "op": "p-crash"});
+    let first = call(&ctx1, "agent.prompt", prompt.clone()).await?;
+    assert_eq!(first["queued"], false);
+    let home = dir.path().to_path_buf();
+    until("adapter starting", || {
+        read_log(&home).iter().any(|m| m["method"] == "initialize")
+    })
+    .await?;
+    let prompts = || {
+        read_log(dir.path())
+            .iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .count()
+    };
+    assert_eq!(prompts(), 0, "still initializing");
+    ctx1.cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(ctx1);
+
+    write_config(dir.path())?;
+    let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let back: Agent =
+        serde_json::from_value(call(&ctx2, "agent.wait", json!({"id": a.id})).await?)?;
+    assert_eq!(back.status, AgentStatus::Idle);
+    assert_eq!(prompts(), 1, "sent after the restart");
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(call(&ctx2, "agent.timeline.get", json!({"id": a.id})).await?)?;
+    assert_eq!(
+        of_kind(&items, TimelineKind::UserMessage).len(),
+        1,
+        "{items:#?}"
+    );
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(ends.len(), 1, "{items:#?}");
+    assert_eq!(ends[0].data["reason"], "end_turn");
+    assert!(
+        !attention(&ctx2)
+            .await?
+            .contains(&(AttentionKind::AgentError, a.id.clone()))
+    );
+    let sent = prompts();
+    let retry = call(&ctx2, "agent.prompt", prompt).await?;
+    assert_eq!(retry, first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(prompts(), sent, "the retry sends nothing");
+    let other = call(
+        &ctx2,
+        "agent.prompt",
+        json!({"id": a.id, "text": "other", "op": "p-crash"}),
+    )
+    .await;
+    assert_eq!(other.err().map(|e| e.code), Some("conflict".into()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleted_agent_stays_deleted_under_concurrent_get() -> anyhow::Result<()> {
     let e = env().await?;
     for _ in 0..20 {

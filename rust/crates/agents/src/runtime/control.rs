@@ -101,21 +101,30 @@ impl Agents {
         op: Option<&str>,
     ) -> ApiResult<PromptResult> {
         let rt = self.runtime(id).await?;
-        let op = op.map(str::trim).filter(|op| !op.is_empty());
-        let mut guard = None;
-        if let Some(op) = op {
-            guard = Some(self.lock_operation(Operation::Prompt(id.to_owned())).await);
-            if let Some(result) = store::prompt_op(&self.ctx, id, op).await? {
-                return serde_json::from_value(result).map_err(internal);
+        let Some(key) = op.map(str::trim).filter(|op| !op.is_empty()) else {
+            return rt.prompt_with_op(prompt, None).await;
+        };
+        // One op-keyed prompt per agent at a time: a concurrent retry waits
+        // here, then finds the first attempt's receipt.
+        let _guard = self.lock_operation(Operation::Prompt(id.to_owned())).await;
+        let op = PromptOp {
+            key,
+            fingerprint: prompt.fingerprint(),
+        };
+        if let Some(stored) = store::prompt_op(&self.ctx, id, key).await? {
+            let receipt: PromptReceipt = serde_json::from_value(stored).map_err(internal)?;
+            if receipt
+                .fingerprint
+                .as_ref()
+                .is_some_and(|f| *f != op.fingerprint)
+            {
+                return Err(ApiError::conflict(format!(
+                    "op {key:?} was already used for a different prompt"
+                )));
             }
+            return Ok(receipt.result);
         }
-        let result = rt.prompt_with_op(prompt, op).await?;
-        if let Some(op) = op.filter(|_| !result.queued) {
-            let stored = serde_json::to_value(&result).map_err(internal)?;
-            store::save_prompt_op(&self.ctx, id, op, &stored).await?;
-        }
-        drop(guard);
-        Ok(result)
+        rt.prompt_with_op(prompt, Some(&op)).await
     }
 
     pub(crate) async fn cancel(&self, id: &str, actor: &str) -> ApiResult<Agent> {
@@ -224,7 +233,7 @@ impl Agents {
             .await;
         self.runtime(id)
             .await?
-            .switch_provider(switch, prompt, None)
+            .switch_provider(switch, prompt)
             .await
     }
 
