@@ -68,21 +68,19 @@ The unit and the plist keep pointing at the stable path, which only a pass repla
 
 The [agent session holder](agent-session-holder.md) runs a home's agents in a process that outlives daemon upgrades. A home moves to it once, during an ordinary upgrade, and never moves back. Turn it on in this order.
 
-1. **Deploy a holder-capable build with the holder off.** Deploy as usual, with no `[holder]` section. The build runs the agents in process, as the one before it did. A holder-capable build answers `paseo daemon holder-capable`. Every binary that may start on the host needs it before step 3, the installed CLI the deploy wrapper runs included: a build from before `[holder]` refuses the whole `config.toml` because of the unknown key.
-2. **Check the home.** Run `paseo daemon holder-cutover --check` while the daemon runs. It changes nothing. It prints `holder-cutover check: ok`, or fails with the first thing the holder cannot carry yet; see [If the check refuses](#if-the-check-refuses).
-3. **Turn it on.** In `$PASEO_RS_HOME/config.toml`:
+1. **Deploy a holder-capable build with the holder off.** Deploy as usual, with no `[holder]` section. The build runs the agents in process, as the one before it did. A holder-capable build answers `paseo daemon holder-capable`.
+2. **Turn the canary off and let one deploy pass.** Add `canary = false` to `[upgrade]` in `$PASEO_RS_HOME/config.toml`, and nothing else yet. The canary creates an agent, which the trial cannot do through the holder. A daemon reads `[upgrade]` when it starts, so the running daemon keeps the canary on until a deploy replaces it. With the canary on, `paseo daemon upgrade` refuses to start on a home that cuts over or is cut over, before it records an attempt. This deploy also makes the rollback target `.previous` holder-capable. Every binary that may start on the host needs that before step 4: a build from before `[holder]` refuses the whole `config.toml` because of the unknown key, and that includes the installed CLI the deploy wrapper runs.
+3. **Check the home.** Run `paseo daemon holder-cutover --check` while the daemon runs. It changes nothing. It prints `holder-cutover check: ok`, or fails with the first thing the holder cannot carry yet; see [If the check refuses](#if-the-check-refuses).
+4. **Turn the holder on.** Add to `config.toml`:
 
    ```toml
    [holder]
    enabled = true
-
-   [upgrade]
-   canary = false
    ```
 
-   The canary creates an agent, which the trial cannot do through the holder. With the canary on, `paseo daemon upgrade` refuses to start on a home that cuts over or is cut over, before it records an attempt. Upgrades and daemon starts read both keys from `config.toml` on disk, so leave the daemon running. Until the home is cut over, a daemon runs its agents in process whatever `enabled` says.
+   Upgrades and daemon starts read `[holder]` from `config.toml` on disk, so leave the daemon running. Until the home is cut over, a daemon runs its agents in process whatever `enabled` says.
 
-4. **Deploy the next build.** The next ordinary `paseo daemon upgrade`, such as the CI deploy, cuts the home over. Before the drain it runs the check again and runs `paseo daemon holder-capable` from the candidate, which must report the running build's holder protocol and `enabled true`. Either refusal ends the attempt as `preflight_failed` with reason `agent holder cutover: …`, and nothing changes. `skip_preflight` does not skip them. After the drain, the standby:
+5. **Deploy the next build.** The next ordinary `paseo daemon upgrade`, such as the CI deploy, cuts the home over. Before the drain it runs the check again and runs `paseo daemon holder-capable` from the candidate, which must report the running build's holder protocol and `enabled true`. Either refusal ends the attempt as `preflight_failed` with reason `agent holder cutover: …`, and nothing changes. `skip_preflight` does not skip them. After the drain, the standby:
    - takes the pid lock and checks the home again, including provider processes the old daemon left running;
    - saves a copy of `paseo.db` to `agent-runtime/legacy-<ms>.db`, copies the agent tables into `agent-runtime/paseo.db` and verifies their row counts;
    - publishes the ownership marker `agent-store.owner`;
