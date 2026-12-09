@@ -303,17 +303,15 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
         if f.endpoint {
             return (
                 State::Died,
-                Manual,
+                Safe,
                 format!(
                     "no holder owns the store, and the last one exited without a clean stop: \
                      its endpoint agent-holder/ is left behind. {adapters}"
                 ),
                 format!(
-                    "No daemon attaches or starts a holder while the stale endpoint is there, \
-                     and nothing removes it automatically. Recovery is manual: an operator who \
-                     has confirmed that no holder or adapter process of this home runs clears \
-                     agent-holder/; the next daemon start then starts a holder on the same \
-                     store. {KEEP_MARKER}"
+                    "The next daemon start recovers it: a new holder takes the owner lock, \
+                     clears the stale endpoint, stops the adapters the dead one left and \
+                     reopens the same store. {KEEP_MARKER}"
                 ),
             );
         }
@@ -419,7 +417,7 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
 /// open. (`/proc/locks` names the superblock's device, which on btrfs is not
 /// the one `stat` reports, so the open file decides.)
 #[cfg(target_os = "linux")]
-fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
+pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     use std::os::unix::fs::MetadataExt;
     let inode = match std::fs::metadata(path) {
         Ok(m) => m.ino(),
@@ -439,7 +437,7 @@ fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
 /// Without `/proc/locks`: a shared try-lock, released at once, and the pid
 /// the file records.
 #[cfg(not(target_os = "linux"))]
-fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
+pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -594,7 +592,7 @@ mod tests {
                 probe_error: Some("refused".into()),
                 ..free()
             }),
-            (State::Died, Retry::Manual)
+            (State::Died, Retry::Safe)
         );
         assert_eq!(state(&free()), (State::Stopped, Retry::Safe));
         assert_eq!(
@@ -666,7 +664,13 @@ mod tests {
         ];
         for facts in cases {
             let (state, retry, summary, next) = classify(&facts);
-            assert_eq!(retry, Retry::Manual, "{state:?}");
+            // A died holder is the one a start recovers on its own.
+            let expected = if state == State::Died {
+                Retry::Safe
+            } else {
+                Retry::Manual
+            };
+            assert_eq!(retry, expected, "{state:?}");
             assert!(next.contains(KEEP_MARKER), "{state:?}: {next}");
             let text = format!("{summary} {next}").to_lowercase();
             for bad in ["remove the marker", "delete the marker", "unmark"] {

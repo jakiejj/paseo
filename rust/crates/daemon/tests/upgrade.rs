@@ -122,6 +122,8 @@ fn main() -> ExitCode {
         ("holder_fixture_reads_waits_and_cancels", 12),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_stops_gracefully", 13),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_daemons_race_to_recover", 17),
         #[cfg(all(
             unix,
             feature = "holder-fixture",
@@ -161,6 +163,8 @@ fn main() -> ExitCode {
                 12 => holder_agent_routes::reads_waits_and_cancels().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 13 => holder_stop::stops_gracefully().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                17 => holder_start::daemons_race_to_recover().await,
                 #[cfg(all(
                     unix,
                     feature = "holder-fixture",

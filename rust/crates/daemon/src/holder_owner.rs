@@ -10,7 +10,8 @@
 //! exit leaves the endpoint directory behind. The next holder clears it once
 //! it holds the owner lock, which proves the last one is gone, and its
 //! startup stops the adapters that holder left running before recovery.
-//! (`--holder-fixture-start` still starts no holder over a stale endpoint.)
+//! The daemon's start of a marked home starts that next holder
+//! (`holder_fixture::ensure_started`).
 //!
 //! What it takes from the host is by stable id: the host id from the host
 //! database, and workspaces read from it without a writer.

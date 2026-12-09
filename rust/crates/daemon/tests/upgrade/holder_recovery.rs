@@ -1,9 +1,9 @@
 //! A marked home whose daemon-started holder stops answering, then dies,
-//! while a failed upgrade hands back: the standby and every later start
-//! fail closed with the diagnosis, `paseo daemon holder-status` reads the
-//! state without changing the home, and a start succeeds only in the states
-//! it calls safe. Nothing removes the stale endpoint or starts a
-//! replacement owner on its own.
+//! while a failed upgrade hands back: the standby fails closed with the
+//! diagnosis, `paseo daemon holder-status` reads the state without changing
+//! the home, and a start succeeds only in the states it calls safe. A holder
+//! that stopped answering is never replaced; one that died is, by the next
+//! start, which takes the owner lock first.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -17,11 +17,10 @@ use paseo_protocol::types::{Agent, AgentStatus};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
-use super::holder_boot::{STORE, TIMEOUT, provider_pid, provider_requests, unix_client};
-use super::holder_prompt::count;
+use super::holder_boot::{STORE, TIMEOUT, provider_pid, unix_client};
 use super::holder_start::{
-    ENDPOINT, OWNER_LOCK, alive, command, daemon, endpoint, get, holder_pid, marked_home, owned,
-    signal, stop, until,
+    ENDPOINT, OWNER_LOCK, alive, command, daemon, endpoint, get, holder_pid, marked_home, signal,
+    stop, until,
 };
 use super::holder_upgrade::{UPGRADE, clean_env, command_of, local, owner, record, upgrade};
 
@@ -304,7 +303,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(provider_pid(&store, &agent)?, provider);
 
     // 3. The holder dies during a failed trial: same fail-closed standby,
-    // now with a stale endpoint that nothing removes.
+    // now with a stale endpoint and no lock owner.
     let failed = hand_back_with(home, &bin, client, second_pid, || signal(holder, "-KILL")).await?;
     until("the killed holder to exit", || !alive(holder)).await?;
     let reason = failed.reason.clone().unwrap_or_default();
@@ -321,7 +320,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
 
     let snap = snapshot(home)?;
     let died = status(home).await?;
-    expect(&died, "died", "manual")?;
+    expect(&died, "died", "safe")?;
     ensure!(died["facts"]["lock_pid"].is_null() && died["facts"]["endpoint"] == true);
     let next = died["next"].as_str().unwrap_or_default();
     ensure!(
@@ -329,36 +328,35 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "{died:#}"
     );
     assert_eq!(snapshot(home)?, snap, "holder-status changed the home");
-    let initialized = count(&provider_requests(home)?, "initialize");
-    let refused = tokio::time::timeout(TIMEOUT, daemon(home, 4)?.wait_with_output()).await??;
-    ensure!(
-        !refused.status.success(),
-        "a daemon started without its holder"
-    );
-    let stderr = std::fs::read_to_string(home.join("daemon-4.err"))?;
-    ensure!(
-        stderr.contains("agent holder died") && stderr.contains("attach to marked agent holder"),
-        "{stderr}"
-    );
-    ensure!(!owned(home)?, "a replacement holder was started");
-    assert_eq!(snapshot(home)?, snap, "the failed start changed the home");
-    assert_eq!(count(&provider_requests(home)?, "initialize"), initialized);
-
-    // 4. Operator recovery, outside the product: once no holder or adapter
-    // of this home runs, the operator clears the stale endpoint. The check
-    // then calls a start safe, and the new holder reopens the same store.
-    for group in died["facts"]["live_adapters"]
+    let orphans: Vec<u32> = died["facts"]["live_adapters"]
         .as_array()
         .context("live adapters")?
-    {
-        kill_group(u32::try_from(group.as_u64().context("group")?)?);
-    }
-    std::fs::remove_dir_all(home.join("agent-holder"))?;
-    expect(&status(home).await?, "stopped", "safe")?;
-    let mut third = daemon(home, 5)?;
+        .iter()
+        .map(|g| {
+            g.as_u64()
+                .and_then(|g| u32::try_from(g).ok())
+                .context("group")
+        })
+        .collect::<anyhow::Result<_>>()?;
+
+    // 4. The next start recovers on its own: a new holder takes the owner
+    // lock, clears the stale endpoint, stops the adapters the dead one left
+    // and reopens the same store.
+    let marker = std::fs::read_link(home.join("agent-store.owner"))?;
+    let stale = std::fs::read(home.join(ENDPOINT))?;
+    let mut third = daemon(home, 4)?;
     let client = unix_client(home, &mut third).await?;
     let restarted = holder_pid(home)?;
     ensure!(restarted != holder && alive(restarted));
+    ensure!(
+        std::fs::read(home.join(ENDPOINT))? != stale,
+        "a new endpoint"
+    );
+    assert_eq!(std::fs::read_link(home.join("agent-store.owner"))?, marker);
+    for group in &orphans {
+        until("the dead holder's adapters to stop", || !alive(*group)).await?;
+    }
+    ensure!(!alive(provider), "the dead holder's provider still runs");
     let reopened = get(&client, &id).await?;
     assert_eq!(reopened.id, id);
     assert_eq!(reopened.session_id, agent.session_id);

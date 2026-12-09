@@ -104,15 +104,15 @@ A failed or refused attempt skips that build's sha256 from then on, as for any u
 
 `paseo daemon holder-status` reads the home without changing it, also while the daemon is down. It prints a `holder-status {…}` JSON line, then the state, whether a daemon start can be tried now (`safe`, `wait` or `manual`), what it found and what to do next.
 
-| State                              | What to do                                                                                                                                                                   |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serving`                          | Start the daemon; it attaches.                                                                                                                                               |
-| `starting`                         | Check again in a few seconds. If it stays, stop the holder's pid with SIGTERM, wait for it to exit and check again.                                                          |
-| `stopped`                          | Start the daemon. It starts a holder on the same store, which first stops the adapters the last one recorded. While an upgrade is unfinished, let it finish.                 |
-| `unreachable`                      | Check again. If it still does not answer, stop its pid with SIGTERM (or SIGCONT a stopped one), wait for it to exit and check again.                                         |
-| `died`                             | The last holder exited without a clean stop and left `agent-holder/`. Confirm no holder or adapter process of this home runs, remove `agent-holder/`, then start the daemon. |
-| `conflict`                         | Find out what the named pid is before anything else.                                                                                                                         |
-| `marker_invalid`, `store_unusable` | Recover `agent-store.owner` or `agent-runtime/paseo.db`. No daemon starts until then.                                                                                        |
+| State                              | What to do                                                                                                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `serving`                          | Start the daemon; it attaches.                                                                                                                                                                   |
+| `starting`                         | Check again in a few seconds. If it stays, stop the holder's pid with SIGTERM, wait for it to exit and check again.                                                                              |
+| `stopped`                          | Start the daemon. It starts a holder on the same store, which first stops the adapters the last one recorded. While an upgrade is unfinished, let it finish.                                     |
+| `unreachable`                      | Check again. If it still does not answer, stop its pid with SIGTERM (or SIGCONT a stopped one), wait for it to exit and check again.                                                             |
+| `died`                             | The last holder exited without a clean stop and left `agent-holder/`. Start the daemon: the new holder takes the owner lock, clears the stale endpoint and stops the adapters the dead one left. |
+| `conflict`                         | Find out what the named pid is before anything else.                                                                                                                                             |
+| `marker_invalid`, `store_unusable` | Recover `agent-store.owner` or `agent-runtime/paseo.db`. No daemon starts until then.                                                                                                            |
 
 No daemon starts a second holder beside one that may still run providers, and none removes the marker.
 

@@ -1,7 +1,8 @@
 //! A fixture daemon that starts its own agent holder (`--holder-fixture-start`)
 //! on an isolated marked home: one exclusive owner, a persistent endpoint
-//! across daemon restarts, one provider process, and a fail-closed start
-//! when a holder's endpoint is left without a holder.
+//! across daemon restarts, one provider process, and a start that recovers
+//! the store when a holder died and left its endpoint, with one owner even
+//! when starts race.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -315,20 +316,184 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, third).await?;
 
-    // A holder that dies without a clean stop leaves its endpoint: the next
-    // start fails closed instead of starting a second owner.
+    // A holder that dies without a clean stop leaves its endpoint. No one
+    // holds the owner lock, so the next start brings up a new holder: it
+    // clears the stale endpoint and reopens the same store.
     signal(restarted, "-KILL")?;
-    until("the killed holder to exit", || !alive(restarted)).await?;
-    ensure!(home.join(ENDPOINT).exists());
-    let initialized = count(&provider_requests(home)?, "initialize");
-    let refused = daemon(home, 4)?.wait_with_output().await?;
+    // Its other threads still hold the lock for a moment after its main
+    // thread shows as exited.
+    until("the killed holder to release the store", || {
+        !alive(restarted) && !owned(home).unwrap_or(true)
+    })
+    .await?;
+    let stale = std::fs::read(home.join(ENDPOINT))?;
+    let marker = std::fs::read_link(home.join("agent-store.owner"))?;
+    let mut fourth = daemon(home, 4)?;
+    let local = unix_client(home, &mut fourth).await?;
+    let recovered = holder_pid(home)?;
+    ensure!(recovered != restarted && alive(recovered), "a new holder");
     ensure!(
-        !refused.status.success(),
-        "the daemon started without its holder"
+        std::fs::read(home.join(ENDPOINT))? != stale,
+        "a new endpoint"
     );
-    let stderr = std::fs::read_to_string(home.join("daemon-4.err"))?;
-    ensure!(stderr.contains("attach to marked agent holder"), "{stderr}");
-    ensure!(!owned(home)?, "no holder was started");
-    assert_eq!(count(&provider_requests(home)?, "initialize"), initialized);
+    assert_eq!(std::fs::read_link(home.join("agent-store.owner"))?, marker);
+    let ws = Client::connect(&ws_url, &token).await?;
+    let reopened = get(&ws, &id).await?;
+    assert_eq!(reopened.id, id);
+    assert_eq!(reopened.session_id, agent.session_id);
+    ws.shutdown().await;
+    local.shutdown().await;
+    stop(home, fourth).await?;
+    signal(recovered, "-TERM")?;
+    until("the holder to stop", || !alive(recovered)).await?;
+    Ok(())
+}
+
+/// Live `paseo daemon holder-run` processes of `home`.
+fn holder_runs(home: &Path) -> Vec<u32> {
+    let wanted = format!("PASEO_RS_HOME={}", home.display());
+    let mut pids: Vec<u32> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            let has =
+                |bytes: &[u8], arg: &str| bytes.split(|b| *b == 0).any(|a| a == arg.as_bytes());
+            has(&cmdline, "holder-run") && has(&environ, &wanted) && alive(*pid)
+        })
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+pub async fn daemons_race_to_recover() -> anyhow::Result<()> {
+    let temp = tempfile::Builder::new().prefix("pr").tempdir_in("/tmp")?;
+    let home = temp.path().canonicalize()?;
+    let home = home.as_path();
+    let result = race(home).await;
+    if result.is_err() {
+        for log in ["agent-runtime/holder.log", "daemon.log"] {
+            let text = std::fs::read_to_string(home.join(log)).unwrap_or_default();
+            let tail: Vec<_> = text.lines().rev().take(40).collect();
+            eprintln!(
+                "--- {log}\n{}",
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            );
+        }
+    }
+    for pid in holder_runs(home) {
+        let _ = signal(pid, "-KILL");
+    }
+    result
+}
+
+/// A holder dies; two daemons and a bare `holder-run` then start at once,
+/// three times over. Each time one daemon serves, the other loses the pid
+/// file, and exactly one holder owns the store, whichever process took it.
+async fn race(home: &Path) -> anyhow::Result<()> {
+    let store = home.join(STORE);
+    let (port, token) = marked_home(home, "").await?;
+    let ws_url = format!("ws://127.0.0.1:{port}/ws");
+    let mut first = daemon(home, 1)?;
+    let local = unix_client(home, &mut first).await?;
+    let opened = local
+        .call("project.open", json!({"path": home.join("work")}), None)
+        .await?;
+    let workspace = opened["workspace"]["id"].as_str().context("workspace")?;
+    let created: Agent = serde_json::from_value(
+        local
+            .call(
+                "agent.create",
+                json!({"workspace_id": workspace, "provider": "codex", "prompt": "needs permission"}),
+                None,
+            )
+            .await?,
+    )?;
+    let id = created.id.clone();
+    let mut agent = get(&local, &id).await?;
+    tokio::time::timeout(TIMEOUT, async {
+        while agent.status != AgentStatus::Blocked {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            agent = get(&local, &id).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("the first turn did not block on its permission")??;
+    let provider = provider_pid(&store, &agent)?;
+    local.shutdown().await;
+    stop(home, first).await?;
+
+    for round in 0..3 {
+        let dead = holder_pid(home)?;
+        if alive(dead) {
+            signal(dead, "-KILL")?;
+        }
+        until("the killed holder to release the store", || {
+            !alive(dead) && !owned(home).unwrap_or(true)
+        })
+        .await?;
+        let stale = std::fs::read(home.join(ENDPOINT))?;
+
+        let run = 10 + 2 * round;
+        let mut a = daemon(home, run)?;
+        let mut b = daemon(home, run + 1)?;
+        let bare = command(home, &["daemon", "holder-run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let bare_pid = bare.id().context("bare holder pid")?;
+        let (mut server, lost) = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                if let Some(status) = a.try_wait()? {
+                    return anyhow::Ok((b, status));
+                }
+                if let Some(status) = b.try_wait()? {
+                    return anyhow::Ok((a, status));
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context("one of the racing daemons should lose the pid file")??;
+        ensure!(!lost.success(), "round {round}: both daemons served");
+        let local = unix_client(home, &mut server).await?;
+        let owner = holder_pid(home)?;
+        ensure!(alive(owner), "round {round}: the owner runs");
+        until("one holder process", || holder_runs(home) == [owner]).await?;
+        ensure!(owned(home)?);
+        ensure!(
+            std::fs::read(home.join(ENDPOINT))? != stale,
+            "round {round}: a new endpoint"
+        );
+        if owner != bare_pid {
+            let out = tokio::time::timeout(TIMEOUT, bare.wait_with_output()).await??;
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            ensure!(
+                !out.status.success() && stderr.contains("another agent holder owns"),
+                "round {round}: the bare holder: {stderr}"
+            );
+        } else {
+            // Ours to stop at the next round's start; keep it from being
+            // killed when the child handle drops.
+            std::mem::forget(bare);
+        }
+        let ws = Client::connect(&ws_url, &token).await?;
+        let reopened = get(&ws, &id).await?;
+        assert_eq!(reopened.id, id);
+        assert_eq!(reopened.session_id, agent.session_id);
+        ws.shutdown().await;
+        local.shutdown().await;
+        stop(home, server).await?;
+        ensure!(
+            holder_runs(home) == [owner],
+            "round {round}: the holder outlives the daemon"
+        );
+    }
+    // No provider a dead holder left still runs.
+    ensure!(!alive(provider), "the dead holder's provider still runs");
     Ok(())
 }

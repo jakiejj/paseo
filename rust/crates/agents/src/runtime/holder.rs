@@ -32,8 +32,9 @@ pub const DIRECTORY: &str = "agent-holder";
 /// Under the home: held exclusively, with the holder's pid in it, for as long
 /// as a holder owns the store ([`OwnerLock`]).
 pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
-const RECORD: &str = "endpoint.json";
-const SOCKET: &str = "s";
+/// In [`DIRECTORY`]: the endpoint record and the socket.
+pub const RECORD: &str = "endpoint.json";
+pub const SOCKET: &str = "s";
 pub const PROTOCOL: u32 = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;

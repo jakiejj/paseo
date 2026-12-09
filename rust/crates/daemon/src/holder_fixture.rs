@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
 use paseo_agents::holder::{
-    Controller, DIRECTORY, Image, RemoteMethod, RespondParams, authorize_create,
+    Controller, DIRECTORY, Image, RECORD, RemoteMethod, RespondParams, SOCKET, authorize_create,
 };
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
@@ -116,25 +116,54 @@ pub async fn probe(home: &Path) -> anyhow::Result<u32> {
 const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The service's start of a marked home (`[holder] enabled`, or
-/// `--holder-fixture-start` in test builds): make sure a holder owns the marked store
-/// before the daemon attaches. A published endpoint is left to
-/// [`Front::connect`], which fails closed when it does not answer: that
-/// holder may still run providers. Only a clean home, with no endpoint and
-/// no owner, gets a new holder (`paseo daemon holder-run`).
+/// `--holder-fixture-start` in test builds): make sure a holder owns the
+/// marked store before the daemon attaches. A holder that holds the store's
+/// owner lock is left to [`Front::connect`], which fails closed when it does
+/// not answer: it may still run providers, and it is never replaced. An
+/// endpoint with no lock owner was left by a holder that died: this start
+/// brings up a new one (`paseo daemon holder-run`), which takes the lock,
+/// clears the stale endpoint and stops the dead holder's adapters before
+/// recovery. The lock admits one holder; a start whose holder loses it waits
+/// for the winner's endpoint.
 pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
     let (home, store) = marked_store(home, marker)?;
     let endpoint = home.join(DIRECTORY);
-    if std::fs::symlink_metadata(&endpoint).is_ok() {
-        return Ok(());
+    // Read before checking the lock: a record read while no holder owns the
+    // store is a dead holder's, and the next holder writes a new one.
+    let stale = std::fs::symlink_metadata(&endpoint)
+        .is_ok()
+        .then(|| std::fs::read(endpoint.join(RECORD)).unwrap_or_default());
+    let claimed = crate::holder_owner::claimed(&home)?;
+    match (&stale, claimed) {
+        // The lock owner published this endpoint: attach, never replace,
+        // even when it does not answer.
+        (Some(_), true) if published_by_owner(&home) => return Ok(()),
+        (Some(_), true) => {
+            // Its owner just took the lock and has yet to replace the dead
+            // holder's endpoint.
+            return wait_for_endpoint(&home, stale.as_deref(), None)
+                .await
+                .context(
+                    "an agent holder owns the store but its endpoint does not answer; \
+                     it may still run providers, so this daemon will not start another",
+                );
+        }
+        // Something answers without the lock: holder-status reports the
+        // conflict, and no holder starts beside it.
+        (Some(_), false) if answers(&endpoint) => return Ok(()),
+        (Some(_), false) => {
+            tracing::warn!("the agent holder died; starting a new one on the same store");
+        }
+        (None, true) => {
+            // Starting: it publishes the endpoint right after taking the lock.
+            return wait_for_endpoint(&home, None, None).await.context(
+                "an agent holder owns the store but published no endpoint; \
+                 it may still run providers, so this daemon will not start another",
+            );
+        }
+        (None, false) => {}
     }
     crate::holder_owner::check_store(&store, None)?;
-    if crate::holder_owner::claimed(&home)? {
-        // Starting: it publishes the endpoint right after taking the lock.
-        return wait_for_endpoint(&endpoint, None).await.context(
-            "an agent holder owns the store but published no endpoint; \
-             it may still run providers, so this daemon will not start another",
-        );
-    }
     // The holder pins the store to this host id; a fresh home has none yet.
     paseo_core::ctx::host_id(&paseo_core::db::Db::open(&home.join("paseo.db"))?)?;
     let log = paseo_core::fsutil::private_options()
@@ -150,25 +179,68 @@ pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
         .spawn()
         .context("start the agent holder")?;
     tracing::info!(pid = child.id(), "started the agent holder");
-    let ready = wait_for_endpoint(&endpoint, Some(&mut child)).await;
+    let ready = wait_for_endpoint(&home, stale.as_deref(), Some(&mut child)).await;
     // Our child until this daemon exits; reap it if it exits first.
     std::thread::spawn(move || drop(child.wait()));
     ready.context("the agent holder did not start; see agent-runtime/holder.log")
 }
 
+/// Whether a process accepts connections on the endpoint's socket. Only
+/// for an endpoint no lock owner published: a live holder reads each
+/// connection's hello before the next, so a probe would stall it.
+fn answers(endpoint: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(endpoint.join(SOCKET)).is_ok()
+}
+
+/// Whether the endpoint record is the current lock owner's, without
+/// connecting to it. A holder takes the lock, records its pid in the lock
+/// file, then publishes the record. Once the recorded pid is the process
+/// holding the lock, a record older than the lock file is a dead holder's
+/// that the owner has yet to replace.
+fn published_by_owner(home: &Path) -> bool {
+    let lock = home.join(crate::holder_owner::OWNER_LOCK);
+    let Ok(Some(owner)) = crate::holder_status::lock_owner(&lock) else {
+        return false;
+    };
+    let recorded = std::fs::read_to_string(&lock)
+        .ok()
+        .and_then(|pid| pid.trim().parse::<u32>().ok());
+    if recorded != Some(owner) {
+        // Still claiming: the lock file is the previous holder's.
+        return false;
+    }
+    let modified = |path: PathBuf| std::fs::metadata(path).and_then(|m| m.modified());
+    match (modified(home.join(DIRECTORY).join(RECORD)), modified(lock)) {
+        (Ok(record), Ok(lock)) => record >= lock,
+        _ => false,
+    }
+}
+
+/// Wait for a holder's endpoint record, other than `stale` (a dead
+/// holder's). When `child` exits having lost the owner lock to another
+/// holder, wait for that one's endpoint instead.
 async fn wait_for_endpoint(
-    endpoint: &Path,
+    home: &Path,
+    stale: Option<&[u8]>,
     mut child: Option<&mut std::process::Child>,
 ) -> anyhow::Result<()> {
+    let record = home.join(DIRECTORY).join(RECORD);
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     loop {
-        if endpoint.join("endpoint.json").exists() {
+        if let Ok(bytes) = std::fs::read(&record)
+            && stale != Some(bytes.as_slice())
+        {
             return Ok(());
         }
-        if let Some(child) = child.as_deref_mut()
-            && let Some(status) = child.try_wait()?
+        if let Some(c) = child.as_deref_mut()
+            && let Some(status) = c.try_wait()?
         {
-            anyhow::bail!("the agent holder exited ({status})");
+            ensure!(
+                crate::holder_owner::claimed(home)?,
+                "the agent holder exited ({status})"
+            );
+            tracing::info!("another agent holder took the store; attaching to it");
+            child = None;
         }
         ensure!(
             tokio::time::Instant::now() < deadline,
