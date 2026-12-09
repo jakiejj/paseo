@@ -274,7 +274,7 @@ pub(crate) fn signal_group(_pgid: u32, _sig: &str) -> bool {
 }
 
 /// Some process in the group still exists (zombies count; a reaped group does not).
-fn group_alive(pgid: u32) -> bool {
+pub(crate) fn group_alive(pgid: u32) -> bool {
     signal_group(pgid, "0")
 }
 

@@ -9,6 +9,7 @@
 use futures::StreamExt;
 use paseo_core::{Perm, SubEvent, Subscription, internal};
 use serde_json::Value;
+use tokio::sync::RwLock;
 
 use super::*;
 
@@ -38,6 +39,18 @@ const READS: &[&str] = &[
     "profiles.list",
     "provider.list",
     "provider.profiles.list",
+];
+
+/// Mutations that only reduce or relabel work: open while a holder stop
+/// drains, so a user can let it finish. Every other mutation is refused
+/// once a stop begins, like `agent.prompt` and `agent.create`.
+const DRAIN_OPEN: &[&str] = &[
+    "agent.cancel",
+    "agent.queue.remove",
+    "agent.reaction.add",
+    "agent.rename",
+    "agent.tab.set",
+    "agent.task.stop",
 ];
 
 /// One method or topic of the holder's registry, as the daemon registers it.
@@ -122,18 +135,20 @@ pub(super) async fn serve(
     agents: Arc<Agents>,
     mut stream: UnixStream,
     lease: CancellationToken,
+    admission: Arc<RwLock<stop::Admission>>,
     ack: HelloAck,
 ) -> anyhow::Result<()> {
     tokio::select! {
         biased;
         _ = lease.cancelled() => Ok(()),
-        result = serve_call(agents, &mut stream, ack) => result,
+        result = serve_call(agents, &mut stream, admission, ack) => result,
     }
 }
 
 async fn serve_call(
     agents: Arc<Agents>,
     stream: &mut UnixStream,
+    admission: Arc<RwLock<stop::Admission>>,
     ack: HelloAck,
 ) -> anyhow::Result<()> {
     let request = tokio::time::timeout(IO_TIMEOUT, async {
@@ -153,13 +168,22 @@ async fn serve_call(
                 let result = if READS.contains(&method.as_str()) {
                     ctx.call_local(caller, &method, params, None, None).await
                 } else {
-                    // Detached: finishes even when the daemon goes away.
-                    let ctx = ctx.clone();
-                    tokio::spawn(async move {
-                        ctx.call_local(caller, &method, params, None, None).await
-                    })
-                    .await
-                    .unwrap_or_else(|e| Err(internal(e)))
+                    // Held until the mutation finishes, so a holder stop
+                    // waits for it, as for a prompt.
+                    let admitted = admission.read_owned().await;
+                    if *admitted != stop::Admission::Open && !DRAIN_OPEN.contains(&method.as_str())
+                    {
+                        Err(stop::admission_closed())
+                    } else {
+                        // Detached: finishes even when the daemon goes away.
+                        let ctx = ctx.clone();
+                        tokio::spawn(async move {
+                            let _admitted = admitted;
+                            ctx.call_local(caller, &method, params, None, None).await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(internal(e)))
+                    }
                 };
                 write_result(&mut sender, &result).await
             }
@@ -268,6 +292,7 @@ impl CallClient {
                 controller: Some(link.id.clone()),
                 resume: false,
                 call_lease: Some(link.lease),
+                stop_wait_secs: None,
             }),
         }
     }

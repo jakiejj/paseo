@@ -24,6 +24,9 @@ pub use super::{Image, PendingPermission, RespondParams};
 use crate::PromptResult;
 pub use call::{CallClient, LeaseExpired, RemoteMethod};
 
+mod stop;
+pub use stop::{MAX_STOP_WAIT_SECS, StopReply, stop_store, wait_for_provider_exit};
+
 /// Under the home: the holder's socket and private endpoint record.
 pub const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
@@ -46,6 +49,9 @@ struct Hello {
     /// a probe never fences its controller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     probe: bool,
+    /// A stop request is passive, including when sent to an older listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_wait_secs: Option<u64>,
     /// Who asks for the lease: random per controller, kept across its
     /// reattaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +77,8 @@ struct HelloAck {
     /// Why a resume hello was refused; no lease changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stop_supported: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,13 +214,18 @@ enum Response {
     Methods(ApiResult<Vec<RemoteMethod>>),
 }
 
-struct EndpointDirectory(PathBuf);
+struct EndpointDirectory {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
 
 impl Drop for EndpointDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join(RECORD));
-        let _ = fs::remove_file(self.0.join(SOCKET));
-        let _ = fs::remove_dir(&self.0);
+        if self.remove_on_drop {
+            let _ = fs::remove_file(self.path.join(RECORD));
+            let _ = fs::remove_file(self.path.join(SOCKET));
+            let _ = fs::remove_dir(&self.path);
+        }
     }
 }
 
@@ -221,7 +234,7 @@ pub struct Listener {
     owner: u32,
     hello: Hello,
     agents: Arc<Agents>,
-    _directory: EndpointDirectory,
+    directory: EndpointDirectory,
 }
 
 impl Listener {
@@ -252,9 +265,12 @@ impl Listener {
             .mode(0o700)
             .create(&path)
             .with_context(|| format!("claim agent holder endpoint at {}", path.display()))?;
-        let directory = EndpointDirectory(path);
+        let directory = EndpointDirectory {
+            path,
+            remove_on_drop: true,
+        };
 
-        let socket = directory.0.join(SOCKET);
+        let socket = directory.path.join(SOCKET);
         let listener = UnixListener::bind(&socket)?;
         fsutil::restrict(&socket, 0o600)?;
         ensure!(
@@ -266,31 +282,59 @@ impl Listener {
             secret: ids::secret(32),
             store,
             probe: false,
+            stop_wait_secs: None,
             controller: None,
             resume: false,
             call_lease: None,
         };
-        fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
+        fsutil::write_private(&directory.path.join(RECORD), &serde_json::to_vec(&hello)?)?;
         Ok(Self {
             listener,
             owner,
             hello,
             agents,
-            _directory: directory,
+            directory,
         })
     }
 
     pub async fn serve(self) -> anyhow::Result<()> {
+        self.serve_inner(false).await.map(|_| ())
+    }
+
+    /// The owner finishes shutdown and then sends the stop reply.
+    pub async fn serve_until_stop(&self) -> anyhow::Result<StopReply> {
+        self.serve_inner(true)
+            .await?
+            .context("holder listener exited without a stop request")
+    }
+
+    /// Leave evidence of an unclean release to fence the next owner.
+    pub fn retain_endpoint(&mut self) {
+        self.directory.remove_on_drop = false;
+    }
+
+    async fn serve_inner(&self, allow_stop: bool) -> anyhow::Result<Option<StopReply>> {
         let mut controller = JoinSet::new();
         let mut calls = JoinSet::new();
+        let mut stops = JoinSet::new();
+        let admission = Arc::new(tokio::sync::RwLock::new(stop::Admission::Open));
         let mut lease = CancellationToken::new();
         let mut granted = 0u64;
         let mut holder_of_lease: Option<String> = None;
         let faults = Faults::from_env();
         loop {
             let (mut stream, _) = tokio::select! {
-                socket = self.listener.accept() => socket?,
+                biased;
+                result = stops.join_next(), if !stops.is_empty() => {
+                    if let Some(result) = result
+                        && let Some(reply) = result?
+                    {
+                        return Ok(Some(reply));
+                    }
+                    continue;
+                }
                 _ = calls.join_next(), if !calls.is_empty() => continue,
+                connection = self.listener.accept() => connection?,
             };
             if !matches!(stream.peer_cred(), Ok(peer) if peer.uid() == self.owner) {
                 continue;
@@ -321,6 +365,7 @@ impl Listener {
                     protocol: PROTOCOL,
                     lease: granted,
                     refused,
+                    stop_supported: false,
                 };
                 if ack.refused.is_some() {
                     let _ = tokio::time::timeout(
@@ -329,7 +374,13 @@ impl Listener {
                     )
                     .await;
                 } else {
-                    calls.spawn(call::serve(self.agents.clone(), stream, lease.clone(), ack));
+                    calls.spawn(call::serve(
+                        self.agents.clone(),
+                        stream,
+                        lease.clone(),
+                        admission.clone(),
+                        ack,
+                    ));
                 }
                 continue;
             }
@@ -342,10 +393,22 @@ impl Listener {
                     protocol: PROTOCOL,
                     lease: granted,
                     refused,
+                    stop_supported: allow_stop,
                 };
-                let _ =
+                let written =
                     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE))
                         .await;
+                if allow_stop
+                    && matches!(written, Ok(Ok(())))
+                    && let Some(wait_secs) = hello.stop_wait_secs
+                {
+                    stops.spawn(stop::serve(
+                        self.agents.clone(),
+                        stream,
+                        admission.clone(),
+                        wait_secs,
+                    ));
+                }
                 continue;
             }
 
@@ -366,6 +429,7 @@ impl Listener {
                 lease.clone(),
                 granted,
                 faults.clone(),
+                admission.clone(),
             ));
         }
     }
@@ -377,12 +441,14 @@ async fn serve_controller(
     lease: CancellationToken,
     granted: u64,
     faults: Faults,
+    admission: Arc<tokio::sync::RwLock<stop::Admission>>,
 ) -> anyhow::Result<()> {
     let _cancel_on_disconnect = lease.clone().drop_guard();
     let ack = HelloAck {
         protocol: PROTOCOL,
         lease: granted,
         refused: None,
+        stop_supported: false,
     };
     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
     loop {
@@ -400,36 +466,45 @@ async fn serve_controller(
             Request::Get { id } => Response::Agent(agents.get(&id).await),
             Request::Permissions { id } => Response::Permissions(agents.permissions(&id).await),
             Request::Queue { id } => Response::Queue(agents.queue(&id).await),
-            Request::Respond { params, actor } => Response::Answered(
-                agents
-                    .respond(
-                        &params.id,
-                        &params.request_id,
-                        &params.option_id,
-                        params.answers.as_ref(),
-                        &actor,
-                    )
-                    .await,
-            ),
+            Request::Respond { params, actor } => {
+                let stopping = *admission.read().await == stop::Admission::Stopping;
+                Response::Answered(if stopping {
+                    Err(stop::admission_closed())
+                } else {
+                    agents
+                        .respond(
+                            &params.id,
+                            &params.request_id,
+                            &params.option_id,
+                            params.answers.as_ref(),
+                            &actor,
+                        )
+                        .await
+                })
+            }
             Request::Prompt {
                 id,
                 text,
                 images,
                 op_key,
                 caller,
-            } => Response::Prompted(
-                crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
-                    .await,
-            ),
+            } => Response::Prompted(match *admission.read().await {
+                stop::Admission::Open => {
+                    crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
+                        .await
+                }
+                _ => Err(stop::admission_closed()),
+            }),
             Request::Methods => Response::Methods(Ok(call::methods(&agents.ctx))),
-            Request::Create { params, caller } => {
-                Response::Agent(match serde_json::from_value(params) {
+            Request::Create { params, caller } => Response::Agent(match *admission.read().await {
+                stop::Admission::Open => match serde_json::from_value(params) {
                     Ok(params) => {
                         crate::api::create_as(&agents.ctx, &agents, &caller, params).await
                     }
                     Err(e) => Err(ApiError::bad_request(format!("agent.create: {e}"))),
-                })
-            }
+                },
+                _ => Err(stop::admission_closed()),
+            }),
         };
         if let Some(label) = label
             && faults.drop_reply(&label)

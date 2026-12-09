@@ -363,6 +363,21 @@ enum DaemonCmd {
     #[cfg(all(unix, feature = "holder-fixture"))]
     #[command(hide = true)]
     HolderStatus,
+    /// Stop the home's agent session holder (internal; fixture builds only).
+    #[cfg(all(unix, feature = "holder-fixture"))]
+    #[command(hide = true)]
+    HolderStop {
+        /// Wait this long for active turns to finish: `90`, `90s` or `2m`
+        /// (default with a bare --wait: 30s; at most 5m).
+        #[arg(
+            long,
+            value_name = "DUR",
+            num_args = 0..=1,
+            default_missing_value = "30s",
+            value_parser = parse_stop_wait,
+        )]
+        wait: Option<u64>,
+    },
     /// Move this stopped home's agent store to the agent session holder
     /// (internal; fixture builds only).
     #[cfg(all(unix, feature = "holder-fixture"))]
@@ -1003,6 +1018,14 @@ async fn real_main() -> anyhow::Result<i32> {
             cmd: DaemonCmd::HolderRun,
         } => {
             paseo_daemon::holder_run(config).await?;
+            return Ok(0);
+        }
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderStop { wait },
+        } => {
+            paseo_daemon::holder_stop(&config.home, wait.unwrap_or(0)).await?;
+            println!("agent holder stopped");
             return Ok(0);
         }
         Cmd::Daemon {
@@ -1844,6 +1867,22 @@ fn install(config: &Config, print: bool) -> anyhow::Result<Output> {
         ),
         json!({ "path": unit.path, "replaced": existed, "enable": unit.enable }),
     ))
+}
+
+/// `holder-stop --wait`: seconds, with an optional `s` or `m` suffix.
+#[cfg(all(unix, feature = "holder-fixture"))]
+fn parse_stop_wait(text: &str) -> Result<u64, String> {
+    let (number, scale) = match text.strip_suffix('m') {
+        Some(minutes) => (minutes, 60),
+        None => (text.strip_suffix('s').unwrap_or(text), 1),
+    };
+    let max = paseo_agents::holder::MAX_STOP_WAIT_SECS;
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .filter(|secs| (1..=max).contains(secs))
+        .ok_or_else(|| format!("expected a duration from 1s to {max}s, like 30s or 2m"))
 }
 
 fn parse_params(p: Option<String>) -> anyhow::Result<Value> {

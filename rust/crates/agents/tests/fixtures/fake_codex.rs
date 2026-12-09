@@ -135,7 +135,16 @@ impl Fake {
             eprintln!("boom");
             std::process::exit(1);
         }
-        if text.contains("permission") {
+        if let Some(gate) = ["holder-stop-first", "holder-stop-second"]
+            .into_iter()
+            .find(|gate| text.contains(gate))
+            && let Some(log) = std::env::var_os("FAKE_CODEX_LOG")
+        {
+            let gate = std::path::PathBuf::from(log).with_file_name(gate);
+            while !gate.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        } else if text.contains("permission") {
             let r = self.ask(
                 "item/commandExecution/requestApproval",
                 json!({"threadId": th, "turnId": turn, "itemId": "cmd-perm",
@@ -372,7 +381,8 @@ pub fn main() {
                     .append(true)
                     .open(path)
             {
-                let _ = writeln!(f, "{line}");
+                // One append per line: concurrent fakes share the log.
+                let _ = f.write_all(format!("{line}\n").as_bytes());
             }
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;

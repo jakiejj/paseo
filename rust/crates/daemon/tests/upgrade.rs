@@ -35,6 +35,9 @@ mod holder_recovery;
 #[path = "upgrade/holder_start.rs"]
 mod holder_start;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_stop.rs"]
+mod holder_stop;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_upgrade.rs"]
 mod holder_upgrade;
 
@@ -102,6 +105,8 @@ fn main() -> ExitCode {
         ("holder_fixture_reconnects", 11),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_reads_waits_and_cancels", 12),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_stops_gracefully", 13),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -128,6 +133,8 @@ fn main() -> ExitCode {
                 11 => holder_reconnect::reconnects().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 12 => holder_agent_routes::reads_waits_and_cancels().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                13 => holder_stop::stops_gracefully().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

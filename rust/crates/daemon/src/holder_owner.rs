@@ -4,17 +4,18 @@
 //! It owns the marked store exclusively ([`OWNER_LOCK`]), runs the agent
 //! runtime and its provider processes, and publishes the private endpoint
 //! the daemon attaches to. It leaves the daemon's session, outlives daemon
-//! restarts and upgrades, and stops on SIGTERM. A clean stop shuts its
-//! providers down and removes the endpoint. Any other exit leaves the
-//! endpoint directory behind, which fences the next start until someone
-//! recovers the home.
+//! restarts and upgrades, and stops on the local stop request or SIGTERM.
+//! A clean stop shuts its providers down and removes the endpoint. Any other
+//! exit leaves the endpoint directory behind, which fences the next start
+//! until someone recovers the home.
 //!
 //! What it takes from the host is by stable id: the host id from the host
 //! database, and workspaces read from it without a writer.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 use async_trait::async_trait;
@@ -28,6 +29,10 @@ use paseo_protocol::types::Workspace;
 
 /// Held, with the holder's pid in it, for as long as a holder owns the store.
 pub(crate) const OWNER_LOCK: &str = "agent-runtime/owner.lock";
+
+/// After a graceful stop, hold the lock until the process exits and the OS
+/// closes its final database connections, including those on Tokio tasks.
+static EXIT_OWNER: OnceLock<std::fs::File> = OnceLock::new();
 
 /// Workspaces by stable id, read from the host database the daemon owns.
 struct HostWorkspaces(PathBuf);
@@ -154,6 +159,29 @@ pub(crate) fn host_id(home: &Path) -> anyhow::Result<String> {
         .context("the host database has no host id")
 }
 
+/// Request a graceful stop on the marked home without a daemon connection.
+pub async fn stop(home: &Path, wait_secs: u64) -> anyhow::Result<()> {
+    let marker = home.join(crate::AGENT_STORE_OWNER_FILE);
+    let (home, store) = crate::holder_fixture::marked_store(home, &marker)?;
+    let recorded_pid = || {
+        std::fs::read_to_string(home.join(OWNER_LOCK))
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
+    };
+    let before = recorded_pid();
+    let pid = paseo_agents::holder::stop_store(&home, &store, wait_secs)
+        .await?
+        .or(before);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while claimed(&home)? && (pid.is_none() || recorded_pid() == pid) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("the agent holder acknowledged its stop but still owns the store")?
+}
+
 /// The store keeps the host's id, so agent refs, lineage and sources agree
 /// with the daemon. A store pinned to another host is refused.
 pub(crate) fn pin_host_id(store: &Db, host: &str) -> anyhow::Result<()> {
@@ -174,13 +202,23 @@ pub(crate) fn pin_host_id(store: &Db, host: &str) -> anyhow::Result<()> {
 }
 
 pub async fn run(config: Config) -> anyhow::Result<()> {
+    // stderr is `agent-runtime/holder.log` (the daemon opens it for us);
+    // `daemon.log` belongs to the daemon.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
     // Leave the daemon's session: its signals and its exit do not reach us.
     if let Err(e) = rustix::process::setsid() {
         tracing::debug!("setsid: {e}");
     }
     let marker = config.home.join(crate::AGENT_STORE_OWNER_FILE);
     let (home, store) = crate::holder_fixture::marked_store(&config.home, &marker)?;
-    let _owner = claim(&home)?;
+    let owner = claim(&home)?;
     let host = host_id(&home)?;
     check_store(&store, Some(&host))?;
     let db = Db::open(&store)?;
@@ -198,18 +236,41 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;
-    let listener = Listener::bind_for_store(agents, &store)?;
+    let mut listener = Listener::bind_for_store(agents, &store)?;
     paseo_agents::start(&ctx).await?;
     tracing::info!(pid = std::process::id(), store = %store.display(), "agent holder serving");
     let served = tokio::select! {
-        served = listener.serve() => served,
-        () = stop_signal() => Ok(()),
+        served = listener.serve_until_stop() => served.map(Some),
+        () = stop_signal() => Ok(None),
     };
-    // The endpoint went with the listener; now stop the providers.
+    let groups = if matches!(&served, Ok(Some(_))) {
+        paseo_agents::live_adapter_groups(&store).context("read the holder's adapter groups")
+    } else {
+        Ok(Vec::new())
+    };
     ctx.cancel.cancel();
     paseo_agents::shutdown(&ctx).await;
+    if let Some(reply) = served? {
+        let provider_exit =
+            async { paseo_agents::holder::wait_for_provider_exit(&groups?).await }.await;
+        if let Err(error) = provider_exit {
+            listener.retain_endpoint();
+            let _ = reply.finish(Err(format!("{error:#}"))).await;
+            return Err(error);
+        }
+        drop(listener);
+        ensure!(
+            !home.join(paseo_agents::holder::DIRECTORY).try_exists()?,
+            "the holder endpoint could not be removed"
+        );
+        ensure!(
+            EXIT_OWNER.set(owner).is_ok(),
+            "the holder already registered its exit lock"
+        );
+        let _ = reply.finish(Ok(())).await;
+    }
     tracing::info!("agent holder stopped");
-    served
+    Ok(())
 }
 
 async fn stop_signal() {

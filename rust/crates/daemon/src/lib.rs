@@ -27,6 +27,9 @@ mod holder_owner;
 /// `paseo daemon holder-run`: the agent session holder of a marked home.
 #[cfg(all(unix, feature = "holder-fixture"))]
 pub use holder_owner::run as holder_run;
+/// `paseo daemon holder-stop`: stop the marked home's holder over its own socket.
+#[cfg(all(unix, feature = "holder-fixture"))]
+pub use holder_owner::stop as holder_stop;
 /// `paseo daemon holder-status`: the read-only diagnosis of a marked home's holder.
 #[cfg(all(unix, feature = "holder-fixture"))]
 pub mod holder_status;

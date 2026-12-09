@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -452,6 +452,8 @@ struct State {
     /// `inflight` was admitted before a restart: its user message may
     /// already be in the timeline.
     inflight_recovered: bool,
+    /// A holder stop held this queue back between turns.
+    holder_queue_paused: bool,
     /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
     turn: u64,
     /// The queued prompt that preempted this turn (`agent.queue.promote`).
@@ -514,7 +516,7 @@ struct State {
 
 struct AgentRt {
     ctx: Ctx,
-    draining: Arc<AtomicBool>,
+    draining: Arc<AtomicU8>,
     providers: Arc<Providers>,
     me: Weak<AgentRt>,
     st: tokio::sync::Mutex<State>,
@@ -597,7 +599,7 @@ impl AgentRt {
     fn new(
         ctx: Ctx,
         providers: Arc<Providers>,
-        draining: Arc<AtomicBool>,
+        draining: Arc<AtomicU8>,
         agent: Agent,
         auto_title: bool,
         next_index: u64,
@@ -626,6 +628,7 @@ impl AgentRt {
                 queue: VecDeque::new(),
                 inflight: None,
                 inflight_recovered: false,
+                holder_queue_paused: false,
                 turn: 0,
                 promoted: None,
                 busy: false,
@@ -969,7 +972,7 @@ impl AgentRt {
     // ----- prompts and turns -----
 
     fn draining(&self) -> bool {
-        self.draining.load(Ordering::SeqCst)
+        self.draining.load(Ordering::SeqCst) != DRAIN_OPEN
     }
 
     pub async fn prompt(self: &Arc<Self>, p: Prompt) -> ApiResult<PromptResult> {
@@ -989,6 +992,7 @@ impl AgentRt {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
+        self.resume_holder_queue(&mut st).await;
         let q = Queued {
             id: new_id("prm"),
             created_at: now_ms(),
@@ -1610,7 +1614,12 @@ impl AgentRt {
     /// The next queued prompt, taken off the queue. `None` while the daemon
     /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
-        if st.queue.is_empty() || self.draining() {
+        let drain = self.draining.load(Ordering::SeqCst);
+        if st.queue.is_empty() {
+            return None;
+        }
+        if drain != DRAIN_OPEN {
+            st.holder_queue_paused |= drain == DRAIN_HOLDER;
             return None;
         }
         match self.take_queued(st, 0).await {
@@ -1647,6 +1656,20 @@ impl AgentRt {
     /// Prompts wait in the saved queue, the in-flight one included.
     async fn has_saved_queue(&self) -> bool {
         !self.st.lock().await.queue.is_empty()
+    }
+
+    async fn resume_holder_queue(self: &Arc<Self>, st: &mut State) {
+        if st.holder_queue_paused && !self.draining() {
+            st.holder_queue_paused = false;
+            if !st.busy
+                && !st.deleted
+                && !st.agent.archived
+                && let Some(next) = self.pop_queue(st).await
+            {
+                st.busy = true;
+                self.start_turn(st, next).await;
+            }
+        }
     }
 
     /// The queued prompts, next first (`agent.queue`).
@@ -1930,7 +1953,13 @@ impl AgentRt {
                         json!({"message": message, "code": e.code}),
                     )
                     .await;
-                    let dropped = match self.clear_queue(&mut st).await {
+                    let cleared = if self.draining.load(Ordering::SeqCst) == DRAIN_HOLDER {
+                        // The failed turn is recorded, and the holder stop keeps the queue.
+                        Ok(0)
+                    } else {
+                        self.clear_queue(&mut st).await
+                    };
+                    let dropped = match cleared {
                         Ok(n) => n,
                         Err(e) => {
                             tracing::error!(agent = %st.agent.id, "could not clear queued prompts: {e}");
@@ -2834,7 +2863,7 @@ impl AgentRt {
         let (agent_id, workspace_id, title) = {
             let mut st = self.st.lock().await;
             // `cancelled` is stale once the turn is over.
-            if (st.busy && st.cancelled) || st.agent.archived {
+            if self.ctx.cancel.is_cancelled() || (st.busy && st.cancelled) || st.agent.archived {
                 return None;
             }
             // What the card shows: the request's tool call, else what its
@@ -3822,6 +3851,10 @@ impl Handler for AgentRt {
 
 // ----- the manager -----
 
+const DRAIN_OPEN: u8 = 0;
+const DRAIN_UPGRADE: u8 = 1;
+const DRAIN_HOLDER: u8 = 2;
+
 /// In-process interface for the agent runtime. The host authorizes requests
 /// before invoking operations on this owner.
 pub struct Agents {
@@ -3829,7 +3862,7 @@ pub struct Agents {
     pub(crate) providers: Arc<Providers>,
     map: Mutex<HashMap<String, Arc<AgentRt>>>,
     load_lock: tokio::sync::Mutex<()>,
-    draining: Arc<AtomicBool>,
+    draining: Arc<AtomicU8>,
     operations: Mutex<HashMap<control::Operation, Weak<tokio::sync::Mutex<()>>>>,
     /// Set once [`Agents::shutdown`] has run; later calls wait for it.
     shut_down: tokio::sync::OnceCell<()>,
@@ -3902,12 +3935,12 @@ impl Agents {
 
     /// Keep queued prompts for the next daemon while running turns finish.
     pub fn begin_drain(&self) {
-        self.draining.store(true, Ordering::SeqCst);
+        self.draining.store(DRAIN_UPGRADE, Ordering::SeqCst);
     }
 
     /// Resume new turns after an upgrade is aborted before handover.
     pub fn end_drain(&self) {
-        self.draining.store(false, Ordering::SeqCst);
+        self.draining.store(DRAIN_OPEN, Ordering::SeqCst);
     }
 
     /// Inject the usage resolver. The first call wins: the daemon wires it once at startup.
@@ -3938,6 +3971,9 @@ impl Agents {
         }
         let pending: Vec<_> = {
             let mut probes = paseo_core::lock(&self.probes);
+            if self.probe_stop.is_cancelled() {
+                return;
+            }
             for (id, launch) in todo {
                 if probes.contains_key(&id) {
                     continue;
