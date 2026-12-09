@@ -468,6 +468,16 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .call("agent.list", json!({"archived": false}), None)
         .await?;
     ensure!(live.as_array().is_some_and(|a| a.len() == 1), "{live}");
+    // agent.archive reaches the holder too, here addressed to this host.
+    let archived = ws
+        .call("agent.archive", json!({"id": id}), Some(host_id.clone()))
+        .await
+        .context("agent.archive addressed to this host")?;
+    ensure!(archived["archived"] == true, "{archived}");
+    let live = ws
+        .call("agent.list", json!({"archived": false}), None)
+        .await?;
+    ensure!(live.as_array().is_some_and(|a| a.is_empty()), "{live}");
 
     // The legacy rows stay as the cutover found them.
     assert_eq!(legacy_rows(home)?, legacy_agents);
