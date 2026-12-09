@@ -59,6 +59,9 @@ mod holder_reconnect;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_recovery.rs"]
 mod holder_recovery;
+#[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+#[path = "upgrade/holder_routed.rs"]
+mod holder_routed;
 #[cfg(unix)]
 #[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_start.rs"]
@@ -170,6 +173,8 @@ fn main() -> ExitCode {
         ("holder_front_serves_the_daemon_methods", 25),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_runtime_follows_plugin_settings", 26),
+        #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+        ("holder_fixture_routed_timeline_survives_handback", 27),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -231,6 +236,8 @@ fn main() -> ExitCode {
                 25 => holder_methods::serves_the_daemon_methods().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 26 => holder_plugins::follows_plugin_settings().await,
+                #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+                27 => holder_routed::routed_timeline_survives_handback().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

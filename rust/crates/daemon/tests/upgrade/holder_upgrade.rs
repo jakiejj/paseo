@@ -40,7 +40,7 @@ pub(super) fn clean_env(command: &mut Command, home: &Path) {
         .env("PASEO_RS_HOME", home);
 }
 
-fn daemon(bin: &Path, home: &Path) -> anyhow::Result<Child> {
+pub(super) fn daemon(bin: &Path, home: &Path) -> anyhow::Result<Child> {
     let mut command = Command::new(bin);
     command.args(["daemon", "run", "--holder-fixture"]);
     clean_env(&mut command, home);
