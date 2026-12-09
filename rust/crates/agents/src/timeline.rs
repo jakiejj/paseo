@@ -69,6 +69,13 @@ pub struct Timeline {
     /// shell the turn started. `end_turn` leaves them open, so their completion updates the
     /// same row. Forgotten once the call completes or fails.
     outliving_tools: HashSet<String>,
+    /// Tool calls the plugin keeps out of the timeline
+    /// (`ProviderPlugin::include_tool_call`). Kept across turns, so a late
+    /// update of one cannot add a row.
+    excluded_tools: HashSet<String>,
+    /// The merged data of excluded calls still running, for the permission
+    /// requests they back ([`Self::tool_data`]).
+    excluded_data: HashMap<String, Value>,
 }
 
 impl Timeline {
@@ -93,6 +100,8 @@ impl Timeline {
             mcp_servers: vec![],
             subagent_tools: HashSet::new(),
             outliving_tools: HashSet::new(),
+            excluded_tools: HashSet::new(),
+            excluded_data: HashMap::new(),
         }
     }
 
@@ -224,7 +233,10 @@ impl Timeline {
 
     /// The data of an open tool call item (`{title, kind, input?, content?, ...}`).
     pub fn tool_data(&self, tool_call_id: &str) -> Option<&Value> {
-        self.tools.get(tool_call_id).map(|t| &t.data)
+        self.tools
+            .get(tool_call_id)
+            .map(|t| &t.data)
+            .or_else(|| self.excluded_data.get(tool_call_id))
     }
 
     /// Apply one ACP `update` object (the `update` field of `session/update`).
@@ -329,6 +341,9 @@ impl Timeline {
         else {
             return vec![];
         };
+        if self.excluded(&id, u) {
+            return vec![];
+        }
         match (u["outlivesTurn"].as_bool(), u["status"].as_str()) {
             (Some(true), _) => {
                 self.outliving_tools.insert(id.clone());
@@ -354,41 +369,7 @@ impl Timeline {
                 )
             }
         };
-        if let Value::Object(data) = &mut item.data {
-            for (from, to) in [
-                ("title", "title"),
-                ("kind", "kind"),
-                ("status", "status"),
-                ("rawInput", "input"),
-                ("rawOutput", "output"),
-                ("content", "content"),
-                ("locations", "locations"),
-            ] {
-                if let Some(v) = u.get(from).filter(|v| !v.is_null()) {
-                    data.insert(to.into(), v.clone());
-                }
-            }
-            if let Some(name) = u["_meta"]["claudeCode"]["toolName"].as_str() {
-                data.insert("tool_name".into(), json!(name));
-            }
-            if !data.contains_key("kind") {
-                data.insert("kind".into(), json!("other"));
-            }
-            if !data.contains_key("title") {
-                data.insert("title".into(), json!(""));
-            }
-            let status = data
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            item.done = matches!(status, "completed" | "failed");
-            if status == "failed" {
-                let error = error_message(data.get("output"));
-                data.insert("error".into(), json!(error));
-            } else {
-                data.remove("error");
-            }
-        }
+        item.done = merge_tool_update(&mut item.data, u);
         if let Some(name) = u.get("name").and_then(Value::as_str) {
             self.names.insert(id.clone(), name.to_string());
         }
@@ -398,6 +379,41 @@ impl Timeline {
         out.push(Effect::both(item.clone()));
         self.tools.insert(id, item);
         out
+    }
+
+    /// Whether tool call `id` stays out of the timeline
+    /// (`ProviderPlugin::include_tool_call`), merging `u` into its kept data
+    /// when it does. The plugin is asked once, on the call's first update;
+    /// the call's data stays readable through [`Self::tool_data`] for
+    /// permission requests until it ends.
+    fn excluded(&mut self, id: &str, u: &Value) -> bool {
+        if let Some(data) = self.excluded_data.get_mut(id) {
+            if merge_tool_update(data, u) {
+                self.excluded_data.remove(id);
+            }
+            return true;
+        }
+        if self.excluded_tools.contains(id) {
+            return true;
+        }
+        let Some(plugin) = &self.plugin else {
+            return false;
+        };
+        if self.tools.contains_key(id) {
+            return false;
+        }
+        let mut data = json!({ "tool_call_id": id, "status": "pending" });
+        let done = merge_tool_update(&mut data, u);
+        let name = u.get("name").and_then(Value::as_str).map(String::from);
+        let locations = locations(&data);
+        if plugin.include_tool_call(&call_view(id, name.as_ref(), &data, &locations)) {
+            return false;
+        }
+        self.excluded_tools.insert(id.to_string());
+        if !done {
+            self.excluded_data.insert(id.to_string(), data);
+        }
+        true
     }
 
     /// Recompute the `detail` of tool call `id` from its merged data, as the
@@ -841,6 +857,49 @@ pub fn tool_detail(data: &Value) -> Value {
 
 static NULL: Value = Value::Null;
 
+/// Merge one ACP `tool_call` or `tool_call_update` into a tool call's data
+/// (`{title, kind, status, input?, output?, ...}`). True once the call is
+/// done (`completed` or `failed`).
+fn merge_tool_update(data: &mut Value, u: &Value) -> bool {
+    let Value::Object(data) = data else {
+        return false;
+    };
+    for (from, to) in [
+        ("title", "title"),
+        ("kind", "kind"),
+        ("status", "status"),
+        ("rawInput", "input"),
+        ("rawOutput", "output"),
+        ("content", "content"),
+        ("locations", "locations"),
+    ] {
+        if let Some(v) = u.get(from).filter(|v| !v.is_null()) {
+            data.insert(to.into(), v.clone());
+        }
+    }
+    if let Some(name) = u["_meta"]["claudeCode"]["toolName"].as_str() {
+        data.insert("tool_name".into(), json!(name));
+    }
+    if !data.contains_key("kind") {
+        data.insert("kind".into(), json!("other"));
+    }
+    if !data.contains_key("title") {
+        data.insert("title".into(), json!(""));
+    }
+    let status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if status == "failed" {
+        let error = error_message(data.get("output"));
+        data.insert("error".into(), json!(error));
+    } else {
+        data.remove("error");
+    }
+    matches!(status.as_str(), "completed" | "failed")
+}
+
 /// `locations[].path` of a tool call item's data.
 fn locations(data: &Value) -> Vec<String> {
     data["locations"]
@@ -889,6 +948,61 @@ mod tests {
 
     fn chunk(kind: &str, t: &str) -> Value {
         json!({"sessionUpdate": kind, "content": {"type": "text", "text": t}})
+    }
+
+    /// Keeps calls whose id starts with `relayed:` out of the timeline.
+    #[derive(Debug)]
+    struct ExcludesRelayed;
+
+    impl ProviderPlugin for ExcludesRelayed {
+        fn id(&self) -> &str {
+            "test"
+        }
+        fn name(&self) -> &str {
+            "Test"
+        }
+        fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+            vec![]
+        }
+        fn include_tool_call(&self, call: &ToolCall<'_>) -> bool {
+            !call.id.starts_with("relayed:")
+        }
+    }
+
+    #[test]
+    fn excluded_tool_calls_back_permissions_but_add_no_item() {
+        let mut tl = Timeline::with_plugin("agt", 0, Some(Arc::new(ExcludesRelayed)));
+        let now = Instant::now();
+        let first = tl.apply(&chunk("agent_message_chunk", "Compare "), now);
+        let message = first[0].item.id.clone();
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "relayed:1",
+                          "title": "Run ls", "kind": "execute", "status": "pending",
+                          "rawInput": {"CommandLine": "ls"}});
+        assert!(tl.apply(&call, now).is_empty());
+        // The streaming message stays open across the excluded call.
+        assert_eq!(tl.open_item().map(|i| i.id.clone()), Some(message.clone()));
+        let data = tl.tool_data("relayed:1").cloned().unwrap_or_default();
+        assert_eq!(data["title"], "Run ls");
+        assert_eq!(data["input"]["CommandLine"], "ls");
+        let later = now + EMIT_EVERY;
+        let out = tl.apply(&chunk("agent_message_chunk", "notes"), later);
+        assert_eq!(out[0].item.id, message);
+        assert_eq!(out[0].item.data["text"], "Compare notes");
+        // Done: its data goes, and later updates still add nothing.
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "relayed:1",
+                          "status": "completed"});
+        assert!(tl.apply(&done, later).is_empty());
+        assert!(tl.tool_data("relayed:1").is_none());
+        assert!(
+            tl.end_turn()
+                .iter()
+                .all(|e| e.item.kind != TimelineKind::ToolCall)
+        );
+        assert!(tl.apply(&done, later).is_empty());
+        // The parent's own calls still show.
+        let own =
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
+        assert_eq!(tl.apply(&own, later).len(), 1);
     }
 
     #[test]

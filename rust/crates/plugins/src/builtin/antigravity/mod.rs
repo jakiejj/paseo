@@ -21,6 +21,22 @@ const MIN_VERSION_LABEL: &str = "1.5.1";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_MAX_BYTES: u64 = 8192;
 const VERSION_CACHE_LIMIT: usize = 32;
+/// TS `loadReplayQuietPeriodMs`.
+const LOAD_REPLAY_QUIET: Duration = Duration::from_millis(200);
+
+/// `<uuid>:<call-id>`: a hyphenated hex UUID (any case), a colon, then at least one character.
+fn is_relayed_subagent_call(id: &str) -> bool {
+    let Some((uuid, call)) = id.split_once(':') else {
+        return false;
+    };
+    let groups: Vec<&str> = uuid.split('-').collect();
+    !call.is_empty()
+        && groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 
 /// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const BUILT_IN_COMMANDS: &[&str] = &[
@@ -123,6 +139,18 @@ impl ProviderPlugin for Antigravity {
 
     fn tool_call(&self, call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatch> {
         tool_calls::map(call, cx)
+    }
+
+    /// agy 1.5.21 relays a subagent's or workflow worker's approval-gated tool calls onto the
+    /// parent session as `<child-session-uuid>:<call-id>` and leaves them out of `session/load`.
+    /// The parent's own calls are `call_<id>`. https://github.com/getpaseo/paseo/issues/11541
+    fn include_tool_call(&self, call: &ToolCall<'_>) -> bool {
+        !is_relayed_subagent_call(call.id)
+    }
+
+    /// agy streams the loaded session's history after its `session/load` response.
+    fn load_replay_quiet_period(&self) -> Option<Duration> {
+        Some(LOAD_REPLAY_QUIET)
     }
 
     // COMPAT(antigravityAcpV1DeferredTurn): remove once Antigravity CLI supports ACP v2 state_update.

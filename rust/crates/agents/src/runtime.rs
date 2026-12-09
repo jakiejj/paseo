@@ -372,6 +372,13 @@ struct State {
     cancelled_by: Option<String>,
     /// While resuming with `session/load`, the adapter replays history we already own.
     drop_updates: bool,
+    /// When the last history update ([`is_history_update`]) arrived, for the
+    /// load replay quiet period (`ProviderPlugin::load_replay_quiet_period`).
+    last_update: Instant,
+    /// After a load replay's quiet period: history the adapter still replays
+    /// is dropped until the next prompt; only session state updates
+    /// ([`is_state_update`]) apply (TS `replayWindow = "skip"`).
+    skip_replay: bool,
     token: Option<String>,
     /// Bumped by archive, so an adapter start racing it can tell.
     epoch: u64,
@@ -525,6 +532,8 @@ impl AgentRt {
                 cancelled: false,
                 cancelled_by: None,
                 drop_updates: false,
+                last_update: Instant::now(),
+                skip_replay: false,
                 token: None,
                 epoch: 0,
                 flush_scheduled: false,
@@ -1833,6 +1842,8 @@ impl AgentRt {
             // Text that arrived since the user message (out-of-turn output
             // while the adapter started) is not part of this reply.
             st.in_turn = true;
+            // From this prompt on, updates are this turn's, not replay.
+            st.skip_replay = false;
             let effects = st.tl.finish_open();
             self.apply(&mut st, effects).await;
             if !p.images.is_empty() {
@@ -2065,7 +2076,11 @@ impl AgentRt {
                 self.st.lock().await.drop_updates = start != SessionStart::Import;
                 let params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
                 let r = conn.request("session/load", params).await;
-                self.st.lock().await.drop_updates = false;
+                let waited = r.is_ok() && self.await_load_replay(conn, &agent.provider).await;
+                let mut st = self.st.lock().await;
+                st.drop_updates = false;
+                st.skip_replay = waited;
+                drop(st);
                 match r {
                     Ok(v) => (sid.clone(), v),
                     Err(e) if start != SessionStart::Prompt => return Err(internal(e)),
@@ -2809,6 +2824,31 @@ impl AgentRt {
             .collect()
     }
 
+    /// After a `session/load` response: for an adapter that streams history
+    /// after it (`ProviderPlugin::load_replay_quiet_period`), wait until no
+    /// history update has arrived for that long, so the replay is not taken
+    /// for the next turn's output. Returns at once for other adapters, or
+    /// when the connection closes. True when the adapter has a quiet period:
+    /// later history is then skipped until the next prompt (`skip_replay`).
+    async fn await_load_replay(&self, conn: &Conn, provider: &str) -> bool {
+        let Some(quiet) = self
+            .providers
+            .plugin(provider)
+            .and_then(|p| p.load_replay_quiet_period())
+        else {
+            return false;
+        };
+        let start = Instant::now();
+        while !conn.is_closed() {
+            let last = self.st.lock().await.last_update.max(start);
+            let Some(left) = quiet.checked_sub(last.elapsed()).filter(|d| !d.is_zero()) else {
+                break;
+            };
+            tokio::time::sleep(left).await;
+        }
+        true
+    }
+
     fn per_model_thinking(&self, provider: &str) -> bool {
         self.providers
             .plugin(provider)
@@ -3281,6 +3321,33 @@ impl AgentRt {
     }
 }
 
+/// A `session/update` that replays conversation history (TS
+/// `isReplayHistoryUpdate`): it extends a load replay's quiet period.
+fn is_history_update(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_message_chunk"
+            | "agent_message_chunk"
+            | "agent_thought_chunk"
+            | "tool_call"
+            | "tool_call_update"
+            | "plan"
+            | "compaction_update"
+    )
+}
+
+/// A `session/update` about the session's current state, not its history
+/// (TS `isSessionStateUpdate`): it applies while replay is skipped.
+fn is_state_update(kind: &str) -> bool {
+    matches!(
+        kind,
+        "available_commands_update"
+            | "config_option_update"
+            | "current_mode_update"
+            | "usage_update"
+    )
+}
+
 fn unreachable_item(agent_id: &str) -> TimelineItem {
     TimelineItem {
         id: String::new(),
@@ -3305,15 +3372,21 @@ impl Handler for AgentRt {
             return;
         }
         let update = &params["update"];
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let mut st = self.st.lock().await;
+        // Status updates (`session_info_update`, ...) do not extend a load
+        // replay's quiet period: an adapter sending them often would hold it open.
+        if is_history_update(kind) {
+            st.last_update = Instant::now();
+        }
         // Also while a `session/load` replays: the list is the session's
         // current one, not history.
-        if update["sessionUpdate"] == "available_commands_update" {
+        if kind == "available_commands_update" {
             self.commands_changed(&st, &update["availableCommands"])
                 .await;
             return;
         }
-        if st.drop_updates {
+        if st.drop_updates || (st.skip_replay && !is_state_update(kind)) {
             return;
         }
         st.last_active = Instant::now();

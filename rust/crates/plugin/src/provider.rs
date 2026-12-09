@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -198,6 +199,21 @@ pub trait ProviderPlugin: Send + Sync {
     fn keeps_turn_open(&self, call: &ToolCall<'_>) -> bool {
         let _ = call;
         false
+    }
+
+    /// Whether a tool call belongs in the timeline, asked once per call on its first update. An
+    /// excluded call still backs permission requests, but adds no timeline item, does not end the
+    /// streaming message and does not keep the turn open. All calls by default.
+    fn include_tool_call(&self, call: &ToolCall<'_>) -> bool {
+        let _ = call;
+        true
+    }
+
+    /// For adapters that stream history after their `session/load` response: the session is
+    /// ready once this long passes without an update. `None` (the default) takes the response as
+    /// the end of the replay.
+    fn load_replay_quiet_period(&self) -> Option<Duration> {
+        None
     }
 
     /// Side conversations (`/btw`) on this provider's sessions; none by default.

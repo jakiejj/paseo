@@ -17,6 +17,9 @@
 //! - contains "slow": streams for ~0.5s
 //! - contains "long": streams 300 chunks of 1000 bytes, one every 10ms (~3s)
 //! - contains "crash": exits with an error on stderr
+//! - contains "relay": as agy 1.5.21 does, a subagent's `run_command` relayed
+//!   onto this session as `<child-session-uuid>:<call-id>`, asking permission
+//!   with only its id, between chunks of the parent's reply
 //! - contains "background": as agy does, an in-progress `run_command` tool
 //!   call (agy's own `name`), then `end_turn`; 300ms later the call
 //!   completes, "Build finished." and a `usage_update` follow. With "daemon"
@@ -38,6 +41,11 @@
 //! `$FAKE_ACP_COMMANDS` sends an `available_commands_update` (a command and
 //! a skill, as claude-agent-acp marks them) after `session/new` and
 //! `session/load`.
+//! `$FAKE_ACP_REPLAY_AFTER_LOAD` streams the loaded history after the
+//! `session/load` reply, 50ms apart, as agy does, instead of before it; set to
+//! `pause`, the second item comes 500ms after the first.
+//! `$FAKE_ACP_STATUS_AFTER_LOAD` sends a `session_info_update` every 50ms after
+//! the `session/load` reply until the client sends anything.
 //! `$FAKE_ACP_NO_HTTP_MCP` leaves `mcpCapabilities.http` out of `initialize`.
 //! `$FAKE_ACP_CONFIG_MODELS` reports models only as a `configOptions` select
 //! (like claude-agent-acp), adds a `thought_level` select `effort`, and
@@ -147,6 +155,24 @@ impl Fake {
                 return Some(m);
             } else {
                 self.backlog.push_back(m);
+            }
+        }
+    }
+
+    /// A `session_info_update` (status, not history) every 50ms until the
+    /// client sends anything, which is kept for the main loop.
+    fn tick_status(&mut self, sid: &str) {
+        loop {
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(m) => {
+                    self.backlog.push_back(m);
+                    return;
+                }
+                Err(RecvTimeoutError::Timeout) => update(
+                    sid,
+                    json!({"sessionUpdate": "session_info_update", "title": "Working"}),
+                ),
+                Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
             }
         }
     }
@@ -303,6 +329,62 @@ impl Fake {
             update(
                 sid,
                 json!({"sessionUpdate": "tool_call_update", "toolCallId": "agent-1", "status": "completed"}),
+            );
+            return "end_turn";
+        }
+        // agy 1.5.21: a subagent's approval-gated `run_command` is relayed onto
+        // the parent session as `<child-session-uuid>:<call-id>` while the
+        // parent streams Markdown, splitting a link and a code span
+        // (`plugins/antigravity-provider/server/provider.test.ts`).
+        if text.contains("relay") {
+            let parent = "call_14389259621460517779";
+            let child = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call", "toolCallId": parent, "name": "invoke_subagent",
+                       "title": "Invoke subagent", "kind": "other", "status": "in_progress",
+                       "rawInput": {"Prompt": "check host"}}),
+            );
+            chunk(
+                sid,
+                "agent_message_chunk",
+                "Compare against [local.txt](file:///tmp/agy-probe-1",
+            );
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call", "toolCallId": child, "name": "run_command",
+                       "title": "Run cat /etc/hostname", "kind": "execute", "status": "pending",
+                       "rawInput": {"CommandLine": "cat /etc/hostname"}}),
+            );
+            let id = self.next_id;
+            self.next_id += 1;
+            send(
+                &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": child},
+                    "options": [
+                        {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                    ],
+                }}),
+            );
+            if self.wait_response(id).is_none() {
+                return "cancelled";
+            }
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": child, "status": "in_progress"}),
+            );
+            chunk(sid, "agent_message_chunk", "1541/local.txt) after `SIG");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": child, "status": "completed",
+                       "rawOutput": {"output": "host\n", "exit_code": 0}}),
+            );
+            chunk(sid, "agent_message_chunk", "INT`.");
+            update(
+                sid,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": parent, "status": "completed"}),
             );
             return "end_turn";
         }
@@ -560,10 +642,30 @@ impl Fake {
                         continue;
                     }
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
-                    chunk(&sid, "user_message_chunk", "earlier question");
-                    chunk(&sid, "agent_message_chunk", "earlier answer");
+                    let history = [
+                        ("user_message_chunk", "earlier question"),
+                        ("agent_message_chunk", "earlier answer"),
+                    ];
+                    let after = std::env::var_os("FAKE_ACP_REPLAY_AFTER_LOAD").is_some();
+                    if !after {
+                        for (kind, text) in history {
+                            chunk(&sid, kind, text);
+                        }
+                    }
                     commands(&sid);
                     reply(&id, self.session());
+                    if after {
+                        let pause =
+                            std::env::var("FAKE_ACP_REPLAY_AFTER_LOAD").is_ok_and(|v| v == "pause");
+                        for (i, (kind, text)) in history.into_iter().enumerate() {
+                            let ms = if pause && i > 0 { 500 } else { 50 };
+                            std::thread::sleep(Duration::from_millis(ms));
+                            chunk(&sid, kind, text);
+                        }
+                    }
+                    if std::env::var_os("FAKE_ACP_STATUS_AFTER_LOAD").is_some() {
+                        self.tick_status(&sid);
+                    }
                 }
                 "session/prompt" => {
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();

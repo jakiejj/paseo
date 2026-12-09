@@ -259,6 +259,211 @@ async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()>
     Ok(())
 }
 
+/// agy 1.5.21 relays a subagent's approval-gated tool call onto the parent session as
+/// `<child-session-uuid>:<call-id>`. It stays off the parent's timeline, yet still backs the
+/// permission it asks for. TS: "keeps relayed subagent tool calls off the parent timeline".
+#[tokio::test]
+async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::Result<()> {
+    let dir = antigravity_home("")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { call_as(&ctx, &phone(), method, params).await }
+    };
+    let agent = call(
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "Delegate and relay"}),
+    )
+    .await?;
+    let id = agent["id"].clone();
+    let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(blocked["status"], "blocked");
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
+    let perm = items
+        .iter()
+        .find(|i| i.kind == TimelineKind::Permission)
+        .ok_or_else(|| anyhow::anyhow!("no permission: {items:?}"))?;
+    // The request sent only the call's id: the rest is the relayed call's own data.
+    assert_eq!(perm.data["title"], "Run cat /etc/hostname");
+    assert_eq!(perm.data["kind"], "execute");
+    assert_eq!(perm.data["input"]["CommandLine"], "cat /etc/hostname");
+    let request_id = perm.data["request_id"].clone();
+    call(
+        "agent.permission.respond",
+        json!({"id": id, "request_id": request_id, "option_id": "allow_once"}),
+    )
+    .await?;
+    let done = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(done["status"], "idle");
+
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
+    let calls: Vec<&str> = items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::ToolCall)
+        .filter_map(|i| i.data["tool_call_id"].as_str())
+        .collect();
+    assert_eq!(calls, ["call_14389259621460517779"], "{items:?}");
+    let text: String = items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::AssistantMessage)
+        .filter_map(|i| i.data["text"].as_str())
+        .collect();
+    assert_eq!(
+        text,
+        "Compare against [local.txt](file:///tmp/agy-probe-11541/local.txt) after `SIGINT`."
+    );
+    // The permission item ends the first part of the reply (TS shows permissions outside the
+    // timeline, so its reply stays one message). The relayed call adds no further split.
+    let messages = items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::AssistantMessage)
+        .count();
+    assert_eq!(messages, 2, "{items:?}");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// agy streams a loaded session's history after its `session/load` reply. The resumed turn
+/// waits it out instead of taking it for the turn's output (TS `loadReplayQuietPeriodMs`).
+#[tokio::test]
+async fn antigravity_history_streamed_after_load_is_not_duplicated() -> anyhow::Result<()> {
+    let dir = antigravity_home("FAKE_ACP_REPLAY_AFTER_LOAD = \"1\"")?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx1 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let agent = call_as(
+        &ctx1,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hello"}),
+    )
+    .await?;
+    let id = agent["id"].clone();
+    call_as(&ctx1, &phone(), "agent.wait", json!({"id": id})).await?;
+    ctx1.cancel.cancel();
+    paseo_agents::shutdown(&ctx1).await;
+    drop(ctx1);
+
+    let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
+    call_as(
+        &ctx2,
+        &phone(),
+        "agent.prompt",
+        json!({"id": id, "text": "after restart"}),
+    )
+    .await?;
+    let done = call_as(
+        &ctx2,
+        &phone(),
+        "agent.wait",
+        json!({"id": id, "timeout_ms": 10_000}),
+    )
+    .await?;
+    assert_eq!(done["status"], "idle");
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(&ctx2, &phone(), "agent.timeline.get", json!({"id": id})).await?,
+    )?;
+    let replayed: Vec<&TimelineItem> = items
+        .iter()
+        .filter(|i| {
+            let t = i.data["text"].as_str().unwrap_or_default();
+            t.contains("earlier question") || t.contains("earlier answer")
+        })
+        .collect();
+    assert!(
+        replayed.is_empty(),
+        "replayed history in the timeline: {replayed:?}"
+    );
+    ctx2.cancel.cancel();
+    paseo_agents::shutdown(&ctx2).await;
+    Ok(())
+}
+
+/// Import an Antigravity session (agy has no transcripts to check), giving up after 10s.
+async fn import_antigravity(ctx: &Ctx) -> anyhow::Result<Value> {
+    let caller = phone();
+    let import = call_as(
+        ctx,
+        &caller,
+        "agent.import",
+        json!({"provider": "antigravity", "session_id": "agy-saved", "workspace_id": WS}),
+    );
+    match tokio::time::timeout(Duration::from_secs(10), import).await {
+        Ok(r) => Ok(r?),
+        Err(_) => anyhow::bail!("import still waiting for the load replay after 10s"),
+    }
+}
+
+/// Status updates (`session_info_update`) after `session/load` do not extend the replay's
+/// quiet period, or an adapter sending them often would hold the session open for good. TS:
+/// "does not extend the load replay wait for session_info_update notifications".
+#[tokio::test]
+async fn antigravity_status_updates_do_not_hold_the_load_replay_open() -> anyhow::Result<()> {
+    let dir = antigravity_home("FAKE_ACP_STATUS_AFTER_LOAD = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let agent = import_antigravity(&ctx).await?;
+    assert_eq!(agent["status"], "idle");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// History agy replays after the quiet period is skipped until the next prompt, as TS does
+/// (`replayWindow = "skip"`); it does not reach the timeline as stray output.
+#[tokio::test]
+async fn antigravity_late_replay_after_the_quiet_period_is_skipped() -> anyhow::Result<()> {
+    let dir = antigravity_home("FAKE_ACP_REPLAY_AFTER_LOAD = \"pause\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let agent = import_antigravity(&ctx).await?;
+    let id = agent["id"].clone();
+    // The second history item comes 500ms after the first, long after the quiet period.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let texts = |items: &[TimelineItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| i.data["text"].as_str().map(String::from))
+            .collect()
+    };
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.timeline.get", json!({"id": id})).await?,
+    )?;
+    let seen = texts(&items);
+    assert!(seen.iter().any(|t| t == "earlier question"), "{seen:?}");
+    assert!(!seen.iter().any(|t| t == "earlier answer"), "{seen:?}");
+
+    // The next prompt's reply is not skipped.
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id": id, "text": "hello"}),
+    )
+    .await?;
+    let done = call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": id, "timeout_ms": 10_000}),
+    )
+    .await?;
+    assert_eq!(done["status"], "idle");
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(&ctx, &phone(), "agent.timeline.get", json!({"id": id})).await?,
+    )?;
+    assert!(
+        items
+            .iter()
+            .any(|i| i.kind == TimelineKind::AssistantMessage),
+        "{items:?}"
+    );
+    assert!(!texts(&items).iter().any(|t| t == "earlier answer"));
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn results_are_objects() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

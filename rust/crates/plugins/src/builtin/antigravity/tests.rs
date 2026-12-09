@@ -8,7 +8,52 @@ use std::path::{Path, PathBuf};
 use paseo_plugin::{CommandKind, ProviderLaunch, ToolCall, ToolCallContext};
 use serde_json::{Value, json};
 
-use super::{Antigravity, parse_semver_triplet, provider, version_of};
+use super::{Antigravity, is_relayed_subagent_call, parse_semver_triplet, provider, version_of};
+
+#[test]
+fn relayed_subagent_calls_are_recognized_by_id() {
+    for relayed in [
+        "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906",
+        "277A0473-70F4-44E7-8BA7-2C24228B71DF:x",
+        "277a0473-70f4-44e7-8ba7-2c24228b71df:a:b",
+    ] {
+        assert!(is_relayed_subagent_call(relayed), "{relayed}");
+    }
+    for own in [
+        "call_14389259621460517779",
+        "277a0473-70f4-44e7-8ba7-2c24228b71df:",
+        "277a0473-70f4-44e7-8ba7-2c24228b71df",
+        "277a0473-70f4-44e7-8ba7:call_1",
+        "277a0473-70f4-44e7-8ba7-2c24228b71dg:call_1",
+        "x277a0473-70f4-44e7-8ba7-2c24228b71df:call_1",
+    ] {
+        assert!(!is_relayed_subagent_call(own), "{own}");
+    }
+}
+
+#[test]
+fn keeps_relayed_subagent_calls_out_and_waits_for_the_load_replay() {
+    let p = provider();
+    let null = Value::Null;
+    let view = |id: &'static str| ToolCall {
+        id,
+        name: Some("run_command"),
+        kind: "execute",
+        title: "Run cat /etc/hostname",
+        status: "pending",
+        input: &null,
+        output: &null,
+        locations: &[],
+    };
+    assert!(p.include_tool_call(&view("call_14389259621460517779")));
+    assert!(!p.include_tool_call(&view(
+        "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906"
+    )));
+    assert_eq!(
+        p.load_replay_quiet_period(),
+        Some(std::time::Duration::from_millis(200))
+    );
+}
 
 /// A fake `agy` shell script in a temp dir. Every run appends its arguments to `requests.log`.
 struct Fake {
