@@ -25,7 +25,8 @@ import {
 } from "@/assistant-selection-copy/actions";
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
 import {
-  QUOTE_REPLY_CHIP,
+  hasPendingReply,
+  quoteReplyChipLabel,
   useQuoteReplies,
   type QuoteReply,
 } from "@/assistant-selection-copy/quote-replies";
@@ -896,6 +897,16 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
+  // A quote reply the agent has not answered yet: dashed and dimmed, without motion.
+  quoteReplyChipPending: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.full,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: theme.colors.border,
+    opacity: 0.6,
+  },
   reactionEmoji: {
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.3),
@@ -1261,10 +1272,16 @@ export const AssistantMessage = memo(function AssistantMessage({
           ))}
           {group.replies.length > 0 ? (
             <View
-              style={assistantMessageStylesheet.reactionChip}
+              style={
+                hasPendingReply(group.replies)
+                  ? assistantMessageStylesheet.quoteReplyChipPending
+                  : assistantMessageStylesheet.reactionChip
+              }
               testID="assistant-quote-reply-chip"
             >
-              <Text style={assistantMessageStylesheet.reactionEmoji}>{QUOTE_REPLY_CHIP}</Text>
+              <Text style={assistantMessageStylesheet.reactionEmoji}>
+                {quoteReplyChipLabel(group.replies)}
+              </Text>
             </View>
           ) : null}
         </AnchoredReaction>
@@ -1312,17 +1329,28 @@ function UnplacedQuoteRepliesChip({ replies }: { replies: readonly QuoteReply[] 
   const [open, setOpen] = useState(false);
   const show = useCallback(() => setOpen(true), []);
   const close = useCallback(() => setOpen(false), []);
+  const pending = hasPendingReply(replies);
   return (
     <>
       <QuoteRepliesHover replies={replies}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={t("message.actions.viewQuotedReply")}
-          style={assistantMessageStylesheet.reactionChip}
+          accessibilityLabel={
+            pending
+              ? `${t("message.actions.viewQuotedReply")}, ${t("message.actions.quotedReplyPending")}`
+              : t("message.actions.viewQuotedReply")
+          }
+          style={
+            pending
+              ? assistantMessageStylesheet.quoteReplyChipPending
+              : assistantMessageStylesheet.reactionChip
+          }
           testID="assistant-quote-reply-chip"
           onPress={show}
         >
-          <Text style={assistantMessageStylesheet.reactionEmoji}>{QUOTE_REPLY_CHIP}</Text>
+          <Text style={assistantMessageStylesheet.reactionEmoji}>
+            {quoteReplyChipLabel(replies)}
+          </Text>
         </Pressable>
       </QuoteRepliesHover>
       <QuoteRepliesDialog replies={replies} visible={open} onClose={close} />

@@ -168,3 +168,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
 }));
+
+const NO_QUEUED: readonly QueuedPrompt[] = [];
+
+/** The prompts the Rust daemon holds for the agent; empty on the TypeScript daemon. */
+export function useQueuedPrompts(serverId: string, agentId: string): readonly QueuedPrompt[] {
+  const source = useRustSource(serverId);
+  const queue = topicValue(useRustTopic(serverId, source, agentQueueTopic, { id: agentId }));
+  return source ? (queue ?? NO_QUEUED) : NO_QUEUED;
+}

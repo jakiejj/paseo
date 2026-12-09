@@ -1,10 +1,12 @@
 import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
 import {
-  deriveQuoteReplies,
   QuoteRepliesContext,
+  reuseIdSet,
   reuseQuoteReplies,
+  scanQuoteReplies,
   type QuoteReply,
 } from "@/assistant-selection-copy/quote-replies";
+import { useQueuedPrompts } from "@/rust-v2/queue-track";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -596,6 +598,35 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveStreamHead = useRetainedValue(streamHead, isActive);
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
+    // Your quote replies, read back from the prompts: the 💬 chips on the quotes list them, and the
+    // chat leaves those prompts out (assistant-selection-copy/quote-replies.ts).
+    const queuedPrompts = useQueuedPrompts(resolvedServerId, agentId);
+    const quoteReplyScanRef = useRef<{
+      replies: ReadonlyMap<string, QuoteReply[]>;
+      hidden: ReadonlySet<string>;
+    } | null>(null);
+    const quoteReplyScan = useMemo(() => {
+      const scan = scanQuoteReplies(
+        [...effectiveStreamItems, ...(effectiveStreamHead ?? EMPTY_STREAM_HEAD)],
+        {
+          activeTurnId: isTurnActive ? effectiveTurnPresentation.turnId : null,
+          queued: queuedPrompts,
+        },
+      );
+      const previous = quoteReplyScanRef.current;
+      const next = {
+        replies: reuseQuoteReplies(previous?.replies ?? null, scan.replies),
+        hidden: reuseIdSet(previous?.hidden ?? null, scan.hiddenPromptIds),
+      };
+      quoteReplyScanRef.current = next;
+      return next;
+    }, [
+      effectiveStreamItems,
+      effectiveStreamHead,
+      isTurnActive,
+      effectiveTurnPresentation.turnId,
+      queuedPrompts,
+    ]);
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -608,6 +639,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           expandedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
+          hiddenRowIds: quoteReplyScan.hidden,
         }),
       [
         presentStream,
@@ -619,6 +651,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         expandedTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
+        quoteReplyScan.hidden,
       ],
     );
     const {
@@ -702,6 +735,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       mountedHistoryMessageIds,
       revealLoadedMessage: revealLoadedHistory,
     });
+
+    // Quote replies the chat leaves out are not prompts to jump to either.
+    const outlinePrompts = useMemo(() => {
+      const hidden = quoteReplyScan.hidden;
+      if (hidden.size === 0) return chatOutline.prompts;
+      const hiddenSeqs = new Set<number>();
+      for (const item of [...effectiveStreamItems, ...(effectiveStreamHead ?? EMPTY_STREAM_HEAD)]) {
+        if (hidden.has(item.id) && item.timelineCursor) hiddenSeqs.add(item.timelineCursor.seq);
+      }
+      return chatOutline.prompts.filter((prompt) => !hiddenSeqs.has(prompt.seq));
+    }, [chatOutline.prompts, effectiveStreamHead, effectiveStreamItems, quoteReplyScan.hidden]);
 
     useImperativeHandle(
       ref,
@@ -1301,17 +1345,36 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
-    const findItems = useMemo(
-      () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
-      [effectiveStreamItems, effectiveStreamHead],
+    const findItems = useMemo(() => {
+      const items = [...effectiveStreamItems, ...(effectiveStreamHead ?? [])];
+      // A quote reply the chat leaves out has no row to land on; find its chip's quote instead.
+      const hidden = quoteReplyScan.hidden;
+      return hidden.size === 0 ? items : items.filter((item) => !hidden.has(item.id));
+    }, [effectiveStreamItems, effectiveStreamHead, quoteReplyScan.hidden]);
+    // A reply's message may sit in a folded turn or outside the mounted history window: reveal it
+    // first, then scroll once it is mounted.
+    const [pendingReplyJump, setPendingReplyJump] = useState<string | null>(null);
+    const jumpToReply = useStableEvent((reply: QuoteReply) => {
+      const target = reply.responseId;
+      if (!target) return;
+      if (revealLoadedMessage(target)) {
+        setPendingReplyJump(target);
+        return;
+      }
+      viewportRef.current?.scrollToMessage?.(target);
+    });
+    useEffect(() => {
+      if (!pendingReplyJump || !mountedMessageIds.has(pendingReplyJump)) return;
+      const frame = requestAnimationFrame(() => {
+        viewportRef.current?.scrollToMessage?.(pendingReplyJump);
+        setPendingReplyJump(null);
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [mountedMessageIds, pendingReplyJump, viewportRef]);
+    const quoteReplies = useMemo(
+      () => ({ replies: quoteReplyScan.replies, jumpToReply }),
+      [quoteReplyScan.replies, jumpToReply],
     );
-    // Your replies to quoted text, read back from the prompts, for the 💬 chips on the quotes.
-    const quoteRepliesRef = useRef<ReadonlyMap<string, QuoteReply[]> | null>(null);
-    const quoteReplies = useMemo(() => {
-      const next = reuseQuoteReplies(quoteRepliesRef.current, deriveQuoteReplies(findItems));
-      quoteRepliesRef.current = next;
-      return next;
-    }, [findItems]);
     return (
       <ChatFind
         agentId={agentId}
@@ -1367,9 +1430,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
               </MessageOuterSpacingProvider>
-              {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
+              {outlineInset > 0 && outlinePrompts.length >= 2 ? (
                 <ChatOutlineRail
-                  prompts={chatOutline.prompts}
+                  prompts={outlinePrompts}
                   activePrompt={chatOutline.activePrompt}
                   onJumpToPrompt={chatOutline.jumpToPrompt}
                 />

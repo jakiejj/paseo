@@ -991,3 +991,58 @@ it("folds a completed turn whose plugin replaces every tool and reasoning row", 
     "assistant_message",
   ]);
 });
+
+describe("hidden rows", () => {
+  const at = new Date("2026-01-01T00:00:00.000Z");
+  const reply = (id: string, text: string): StreamItem => ({
+    kind: "assistant_message",
+    id,
+    messageId: id,
+    text,
+    timestamp: at,
+  });
+  const prompt = (id: string, text: string): StreamItem =>
+    ({ kind: "user_message", id, text, timestamp: at }) as StreamItem;
+  const tail = [
+    reply("a1", "The cache is shared."),
+    prompt("u1", "> the cache is shared\n\nBy whom?"),
+    reply("a2", "Every worker."),
+    prompt("u2", "Thanks"),
+  ];
+  const head = [prompt("u3", "> Every worker\n\nAll?")];
+  const options = {
+    ...presentationOptions,
+    isTurnActive: false,
+    tail,
+    head,
+    transform: undefined,
+  };
+
+  it("leaves hidden prompts out and keeps the history rows while nothing changes", () => {
+    const present = createStreamPresentation();
+    const hiddenRowIds = new Set(["u1", "u3"]);
+    const first = present({ ...options, hiddenRowIds });
+    expect(rows(first).map((row) => row.id)).toEqual(["a1", "a2", "u2"]);
+    const again = present({ ...options, hiddenRowIds });
+    // History keeps its array, so the history window and list keep their state. The live head is
+    // rebuilt on every update whether or not anything is hidden.
+    expect(again.tail).toBe(first.tail);
+    expect(again.head).toEqual(first.head);
+  });
+
+  it("gives back the source rows when nothing is hidden", () => {
+    const present = createStreamPresentation();
+    const shown = present({ ...options, hiddenRowIds: new Set() });
+    const unhidden = present({ ...options, hiddenRowIds: new Set(["not-a-row"]) });
+    expect(rows(shown).map((row) => row.id)).toEqual(["a1", "u1", "a2", "u2", "u3"]);
+    expect(unhidden.tail).toBe(shown.tail);
+  });
+
+  it("resumes reading at the next shown row, or the last one at the end", () => {
+    const present = createStreamPresentation();
+    const result = present({ ...options, hiddenRowIds: new Set(["u1", "u3"]) });
+    expect(result.readingRowReplacements.get("u1")).toBe("a2");
+    expect(result.readingRowReplacements.get("u3")).toBe("u2");
+    expect(result.readingRowReplacements.get("a2")).toBeUndefined();
+  });
+});

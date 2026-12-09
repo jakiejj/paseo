@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
+import { hasPendingReply } from "@/assistant-selection-copy/quote-replies";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
 import { QuoteRepliesDialog, QuoteRepliesHover } from "./quote-replies-preview";
 
@@ -42,6 +43,12 @@ export function AnchoredReaction({
   const handleBlur = useCallback(() => setFocused(false), []);
 
   const highlighted = hovered || focused || flashed || repliesOpen;
+  let label = t("message.actions.showReactionQuote", { reactions: group.emojis.join(" ") });
+  if (hasReplies) {
+    label = hasPendingReply(group.replies)
+      ? `${t("message.actions.viewQuotedReply")}, ${t("message.actions.quotedReplyPending")}`
+      : t("message.actions.viewQuotedReply");
+  }
   return (
     <>
       <View pointerEvents="none" style={styles.decoration} accessible={false}>
@@ -58,11 +65,7 @@ export function AnchoredReaction({
         <QuoteRepliesHover replies={group.replies}>
           <PressHighlight
             accessibilityRole="button"
-            accessibilityLabel={
-              hasReplies
-                ? t("message.actions.viewQuotedReply")
-                : t("message.actions.showReactionQuote", { reactions: group.emojis.join(" ") })
-            }
+            accessibilityLabel={label}
             style={style}
             highlightStyle={styles.pressed}
             testID="assistant-reaction-anchor"

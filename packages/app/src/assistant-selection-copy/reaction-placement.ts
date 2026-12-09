@@ -76,6 +76,9 @@ export interface ReactionBounds {
   groupWidth: (count: number) => number;
 }
 
+/** The extra width of the 💬 chip when it also shows a count. */
+export const REPLY_COUNT_WIDTH = 14;
+
 /** The chips a group shows: its reactions, then 💬 when it has replies. */
 export function groupChipCount(group: Pick<AnchoredReactionGroup, "emojis" | "replies">): number {
   return group.emojis.length + (group.replies.length > 0 ? 1 : 0);
@@ -135,7 +138,8 @@ export function anchorReactions(
   const placed = [...groups.values()];
   if (bounds) {
     for (const group of placed) {
-      const maxLeft = bounds.right - bounds.groupWidth(groupChipCount(group));
+      const countWidth = group.replies.length > 1 ? REPLY_COUNT_WIDTH : 0;
+      const maxLeft = bounds.right - bounds.groupWidth(groupChipCount(group)) - countWidth;
       group.left = Math.max(0, Math.min(group.left, maxLeft));
     }
   }

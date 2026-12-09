@@ -384,6 +384,8 @@ export const en = {
       showReactionQuote: "Show quote for {{reactions}}",
       viewQuotedReply: "View quoted reply",
       quoteRepliesTitle: "Your replies",
+      jumpToQuotedReply: "Jump to answer",
+      quotedReplyPending: "Waiting for the agent",
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",

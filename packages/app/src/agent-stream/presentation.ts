@@ -30,6 +30,56 @@ interface PresentationInput {
   expandedTurnHostIds: ReadonlySet<string>;
   isTurnActive: boolean;
   activeTurnId?: string | null;
+  /**
+   * User messages the chat leaves out: quote replies, which show in the chip on the quote they
+   * answer (`assistant-selection-copy/quote-replies.ts`). Only display changes; the timeline keeps
+   * them. Applied after turns fold, so a hidden prompt still hosts its turn's summary row.
+   */
+  hiddenRowIds?: ReadonlySet<string>;
+}
+
+const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
+
+/**
+ * Rows without the hidden ones. The same rows and set give back the same array, so the history
+ * window and list keep their state across live updates.
+ */
+function createRowHider() {
+  let source: StreamItem[] | undefined;
+  let hidden: ReadonlySet<string> | undefined;
+  let rows: StreamItem[] = [];
+  return (input: StreamItem[], hiddenIds: ReadonlySet<string>): StreamItem[] => {
+    if (hiddenIds.size === 0) return input;
+    if (input !== source || hiddenIds !== hidden) {
+      const visible = input.filter((item) => !hiddenIds.has(item.id));
+      rows = visible.length === input.length ? input : visible;
+      source = input;
+      hidden = hiddenIds;
+    }
+    return rows;
+  };
+}
+
+/** For each hidden row, the visible row after it (or before it, at the end): where reading resumes. */
+export function hiddenRowReplacements(
+  rows: readonly StreamItem[],
+  hiddenIds: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  const replacements = new Map<string, string>();
+  if (hiddenIds.size === 0) return replacements;
+  let waiting: string[] = [];
+  let previousVisible: string | undefined;
+  for (const row of rows) {
+    if (hiddenIds.has(row.id)) {
+      waiting.push(row.id);
+      continue;
+    }
+    for (const id of waiting) replacements.set(id, row.id);
+    waiting = [];
+    previousVisible = row.id;
+  }
+  if (previousVisible) for (const id of waiting) replacements.set(id, previousVisible);
+  return replacements;
 }
 
 export interface StreamPresentation extends ToolCallDetailProjection {
@@ -105,6 +155,33 @@ export function createStreamPresentation() {
   let collapsedIsLatestTurnOpen = false;
   let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
   let collapsed: TurnCollapse | undefined;
+  const hideTailRows = createRowHider();
+  const hideHeadRows = createRowHider();
+  let replacementSource: {
+    tail: StreamItem[];
+    head: StreamItem[];
+    hidden: ReadonlySet<string>;
+  } | null = null;
+  let hiddenReplacements: ReadonlyMap<string, string> | null = null;
+  // Built when a hidden row is first looked up, not on every live update.
+  const replacementFor = (
+    id: string,
+    tail: StreamItem[],
+    head: StreamItem[],
+    hidden: ReadonlySet<string>,
+  ): string | undefined => {
+    if (!hidden.has(id)) return undefined;
+    if (
+      !hiddenReplacements ||
+      replacementSource?.tail !== tail ||
+      replacementSource.head !== head ||
+      replacementSource.hidden !== hidden
+    ) {
+      hiddenReplacements = hiddenRowReplacements([...tail, ...head], hidden);
+      replacementSource = { tail, head, hidden };
+    }
+    return hiddenReplacements.get(id);
+  };
 
   function presentRows(item: StreamItem): StreamItem[] {
     if (isAgentToolCallItem(item)) {
@@ -225,16 +302,24 @@ export function createStreamPresentation() {
       projection.groupsByHostId,
     );
     const retainedGroupHosts = historyGroupHosts;
+    const hidden = input.hiddenRowIds ?? NO_HIDDEN_ROWS;
     return {
       ...result,
+      tail: hideTailRows(result.tail, hidden),
+      head: hideHeadRows(result.head, hidden),
       readingRowReplacements: {
         get(id) {
+          const shown = replacementFor(id, result.tail, result.head, hidden);
+          if (shown) return shown;
           if (result.turns.nestedItemIds.has(id)) return undefined;
           const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
-          return (
+          const host =
             result.turns.hostIdByHiddenRowId.get(id) ??
             result.turns.hostIdByHiddenRowId.get(groupHost) ??
-            (groupHost === id ? undefined : groupHost)
+            (groupHost === id ? undefined : groupHost);
+          // A folded turn's host can be a hidden quote reply; reading then resumes after it.
+          return (
+            (host ? replacementFor(host, result.tail, result.head, hidden) : undefined) ?? host
           );
         },
       },

@@ -389,6 +389,8 @@ export const ptBR: TranslationResources = {
       showReactionQuote: "Mostrar a citação de {{reactions}}",
       viewQuotedReply: "Ver resposta citada",
       quoteRepliesTitle: "Suas respostas",
+      jumpToQuotedReply: "Ir para a resposta",
+      quotedReplyPending: "Aguardando o agente",
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensagem",

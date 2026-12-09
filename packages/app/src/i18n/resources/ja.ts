@@ -390,6 +390,8 @@ export const ja: TranslationResources = {
       showReactionQuote: "{{reactions}} の引用を表示",
       viewQuotedReply: "引用した返信を表示",
       quoteRepliesTitle: "あなたの返信",
+      jumpToQuotedReply: "回答へ移動",
+      quotedReplyPending: "エージェントの応答待ち",
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",

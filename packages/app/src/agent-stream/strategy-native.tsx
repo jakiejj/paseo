@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
@@ -500,8 +500,17 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
+  // Brings a message near the top of the viewport and stops following output, as web's jump does.
+  const scrollToMessage = useStableEvent((messageId: string) => {
+    const index = rows.findIndex((row) => getStreamItemMessageId(row) === messageId);
+    if (index < 0) return;
+    bottomAnchorController.detachByUser();
+    void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.2 });
+  });
+
   useEffect(() => {
     const handle: StreamViewportHandle = {
+      scrollToMessage,
       scrollToBottom: (reason = "jump-to-bottom") => {
         // An explicit jump ends a fling still settling (the controller drops the gesture too), so
         // the momentum's late end cannot read as the reader stopping short and cancel the jump.
@@ -533,6 +542,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     clearPendingUserScrollEnd,
     drawDistanceExpansion,
     holdRow,
+    scrollToMessage,
     viewportRef,
   ]);
 

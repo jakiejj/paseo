@@ -385,6 +385,8 @@ export const ar: TranslationResources = {
       showReactionQuote: "عرض الاقتباس للتفاعلات {{reactions}}",
       viewQuotedReply: "عرض الرد المقتبس",
       quoteRepliesTitle: "ردودك",
+      jumpToQuotedReply: "الانتقال إلى الإجابة",
+      quotedReplyPending: "في انتظار الوكيل",
       copyCode: "نسخ الرمز",
       copyTurn: "نسخ بدوره",
       copyMessage: "انسخ الرسالة",

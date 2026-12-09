@@ -390,6 +390,8 @@ export const fr: TranslationResources = {
       showReactionQuote: "Afficher la citation associée à {{reactions}}",
       viewQuotedReply: "Voir la réponse citée",
       quoteRepliesTitle: "Vos réponses",
+      jumpToQuotedReply: "Aller à la réponse",
+      quotedReplyPending: "En attente de l'agent",
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
       copyMessage: "Copier le message",

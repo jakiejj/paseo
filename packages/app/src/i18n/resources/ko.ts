@@ -386,6 +386,8 @@ export const ko: TranslationResources = {
       showReactionQuote: "{{reactions}}의 인용문 표시",
       viewQuotedReply: "인용한 답장 보기",
       quoteRepliesTitle: "내 답장",
+      jumpToQuotedReply: "답변으로 이동",
+      quotedReplyPending: "에이전트 응답 대기 중",
       copyCode: "코드 복사",
       copyTurn: "턴 복사",
       copyMessage: "메시지 복사",

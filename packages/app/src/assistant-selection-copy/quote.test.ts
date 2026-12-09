@@ -1,7 +1,12 @@
 import type { ComposerFocusOptions } from "@/composer/model";
 import { quoteReplyScrollTarget } from "./quote-reply-visibility";
 import { describe, expect, it, vi } from "vitest";
-import { anchorReactions, lastAnchorLine, type AnchorRect } from "./reaction-placement";
+import {
+  anchorReactions,
+  lastAnchorLine,
+  REPLY_COUNT_WIDTH,
+  type AnchorRect,
+} from "./reaction-placement";
 import { relativeLineRects } from "./span-rects";
 import {
   occurrenceAtOffset,
@@ -360,8 +365,8 @@ describe("reaction placement (shared by web and native)", () => {
 
   it("puts your replies to a span in the group of its reactions, as one 💬 chip", () => {
     const anchor = { quote: "the cache", occurrence: 0 };
-    const reply = { id: "u1:0", quote: "the cache", occurrence: 0, text: "Why?" };
-    const lost = { id: "u2:0", quote: "gone", occurrence: 0, text: "Hm" };
+    const reply = { id: "u1:0", promptId: "u1", quote: "the cache", occurrence: 0, text: "Why?" };
+    const lost = { id: "u2:0", promptId: "u2", quote: "gone", occurrence: 0, text: "Hm" };
     const placed = anchorReactions(
       [{ emoji: "👍", anchor }],
       (quote) => (quote === "the cache" ? twoLines : undefined),
@@ -391,6 +396,17 @@ describe("reaction placement (shared by web and native)", () => {
     );
     expect(two.groups[0]?.left).toBe(284);
     expect(anchorReactions([{ emoji: "👍", anchor }], () => atEdge).groups[0]?.left).toBe(354);
+
+    // "💬 2" is wider than one emoji chip.
+    const reply = (n: number) => ({
+      id: `u${n}:0`,
+      promptId: `u${n}`,
+      quote: "end of line",
+      occurrence: 0,
+      text: "Why?",
+    });
+    const counted = anchorReactions([], () => atEdge, bounds, [reply(1), reply(2)]);
+    expect(counted.groups[0]?.left).toBe(324 - REPLY_COUNT_WIDTH);
   });
 });
 

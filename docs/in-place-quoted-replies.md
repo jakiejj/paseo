@@ -34,13 +34,36 @@ handoff, so an accepted reply can always be reopened after a reload.
 ## Reply chips today
 
 Until the metadata below exists, the chat reads replies back from its own history
-(`assistant-selection-copy/quote-replies.ts`). A user prompt's block quotes and the text after each
-are quote replies. Each quote is filed under the newest earlier agent reply whose rendered text has
-it, on its first occurrence. A reply that is a quick emoji, or matches a stored reaction on the same
-quote, is a reaction and gets no 💬. Replies to one span join its reaction group, so one chip row and
-one underline serve both. Hover previews on a mouse-like pointer; a press or tap opens the replies in
-an `AdaptiveModalSheet`. A quote no earlier reply has shows nothing, and an edited or rewound reply
-can drop its chip.
+(`assistant-selection-copy/quote-replies.ts`). Every prompt carries its quotes as block quotes,
+whether it was sent from the quote reply input or the composer, so this covers both. Each block
+quote and the text after it is a reply, filed under the newest earlier agent reply whose rendered
+text has the quote, on its first occurrence. A reply that is a quick emoji, or matches a stored
+reaction on the same quote, is a reaction and gets no 💬.
+
+Replies to a span join its reaction group, so one chip row and one underline serve both. The chip
+shows 💬, with the count when there is more than one reply. It opens your replies to that span,
+newest first: two lines each, when it was sent, and "Jump to answer", which goes to the agent's
+first message after it in the same turn. A mouse-like pointer opens the list on hover; a
+press or tap opens it in an `AdaptiveModalSheet`. The card and the sheet render through portals,
+which React context does not cross, so their callers read the jump action and pass it in.
+
+### Hidden from the chat
+
+A prompt that is only quote replies and reactions, each found in an earlier reply, with no text
+before the first quote and no images or attachments, does not render as a user message. It lives
+in the chips. Anything else stays in the chat and still lists its replies on the chip, so no prompt
+disappears without one. The agent's answer renders where it falls.
+
+Hiding is display only. The prompt is sent and stored unchanged, so other clients, search, rewind
+and the daemon see it. `agent-stream/presentation.ts` drops the rows after turns fold, because a
+hidden prompt can still host its turn's summary row. It keeps the row arrays' identity while the
+hidden set is unchanged, so the history window and list state survive live updates, and maps each
+hidden row to the next shown one so the reading anchor and outline do not land on a row that is not
+there. The scan runs over the loaded stream before presentation and is reused by identity.
+
+A reply is pending while its prompt is unsent, its turn is running, or the Rust daemon still queues
+it (`agent.queue`). The 💬 chip is then dashed and dimmed, and its row in the list says it is
+waiting and does not jump.
 
 ## Implementation checklist
 
