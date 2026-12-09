@@ -38,6 +38,9 @@
 //! first line is `{method: "_env", params: {paseo: [names]}}`, the `PASEO*`
 //! variables it was started with.
 //! `$FAKE_ACP_INIT_DELAY_MS` delays the `initialize` reply.
+//! `$FAKE_ACP_ERROR_KIND` fails every `session/prompt` with an internal
+//! error whose `data.errorKind` is its value, as claude-agent-acp reports a
+//! rate limit or a signed-out account.
 //! `$FAKE_ACP_COMMANDS` sends an `available_commands_update` (a command and
 //! a skill, as claude-agent-acp marks them) after `session/new` and
 //! `session/load`.
@@ -671,6 +674,14 @@ impl Fake {
                 }
                 "session/prompt" => {
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
+                    // Fail every turn as claude-agent-acp does when the
+                    // account cannot run one (`data.errorKind`).
+                    if let Ok(kind) = std::env::var("FAKE_ACP_ERROR_KIND") {
+                        send(&json!({"jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32603, "message": "Internal error",
+                            "data": {"errorKind": kind}}}));
+                        continue;
+                    }
                     // Instruction blocks are the daemon's text, not the
                     // test's: their words must not trigger the cues above.
                     let text: String = p["prompt"]

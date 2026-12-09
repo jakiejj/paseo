@@ -67,6 +67,24 @@ const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
 /// An idle adapter's transcript writes count as its own for this long after
 /// its last activity; later writes come from a session continued outside.
 pub const OWN_WRITE_GRACE: Duration = Duration::from_secs(3);
+/// On a turn's error item and its `agent.error` event: the provider cannot
+/// run turns now ([`RpcError::unavailable`]: `auth`, `usage_limit` or
+/// `rate_limit`), which is not this build's fault.
+pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+
+/// A provider's error, with [`RpcError::unavailable`] kept as
+/// `data.provider_unavailable`. That one is the provider's state, not a
+/// fault here, so it is not logged as an internal error.
+fn provider_error(e: RpcError) -> ApiError {
+    let Some(kind) = e.unavailable() else {
+        return internal(e);
+    };
+    tracing::warn!(kind, "the provider cannot run turns now: {e}");
+    let mut err = ApiError::internal(e.to_string());
+    err.data = Some(json!({ PROVIDER_UNAVAILABLE: kind }));
+    err
+}
+
 /// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
 const RESUME_PROMPT: &str = "Resume working.";
 /// A catalog probe that takes longer is abandoned.
@@ -1992,12 +2010,16 @@ impl AgentRt {
                 Err(_) if st.cancelled => "cancelled".into(),
                 Err(e) => {
                     let message = e.message.clone();
-                    self.push(
-                        &mut st,
-                        TimelineKind::Error,
-                        json!({"message": message, "code": e.code}),
-                    )
-                    .await;
+                    let unavailable = e
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get(PROVIDER_UNAVAILABLE))
+                        .cloned();
+                    let mut item = json!({"message": message, "code": e.code});
+                    if let Some(kind) = &unavailable {
+                        item[PROVIDER_UNAVAILABLE] = kind.clone();
+                    }
+                    self.push(&mut st, TimelineKind::Error, item).await;
                     let cleared = if self.draining.load(Ordering::SeqCst) == DRAIN_HOLDER {
                         // The failed turn is recorded, and the holder stop keeps the queue.
                         Ok(0)
@@ -2036,13 +2058,11 @@ impl AgentRt {
                         &title,
                     )
                     .await;
-                    agent_api::record(
-                        &self.ctx,
-                        &id,
-                        "agent.error",
-                        json!({"agent_id": id, "workspace_id": ws, "message": message}),
-                    )
-                    .await;
+                    let mut event = json!({"agent_id": id, "workspace_id": ws, "message": message});
+                    if let Some(kind) = unavailable {
+                        event[PROVIDER_UNAVAILABLE] = kind;
+                    }
+                    agent_api::record(&self.ctx, &id, "agent.error", event).await;
                     return;
                 }
             };
@@ -2198,7 +2218,7 @@ impl AgentRt {
                 json!({"sessionId": live.session_id, "prompt": blocks}),
             )
             .await
-            .map_err(internal)?;
+            .map_err(provider_error)?;
         if instructions.is_some() {
             live.instructions_sent.store(true, Ordering::Relaxed);
         }
@@ -2209,7 +2229,7 @@ impl AgentRt {
         if seeded {
             crate::seed::sent(&self.ctx, &seed_of).await;
         }
-        let res = reply.await.map_err(internal)?;
+        let res = reply.await.map_err(provider_error)?;
         let reason = res
             .get("stopReason")
             .and_then(Value::as_str)
@@ -2411,7 +2431,7 @@ impl AgentRt {
                 drop(st);
                 match r {
                     Ok(v) => (sid.clone(), v),
-                    Err(e) if start != SessionStart::Prompt => return Err(internal(e)),
+                    Err(e) if start != SessionStart::Prompt => return Err(provider_error(e)),
                     Err(e) => {
                         let msg = format!(
                             "Could not resume the previous session ({e}); started a new one."
@@ -2664,7 +2684,7 @@ impl AgentRt {
         let v = conn
             .request("session/new", params)
             .await
-            .map_err(internal)?;
+            .map_err(provider_error)?;
         let sid = v
             .get("sessionId")
             .and_then(Value::as_str)

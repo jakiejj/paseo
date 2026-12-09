@@ -23,6 +23,21 @@ LOG=$H/deploy.log
 # Logs go to stderr: stdout carries only "<attempt> <label>" for the caller.
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG" >&2; }
 
+# Whether an attempt failed as inconclusive: the trial's canary found no provider that could run
+# a turn (no quota, signed out, rate limited). Read from the history file, which every CLI version
+# leaves whole.
+inconclusive() {
+  python3 -I -c '
+import json, sys
+last = None
+for line in open(sys.argv[1]):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if r.get("attempt") == sys.argv[2]: last = r
+sys.exit(0 if last and last.get("outcome") == "fail" and last.get("inconclusive") else 1)
+' "$H/upgrade/history.jsonl" "$1" 2>/dev/null
+}
+
 # After the verdict: swap the web app in on a pass.
 if [ "${1:-}" = --follow ]; then
   ATTEMPT=${2:?attempt} WEB=${3:?web dir} C=${4:?commit}
@@ -32,6 +47,8 @@ if [ "${1:-}" = --follow ]; then
     [ -d "$LIVE_WEB" ] && mv "$LIVE_WEB" "$LIVE_WEB.previous"
     mv "$LIVE_WEB.new" "$LIVE_WEB"
     log "deploy $C: passed; web app swapped in (previous at $LIVE_WEB.previous)"
+  elif inconclusive "$ATTEMPT"; then
+    log "deploy $C: inconclusive, not a build failure: no canary provider could run a turn; the previous build keeps serving ($("$LIVE_BIN" daemon upgrades --last 1 2>&1))"
   else
     log "deploy $C: did not pass; the previous build keeps serving ($("$LIVE_BIN" daemon upgrades --last 1 2>&1))"
   fi

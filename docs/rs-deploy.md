@@ -33,12 +33,26 @@ The first deploy of a build that has `daemon upgrade` has to go through the old 
 The trial fails at the first of:
 
 - `daemon.status` failing over the local socket or the WebSocket (with a short-lived token), or `/health` failing over HTTP;
-- an `agent.error` event, which covers a turn ending in an error and a session that does not resume;
+- an `agent.error` event, which covers a turn ending in an error and a session that does not resume. Two are ignored: the canary's own agents, which the canary judges, and errors whose provider cannot run turns now (`provider_unavailable`; see below);
 - an ERROR event or a panic anywhere in the candidate's log;
-- the canary: a new agent (`canary_provider`, Haiku by default) is told to run a `printf` of a product and reply with the output. Its answer must match. The command's output is not in the prompt, so an agent that echoes fails. The trial allows any permission the canary asks for;
+- the canary: a new agent of the first of `canary_providers` (Haiku for Claude) is told to run a `printf` of a product and reply with the output. Its answer must match. The command's output is not in the prompt, so an agent that echoes fails. The trial allows any permission the canary asks for. When the provider cannot run turns now, the next provider in the list gets the canary; see [Provider outages](#provider-outages);
 - a cluster host that was reachable before the handover and is not reachable again at the end. Hosts already unreachable before the switch are skipped with reason `not_reachable_before_switch` and do not fail the trial.
 
 A failed candidate's sha256 is skipped from then on. `--force` (`force` in the RPC) tries it again.
+
+### Provider outages
+
+A provider with no quota, a signed-out account or a rate limit says nothing about the build, so it does not fail the trial. The daemon recognises it only from the adapter's structured error codes, never from the message text:
+
+| Adapter                         | Code                                                                                                                                                                    | `provider_unavailable`              |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Any ACP agent                   | the `authRequired` error (-32000)                                                                                                                                       | `auth`                              |
+| claude-agent-acp                | `data.errorKind`: `rate_limit`; `billing_error`; `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `verification_required`, `cloud_credential_error` | `rate_limit`; `usage_limit`; `auth` |
+| codex-acp, native Codex adapter | `data.codexErrorInfo`: `usageLimitExceeded`; `unauthorized` or `httpStatusCode` 401; `httpStatusCode` 429                                                               | `usage_limit`; `auth`; `rate_limit` |
+
+The turn's `error` timeline item and its `agent.error` event carry the kind as `provider_unavailable`. Anything else, `overloaded` and server errors included, still fails the trial.
+
+When a canary provider is unavailable, the next one in `canary_providers` runs, each with up to `canary_timeout_secs`. When none can run a turn, the candidate hands back as for a fail, and the record has `inconclusive: true` with reason `canary inconclusive: no canary provider could run a turn (<provider>: <kind> …)`. That build's sha256 is not skipped, and `paseo daemon upgrades` shows `Fail (inconclusive)`. CI treats it as neither a pass nor a failure ([rs-ci.md](rs-ci.md)). The standby records the flag, so the first deploy of a build with this feature, over a standby without it, still records a plain `fail`.
 
 With `[holder] enabled`, an upgrade of a home not yet cut over also moves its agents to the agent session holder, and every upgrade of a home already cut over checks that both binaries attach to the running holder, or replaces the holder when the candidate speaks another holder protocol. See [Turning on the agent session holder](#turning-on-the-agent-session-holder) and [Holder protocol bumps](#holder-protocol-bumps).
 
@@ -149,8 +163,8 @@ The check and the cutover refuse with the first fence the home fails. Fix it, ru
 trial_secs = 60             # how long the candidate serves before its verdict
 drain_secs = 60             # cap on waiting for running turns
 canary = true
-canary_provider = "claude"
-# canary_model = "haiku"    # default for claude; other providers use their default
+canary_providers = ["claude", "codex"]  # in order; the next runs when one cannot run turns now
+# canary_model = "haiku"    # the first provider's model; default haiku for claude, else the provider's default
 canary_timeout_secs = 180
 health_every_secs = 15
 ```
@@ -160,8 +174,8 @@ health_every_secs = 15
 enabled = false             # see "Turning on the agent session holder"
 ```
 
-A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature.
+A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read.
 
 ## Testing
 
-`cargo test -p paseo-daemon --test upgrade` runs real `paseo` processes on a temp home through a pass and a fail. The canary is the scripted ACP agent; `$FAKE_ACP_LIE` makes it answer wrong. The unit tests in `src/upgrade/` cover the socket hand-off, install, history, handback and the post-reboot recovery.
+`cargo test -p paseo-daemon --test upgrade` runs real `paseo` processes on a temp home through a pass and a fail. The canary is the scripted ACP agent; `$FAKE_ACP_LIE` makes it answer wrong. `$FAKE_ACP_ERROR_KIND` and the fake Codex's `$FAKE_CODEX_USAGE_LIMIT` make a provider unavailable, for the canary fallback and the inconclusive trial. The unit tests in `src/upgrade/` cover the socket hand-off, install, history, handback and the post-reboot recovery.

@@ -110,6 +110,10 @@ fn main() -> ExitCode {
         ("a_stop_during_the_drain_stops", 2),
         ("interrupted_turn_resumes_on_the_next_daemon", 3),
         ("rollback_finishes_after_the_cli_is_killed", 4),
+        #[cfg(unix)]
+        ("canary_falls_back_past_unavailable_providers", 22),
+        #[cfg(unix)]
+        ("canary_with_no_available_provider_is_inconclusive", 23),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_boots_and_reattaches", 5),
         #[cfg(all(unix, feature = "holder-fixture"))]
@@ -159,6 +163,10 @@ fn main() -> ExitCode {
                 1 => fails().await,
                 2 => stop_while_draining().await,
                 3 => interrupted_turn_resumes_on_the_next_daemon().await,
+                #[cfg(unix)]
+                22 => canary_falls_back().await,
+                #[cfg(unix)]
+                23 => canary_inconclusive().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 5 => holder_boot::boots_and_reattaches().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -250,6 +258,18 @@ async fn start_with(lie: bool, drain_secs: u64) -> anyhow::Result<Host> {
 }
 
 async fn start_at(lie: bool, drain_secs: u64, exe: &Path) -> anyhow::Result<Host> {
+    start_cfg(lie, drain_secs, exe, "", "canary_provider = \"fake\"\n").await
+}
+
+/// `providers`: more `[agents.providers.*]` sections; `canary`: the
+/// `[upgrade]` lines that pick the canary.
+async fn start_cfg(
+    lie: bool,
+    drain_secs: u64,
+    exe: &Path,
+    providers: &str,
+    canary: &str,
+) -> anyhow::Result<Host> {
     let dir = tempfile::Builder::new().prefix("pu").tempdir_in("/tmp")?;
     let home = dir.path().join("h");
     std::fs::create_dir_all(&home)?;
@@ -265,8 +285,9 @@ async fn start_at(lie: bool, drain_secs: u64, exe: &Path) -> anyhow::Result<Host
              [terminals]\nagent_hooks = false\n\n\
              [agents]\nprobe = false\nresume_on_startup = true\n\n\
              [agents.providers.fake]\ncommand = {:?}\nname = \"Fake\"\nenv = {{ {FAKE_ENV} = \"1\"{lie_env} }}\n\n\
+             {providers}\n\
              [upgrade]\ntrial_secs = 4\nhealth_every_secs = 1\ndrain_secs = {drain_secs}\n\
-             canary_provider = \"fake\"\ncanary_timeout_secs = 30\n",
+             {canary}canary_timeout_secs = 30\n",
             std::env::current_exe()?.to_string_lossy(),
         ),
     )?;
@@ -635,6 +656,116 @@ async fn fails() -> anyhow::Result<()> {
         Err(e) if e.to_string().contains("failed before") => {}
         other => bail!("the failed candidate was not skipped: {other:?}"),
     }
+    c.shutdown().await;
+    h.stop().await
+}
+
+/// Providers that cannot run turns, as their adapters say so: native Codex
+/// out of quota (`codexErrorInfo: usageLimitExceeded`), and an ACP agent
+/// rate limited as claude-agent-acp reports it (`errorKind: rate_limit`).
+#[cfg(unix)]
+fn unavailable_providers() -> anyhow::Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(format!(
+        "[agents.providers.codex]\nadapter = \"native\"\ncommand = {exe:?}\nargs = [\"app-server\"]\n\
+         env = {{ {} = \"1\", FAKE_CODEX_USAGE_LIMIT = \"1\" }}\n\n\
+         [agents.providers.limited]\ncommand = {exe:?}\nname = \"Limited\"\n\
+         env = {{ {FAKE_ENV} = \"1\", FAKE_ACP_ERROR_KIND = \"rate_limit\" }}\n",
+        holder_boot::FAKE_CODEX,
+    ))
+}
+
+/// The canary's first two providers cannot run turns: it falls back to the
+/// third, which answers, and the upgrade passes. Their agents' errors do
+/// not fail the trial.
+#[cfg(unix)]
+async fn canary_falls_back() -> anyhow::Result<()> {
+    let h = start_cfg(
+        false,
+        30,
+        Path::new("bin/paseo"),
+        &unavailable_providers()?,
+        "canary_providers = [\"codex\", \"limited\", \"fake\"]\n",
+    )
+    .await?;
+    let c = h.client().await?;
+    let r = c
+        .call(
+            "daemon.upgrade.start",
+            json!({"candidate": env!("CARGO_BIN_EXE_paseo"), "install": h.bin,
+                   "label": "fallback", "force": true}),
+            None,
+        )
+        .await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    let rec = h.outcome(&attempt, Duration::from_secs(180)).await?;
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Pass {
+        bail!("the canary did not fall back: {rec:?}");
+    }
+    let log = std::fs::read_to_string(h.home.join("daemon.log"))?;
+    for why in ["codex\nusage_limit", "limited\nrate_limit"] {
+        let (provider, kind) = why.split_once('\n').context("case")?;
+        if !log.lines().any(|l| {
+            l.contains("trying the next provider") && l.contains(provider) && l.contains(kind)
+        }) {
+            bail!("no fallback from {provider} ({kind}) in the daemon log");
+        }
+    }
+    h.client().await?.shutdown().await;
+    c.shutdown().await;
+    h.stop().await
+}
+
+/// No canary provider can run a turn: the trial fails as inconclusive. The
+/// standby serves again, the binary is untouched, the build is not skipped,
+/// and `daemon upgrades` says so.
+#[cfg(unix)]
+async fn canary_inconclusive() -> anyhow::Result<()> {
+    let h = start_cfg(
+        false,
+        30,
+        Path::new("bin/paseo"),
+        &unavailable_providers()?,
+        "canary_providers = [\"codex\", \"limited\"]\n",
+    )
+    .await?;
+    let c = h.client().await?;
+    let original = paseo_daemon::upgrade::sha256_file(&h.bin)?;
+    let start = json!({"candidate": env!("CARGO_BIN_EXE_paseo"), "install": h.bin,
+                       "label": "unsure", "force": true});
+    let r = c.call("daemon.upgrade.start", start, None).await?;
+    let attempt = r["attempt"].as_str().context("attempt")?.to_string();
+    let rec = h.outcome(&attempt, Duration::from_secs(180)).await?;
+    let reason = rec.reason.clone().unwrap_or_default();
+    if rec.outcome != paseo_daemon::upgrade::UpgradeOutcome::Fail
+        || !rec.inconclusive
+        || !reason.contains("canary inconclusive")
+        || !reason.contains("codex: usage_limit")
+        || !reason.contains("limited: rate_limit")
+    {
+        bail!("expected an inconclusive fail: {rec:?}");
+    }
+    let c = h.client().await?;
+    if h.owner() != Some(h.pid) {
+        bail!("the standby does not serve again; owner {:?}", h.owner());
+    }
+    if paseo_daemon::upgrade::sha256_file(&h.bin)? != original {
+        bail!("an inconclusive upgrade touched the installed binary");
+    }
+    let listed = tokio::process::Command::new(&h.bin)
+        .args(["daemon", "upgrades", "--last", "1"])
+        .env("PASEO_RS_HOME", &h.home)
+        .output()
+        .await?;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    if !listed.contains("Fail (inconclusive)") {
+        bail!("daemon upgrades does not say inconclusive: {listed}");
+    }
+    // Not skipped: a later deploy of the same build starts without force.
+    if let Some(why) = paseo_daemon::upgrade::skipped(&h.home, &rec.to.sha256) {
+        bail!("the inconclusive build is skipped: {why}");
+    }
+    h.client().await?.shutdown().await;
     c.shutdown().await;
     h.stop().await
 }

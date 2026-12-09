@@ -5,11 +5,16 @@
 //! - a health check: `daemon.status` over the local socket, `GET /health`
 //!   and `daemon.status` over the WebSocket with a short-lived token;
 //! - an `agent.error` event (a turn that ended in an error, a session that
-//!   would not resume);
+//!   would not resume), except one whose provider cannot run turns now
+//!   (`provider_unavailable`: no quota, signed out, rate limited) and the
+//!   canary's own, which the canary judges;
 //! - an ERROR event or a panic in this process ([`crate::logfile::ERRORS`]);
-//! - the canary: a fresh agent (`[upgrade] canary_provider`, Haiku by
-//!   default) is told to run a shell command and reply with its output, and
-//!   must reply with exactly what the command prints;
+//! - the canary: a fresh agent (the first of `[upgrade] canary_providers`,
+//!   Haiku for Claude) is told to run a shell command and reply with its
+//!   output, and must reply with exactly what the command prints. A provider
+//!   that cannot run turns now hands the canary to the next one. When none
+//!   can, the trial fails as inconclusive: the standby serves again, and the
+//!   build is not skipped;
 //! - at the end, a cluster host reachable before the handover that is not
 //!   reachable now. Peers already unreachable before handover are logged and
 //!   recorded as skipped, and do not affect the verdict.
@@ -22,8 +27,36 @@ use paseo_core::client::Client;
 use paseo_core::{Caller, Ctx};
 use serde_json::{Value, json};
 
+use paseo_agents::PROVIDER_UNAVAILABLE;
+
 use super::UpgradeConfig;
 use super::handover::{Link, Msg};
+
+/// Why a trial failed.
+struct Failed {
+    reason: String,
+    /// The canary found no provider that could run a turn: not the build's
+    /// fault ([`super::UpgradeRecord::inconclusive`]).
+    inconclusive: bool,
+}
+
+impl From<String> for Failed {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            inconclusive: false,
+        }
+    }
+}
+
+/// How one canary provider did.
+enum Canary {
+    /// The provider cannot run turns now (`auth`, `usage_limit`,
+    /// `rate_limit`); the next one may.
+    Unavailable(String),
+    /// Anything else: the build's fault.
+    Failed(String),
+}
 
 /// Run the trial and act on its verdict. A pass keeps this daemon serving;
 /// a fail drains it and ends the run, so the standby serves again.
@@ -45,7 +78,7 @@ pub async fn run(ctx: Ctx, link: Arc<Link>) {
             }
             match link.recv().await {
                 Some(Msg::Installed) => tracing::info!("upgrade: installed"),
-                Some(Msg::InstallFailed { reason }) => hand_back(&ctx, &link, reason).await,
+                Some(Msg::InstallFailed { reason }) => hand_back(&ctx, &link, reason.into()).await,
                 _ => finish_without_standby(&ctx.config.home, &link.attempt),
             }
         }
@@ -71,14 +104,23 @@ fn finish_without_standby(home: &std::path::Path, attempt: &str) {
     }
 }
 
-async fn hand_back(ctx: &Ctx, link: &Link, reason: String) {
-    tracing::warn!(attempt = %link.attempt, "upgrade trial failed: {reason}; handing back");
+async fn hand_back(ctx: &Ctx, link: &Link, failed: Failed) {
+    let Failed {
+        reason,
+        inconclusive,
+    } = failed;
+    tracing::warn!(attempt = %link.attempt, inconclusive, "upgrade trial failed: {reason}; handing back");
     super::drain(ctx, Duration::from_secs(link.drain_secs)).await;
-    let _ = link.send(&Msg::Fail { reason }).await;
+    let _ = link
+        .send(&Msg::Fail {
+            reason,
+            inconclusive,
+        })
+        .await;
     ctx.cancel.cancel();
 }
 
-async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String> {
+async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), Failed> {
     // Through the agent interface: the in-process runtime's errors or the
     // agent session holder's.
     let (error_tx, mut errors) = tokio::sync::mpsc::unbounded_channel();
@@ -92,11 +134,13 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
     );
     let end = tokio::time::Instant::now() + Duration::from_secs(link.trial_secs);
     let probe = Probe::new(ctx).await?;
+    // The canary's workspace: its agents' errors are the canary's to judge.
+    let canary_ws = Arc::new(std::sync::OnceLock::<String>::new());
     let canary = {
-        let (ctx, cfg) = (ctx.clone(), cfg.clone());
+        let (ctx, cfg, ws) = (ctx.clone(), cfg.clone(), canary_ws.clone());
         tokio::spawn(async move {
             if cfg.canary {
-                canary(&ctx, &cfg).await
+                canary(&ctx, &cfg, &ws).await
             } else {
                 Ok(())
             }
@@ -109,17 +153,30 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
             _ = tokio::time::sleep_until(end) => break Ok(()),
             _ = tick.tick() => {
                 if let Err(e) = probe.check().await {
-                    break Err(e);
+                    break Err(e.into());
                 }
                 if let Err(e) = holder_live(ctx).await {
-                    break Err(e);
+                    break Err(e.into());
                 }
                 let errors = crate::logfile::ERRORS.load(Ordering::Relaxed);
                 if errors > 0 {
-                    break Err(format!("{errors} error(s) or panic(s) in the daemon log"));
+                    break Err(format!("{errors} error(s) or panic(s) in the daemon log").into());
                 }
             }
-            Some(data) = errors.recv() => break Err(format!("agent error: {data}")),
+            Some(data) = errors.recv() => {
+                let canary_agent = canary_ws
+                    .get()
+                    .is_some_and(|ws| data["workspace_id"] == ws.as_str());
+                if let Some(kind) = data[PROVIDER_UNAVAILABLE].as_str() {
+                    tracing::warn!(
+                        agent = %data["agent_id"],
+                        kind,
+                        "upgrade trial: an agent's provider cannot run turns now; not the build's fault"
+                    );
+                } else if !canary_agent {
+                    break Err(format!("agent error: {data}").into());
+                }
+            }
             r = async {
                 match canary.as_mut() {
                     Some(c) => c.await,
@@ -129,8 +186,8 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
                 canary = None;
                 match r {
                     Ok(Ok(())) => tracing::info!("upgrade canary answered correctly"),
-                    Ok(Err(e)) => break Err(format!("canary: {e}")),
-                    Err(e) => break Err(format!("canary: {e}")),
+                    Ok(Err(e)) => break Err(e),
+                    Err(e) => break Err(format!("canary: {e}").into()),
                 }
             }
         }
@@ -142,8 +199,8 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
     if let Some(c) = canary {
         match c.await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(format!("canary: {e}")),
-            Err(e) => return Err(format!("canary: {e}")),
+            Ok(Err(e)) => return Err(e),
+            Err(e) => return Err(format!("canary: {e}").into()),
         }
     }
     for peer in &link.skipped_peers {
@@ -157,7 +214,7 @@ async fn judge(ctx: &Ctx, link: &Link, cfg: &UpgradeConfig) -> Result<(), String
     let now = super::reachable_peers(ctx).await;
     let missing = missing_peers(&link.peers, &now);
     if !missing.is_empty() {
-        return Err(format!("cluster hosts not reachable again: {missing:?}"));
+        return Err(format!("cluster hosts not reachable again: {missing:?}").into());
     }
     Ok(())
 }
@@ -284,58 +341,117 @@ pub fn canary_prompt(cmd: &str) -> String {
     )
 }
 
-async fn canary(ctx: &Ctx, cfg: &UpgradeConfig) -> Result<(), String> {
-    let seed = u64::try_from(super::now_ms()).unwrap_or(0) ^ u64::from(std::process::id());
-    let (expect, cmd) = canary_task(seed);
+/// Run the canary with each of `[upgrade] canary_providers` in turn until
+/// one answers; the next one runs only when a provider cannot run turns
+/// now. Sets `ws` to the canary's workspace.
+async fn canary(
+    ctx: &Ctx,
+    cfg: &UpgradeConfig,
+    ws: &std::sync::OnceLock<String>,
+) -> Result<(), Failed> {
     let dir = super::dir(&ctx.config.home).join("canary");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let opened = local(ctx, "project.open", json!({ "path": dir })).await?;
-    let ws = opened["workspace"]["id"]
+    std::fs::create_dir_all(&dir).map_err(|e| format!("canary: {}: {e}", dir.display()))?;
+    let opened = local(ctx, "project.open", json!({ "path": dir }))
+        .await
+        .map_err(|e| format!("canary: {e}"))?;
+    let id = opened["workspace"]["id"]
         .as_str()
-        .ok_or("project.open returned no workspace")?
+        .ok_or_else(|| "canary: project.open returned no workspace".to_string())?
         .to_string();
-    let mut p = json!({
-        "workspace_id": ws,
-        "provider": cfg.canary_provider,
-        "title": "Upgrade canary",
-        "prompt": canary_prompt(&cmd),
-    });
-    if let Some(m) = cfg.canary_model() {
-        p["model"] = json!(m);
+    let _ = ws.set(id.clone());
+    let seed = u64::try_from(super::now_ms()).unwrap_or(0) ^ u64::from(std::process::id());
+    let mut unavailable = Vec::new();
+    let mut verdict = None;
+    for (i, (provider, model)) in cfg.canaries().into_iter().enumerate() {
+        let seed = seed.wrapping_add(i as u64);
+        match canary_with(ctx, cfg, &id, &provider, model, seed).await {
+            Ok(()) => {
+                if !unavailable.is_empty() {
+                    tracing::info!(provider, "upgrade canary answered after a fallback");
+                }
+                verdict = Some(Ok(()));
+                break;
+            }
+            Err(Canary::Unavailable(why)) => {
+                tracing::warn!(provider, "upgrade canary: {why}; trying the next provider");
+                unavailable.push(format!("{provider}: {why}"));
+            }
+            Err(Canary::Failed(why)) => {
+                verdict = Some(Err(Failed::from(format!("canary ({provider}): {why}"))));
+                break;
+            }
+        }
     }
-    let created = local(ctx, "agent.create", p).await?;
-    let id = created["id"]
-        .as_str()
-        .or_else(|| created["agent"]["id"].as_str())
-        .ok_or("agent.create returned no id")?
-        .to_string();
-    let res = answer(ctx, &id, Duration::from_secs(cfg.canary_timeout_secs)).await;
-    let _ = local(ctx, "agent.archive", json!({ "id": id })).await;
-    let _ = local(ctx, "agent.delete", json!({ "id": id })).await;
     // Out of the app's project list again.
     if let Some(pid) = opened["project"]["id"].as_str() {
         let _ = local(ctx, "project.remove", json!({ "id": pid })).await;
     }
+    verdict.unwrap_or_else(|| {
+        Err(Failed {
+            reason: format!(
+                "canary inconclusive: no canary provider could run a turn ({})",
+                unavailable.join("; ")
+            ),
+            inconclusive: true,
+        })
+    })
+}
+
+/// One canary agent of `provider` in the canary's workspace `ws`.
+async fn canary_with(
+    ctx: &Ctx,
+    cfg: &UpgradeConfig,
+    ws: &str,
+    provider: &str,
+    model: Option<String>,
+    seed: u64,
+) -> Result<(), Canary> {
+    let (expect, cmd) = canary_task(seed);
+    let mut p = json!({
+        "workspace_id": ws,
+        "provider": provider,
+        "title": "Upgrade canary",
+        "prompt": canary_prompt(&cmd),
+    });
+    if let Some(m) = model {
+        p["model"] = json!(m);
+    }
+    let created = local(ctx, "agent.create", p)
+        .await
+        .map_err(Canary::Failed)?;
+    let id = created["id"]
+        .as_str()
+        .or_else(|| created["agent"]["id"].as_str())
+        .ok_or_else(|| Canary::Failed("agent.create returned no id".into()))?
+        .to_string();
+    let res = answer(ctx, &id, Duration::from_secs(cfg.canary_timeout_secs)).await;
+    let _ = local(ctx, "agent.archive", json!({ "id": id })).await;
+    let _ = local(ctx, "agent.delete", json!({ "id": id })).await;
     let text = res?;
     if text.trim() == expect {
         Ok(())
     } else {
-        Err(format!(
+        Err(Canary::Failed(format!(
             "expected {expect:?}, the agent replied {:?}",
             truncate(&text)
-        ))
+        )))
     }
 }
 
 /// Wait for the canary's turn to end, allowing whatever it asks permission
 /// for, and return its last reply.
-async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, String> {
+async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, Canary> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!("no answer within {}s", limit.as_secs()));
+            return Err(Canary::Failed(format!(
+                "no answer within {}s",
+                limit.as_secs()
+            )));
         }
-        let pending = local(ctx, "agent.permissions", json!({ "id": id })).await?;
+        let pending = local(ctx, "agent.permissions", json!({ "id": id }))
+            .await
+            .map_err(Canary::Failed)?;
         for req in pending.as_array().into_iter().flatten() {
             let options = req["options"].as_array().cloned().unwrap_or_default();
             let allow = options
@@ -355,23 +471,39 @@ async fn answer(ctx: &Ctx, id: &str, limit: Duration) -> Result<String, String> 
                 .await;
             }
         }
-        let a = local(ctx, "agent.wait", json!({ "id": id, "timeout_ms": 1000 })).await?;
+        let a = local(ctx, "agent.wait", json!({ "id": id, "timeout_ms": 1000 }))
+            .await
+            .map_err(Canary::Failed)?;
         let status = a["status"].as_str().unwrap_or_default();
         if matches!(status, "idle" | "error") {
-            let items = local(ctx, "agent.timeline.get", json!({ "id": id, "limit": 100 })).await?;
-            let last = items
-                .as_array()
-                .into_iter()
-                .flatten()
+            let items = local(ctx, "agent.timeline.get", json!({ "id": id, "limit": 100 }))
+                .await
+                .map_err(Canary::Failed)?;
+            let items: Vec<&Value> = items.as_array().into_iter().flatten().collect();
+            if status == "error" {
+                return Err(errored(&items));
+            }
+            return items
+                .iter()
                 .rev()
                 .find(|i| i["kind"] == json!("assistant_message"))
-                .and_then(|i| i["data"]["text"].as_str().map(String::from));
-            return match (status, last) {
-                ("error", _) => Err("the canary agent errored".into()),
-                (_, Some(t)) => Ok(t),
-                (_, None) => Err("the canary agent did not reply".into()),
-            };
+                .and_then(|i| i["data"]["text"].as_str().map(String::from))
+                .ok_or_else(|| Canary::Failed("the canary agent did not reply".into()));
         }
+    }
+}
+
+/// The canary agent's turn ended in an error: its last `error` item says
+/// whether its provider cannot run turns now (`provider_unavailable`).
+fn errored(items: &[&Value]) -> Canary {
+    let error = items.iter().rev().find(|i| i["kind"] == json!("error"));
+    let message = error
+        .and_then(|i| i["data"]["message"].as_str())
+        .map(truncate)
+        .unwrap_or_default();
+    match error.and_then(|i| i["data"][PROVIDER_UNAVAILABLE].as_str()) {
+        Some(kind) => Canary::Unavailable(format!("{kind} ({message})")),
+        None => Canary::Failed(format!("the canary agent errored: {message}")),
     }
 }
 
@@ -382,6 +514,18 @@ fn truncate(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_that_cannot_run_turns_is_unavailable_not_failed() {
+        let limited = json!({"kind": "error", "data": {"message": "You've hit your usage limit.", "code": "internal", "provider_unavailable": "usage_limit"}});
+        let broken = json!({"kind": "error", "data": {"message": "boom", "code": "internal"}});
+        let reply = json!({"kind": "assistant_message", "data": {"text": "hi"}});
+        assert!(
+            matches!(errored(&[&reply, &limited]), Canary::Unavailable(w) if w.starts_with("usage_limit"))
+        );
+        assert!(matches!(errored(&[&limited, &broken]), Canary::Failed(w) if w.contains("boom")));
+        assert!(matches!(errored(&[&reply]), Canary::Failed(_)));
+    }
 
     #[test]
     fn a_peer_unreachable_before_and_after_does_not_fail_the_trial() {

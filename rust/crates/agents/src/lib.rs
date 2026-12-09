@@ -38,7 +38,7 @@ pub use crate::procs::live_recorded as live_adapter_groups;
 pub use crate::providers::{AgentsConfig, ProviderConfig};
 #[cfg(unix)]
 pub use crate::runtime::holder;
-pub use crate::runtime::{Agents, PromoteResult, PromptResult, QueuedPrompt};
+pub use crate::runtime::{Agents, PROVIDER_UNAVAILABLE, PromoteResult, PromptResult, QueuedPrompt};
 pub use crate::store::MIGRATIONS;
 /// The storage cutover's copy into the agent session holder's store.
 pub use crate::store::cutover;

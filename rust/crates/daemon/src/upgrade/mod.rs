@@ -55,10 +55,18 @@ pub struct UpgradeConfig {
     pub drain_secs: u64,
     /// Run the canary agent during the trial.
     pub canary: bool,
+    /// The canary's providers, in order: the next one runs when a provider
+    /// cannot run turns now (no quota, signed out, rate limited). Empty:
+    /// `canary_provider`.
+    pub canary_providers: Vec<String>,
+    // COMPAT(canary_provider): added in v0.1.0, remove after 2027-06-01, once
+    // every host config uses canary_providers.
+    /// The canary's provider when `canary_providers` is empty.
     pub canary_provider: String,
-    /// Default: `haiku` for `claude`, the provider's default otherwise.
+    /// The first canary provider's model. Default: `haiku` for `claude`, the
+    /// provider's default otherwise; later providers always use the default.
     pub canary_model: Option<String>,
-    /// How long the canary may take to answer.
+    /// How long the canary may take to answer, per provider.
     pub canary_timeout_secs: u64,
     /// How often the trial checks health.
     pub health_every_secs: u64,
@@ -70,6 +78,7 @@ impl Default for UpgradeConfig {
             trial_secs: 60,
             drain_secs: 60,
             canary: true,
+            canary_providers: Vec::new(),
             canary_provider: "claude".into(),
             canary_model: None,
             canary_timeout_secs: 180,
@@ -85,12 +94,25 @@ impl UpgradeConfig {
             .map_err(|e| ApiError::bad_request(format!("{e:#}")))
     }
 
-    pub fn canary_model(&self) -> Option<String> {
-        match &self.canary_model {
-            Some(m) if m.is_empty() => None,
-            Some(m) => Some(m.clone()),
-            None => (self.canary_provider == "claude").then(|| "haiku".into()),
-        }
+    /// The canary's providers in order, each with its model.
+    pub fn canaries(&self) -> Vec<(String, Option<String>)> {
+        let providers = if self.canary_providers.is_empty() {
+            vec![self.canary_provider.clone()]
+        } else {
+            self.canary_providers.clone()
+        };
+        providers
+            .into_iter()
+            .enumerate()
+            .map(|(i, provider)| {
+                let model = match &self.canary_model {
+                    Some(m) if i == 0 && m.is_empty() => None,
+                    Some(m) if i == 0 => Some(m.clone()),
+                    _ => (provider == "claude").then(|| "haiku".into()),
+                };
+                (provider, model)
+            })
+            .collect()
     }
 }
 
@@ -157,6 +179,11 @@ pub struct UpgradeRecord {
     /// standby replaces the holder too (`holder_bump`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder_bump: Option<HolderBump>,
+    /// A fail that says nothing about the build: the trial's canary found
+    /// no provider that could run a turn (no quota, signed out, rate
+    /// limited). Its sha256 is not skipped, and CI does not count it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inconclusive: bool,
     /// After a fail in a holder protocol bump: the candidate's holder had
     /// left the agent store unreadable to the previous binary, so its
     /// snapshot was restored and the store from the trial is in
@@ -263,6 +290,7 @@ pub fn skipped(home: &Path, sha256: &str) -> Option<String> {
         .rev()
         .find(|r| {
             r.to.sha256 == sha256
+                && !r.inconclusive
                 && matches!(
                     r.outcome,
                     UpgradeOutcome::Fail | UpgradeOutcome::PreflightFailed
@@ -796,6 +824,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         db_restored: false,
         holder_bump: None,
         agent_store_restored: false,
+        inconclusive: false,
         peers_reachable_before: Vec::new(),
         peers_skipped: Vec::new(),
     };
@@ -1208,6 +1237,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canary_providers_come_in_order_with_their_models() {
+        let mut cfg = UpgradeConfig::default();
+        assert_eq!(
+            cfg.canaries(),
+            [("claude".to_string(), Some("haiku".to_string()))]
+        );
+        cfg.canary_provider = "codex".into();
+        assert_eq!(cfg.canaries(), [("codex".to_string(), None)]);
+        cfg.canary_providers = vec!["codex".into(), "claude".into()];
+        cfg.canary_model = Some("gpt-5-mini".into());
+        assert_eq!(
+            cfg.canaries(),
+            [
+                ("codex".to_string(), Some("gpt-5-mini".to_string())),
+                ("claude".to_string(), Some("haiku".to_string())),
+            ]
+        );
+    }
+
+    #[test]
     fn history_keeps_the_last_state_and_skips_failed_candidates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let rec = UpgradeRecord {
@@ -1229,6 +1278,7 @@ mod tests {
             db_restored: false,
             holder_bump: None,
             agent_store_restored: false,
+            inconclusive: false,
             peers_reachable_before: vec!["hst_online".into()],
             peers_skipped: vec![SkippedPeer {
                 id: "hst_sleeping".into(),
@@ -1250,6 +1300,14 @@ mod tests {
         assert_eq!(h[1].peers_skipped[0].reason, "not_reachable_before_switch");
         assert_eq!(skipped(dir.path(), "bb").as_deref(), Some("upg_1: canary"));
         assert_eq!(skipped(dir.path(), "aa"), None);
+        // An inconclusive fail says nothing about the build.
+        let mut unsure = rec.with(UpgradeOutcome::Fail, Some("canary inconclusive".into()));
+        unsure.attempt = "upg_2".into();
+        unsure.to.sha256 = "cc".into();
+        unsure.inconclusive = true;
+        append(dir.path(), &unsure);
+        assert_eq!(skipped(dir.path(), "cc"), None);
+        assert!(history(dir.path())[2].inconclusive);
         Ok(())
     }
 

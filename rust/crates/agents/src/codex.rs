@@ -146,6 +146,22 @@ impl Inner {
     }
 }
 
+/// A failed turn's error: its message, and the turn's error object as the
+/// data, which keeps `codexErrorInfo` for [`RpcError::unavailable`], as
+/// codex-acp does.
+fn failed_turn(error: &Value, notified: Option<String>) -> RpcError {
+    let msg = error["message"]
+        .as_str()
+        .map(String::from)
+        .or(notified)
+        .unwrap_or_else(|| "Codex turn failed".into());
+    let mut e = RpcError::internal(msg);
+    if error.get("codexErrorInfo").is_some_and(|i| !i.is_null()) {
+        e.data = Some(error.clone());
+    }
+    e
+}
+
 fn invalid(msg: impl Into<String>) -> RpcError {
     RpcError {
         code: -32602,
@@ -463,14 +479,7 @@ impl Inner {
         let Some(t) = t else { return };
         let res = match turn["status"].as_str() {
             Some("interrupted") => Ok(json!({"stopReason": "cancelled"})),
-            Some("failed") => {
-                let msg = turn["error"]["message"]
-                    .as_str()
-                    .map(String::from)
-                    .or(t.error)
-                    .unwrap_or_else(|| "Codex turn failed".into());
-                Err(RpcError::internal(msg))
-            }
+            Some("failed") => Err(failed_turn(&turn["error"], t.error)),
             _ => Ok(json!({"stopReason": "end_turn"})),
         };
         let _ = t.done.send(res);
@@ -850,8 +859,20 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use super::may_change_tasks;
-    use serde_json::json;
+    use super::{failed_turn, may_change_tasks};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_failed_turn_keeps_codex_error_info() {
+        let limit = json!({"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"});
+        let e = failed_turn(&limit, None);
+        assert_eq!(e.message, "You've hit your usage limit.");
+        assert_eq!(e.unavailable(), Some("usage_limit"));
+        let plain = failed_turn(&json!({"message": "boom", "codexErrorInfo": null}), None);
+        assert_eq!((plain.data, plain.message.as_str()), (None, "boom"));
+        let notified = failed_turn(&Value::Null, Some("from the error notification".into()));
+        assert_eq!(notified.message, "from the error notification");
+    }
 
     #[test]
     fn command_starts_and_ends_and_turn_ends_may_change_tasks() {

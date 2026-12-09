@@ -96,7 +96,8 @@ marker_refused() {
 }
 
 # Waits for an attempt's final outcome by reading the local history (this host's file). Prints the
-# outcome, or "timeout" after RS_CI_WAIT_SECS (default 3h). Never waits on a guessed id.
+# outcome, "inconclusive" for a fail whose canary found no provider that could run a turn (not the
+# build's fault), or "timeout" after RS_CI_WAIT_SECS (default 3h). Never waits on a guessed id.
 wait_attempt() {
   local id=$1 limit=${RS_CI_WAIT_SECS:-10800} deadline out
   deadline=$(( $(date +%s) + limit ))
@@ -108,7 +109,9 @@ for line in open(sys.argv[1]):
     try: r = json.loads(line)
     except ValueError: continue
     if r.get("attempt") == sys.argv[2]: last = r
-if last and last.get("outcome") in ("pass", "fail", "aborted", "preflight_failed"):
+if last and last.get("outcome") == "fail" and last.get("inconclusive"):
+    print("inconclusive")
+elif last and last.get("outcome") in ("pass", "fail", "aborted", "preflight_failed"):
     print(last["outcome"])
 ' "$HOME/.paseo-rs/upgrade/history.jsonl" "$id" 2>/dev/null)
     if [ -n "$out" ]; then echo "$out"; return 0; fi
@@ -185,6 +188,11 @@ if [ "$ROLE" = m1 ]; then
   if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
   c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")
+  # An inconclusive trial is tried again once the gap has passed.
+  if [ "$(get "verdict.$c" | cut -d' ' -f1)" = inconclusive ] \
+    && [ $(( $(date +%s) - $(get last_deploy_at || echo 0) )) -lt "$MIN_GAP" ]; then
+    exit 0
+  fi
   log "deploying bundle $c from bakery"
   # The bundle was built from $c, so its build revision is $c.
   export PASEO_BUILD_REVISION=$c
@@ -195,8 +203,14 @@ if [ "$ROLE" = m1 ]; then
     record "$c" refused "$WHY"
   elif [ $rc = 0 ] && ATT=$(marker_attempt "$OUT"); then
     date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
-    if [ "$(wait_attempt "$ATT")" = pass ]; then
+    V=$(wait_attempt "$ATT")
+    if [ "$V" = pass ]; then
       put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
+    elif [ "$V" = inconclusive ]; then
+      # No canary provider could run a turn: not a bad bundle; tried again after the gap.
+      WHY=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)
+      [ "$(get "verdict.$c" | cut -d' ' -f1)" = inconclusive ] || ntfy "M1 trial of bundle $c was inconclusive: $WHY"
+      record "$c" inconclusive "$WHY"
     else
       record "$c" fail "$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)"; ntfy "M1 failed bundle $c"
     fi
@@ -263,11 +277,21 @@ ATTEMPT=$(marker_attempt "$OUT") || { log "no ATTEMPT line from the deploy; not 
 date +%s > "$STATE/last_deploy_at"
 record "$TARGET" trial "$ATTEMPT"
 
-if [ "$(wait_attempt "$ATTEMPT")" = pass ]; then
+VERDICT=$(wait_attempt "$ATTEMPT")
+if [ "$VERDICT" = pass ]; then
   put fails 0
   record "$TARGET" pass "$ATTEMPT"
   ntfy "passed $TARGET on $ROLE ($ATTEMPT)"
   [ "$ROLE" = m2 ] && publish_bundle "$TARGET"
+elif [ "$VERDICT" = inconclusive ]; then
+  # The trial's canary found no provider that could run a turn (no quota, signed out, rate
+  # limited). The commit is not at fault: it is not skipped, does not count toward the pause, and
+  # is tried again once the gap since this deploy has passed. One alert per commit.
+  REASON=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-300)
+  log "$TARGET: the trial was inconclusive: $REASON"
+  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = inconclusive ] || ntfy "inconclusive trial of $TARGET on $ROLE: $REASON"
+  record "$TARGET" inconclusive "$REASON"
+  put seen "$SEEN"
 else
   REASON=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-300)
   echo "$TARGET" >> "$STATE/skipped"

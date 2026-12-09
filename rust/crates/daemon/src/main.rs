@@ -925,9 +925,14 @@ fn describe(r: &paseo_daemon::upgrade::UpgradeRecord) -> String {
             .map_or(sha.clone(), |l| format!("{l} ({sha})"))
     };
     format!(
-        "{} {:?} {} -> {}{}",
+        "{} {:?}{} {} -> {}{}",
         r.attempt,
         r.outcome,
+        if r.inconclusive {
+            " (inconclusive)"
+        } else {
+            ""
+        },
         b(&r.from),
         b(&r.to),
         r.reason

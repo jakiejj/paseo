@@ -27,6 +27,21 @@ SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 # Logs go to stderr: stdout carries only "<attempt> <label>" for the caller.
 log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [deploy] $*" | tee -a "$LOG" >&2; }
 
+# Whether an attempt failed as inconclusive: the trial's canary found no provider that could run
+# a turn (no quota, signed out, rate limited). Read from the history file, which every CLI version
+# leaves whole.
+inconclusive() {
+  /usr/bin/python3 -I -c '
+import json, sys
+last = None
+for line in open(sys.argv[1]):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if r.get("attempt") == sys.argv[2]: last = r
+sys.exit(0 if last and last.get("outcome") == "fail" and last.get("inconclusive") else 1)
+' "$H/upgrade/history.jsonl" "$1" 2>/dev/null
+}
+
 if [ "${1:-}" = --follow ]; then
   ATTEMPT=${2:?attempt}
   # The binary path moves on a pass; this copy of the CLI stays put.
@@ -38,6 +53,8 @@ if [ "${1:-}" = --follow ]; then
       for _ in $(seq 60); do pgrep -x "Paseo RS" >/dev/null || break; sleep 1; done
       /usr/bin/open "$APP"
     fi
+  elif inconclusive "$ATTEMPT"; then
+    log "$ATTEMPT inconclusive, not a build failure: no canary provider could run a turn; the previous build keeps serving"
   else
     log "$ATTEMPT did not pass; the previous build keeps serving"
   fi

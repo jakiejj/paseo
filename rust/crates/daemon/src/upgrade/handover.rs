@@ -59,7 +59,13 @@ pub enum Msg {
     /// Candidate: the trial passed.
     Pass,
     /// Candidate: the trial failed; it has drained and is exiting.
-    Fail { reason: String },
+    /// `inconclusive`: the canary found no provider that could run a turn,
+    /// which says nothing about the build ([`super::UpgradeRecord::inconclusive`]).
+    Fail {
+        reason: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inconclusive: bool,
+    },
     /// Candidate: stopped (SIGTERM) during the trial; the standby stops too.
     Stop,
     /// Standby: the candidate is installed at the stable path.
@@ -204,7 +210,10 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                         tracing::info!(pid, "upgrade: the candidate serves; trial running");
                     }
                     Ok(Msg::Pass) => break Ok(()),
-                    Ok(Msg::Fail { reason }) => break Err((reason, true)),
+                    Ok(Msg::Fail { reason, inconclusive }) => {
+                        rec.inconclusive = inconclusive;
+                        break Err((reason, true));
+                    }
                     Ok(Msg::Stop) => {
                         wait_exit(&mut child, Duration::from_secs(plan.drain_secs) + EXIT_SLACK).await;
                         let _ = hand_back_db(home, &rec.attempt, &snap);
@@ -785,6 +794,7 @@ mod tests {
             db_restored: false,
             holder_bump: None,
             agent_store_restored: false,
+            inconclusive: false,
             peers_reachable_before: Vec::new(),
             peers_skipped: Vec::new(),
         };

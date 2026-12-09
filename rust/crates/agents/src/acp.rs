@@ -18,6 +18,11 @@ use tokio_util::sync::CancellationToken;
 
 /// ACP protocol version we speak.
 pub const PROTOCOL_VERSION: u64 = 1;
+/// ACP's `authRequired` error code.
+const AUTH_REQUIRED: i64 = -32000;
+/// [`RpcError::closed`]: the agent process is gone. Ours, not the agent's,
+/// and apart from [`AUTH_REQUIRED`].
+const PROCESS_EXITED: i64 = -32099;
 const STDERR_TAIL: usize = 30;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,9 +74,57 @@ impl RpcError {
             format!("agent process exited: {tail}")
         };
         Self {
-            code: -32000,
+            code: PROCESS_EXITED,
             message: msg,
             data: None,
+        }
+    }
+
+    /// Why the provider cannot run turns now, when the adapter said so with
+    /// a structured code: `auth`, `usage_limit` or `rate_limit`. A build
+    /// cannot fix these, so an upgrade trial does not blame the build for
+    /// them. Read from the error's code and `data`, never its text:
+    /// - ACP's `authRequired` code;
+    /// - `data.errorKind`, the Claude Agent SDK's assistant message error
+    ///   that claude-agent-acp passes on (`rate_limit`, `billing_error`,
+    ///   `authentication_failed` and the other account and credential kinds);
+    /// - `data.codexErrorInfo`, Codex's turn error (codex-acp and the native
+    ///   adapter): `usageLimitExceeded`, `unauthorized`, or a variant with
+    ///   `httpStatusCode` 401 or 429.
+    pub fn unavailable(&self) -> Option<&'static str> {
+        if self.code == AUTH_REQUIRED {
+            return Some("auth");
+        }
+        let data = self.data.as_ref()?;
+        if let Some(kind) = data.get("errorKind").and_then(Value::as_str) {
+            return match kind {
+                "authentication_failed"
+                | "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "verification_required"
+                | "cloud_credential_error" => Some("auth"),
+                "billing_error" => Some("usage_limit"),
+                "rate_limit" => Some("rate_limit"),
+                _ => None,
+            };
+        }
+        match data.get("codexErrorInfo")? {
+            Value::String(info) => match info.as_str() {
+                "usageLimitExceeded" => Some("usage_limit"),
+                "unauthorized" => Some("auth"),
+                _ => None,
+            },
+            Value::Object(info) => {
+                let status = info
+                    .values()
+                    .find_map(|v| v.get("httpStatusCode").and_then(Value::as_u64));
+                match status {
+                    Some(401) => Some("auth"),
+                    Some(429) => Some("rate_limit"),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 }
@@ -393,7 +446,11 @@ impl Conn {
                     let reply = match res {
                         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                         Err(e) => {
-                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
+                            let mut error = json!({"code": e.code, "message": e.message});
+                            if let Some(data) = e.data {
+                                error["data"] = data;
+                            }
+                            json!({"jsonrpc": "2.0", "id": id, "error": error})
                         }
                     };
                     let _ = conn.write(&reply).await;
@@ -740,6 +797,81 @@ fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn err(code: i64, data: Value) -> RpcError {
+        RpcError {
+            code,
+            message: "Internal error".into(),
+            data: Some(data),
+        }
+    }
+
+    #[test]
+    fn unavailable_reads_structured_codes_only() {
+        let cases = [
+            // claude-agent-acp
+            (
+                err(-32603, json!({"errorKind": "rate_limit"})),
+                Some("rate_limit"),
+            ),
+            (
+                err(-32603, json!({"errorKind": "billing_error"})),
+                Some("usage_limit"),
+            ),
+            (
+                err(-32603, json!({"errorKind": "authentication_failed"})),
+                Some("auth"),
+            ),
+            (err(-32603, json!({"errorKind": "server_error"})), None),
+            (err(-32603, json!({"errorKind": "no_result"})), None),
+            // codex-acp and the native adapter
+            (
+                err(
+                    -32603,
+                    json!({"codexErrorInfo": "usageLimitExceeded", "message": "limit"}),
+                ),
+                Some("usage_limit"),
+            ),
+            (
+                err(-32603, json!({"codexErrorInfo": "unauthorized"})),
+                Some("auth"),
+            ),
+            (
+                err(
+                    -32603,
+                    json!({"codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}}),
+                ),
+                Some("rate_limit"),
+            ),
+            (
+                err(
+                    -32603,
+                    json!({"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}}),
+                ),
+                Some("auth"),
+            ),
+            (
+                err(
+                    -32603,
+                    json!({"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 500}}}),
+                ),
+                None,
+            ),
+            (
+                err(-32603, json!({"codexErrorInfo": "contextWindowExceeded"})),
+                None,
+            ),
+            // ACP authRequired
+            (err(-32000, json!(null)), Some("auth")),
+        ];
+        for (e, want) in cases {
+            assert_eq!(e.unavailable(), want, "{e}");
+        }
+        // The text is not read, and an exited process is not an auth error.
+        let text = RpcError::internal("You've hit your usage limit (rate limit, unauthorized)");
+        assert_eq!(text.unavailable(), None);
+        assert_eq!(RpcError::closed("").unavailable(), None);
+    }
 
     /// Reads the stream line by line with a small limit, as the reader does with the real one.
     async fn read_all(input: &[u8], limit: usize) -> Vec<String> {

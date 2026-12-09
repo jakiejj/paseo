@@ -14,6 +14,8 @@
 //!   until `thread/backgroundTerminals/terminate`
 //! - contains "fail": the turn fails with error "boom"
 //! - contains "crash": exits with "boom" on stderr
+//! - with `$FAKE_CODEX_USAGE_LIMIT`, any text: the turn fails as Codex does
+//!   on an exhausted account (`codexErrorInfo: usageLimitExceeded`)
 //! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
 //!   with output, a file change and a plan
 //!
@@ -131,6 +133,16 @@ impl Fake {
             "turn/started",
             json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}}),
         );
+        if std::env::var_os("FAKE_CODEX_USAGE_LIMIT").is_some() {
+            let error = json!({"message": "You've hit your usage limit.",
+                "codexErrorInfo": "usageLimitExceeded", "additionalDetails": null});
+            notify(
+                "error",
+                json!({"threadId": th, "turnId": turn, "willRetry": false, "error": error}),
+            );
+            self.complete(&turn, "failed", error);
+            return;
+        }
         if text.contains("crash") {
             eprintln!("boom");
             std::process::exit(1);

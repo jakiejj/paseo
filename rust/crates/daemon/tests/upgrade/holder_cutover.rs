@@ -230,6 +230,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         db_restored: false,
         holder_bump: None,
         agent_store_restored: false,
+        inconclusive: false,
         peers_reachable_before: Vec::new(),
         peers_skipped: Vec::new(),
     };

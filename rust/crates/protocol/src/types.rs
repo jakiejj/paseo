@@ -267,7 +267,9 @@ pub enum TimelineKind {
     Permission,
     /// `{text}`
     System,
-    /// `{message, code?}`
+    /// `{message, code?, provider_unavailable?}` — `provider_unavailable`
+    /// (`auth`, `usage_limit`, `rate_limit`) when the provider said, with a
+    /// structured code, that it cannot run turns now.
     Error,
     /// `{reason, cancelled_by?}` turn boundary: `end_turn`, `cancelled`,
     /// `max_tokens`, ... `cancelled_by` is the cancelling caller's name, set
