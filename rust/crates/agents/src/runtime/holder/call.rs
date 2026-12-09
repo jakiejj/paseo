@@ -36,9 +36,7 @@ const READS: &[&str] = &[
     "agent.timeline.get",
     "agent.timeline.page",
     "agent.wait",
-    "profiles.list",
     "provider.list",
-    "provider.profiles.list",
 ];
 
 /// Mutations that only reduce or relabel work: open while a holder stop

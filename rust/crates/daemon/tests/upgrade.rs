@@ -49,6 +49,9 @@ mod holder_plugins;
 #[cfg(unix)]
 #[path = "upgrade/holder_previous.rs"]
 mod holder_previous;
+#[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_profiles.rs"]
+mod holder_profiles;
 #[cfg(unix)]
 #[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_prompt.rs"]
@@ -175,6 +178,8 @@ fn main() -> ExitCode {
         ("holder_runtime_follows_plugin_settings", 26),
         #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
         ("holder_fixture_routed_timeline_survives_handback", 27),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_keeps_provider_profiles", 29),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -238,6 +243,8 @@ fn main() -> ExitCode {
                 26 => holder_plugins::follows_plugin_settings().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
                 27 => holder_routed::routed_timeline_survives_handback().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                29 => holder_profiles::keeps_provider_profiles().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

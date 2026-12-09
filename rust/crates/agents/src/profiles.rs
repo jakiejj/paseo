@@ -1,11 +1,15 @@
 //! Provider profiles (V12): named sets of model, mode and session config
 //! options per provider, chosen at `agent.create {profile}`.
 //!
-//! Stored in SQLite (`provider_profiles`), next to the provider catalog
-//! cache, not in `config.toml`: the daemon never rewrites its config file,
-//! and profiles are edited from the app at runtime. Each host keeps its own.
+//! Stored in the daemon's SQLite database (`provider_profiles`), not in
+//! `config.toml`: the daemon never rewrites its config file, and profiles are
+//! edited from the app at runtime. Each host keeps its own. The daemon serves
+//! the profile methods ([`crate::register_profiles`]) whichever runtime runs
+//! its agents; the runtime reads a profile at `agent.create` through
+//! [`ProfileReader`].
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -105,6 +109,58 @@ pub async fn list(ctx: &Ctx, provider: Option<String>) -> ApiResult<Vec<Profile>
     rows.iter()
         .map(|j| serde_json::from_str(j).map_err(internal))
         .collect()
+}
+
+/// Where the runtime reads a profile from: the daemon's database, the one
+/// copy. In process that is `ctx.db`; a runtime beside the daemon, such as
+/// the agent session holder, puts a [`DbFile`] of it in `ctx.services`.
+#[async_trait::async_trait]
+pub trait ProfileReader: Send + Sync {
+    async fn profile(&self, provider: &str, name: &str) -> ApiResult<Option<Profile>>;
+}
+
+/// The daemon's database at a path, read only.
+pub struct DbFile(pub PathBuf);
+
+#[async_trait::async_trait]
+impl ProfileReader for DbFile {
+    async fn profile(&self, provider: &str, name: &str) -> ApiResult<Option<Profile>> {
+        let (path, provider, name) = (self.0.clone(), provider.to_owned(), name.to_owned());
+        let row = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+            if !path.exists() {
+                return Ok(None);
+            }
+            let c = paseo_core::db::connect(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let table: bool = c.query_row(
+                "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='provider_profiles'",
+                [],
+                |r| r.get(0),
+            )?;
+            if !table {
+                return Ok(None);
+            }
+            Ok(c.query_row(
+                "SELECT json FROM provider_profiles WHERE provider=?1 AND name=?2",
+                [provider, name],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        row.map(|j| serde_json::from_str(&j).map_err(internal))
+            .transpose()
+    }
+}
+
+/// The profile `agent.create {profile}` names, from the [`ProfileReader`] in
+/// `ctx.services`, else from `ctx.db`.
+pub async fn lookup(ctx: &Ctx, provider: &str, name: &str) -> ApiResult<Option<Profile>> {
+    match ctx.services.get::<dyn ProfileReader>() {
+        Some(reader) => reader.profile(provider, name).await,
+        None => get(ctx, provider, name).await,
+    }
 }
 
 pub async fn get(ctx: &Ctx, provider: &str, name: &str) -> ApiResult<Option<Profile>> {

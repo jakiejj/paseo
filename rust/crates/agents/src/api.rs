@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseo_core::agent_api::AgentApi;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
-use paseo_plugin::usage::{ProfileTarget, ProfileUsageReport};
+use paseo_plugin::usage::{ProfileTarget, ProfileUsage, ProfileUsageReport};
 use paseo_protocol::types::{Agent, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -420,7 +421,7 @@ pub(crate) async fn create_as(
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
-        let prof = profiles::get(ctx, &p.provider, name)
+        let prof = profiles::lookup(ctx, &p.provider, name)
             .await?
             .ok_or_else(|| ApiError::not_found(format!("no {} profile {name:?}", p.provider)))?;
         if p.system_prompt.is_none() {
@@ -816,7 +817,15 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
             }
         },
     );
+}
 
+/// The provider profile methods. Profiles are the daemon's, kept in its
+/// database: the daemon registers these whichever runtime runs its agents,
+/// and the runtime reads a profile at `agent.create` through
+/// [`profiles::ProfileReader`]. Profile listings read the usage of the
+/// [`ProfileUsage`] in `ctx.services`, when the daemon put one there.
+pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    ctx.db.with(|c| profiles::init_schema(c))?;
     reg.method(
         "provider.profiles.list",
         MethodOpts::agent(
@@ -825,23 +834,20 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         move |req, p: ProfilesListParams| async move { profiles::list(&req.ctx, p.provider).await },
     );
 
-    let a = agents.clone();
     reg.method(
         "provider.profiles.set",
         MethodOpts::client(
             "Create or replace a provider profile, chosen at agent.create {profile}",
         ),
-        move |req, p: profiles::Profile| {
-            let a = a.clone();
-            async move {
-                if !a.has_provider(&p.provider) {
-                    return Err(ApiError::bad_request(format!(
-                        "unknown provider {}",
-                        p.provider
-                    )));
-                }
-                profiles::set(&req.ctx, p).await
+        move |req, p: profiles::Profile| async move {
+            let providers = req.ctx.provider_ids(&Caller::Internal).await?;
+            if !providers.contains(&p.provider) {
+                return Err(ApiError::bad_request(format!(
+                    "unknown provider {}",
+                    p.provider
+                )));
             }
+            profiles::set(&req.ctx, p).await
         },
     );
 
@@ -850,24 +856,23 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         MethodOpts::client("Save the host's complete agent profile list atomically"),
         |req, p: ProfilesReplaceParams| async move { profiles::replace(&req.ctx, p.profiles).await },
     );
-    let a = agents.clone();
     reg.method(
         "profiles.list",
         MethodOpts::agent("List named launch profiles, including their delegation notes").mcp(),
-        move |req, p: ProfilesListParams| {
-            let a = a.clone();
-            async move {
-                let profiles = profiles::list(&req.ctx, p.provider).await?;
-                let targets: Vec<ProfileTarget> = profiles
-                    .iter()
-                    .map(|profile| ProfileTarget {
-                        provider: profile.provider.clone(),
-                        model: profile.model.clone(),
-                    })
-                    .collect();
-                let reports = a.profile_usage(&targets).await;
-                ApiResult::<AdvisorProfiles>::Ok(advisor_profiles(profiles, reports))
-            }
+        move |req, p: ProfilesListParams| async move {
+            let profiles = profiles::list(&req.ctx, p.provider).await?;
+            let targets: Vec<ProfileTarget> = profiles
+                .iter()
+                .map(|profile| ProfileTarget {
+                    provider: profile.provider.clone(),
+                    model: profile.model.clone(),
+                })
+                .collect();
+            let reports = match req.ctx.services.get::<dyn ProfileUsage>() {
+                Some(usage) if !targets.is_empty() => usage.profile_usage(&targets).await,
+                _ => Vec::new(),
+            };
+            ApiResult::<AdvisorProfiles>::Ok(advisor_profiles(profiles, reports))
         },
     );
     reg.capability("agent_profiles");
@@ -885,6 +890,7 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
             Ok::<_, ApiError>(Deleted { deleted: p.name })
         },
     );
+    Ok(())
 }
 
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {

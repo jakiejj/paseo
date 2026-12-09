@@ -2141,6 +2141,7 @@ dependencies = [
  "paseo-forge",
  "paseo-jj",
  "paseo-mcp",
+ "paseo-plugin",
  "paseo-plugins",
  "paseo-protocol",
  "paseo-skills",

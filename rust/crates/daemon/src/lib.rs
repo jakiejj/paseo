@@ -305,13 +305,22 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     paseo_terminals::init(ctx, &mut reg).await?;
     // The plugin host is the daemon's whichever runtime runs the agents:
     // plugin management and usage sources here; the runtime loads the
-    // provider plugins it runs ([`agent_runtime`]).
+    // provider plugins it runs.
     paseo_plugins::init(ctx, &mut reg).await?;
+    // Provider profiles are the daemon's too, kept in its database; their
+    // listings read the usage engine the plugins crate built. The runtime
+    // reads a profile when it creates an agent.
+    if let Some(engine) = ctx.services.get::<paseo_plugins::usage::UsageEngine>() {
+        let usage: std::sync::Arc<dyn paseo_plugin::usage::ProfileUsage> =
+            std::sync::Arc::new(paseo_plugins::usage::EngineProfileUsage(engine));
+        ctx.services.put(usage);
+    }
+    paseo_agents::register_profiles(ctx, &mut reg)?;
     // The agent interface (`paseo_core::agent_api`): the in-process runtime
     // here, or the holder front below, which forwards every runtime name
     // nothing else registered.
     if holder.is_none() {
-        agent_runtime(ctx, &mut reg).await?;
+        paseo_agents::init(ctx, &mut reg).await?;
     }
     // Host services: they reach agents only through the agent interface.
     #[cfg(feature = "extras")]
@@ -338,23 +347,6 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         "this daemon does not serve the agent interface: {missing:?} missing"
     );
     Ok(reg)
-}
-
-/// The agent runtime on `ctx`, after [`paseo_plugins::init`] stored the
-/// provider plugins and the usage engine it reads: the daemon's in-process
-/// runtime, or the agent session holder's.
-pub(crate) async fn agent_runtime(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
-    paseo_agents::init(ctx, reg).await?;
-    // Composition root: profile listings read the usage engine the plugins crate built.
-    if let (Some(agents), Some(engine)) = (
-        ctx.services.get::<paseo_agents::Agents>(),
-        ctx.services.get::<paseo_plugins::usage::UsageEngine>(),
-    ) {
-        agents.set_profile_usage(std::sync::Arc::new(
-            paseo_plugins::usage::EngineProfileUsage(engine),
-        ));
-    }
-    Ok(())
 }
 
 /// How a run of the daemon ended.

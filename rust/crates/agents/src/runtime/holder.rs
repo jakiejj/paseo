@@ -47,7 +47,9 @@ pub const SOCKET: &str = "s";
 ///
 /// 10: the holder serves `provider.plugins.reload` and reads the plugin
 /// settings from the daemon's database.
-pub const PROTOCOL: u32 = 10;
+/// 11: the daemon serves the provider profiles and needs `provider.list`
+/// from the holder; the holder reads a profile from the daemon's database.
+pub const PROTOCOL: u32 = 11;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1147,7 +1149,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL, interface),
             (
-                10,
+                11,
                 vec![
                     "agent.archive",
                     "agent.archive_workspace",
@@ -1158,6 +1160,7 @@ mod tests {
                     "agent.list",
                     "agent.queue_prompt",
                     "agent.wait",
+                    "provider.list",
                     "provider.plugins.reload",
                 ]
             ),

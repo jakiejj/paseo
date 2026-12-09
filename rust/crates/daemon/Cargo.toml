@@ -17,6 +17,7 @@ paseo-terminals.workspace = true
 paseo-agents.workspace = true
 # The agents' jj and git shims (src/shim.rs).
 paseo-jj.workspace = true
+paseo-plugin.workspace = true
 paseo-plugins.workspace = true
 # Optional feature crates: each sits behind the Cargo feature of the same
 # name (see [features] and README "Smaller builds").

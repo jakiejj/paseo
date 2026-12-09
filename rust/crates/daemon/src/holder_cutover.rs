@@ -8,8 +8,8 @@
 //!    starts, and refuse while an upgrade attempt is unfinished or a holder
 //!    owns or published anything for the home.
 //! 2. Fence what the holder cannot carry yet ([`fence`]): the front keeps
-//!    the cluster, schedules, heartbeats and threads, not provider profiles
-//!    or providers other than native Codex and Claude Code.
+//!    the cluster, schedules, heartbeats, threads and provider profiles, not
+//!    providers other than native Codex and Claude Code.
 //! 3. Keep the legacy data: the host database keeps its agent rows, and a
 //!    private snapshot of it goes to `agent-runtime/legacy-<ms>.db`.
 //! 4. Stage the store next to its final path, pinned to the host id, copy
@@ -211,12 +211,8 @@ fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
         others == 0,
         "{others} live agent(s) use a provider other than native Codex or Claude Code"
     );
-    // Profiles stay host-owned, and the holder does not read them yet.
-    let profiles = rows("provider_profiles", "")?;
-    ensure!(
-        profiles == 0,
-        "{profiles} provider profile(s) would not reach the holder"
-    );
+    // Provider profiles stay in the host database: the front serves them,
+    // and the holder reads them there when it creates an agent.
     // The front keeps the cluster record, links and routing when this build
     // has them; agent calls routed here reach the holder or a fence.
     if !cfg!(feature = "cluster") {

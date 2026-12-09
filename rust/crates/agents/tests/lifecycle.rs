@@ -837,6 +837,8 @@ async fn boot_with(
     ctx.services
         .put(Arc::new(paseo_plugin::ProviderPlugins(all)));
     let mut reg = ctx.new_registry();
+    // What the daemon registers beside the runtime: the host's profiles.
+    paseo_agents::register_profiles(&ctx, &mut reg)?;
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
     // What the daemon starts: agent attention reaches its table through the

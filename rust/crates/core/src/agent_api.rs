@@ -42,6 +42,7 @@ pub const METHODS: &[&str] = &[
     "agent.archive_workspace",
     "agent.handoff",
     "agent.queue_prompt",
+    "provider.list",
     PROVIDER_PLUGINS_RELOAD,
 ];
 
@@ -183,6 +184,8 @@ pub trait AgentApi: Send + Sync {
     /// `plugin.reload`): the runtime reads them again from the daemon's
     /// database, and the providers it launches follow from the next launch.
     async fn provider_plugins_reload(&self, caller: &Caller) -> ApiResult<()>;
+    /// The ids of the providers the runtime offers.
+    async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>>;
 }
 
 /// The host and the id on it: `None` for this host.
@@ -311,6 +314,19 @@ impl AgentApi for Ctx {
         self.call(caller, None, PROVIDER_PLUGINS_RELOAD, json!({}))
             .await?;
         Ok(())
+    }
+
+    async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>> {
+        // No probe: the ids, not the models a new adapter would report.
+        let out = self
+            .call(caller, None, "provider.list", json!({"probe": false}))
+            .await?;
+        Ok(out
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["id"].as_str().map(String::from))
+            .collect())
     }
 }
 

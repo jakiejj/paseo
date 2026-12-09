@@ -4,28 +4,13 @@ use super::*;
 use crate::providers::ProviderInfo;
 use crate::sessions::ProviderSession;
 use crate::subagents;
-use paseo_plugin::usage::{ProfileTarget, ProfileUsageReport};
 
 impl Agents {
-    pub(crate) fn has_provider(&self, id: &str) -> bool {
-        self.providers.exists(id)
-    }
-
     pub(crate) async fn provider_catalog(&self, probe: Option<Duration>) -> Vec<ProviderInfo> {
         if let Some(wait) = probe {
             self.probe_catalogs(wait).await;
         }
         self.providers.list().await
-    }
-
-    pub(crate) async fn profile_usage(
-        &self,
-        targets: &[ProfileTarget],
-    ) -> Vec<Vec<ProfileUsageReport>> {
-        match self.profile_usage.get() {
-            Some(usage) if !targets.is_empty() => usage.profile_usage(targets).await,
-            _ => Vec::new(),
-        }
     }
 
     /// The host resolves the directory inside the workspace before this check.

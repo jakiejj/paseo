@@ -243,7 +243,12 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         Arc::new(paseo_plugins::DbFile(home.join("paseo.db")));
     ctx.services.put(settings);
     paseo_plugins::init(&ctx, &mut registry).await?;
-    crate::agent_runtime(&ctx, &mut registry).await?;
+    // Provider profiles too: the daemon serves them from its database, and
+    // the runtime reads one there when it creates an agent.
+    let profiles: Arc<dyn paseo_agents::profiles::ProfileReader> =
+        Arc::new(paseo_agents::profiles::DbFile(home.join("paseo.db")));
+    ctx.services.put(profiles);
+    paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;
     let mut listener = Listener::bind_for_store(agents, &store, &owner)?;

@@ -3955,8 +3955,6 @@ pub struct Agents {
     probes: Mutex<HashMap<String, Shared<BoxFuture<'static, ()>>>>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
-    /// The usage resolver profile listings read; the daemon sets it once at startup.
-    profile_usage: std::sync::OnceLock<Arc<dyn paseo_plugin::usage::ProfileUsage>>,
 }
 
 pub struct NewAgent {
@@ -3990,7 +3988,6 @@ impl Agents {
             shut_down: Default::default(),
             probes: Default::default(),
             probe_stop: CancellationToken::new(),
-            profile_usage: Default::default(),
         })
     }
 
@@ -4041,11 +4038,6 @@ impl Agents {
         };
         let plugins = source.enabled().await.map_err(ApiError::bad_request)?;
         self.providers.set_plugins(&plugins).map_err(internal)
-    }
-
-    /// Inject the usage resolver. The first call wins: the daemon wires it once at startup.
-    pub fn set_profile_usage(&self, usage: Arc<dyn paseo_plugin::usage::ProfileUsage>) {
-        let _ = self.profile_usage.set(usage);
     }
 
     /// Learn the models and modes of every installed provider that has none

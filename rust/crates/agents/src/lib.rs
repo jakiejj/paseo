@@ -17,7 +17,7 @@ mod jj;
 mod lineage;
 mod npx;
 mod procs;
-mod profiles;
+pub mod profiles;
 mod provider_llm;
 mod providers;
 mod rewind;
@@ -39,6 +39,7 @@ pub use crate::providers::{AgentsConfig, ProviderConfig};
 #[cfg(unix)]
 pub use crate::runtime::holder;
 pub use crate::runtime::{Agents, PROVIDER_UNAVAILABLE, PromoteResult, PromptResult, QueuedPrompt};
+pub use crate::api::register_profiles;
 pub use crate::store::MIGRATIONS;
 /// The storage cutover's copy into the agent session holder's store.
 pub use crate::store::cutover;
