@@ -1321,6 +1321,51 @@ describe("cluster member reachability", () => {
     expect(seen.at(-1)).toBe("connected");
     await routed.close();
   });
+
+  it("tells a routed topic source it reconnected when the member is reachable again", async () => {
+    const hosts = new Map<string, Json>([
+      ["host-a", { id: "host-a", name: "laptop", reachable: true }],
+      ["host-b", { id: "host-b", name: "desktop", reachable: true }],
+    ]);
+    daemon.topics.set("hosts", { snapshot: () => [...hosts.values()] });
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    let reconnects = 0;
+    const stop = routed.rustTopicSource().onConnected!(() => (reconnects += 1));
+
+    // The link to the member drops while the origin's socket stays up: no reconnect yet.
+    const down = { id: "host-b", name: "desktop", reachable: false };
+    hosts.set("host-b", down);
+    daemon.publish("hosts", {}, { op: "upsert", item: down });
+    await until(() => routed.getConnectionState().status === "disconnected");
+    expect(reconnects).toBe(0);
+    expect(origin.isConnected).toBe(true);
+
+    // The link comes back: the store reopens what failed meanwhile, at once.
+    hosts.set("host-b", { ...down, reachable: true });
+    daemon.publish("hosts", {}, { op: "upsert", item: hosts.get("host-b") });
+    await until(() => reconnects === 1);
+    // Another host's change leaves it alone.
+    const other = { id: "host-a", name: "laptop", reachable: true, version: "x" };
+    daemon.publish("hosts", {}, { op: "upsert", item: other });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reconnects).toBe(1);
+
+    stop();
+    hosts.set("host-b", down);
+    daemon.publish("hosts", {}, { op: "upsert", item: down });
+    await until(() => routed.getConnectionState().status === "disconnected");
+    hosts.set("host-b", { ...down, reachable: true });
+    daemon.publish("hosts", {}, { op: "upsert", item: hosts.get("host-b") });
+    await until(() => routed.isConnected);
+    expect(reconnects).toBe(1);
+    await routed.close();
+    await origin.close();
+  });
 });
 
 describe("connection liveness", () => {

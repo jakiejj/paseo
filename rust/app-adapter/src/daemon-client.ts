@@ -1362,10 +1362,29 @@ class AdapterDaemonClient {
           this.callListeners.delete(listener);
         };
       },
-      onConnected: (listener) =>
-        this.conn.onState((state) => {
-          if (state.status === "connected") listener();
-        }),
+      onConnected: (listener) => {
+        if (this.host === undefined) {
+          return this.conn.onState((state) => {
+            if (state.status === "connected") listener();
+          });
+        }
+        // Routed: the origin's socket stays up while the link to the member drops and comes
+        // back, so the member coming back reachable is the reconnect. Without it, subscriptions
+        // that failed during the outage waited out their backoff (up to 30 s) after the link
+        // was back.
+        let connected = this.getConnectionState().status === "connected";
+        const onState = (state: ConnectionState) => {
+          const now = state.status === "connected";
+          if (now && !connected) listener();
+          connected = now;
+        };
+        const off = this.conn.onState((state) => onState(this.routed(state)));
+        this.routeListeners.add(onState);
+        return () => {
+          off();
+          this.routeListeners.delete(onState);
+        };
+      },
       callerName: () => this.conn.welcome?.caller || null,
     };
     return this.topicSource;
