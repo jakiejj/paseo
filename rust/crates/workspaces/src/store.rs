@@ -596,6 +596,23 @@ pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> 
         .ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
+/// [`created_by`] from the host database at `path`, read without a writer:
+/// for the agent holder, which does not own the workspaces.
+pub fn read_created_by(path: &std::path::Path, id: &str, agent: &str) -> ApiResult<bool> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(internal)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(internal)?;
+    c.query_row(
+        "SELECT 1 FROM workspaces WHERE id=?1 AND created_by=?2",
+        [id, agent],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|found| found.is_some())
+    .map_err(internal)
+}
+
 /// Workspaces, optionally for one project. `archived = None` lists all.
 pub async fn workspaces(
     ctx: &Ctx,

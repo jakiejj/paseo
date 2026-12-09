@@ -74,7 +74,16 @@ impl Fixture {
         let store = home.join(STORE);
         paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
         std::fs::create_dir(home.join("repo"))?;
-        drop(Db::open(&store)?);
+        // Pin the store to the host's id, as `paseo daemon holder-run` does,
+        // so agent refs and scope checks agree on both sides.
+        let host = paseo_core::ctx::host_id(&Db::open(&home.join("paseo.db"))?)?;
+        let pinned = Db::open(&store)?;
+        pinned.migrate(&[&paseo_core::ctx::MIGRATIONS])?;
+        pinned.with(|c| {
+            c.execute("INSERT INTO meta (k, v) VALUES ('host_id', ?1)", [&host])?;
+            Ok(())
+        })?;
+        drop(pinned);
         std::os::unix::fs::symlink(&store, home.join("agent-store.owner"))?;
         let port = super::free_port()?;
         let executable = std::env::current_exe()?;

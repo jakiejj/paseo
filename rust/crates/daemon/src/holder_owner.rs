@@ -23,7 +23,7 @@ use paseo_agents::holder::Listener;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::services::WorkspaceService;
-use paseo_core::{ApiError, ApiResult, Ctx, internal};
+use paseo_core::{ApiError, ApiResult, Ctx, ScopeProvider, internal};
 use paseo_protocol::types::Workspace;
 
 /// Held, with the holder's pid in it, for as long as a holder owns the store.
@@ -45,6 +45,27 @@ impl WorkspaceService for HostWorkspaces {
         Err(ApiError::unsupported(format!(
             "the agent holder does not open projects ({dir}); the daemon does"
         )))
+    }
+}
+
+/// The scope rule's workspaces half (see `paseo_core::Caller`): an agent
+/// owns a workspace it created, read from the host database.
+struct HostCreatedBy(PathBuf);
+
+#[async_trait]
+impl ScopeProvider for HostCreatedBy {
+    async fn owns(&self, agent: &str, workspace_id: &str) -> bool {
+        let (db, workspace, agent) = (self.0.clone(), workspace_id.to_owned(), agent.to_owned());
+        let owns = tokio::task::spawn_blocking(move || {
+            paseo_workspaces::read_created_by(&db, &workspace, &agent)
+        })
+        .await
+        .map_err(internal)
+        .and_then(|owns| owns);
+        owns.unwrap_or_else(|e| {
+            tracing::warn!("workspace scope: {}", e.message);
+            false
+        })
     }
 }
 
@@ -171,6 +192,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     );
     let workspaces: Arc<dyn WorkspaceService> = Arc::new(HostWorkspaces(home.join("paseo.db")));
     ctx.services.put(workspaces);
+    ctx.scopes
+        .add(Arc::new(HostCreatedBy(home.join("paseo.db"))));
     let mut registry = ctx.new_registry();
     paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);

@@ -23,6 +23,8 @@ pub const OWNER: &str = "PASEO_E2E_HOLDER_OWNER";
 pub const FAKE_CODEX: &str = "PASEO_E2E_HOLDER_CODEX";
 pub(super) const STORE: &str = "agent-runtime/paseo.db";
 pub(super) const WS: &str = "wks_holder_fixture";
+/// A second workspace of the same project, for cross-workspace scope.
+pub(super) const WS_B: &str = "wks_holder_fixture_b";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct FixtureWorkspace(PathBuf);
@@ -30,7 +32,7 @@ struct FixtureWorkspace(PathBuf);
 #[async_trait]
 impl WorkspaceService for FixtureWorkspace {
     async fn get(&self, id: &str) -> ApiResult<Workspace> {
-        if id != WS {
+        if id != WS && id != WS_B {
             return Err(ApiError::not_found(format!("no workspace {id}")));
         }
         Ok(Workspace {

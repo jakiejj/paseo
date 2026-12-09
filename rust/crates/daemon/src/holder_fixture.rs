@@ -1,11 +1,15 @@
 //! The marked-home daemon front used by the persistent holder integration test.
 
+mod routes;
+
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
-use paseo_agents::holder::{Controller, DIRECTORY, Image, RespondParams, authorize_create};
+use paseo_agents::holder::{
+    Controller, DIRECTORY, Image, RemoteMethod, RespondParams, authorize_create,
+};
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
 use schemars::JsonSchema;
@@ -15,7 +19,13 @@ use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 
 const STORE: &str = "agent-runtime/paseo.db";
 
-pub struct Front(Mutex<Option<Controller>>);
+pub struct Front {
+    controller: Mutex<Option<Controller>>,
+    /// The holder's methods and topics, read at attach.
+    methods: Vec<RemoteMethod>,
+}
+
+pub(crate) use routes::HolderScope;
 
 #[derive(Deserialize, JsonSchema)]
 struct ListParams {
@@ -157,20 +167,27 @@ async fn wait_for_endpoint(
 impl Front {
     pub async fn connect(home: &Path, marker: &Path) -> anyhow::Result<Self> {
         let (home, store) = marked_store(home, marker)?;
-        let controller = Controller::connect_to_store(&home, &store)
+        let mut controller = Controller::connect_to_store(&home, &store)
             .await
             .context("attach to marked agent holder")?;
-        Ok(Self(Mutex::new(Some(controller))))
+        let methods = controller
+            .methods()
+            .await
+            .context("read the agent holder's methods")?;
+        Ok(Self {
+            controller: Mutex::new(Some(controller)),
+            methods,
+        })
     }
 
     /// Release the controller lease. The holder keeps its agents, turns and
     /// provider processes for the next daemon to attach to.
     pub async fn disconnect(&self) {
-        self.0.lock().await.take();
+        self.controller.lock().await.take();
     }
 
     async fn controller(&self) -> ApiResult<MappedMutexGuard<'_, Controller>> {
-        MutexGuard::try_map(self.0.lock().await, Option::as_mut)
+        MutexGuard::try_map(self.controller.lock().await, Option::as_mut)
             .map_err(|_| ApiError::unavailable("agent holder is disconnected"))
     }
 
@@ -187,6 +204,8 @@ impl Front {
         Ok(agent)
     }
 
+    /// This front's own agent routes, then every other holder method and
+    /// topic forwarded ([`Self::register_forwarded`]).
     pub fn register(self: &Arc<Self>, reg: &mut Registry) {
         let holder = self.clone();
         reg.method(
@@ -327,5 +346,6 @@ impl Front {
                 )))
             },
         );
+        self.register_forwarded(reg);
     }
 }

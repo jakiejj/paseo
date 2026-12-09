@@ -14,6 +14,9 @@
 #[path = "../../agents/tests/fixtures/fake_acp.rs"]
 mod fake_acp;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_agent_routes.rs"]
+mod holder_agent_routes;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_boot.rs"]
 mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -97,6 +100,8 @@ fn main() -> ExitCode {
         ("holder_fixture_recovers", 10),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_reconnects", 11),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_reads_waits_and_cancels", 12),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -121,6 +126,8 @@ fn main() -> ExitCode {
                 10 => holder_recovery::recovers().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 11 => holder_reconnect::reconnects().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                12 => holder_agent_routes::reads_waits_and_cancels().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

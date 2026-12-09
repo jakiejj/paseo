@@ -138,7 +138,11 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     let ctx = Ctx::with_db(config, db)?;
     #[cfg(all(unix, feature = "holder-fixture"))]
     if let Some(holder) = holder {
-        ctx.services.put(std::sync::Arc::new(holder));
+        let holder = std::sync::Arc::new(holder);
+        ctx.services.put(holder.clone());
+        // The agents half of the scope rule lives with the agents.
+        ctx.scopes
+            .add(std::sync::Arc::new(holder_fixture::HolderScope(holder)));
     }
     let reg = registry_with(&ctx, process).await?;
     ctx.install_registry(reg);

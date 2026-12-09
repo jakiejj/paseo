@@ -30,8 +30,8 @@ pub use ctx::{Ctx, Router};
 pub use paseo_protocol as protocol;
 pub use paseo_protocol::ApiError;
 pub use registry::{
-    Caller, ConnHandle, Done, Empty, EventSink, MethodOpts, Perm, Registry, Req, SubEvent, SubReq,
-    Subscription, agent_ref,
+    Caller, ConnHandle, Done, Empty, EventSink, Method, MethodOpts, Perm, Registry, Req, SubEvent,
+    SubReq, Subscription, Topic, agent_ref,
 };
 pub use scope::{ScopeProvider, Scopes};
 

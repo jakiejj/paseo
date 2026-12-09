@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod call;
+
 use anyhow::{Context, ensure};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, fsutil, ids};
 use paseo_protocol::types::{Agent, TimelineItem};
@@ -20,12 +22,13 @@ use tokio_util::sync::CancellationToken;
 use super::{Agents, QueuedPrompt};
 pub use super::{Image, PendingPermission, RespondParams};
 use crate::PromptResult;
+pub use call::{CallClient, LeaseExpired, RemoteMethod};
 
 /// Under the home: the holder's socket and private endpoint record.
 pub const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 7;
+const PROTOCOL: u32 = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -52,6 +55,10 @@ struct Hello {
     /// another controller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     resume: bool,
+    /// Open a call socket ([`CallClient`]) under this controller lease
+    /// instead of taking the lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_lease: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,6 +109,9 @@ enum Request {
         params: serde_json::Value,
         caller: Caller,
     },
+    /// The agent methods and topics the holder serves, for the daemon to
+    /// forward ([`CallClient`]).
+    Methods,
 }
 
 impl Request {
@@ -114,6 +124,7 @@ impl Request {
             Self::Respond { .. } => "agent.permission.respond",
             Self::Prompt { .. } => "agent.prompt",
             Self::Create { .. } => "agent.create",
+            Self::Methods => "holder.methods",
         }
     }
 
@@ -124,7 +135,8 @@ impl Request {
             Self::List { .. }
             | Self::Get { .. }
             | Self::Permissions { .. }
-            | Self::Queue { .. } => true,
+            | Self::Queue { .. }
+            | Self::Methods => true,
             Self::Prompt { op_key, .. } => op_key.is_some(),
             Self::Create { params, .. } => params.get("op").is_some_and(|op| op.is_string()),
             Self::Respond { .. } => false,
@@ -191,6 +203,7 @@ enum Response {
     Queue(ApiResult<Vec<QueuedPrompt>>),
     Answered(ApiResult<TimelineItem>),
     Prompted(ApiResult<PromptResult>),
+    Methods(ApiResult<Vec<RemoteMethod>>),
 }
 
 struct EndpointDirectory(PathBuf);
@@ -255,6 +268,7 @@ impl Listener {
             probe: false,
             controller: None,
             resume: false,
+            call_lease: None,
         };
         fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
         Ok(Self {
@@ -268,12 +282,16 @@ impl Listener {
 
     pub async fn serve(self) -> anyhow::Result<()> {
         let mut controller = JoinSet::new();
+        let mut calls = JoinSet::new();
         let mut lease = CancellationToken::new();
         let mut granted = 0u64;
         let mut holder_of_lease: Option<String> = None;
         let faults = Faults::from_env();
         loop {
-            let (mut stream, _) = self.listener.accept().await?;
+            let (mut stream, _) = tokio::select! {
+                socket = self.listener.accept() => socket?,
+                _ = calls.join_next(), if !calls.is_empty() => continue,
+            };
             if !matches!(stream.peer_cred(), Ok(peer) if peer.uid() == self.owner) {
                 continue;
             }
@@ -285,6 +303,34 @@ impl Listener {
                 || hello.store != self.hello.store
                 || !bool::from(hello.secret.as_bytes().ct_eq(self.hello.secret.as_bytes()))
             {
+                continue;
+            }
+            if let Some(call_lease) = hello.call_lease {
+                let refused = if call_lease != granted
+                    || hello.controller.is_none()
+                    || hello.controller != holder_of_lease
+                    || lease.is_cancelled()
+                {
+                    Some(call::LEASE_EXPIRED.to_owned())
+                } else if calls.len() >= call::MAX_CALLS {
+                    Some("agent holder has too many open calls".to_owned())
+                } else {
+                    None
+                };
+                let ack = HelloAck {
+                    protocol: PROTOCOL,
+                    lease: granted,
+                    refused,
+                };
+                if ack.refused.is_some() {
+                    let _ = tokio::time::timeout(
+                        IO_TIMEOUT,
+                        write_frame(&mut stream, &ack, MAX_RESPONSE),
+                    )
+                    .await;
+                } else {
+                    calls.spawn(call::serve(self.agents.clone(), stream, lease.clone(), ack));
+                }
                 continue;
             }
             let refused = (hello.resume
@@ -332,6 +378,7 @@ async fn serve_controller(
     granted: u64,
     faults: Faults,
 ) -> anyhow::Result<()> {
+    let _cancel_on_disconnect = lease.clone().drop_guard();
     let ack = HelloAck {
         protocol: PROTOCOL,
         lease: granted,
@@ -374,6 +421,7 @@ async fn serve_controller(
                 crate::api::prompt_as(&agents.ctx, &agents, &caller, &id, text, images, op_key)
                     .await,
             ),
+            Request::Methods => Response::Methods(Ok(call::methods(&agents.ctx))),
             Request::Create { params, caller } => {
                 Response::Agent(match serde_json::from_value(params) {
                     Ok(params) => {
@@ -575,6 +623,25 @@ impl Controller {
         .await
     }
 
+    /// The agent methods and topics the holder serves.
+    pub async fn methods(&mut self) -> anyhow::Result<Vec<RemoteMethod>> {
+        self.exchange(Request::Methods).await
+    }
+
+    /// A client for calls and subscriptions on their own sockets, under
+    /// this controller's current lease. With `renew`, reattach first: the
+    /// holder refused the last one because it dropped this lease
+    /// ([`LeaseExpired`]) after losing the controller socket.
+    pub async fn call_client(&mut self, renew: bool) -> anyhow::Result<CallClient> {
+        if renew {
+            self.stream = None;
+        }
+        if self.stream.is_none() {
+            self.reattach().await?;
+        }
+        Ok(CallClient::new(&self.link))
+    }
+
     async fn exchange<T: DeserializeOwned>(&mut self, request: Request) -> anyhow::Result<T> {
         let kind = request.kind();
         let mut lost_once = false;
@@ -751,7 +818,10 @@ fn peer_pid(stream: &UnixStream) -> anyhow::Result<Option<u32>> {
         .and_then(|pid| u32::try_from(pid).ok()))
 }
 
-async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream, limit: usize) -> io::Result<T> {
+async fn read_frame<T: DeserializeOwned>(
+    stream: &mut (impl AsyncReadExt + Unpin),
+    limit: usize,
+) -> io::Result<T> {
     let length = stream.read_u32().await? as usize;
     if length > limit {
         return Err(io::Error::new(
@@ -765,7 +835,7 @@ async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream, limit: usize) 
 }
 
 async fn write_frame<T: Serialize>(
-    stream: &mut UnixStream,
+    stream: &mut (impl AsyncWriteExt + Unpin),
     frame: &T,
     limit: usize,
 ) -> io::Result<()> {
