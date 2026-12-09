@@ -31,11 +31,23 @@ Use the same request ID when retrying an ambiguous send. Reconcile accepted send
 before trying a new request. A host that cannot preserve the metadata keeps the existing composer
 handoff, so an accepted reply can always be reopened after a reload.
 
+## Reply chips today
+
+Until the metadata below exists, the chat reads replies back from its own history
+(`assistant-selection-copy/quote-replies.ts`). A user prompt's block quotes and the text after each
+are quote replies. Each quote is filed under the newest earlier agent reply whose rendered text has
+it, on its first occurrence. A reply that is a quick emoji, or matches a stored reaction on the same
+quote, is a reaction and gets no 💬. Replies to one span join its reaction group, so one chip row and
+one underline serve both. Hover previews on a mouse-like pointer; a press or tap opens the replies in
+an `AdaptiveModalSheet`. A quote no earlier reply has shows nothing, and an edited or rewound reply
+can drop its chip.
+
 ## Implementation checklist
 
 - [x] Give the inline editor an asynchronous send contract, with pending feedback, duplicate protection, and retryable errors.
 - [x] Hand the quote and typed reply to the main composer when the inline microphone starts dictation.
 - [ ] Add durable quote-reply metadata to the accepted user message and its timeline projection. Keep metadata separate from provider prompt text and gate direct in-place submission on host support.
 - [ ] Route the inline editor through the main chat submit path without changing the main draft, attachments, or focus. Switch Enter to direct send when the host can preserve the reply and its anchor.
-- [ ] Render the reply and reaction chips through the same placement and interaction code. Link the source chip and chronological reference to one preview.
+- [x] Render the reply and reaction chips through the same placement and interaction code (derived from history, above).
+- [ ] Link the source chip and a chronological reference to one preview.
 - [ ] Verify reload, history paging, wrapped spans, and typed sends and dictation handoff on desktop and mobile. Verify rollout.

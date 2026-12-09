@@ -12,6 +12,7 @@ import {
   type AnchoredReactions,
   type ReactionBounds,
 } from "@/assistant-selection-copy/reaction-placement";
+import type { QuoteReply } from "@/assistant-selection-copy/quote-replies";
 import { useSpanRects, type SpanAnchor } from "@/assistant-selection-copy/span-rects";
 import type { ReplyReaction } from "@/types/stream";
 
@@ -26,16 +27,23 @@ export type {
 const CHIP_WIDTH = 36;
 const CHIP_GAP = 4;
 
-function spanAnchorsOf(reactions: readonly ReplyReaction[] | undefined): SpanAnchor[] {
+function spanAnchorsOf(
+  reactions: readonly ReplyReaction[] | undefined,
+  replies: readonly QuoteReply[],
+): SpanAnchor[] {
   const seen = new Map<string, SpanAnchor>();
-  for (const reaction of reactions ?? []) {
-    const anchor = reaction.anchor;
-    if (!anchor) continue;
-    const key = anchorKey(anchor.occurrence, anchor.quote);
-    if (!seen.has(key)) seen.set(key, { key, quote: anchor.quote, occurrence: anchor.occurrence });
+  const anchors = [
+    ...(reactions ?? []).flatMap((reaction) => (reaction.anchor ? [reaction.anchor] : [])),
+    ...replies,
+  ];
+  for (const { quote, occurrence } of anchors) {
+    const key = anchorKey(occurrence, quote);
+    if (!seen.has(key)) seen.set(key, { key, quote, occurrence });
   }
   return [...seen.values()];
 }
+
+const NO_REPLIES: readonly QuoteReply[] = [];
 
 export function useAnchoredReactions(
   container: RefObject<View | null>,
@@ -45,8 +53,10 @@ export function useAnchoredReactions(
   layoutKey: string,
   /** The reply's width: a chip group stays inside it, since a phone has no margin past it. */
   rowWidth?: number,
+  /** Your replies to quotes of this reply; each places a 💬 chip like a reaction. */
+  replies: readonly QuoteReply[] = NO_REPLIES,
 ): AnchoredReactions {
-  const anchors = useMemo(() => spanAnchorsOf(reactions), [reactions]);
+  const anchors = useMemo(() => spanAnchorsOf(reactions, replies), [reactions, replies]);
   const rects = useSpanRects(container, text, contentKey, anchors, layoutKey);
   const measure = useCallback(
     (_quote: string, _occurrence: number, key: string) => rects[key],
@@ -60,5 +70,8 @@ export function useAnchoredReactions(
     [rowWidth],
   );
 
-  return useMemo(() => anchorReactions(reactions, measure, bounds), [reactions, measure, bounds]);
+  return useMemo(
+    () => anchorReactions(reactions, measure, bounds, replies),
+    [reactions, measure, bounds, replies],
+  );
 }

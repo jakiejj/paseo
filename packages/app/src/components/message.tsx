@@ -24,6 +24,12 @@ import {
   useAssistantSelectionMenu,
 } from "@/assistant-selection-copy/actions";
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
+import {
+  QUOTE_REPLY_CHIP,
+  useQuoteReplies,
+  type QuoteReply,
+} from "@/assistant-selection-copy/quote-replies";
+import { QuoteRepliesDialog, QuoteRepliesHover } from "@/components/quote-replies-preview";
 import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
@@ -1171,6 +1177,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   // The row's size: a change re-measures the spans placed against it (native).
   const [rowSize, setRowSize] = useState({ width: 0, height: 0 });
   const rowLayoutKey = `${rowSize.width}x${rowSize.height}`;
+  const quoteReplies = useQuoteReplies(messageId);
   const anchored = useAnchoredReactions(
     containerRef,
     chips,
@@ -1178,6 +1185,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     replyTextRef,
     rowLayoutKey,
     rowSize.width,
+    quoteReplies,
   );
   const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
   const fullMessageByteLength = useMemo(
@@ -1251,10 +1259,21 @@ export const AssistantMessage = memo(function AssistantMessage({
               <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
             </View>
           ))}
+          {group.replies.length > 0 ? (
+            <View
+              style={assistantMessageStylesheet.reactionChip}
+              testID="assistant-quote-reply-chip"
+            >
+              <Text style={assistantMessageStylesheet.reactionEmoji}>{QUOTE_REPLY_CHIP}</Text>
+            </View>
+          ) : null}
         </AnchoredReaction>
       ))}
-      {anchored.unplaced.length > 0 ? (
-        <ReactionChips emojis={[...new Set(anchored.unplaced.map((r) => r.emoji))]} />
+      {anchored.unplaced.length > 0 || anchored.unplacedReplies.length > 0 ? (
+        <ReactionChips
+          emojis={[...new Set(anchored.unplaced.map((r) => r.emoji))]}
+          replies={anchored.unplacedReplies}
+        />
       ) : null}
       {fullMessageByteLength !== null ? (
         <Text
@@ -1268,7 +1287,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
 });
 
-const ReactionChips = memo(function ReactionChips({ emojis }: { emojis: readonly string[] }) {
+const ReactionChips = memo(function ReactionChips({
+  emojis,
+  replies,
+}: {
+  emojis: readonly string[];
+  replies: readonly QuoteReply[];
+}) {
   return (
     <View style={assistantMessageStylesheet.reactions} testID="assistant-reactions">
       {emojis.map((emoji) => (
@@ -1276,9 +1301,34 @@ const ReactionChips = memo(function ReactionChips({ emojis }: { emojis: readonly
           <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
         </View>
       ))}
+      {replies.length > 0 ? <UnplacedQuoteRepliesChip replies={replies} /> : null}
     </View>
   );
 });
+
+/** The 💬 chip for replies whose quote could not be placed on the reply's text. */
+function UnplacedQuoteRepliesChip({ replies }: { replies: readonly QuoteReply[] }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const show = useCallback(() => setOpen(true), []);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <>
+      <QuoteRepliesHover replies={replies}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("message.actions.viewQuotedReply")}
+          style={assistantMessageStylesheet.reactionChip}
+          testID="assistant-quote-reply-chip"
+          onPress={show}
+        >
+          <Text style={assistantMessageStylesheet.reactionEmoji}>{QUOTE_REPLY_CHIP}</Text>
+        </Pressable>
+      </QuoteRepliesHover>
+      <QuoteRepliesDialog replies={replies} visible={open} onClose={close} />
+    </>
+  );
+}
 
 interface SpeakMessageProps {
   message: string;

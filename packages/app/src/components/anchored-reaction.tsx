@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
+import { QuoteRepliesDialog, QuoteRepliesHover } from "./quote-replies-preview";
 
 const QUOTE_FLASH_MS = 900;
 
@@ -21,21 +22,26 @@ export function AnchoredReaction({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [flashed, setFlashed] = useState(false);
+  const [repliesOpen, setRepliesOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hasReplies = group.replies.length > 0;
 
   useEffect(() => () => clearTimeout(timer.current), []);
+  // A press flashes the quote; with replies it also pins them open (a tap is how touch sees them).
   const showQuote = useCallback(() => {
     clearTimeout(timer.current);
     setFlashed(true);
     timer.current = setTimeout(() => setFlashed(false), QUOTE_FLASH_MS);
-  }, []);
+    if (hasReplies) setRepliesOpen(true);
+  }, [hasReplies]);
+  const closeReplies = useCallback(() => setRepliesOpen(false), []);
 
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
   const handleFocus = useCallback(() => setFocused(true), []);
   const handleBlur = useCallback(() => setFocused(false), []);
 
-  const highlighted = hovered || focused || flashed;
+  const highlighted = hovered || focused || flashed || repliesOpen;
   return (
     <>
       <View pointerEvents="none" style={styles.decoration} accessible={false}>
@@ -48,22 +54,31 @@ export function AnchoredReaction({
           </View>
         ))}
       </View>
-      <PressHighlight
-        accessibilityRole="button"
-        accessibilityLabel={t("message.actions.showReactionQuote", {
-          reactions: group.emojis.join(" "),
-        })}
-        style={[style, styles.anchor, { left: group.left, top: group.top }]}
-        highlightStyle={styles.pressed}
-        testID="assistant-reaction-anchor"
-        onHoverIn={handleHoverIn}
-        onHoverOut={handleHoverOut}
-        onFocus={isWeb ? handleFocus : undefined}
-        onBlur={isWeb ? handleBlur : undefined}
-        onPress={showQuote}
-      >
-        {children}
-      </PressHighlight>
+      <View style={[styles.anchor, { left: group.left, top: group.top }]}>
+        <QuoteRepliesHover replies={group.replies}>
+          <PressHighlight
+            accessibilityRole="button"
+            accessibilityLabel={
+              hasReplies
+                ? t("message.actions.viewQuotedReply")
+                : t("message.actions.showReactionQuote", { reactions: group.emojis.join(" ") })
+            }
+            style={style}
+            highlightStyle={styles.pressed}
+            testID="assistant-reaction-anchor"
+            onHoverIn={handleHoverIn}
+            onHoverOut={handleHoverOut}
+            onFocus={isWeb ? handleFocus : undefined}
+            onBlur={isWeb ? handleBlur : undefined}
+            onPress={showQuote}
+          >
+            {children}
+          </PressHighlight>
+        </QuoteRepliesHover>
+      </View>
+      {hasReplies ? (
+        <QuoteRepliesDialog replies={group.replies} visible={repliesOpen} onClose={closeReplies} />
+      ) : null}
     </>
   );
 }

@@ -290,10 +290,12 @@ describe("native span placement", () => {
     expect(anchorReactions(reactions, () => undefined)).toEqual({
       groups: [],
       unplaced: reactions,
+      unplacedReplies: [],
     });
     expect(anchorReactions(reactions, () => [{ left: 0, top: 0, width: 0, height: 20 }])).toEqual({
       groups: [],
       unplaced: reactions,
+      unplacedReplies: [],
     });
   });
 });
@@ -310,7 +312,14 @@ describe("reaction placement (shared by web and native)", () => {
       () => twoLines,
     );
     expect(placed.groups).toEqual([
-      { key: "0\u0000the cache", left: 94, top: 20, emojis: ["👍"], highlights: twoLines },
+      {
+        key: "0\u0000the cache",
+        left: 94,
+        top: 20,
+        emojis: ["👍"],
+        replies: [],
+        highlights: twoLines,
+      },
     ]);
   });
 
@@ -347,6 +356,23 @@ describe("reaction placement (shared by web and native)", () => {
       [["👍"], 44, 0],
       [["🤔"], 134, 0],
     ]);
+  });
+
+  it("puts your replies to a span in the group of its reactions, as one 💬 chip", () => {
+    const anchor = { quote: "the cache", occurrence: 0 };
+    const reply = { id: "u1:0", quote: "the cache", occurrence: 0, text: "Why?" };
+    const lost = { id: "u2:0", quote: "gone", occurrence: 0, text: "Hm" };
+    const placed = anchorReactions(
+      [{ emoji: "👍", anchor }],
+      (quote) => (quote === "the cache" ? twoLines : undefined),
+      { right: 200, groupWidth: (count: number) => count * 36 + (count - 1) * 4 },
+      [reply, lost],
+    );
+    expect(placed.groups).toHaveLength(1);
+    expect(placed.groups[0]).toMatchObject({ emojis: ["👍"], replies: [reply], top: 20 });
+    // Two chips (👍 and 💬) keep 76 px inside the 200 px reply.
+    expect(placed.groups[0]?.left).toBe(94);
+    expect(placed.unplacedReplies).toEqual([lost]);
   });
 
   it("keeps a group inside the reply when it is given the reply's edge (native)", () => {

@@ -11,6 +11,7 @@ import {
   type AnchoredReactions,
   type AnchorRect,
 } from "@/assistant-selection-copy/reaction-placement";
+import type { QuoteReply } from "@/assistant-selection-copy/quote-replies";
 import type { ReplyReaction } from "@/types/stream";
 
 export type {
@@ -20,19 +21,30 @@ export type {
 } from "@/assistant-selection-copy/reaction-placement";
 
 /** DOM measurement: the span's line boxes relative to the reply element. */
-function measure(el: HTMLElement, reactions: readonly ReplyReaction[]): AnchoredReactions {
+function measure(
+  el: HTMLElement,
+  reactions: readonly ReplyReaction[],
+  replies: readonly QuoteReply[],
+): AnchoredReactions {
   const base = el.getBoundingClientRect();
-  return anchorReactions(reactions, (quote, occurrence) => {
-    const range = locateQuoteRange(el, quote, occurrence);
-    if (!range) return undefined;
-    return lineBoxes(range).map<AnchorRect>((line) => ({
-      left: line.left - base.left,
-      top: line.top - base.top,
-      width: line.width,
-      height: line.height,
-    }));
-  });
+  return anchorReactions(
+    reactions,
+    (quote, occurrence) => {
+      const range = locateQuoteRange(el, quote, occurrence);
+      if (!range) return undefined;
+      return lineBoxes(range).map<AnchorRect>((line) => ({
+        left: line.left - base.left,
+        top: line.top - base.top,
+        width: line.width,
+        height: line.height,
+      }));
+    },
+    undefined,
+    replies,
+  );
 }
+
+const NO_REPLIES: readonly QuoteReply[] = [];
 
 export function useAnchoredReactions(
   containerRef: RefObject<View | null>,
@@ -42,14 +54,15 @@ export function useAnchoredReactions(
   _text: RefObject<EnrichedMarkdownTextInstance | null>,
   _layoutKey: string,
   _rowWidth?: number,
+  replies: readonly QuoteReply[] = NO_REPLIES,
 ): AnchoredReactions {
   const [layout, setLayout] = useState<AnchoredReactions | null>(null);
 
   const place = useCallback(() => {
     const el = containerRef.current as unknown as HTMLElement | null;
     if (!el) return;
-    setLayout(measure(el, reactions ?? []));
-  }, [containerRef, reactions]);
+    setLayout(measure(el, reactions ?? [], replies));
+  }, [containerRef, reactions, replies]);
 
   // Before the first layout the chips sit in the row, so nothing moves once the spans are found.
   useLayoutEffect(() => {
@@ -65,5 +78,5 @@ export function useAnchoredReactions(
   }, [containerRef, place]);
 
   if (layout) return layout;
-  return { groups: [], unplaced: reactions ? [...reactions] : [] };
+  return { groups: [], unplaced: reactions ? [...reactions] : [], unplacedReplies: [...replies] };
 }

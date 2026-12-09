@@ -388,6 +388,8 @@ export const es: TranslationResources = {
       quote: "Citar",
       quoteReplyPlaceholder: "Responder a la cita",
       showReactionQuote: "Mostrar la cita de {{reactions}}",
+      viewQuotedReply: "Ver respuesta citada",
+      quoteRepliesTitle: "Tus respuestas",
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensaje",

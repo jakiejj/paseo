@@ -4,6 +4,7 @@
 // (`span-rects.ts`).
 
 import type { ReplyReaction } from "@/types/stream";
+import type { QuoteReply } from "./quote-replies";
 
 // Room between a span's last character and what is placed after it: a reaction's chips or a quote's input.
 export const ANCHOR_GAP = 4;
@@ -24,6 +25,8 @@ export interface AnchoredReactionGroup {
   left: number;
   top: number;
   emojis: string[];
+  /** Your replies to the span; with any, the group also shows the 💬 chip that opens them. */
+  replies: QuoteReply[];
   highlights: AnchorRect[];
 }
 
@@ -31,6 +34,8 @@ export interface AnchoredReactions {
   groups: AnchoredReactionGroup[];
   /** Reactions drawn in the chip row under the reply. */
   unplaced: ReplyReaction[];
+  /** Replies whose span could not be placed, opened from the chip row under the reply. */
+  unplacedReplies: QuoteReply[];
 }
 
 /** The key a reaction's span is placed under: its occurrence and its quote. */
@@ -71,58 +76,68 @@ export interface ReactionBounds {
   groupWidth: (count: number) => number;
 }
 
+/** The chips a group shows: its reactions, then 💬 when it has replies. */
+export function groupChipCount(group: Pick<AnchoredReactionGroup, "emojis" | "replies">): number {
+  return group.emojis.length + (group.replies.length > 0 ? 1 : 0);
+}
+
 /**
- * Places each anchored reaction after the last line of its span. Reactions on the same span share
- * one group: one row of chips and one underline per line. A reaction without an anchor, or whose
- * span cannot be measured, stays in the row under the reply.
+ * Places each anchored reaction, and each of your replies to a quote, after the last line of its
+ * span. Everything on the same span shares one group: one row of chips and one underline per line.
+ * A reaction without an anchor, or anything whose span cannot be measured, stays in the row under
+ * the reply.
  */
 export function anchorReactions(
   reactions: readonly ReplyReaction[] | undefined,
   measure: MeasureSpan,
   bounds?: ReactionBounds,
+  replies: readonly QuoteReply[] = [],
 ): AnchoredReactions {
   const groups = new Map<string, AnchoredReactionGroup>();
   const missing = new Set<string>();
   const unplaced: ReplyReaction[] = [];
+  const unplacedReplies: QuoteReply[] = [];
+  const groupFor = (quote: string, occurrence: number): AnchoredReactionGroup | undefined => {
+    const key = anchorKey(occurrence, quote);
+    if (missing.has(key)) return undefined;
+    const existing = groups.get(key);
+    if (existing) return existing;
+    const lines = (measure(quote, occurrence, key) ?? []).filter(
+      (line) => line.width > 0 && line.height > 0,
+    );
+    const last = lastAnchorLine(lines);
+    if (!last) {
+      missing.add(key);
+      return undefined;
+    }
+    const group: AnchoredReactionGroup = {
+      key,
+      left: last.left + last.width + ANCHOR_GAP,
+      top: last.top,
+      emojis: [],
+      replies: [],
+      highlights: lines,
+    };
+    groups.set(key, group);
+    return group;
+  };
   for (const reaction of reactions ?? []) {
     const anchor = reaction.anchor;
-    if (!anchor) {
-      unplaced.push(reaction);
-      continue;
-    }
-    const key = anchorKey(anchor.occurrence, anchor.quote);
-    if (missing.has(key)) {
-      unplaced.push(reaction);
-      continue;
-    }
-    let group = groups.get(key);
-    if (!group) {
-      const lines = (measure(anchor.quote, anchor.occurrence, key) ?? []).filter(
-        (line) => line.width > 0 && line.height > 0,
-      );
-      const last = lastAnchorLine(lines);
-      if (!last) {
-        missing.add(key);
-        unplaced.push(reaction);
-        continue;
-      }
-      group = {
-        key,
-        left: last.left + last.width + ANCHOR_GAP,
-        top: last.top,
-        emojis: [],
-        highlights: lines,
-      };
-      groups.set(key, group);
-    }
-    if (!group.emojis.includes(reaction.emoji)) group.emojis.push(reaction.emoji);
+    const group = anchor ? groupFor(anchor.quote, anchor.occurrence) : undefined;
+    if (!group) unplaced.push(reaction);
+    else if (!group.emojis.includes(reaction.emoji)) group.emojis.push(reaction.emoji);
+  }
+  for (const reply of replies) {
+    const group = groupFor(reply.quote, reply.occurrence);
+    if (group) group.replies.push(reply);
+    else unplacedReplies.push(reply);
   }
   const placed = [...groups.values()];
   if (bounds) {
     for (const group of placed) {
-      const maxLeft = bounds.right - bounds.groupWidth(group.emojis.length);
+      const maxLeft = bounds.right - bounds.groupWidth(groupChipCount(group));
       group.left = Math.max(0, Math.min(group.left, maxLeft));
     }
   }
-  return { groups: placed, unplaced };
+  return { groups: placed, unplaced, unplacedReplies };
 }
