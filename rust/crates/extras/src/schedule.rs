@@ -209,6 +209,23 @@ pub fn register(reg: &mut Registry) {
     );
 }
 
+/// A workspace target creates, waits for and archives an agent each run.
+/// A daemon whose agents live in the agent session holder serves none of
+/// the last two here, so such schedules are refused there.
+fn workspace_runs(ctx: &Ctx) -> ApiResult<()> {
+    let reg = ctx.registry();
+    if ["agent.create", "agent.wait", "agent.archive"]
+        .iter()
+        .all(|m| reg.methods.contains_key(*m))
+    {
+        return Ok(());
+    }
+    Err(ApiError::unavailable(
+        "workspace schedules need agent.wait and agent.archive, which this daemon does not \
+         serve while the agent session holder owns its agents",
+    ))
+}
+
 fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
     match caller {
         Caller::Agent { agent_id, host, .. } if host == &ctx.host_id => Ok(agent_id.clone()),
@@ -244,6 +261,7 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
             }
         }
         Target::Workspace { workspace_id, .. } => {
+            workspace_runs(ctx)?;
             if ctx.workspace(workspace_id).await?.archived {
                 return Err(ApiError::conflict("workspace is archived"));
             }
@@ -646,6 +664,9 @@ async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
             workspace_id,
             provider,
         } => {
+            // Before the create: a run that cannot wait for and archive its
+            // agent must not leave one behind.
+            workspace_runs(ctx)?;
             let created: Agent = ctx.call_internal("agent.create", json!({
                 "workspace_id": workspace_id, "provider": provider, "prompt": run.definition.prompt,
                 "title": run.definition.name, "op": run.run_id

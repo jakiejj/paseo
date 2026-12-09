@@ -1697,3 +1697,38 @@ async fn welcome_names_the_connections_own_entry_in_clients() -> anyhow::Result<
     );
     Ok(())
 }
+
+/// A fenced prefix answers what nothing registered there with `unavailable`
+/// and the reason, for methods and topics; registered names and other
+/// prefixes are unchanged.
+#[tokio::test]
+async fn fenced_prefixes_answer_unavailable() -> anyhow::Result<()> {
+    let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    reg.method(
+        "agent.get",
+        paseo_core::MethodOpts::client("served here"),
+        |_req, _p: paseo_core::Empty| async { Ok::<_, paseo_core::ApiError>(json!("served")) },
+    );
+    reg.fence("agent.", "served elsewhere");
+    ctx.install_registry(reg);
+    let call =
+        |method: &'static str| ctx.call_local(Caller::Internal, method, json!({}), None, None);
+    assert_eq!(call("agent.get").await?, json!("served"));
+    let fenced = call("agent.wait").await.expect_err("fenced");
+    assert_eq!(fenced.code, "unavailable");
+    assert_eq!(fenced.message, "agent.wait: served elsewhere");
+    let unknown = call("thread.list").await.expect_err("unknown");
+    assert_eq!(unknown.code, code::UNKNOWN_METHOD);
+    match ctx
+        .subscribe_local(Caller::Internal, "agent.timeline", json!({}), None)
+        .await
+    {
+        Err(e) => assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("unavailable", "agent.timeline: served elsewhere")
+        ),
+        Ok(_) => anyhow::bail!("a fenced topic subscribed"),
+    }
+    Ok(())
+}

@@ -117,7 +117,9 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
         .call("agent.no_such_method", id.clone(), None)
         .await
         .expect_err("unknown method");
-    assert_eq!(unknown.code, "unknown_method", "{unknown:?}");
+    // Fenced: neither this front nor the holder serves it.
+    assert_eq!(unknown.code, "unavailable", "{unknown:?}");
+    assert!(unknown.message.contains("not served while"), "{unknown:?}");
 
     let timeline = ws
         .subscribe("agent.timeline", id.clone(), None, None)

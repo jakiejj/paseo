@@ -111,6 +111,13 @@ enum Request {
         op_key: Option<String>,
         caller: Caller,
     },
+    /// `agent.queue_prompt` (internal: schedules, heartbeats): queue as
+    /// `sender`, never interrupting.
+    QueuePrompt {
+        id: String,
+        text: String,
+        sender: String,
+    },
     /// `agent.create`'s parameters after the daemon's workspace check
     /// ([`authorize_create`]).
     Create {
@@ -131,6 +138,7 @@ impl Request {
             Self::Queue { .. } => "agent.queue",
             Self::Respond { .. } => "agent.permission.respond",
             Self::Prompt { .. } => "agent.prompt",
+            Self::QueuePrompt { .. } => "agent.queue_prompt",
             Self::Create { .. } => "agent.create",
             Self::Methods => "holder.methods",
         }
@@ -147,7 +155,7 @@ impl Request {
             | Self::Methods => true,
             Self::Prompt { op_key, .. } => op_key.is_some(),
             Self::Create { params, .. } => params.get("op").is_some_and(|op| op.is_string()),
-            Self::Respond { .. } => false,
+            Self::Respond { .. } | Self::QueuePrompt { .. } => false,
         }
     }
 
@@ -212,6 +220,7 @@ enum Response {
     Answered(ApiResult<TimelineItem>),
     Prompted(ApiResult<PromptResult>),
     Methods(ApiResult<Vec<RemoteMethod>>),
+    Queued(ApiResult<String>),
 }
 
 struct EndpointDirectory {
@@ -495,6 +504,12 @@ async fn serve_controller(
                 }
                 _ => Err(stop::admission_closed()),
             }),
+            Request::QueuePrompt { id, text, sender } => {
+                Response::Queued(match *admission.read().await {
+                    stop::Admission::Open => agents.queue_prompt(&id, text, &sender).await,
+                    _ => Err(stop::admission_closed()),
+                })
+            }
             Request::Methods => Response::Methods(Ok(call::methods(&agents.ctx))),
             Request::Create { params, caller } => Response::Agent(match *admission.read().await {
                 stop::Admission::Open => match serde_json::from_value(params) {
@@ -680,6 +695,22 @@ impl Controller {
             images,
             op_key: op,
             caller: caller.clone(),
+        })
+        .await
+    }
+
+    /// Forward `agent.queue_prompt`; returns the queued prompt's id. Not
+    /// sent again after a loss: it has no op.
+    pub async fn queue_prompt(
+        &mut self,
+        id: &str,
+        text: String,
+        sender: &str,
+    ) -> anyhow::Result<String> {
+        self.exchange(Request::QueuePrompt {
+            id: id.into(),
+            text,
+            sender: sender.into(),
         })
         .await
     }
@@ -964,6 +995,14 @@ mod tests {
         assert!(create(serde_json::json!({"op": "op-1"})).idempotent());
         assert!(!create(serde_json::json!({})).idempotent());
         assert!(!create(serde_json::json!({"op": 1})).idempotent());
+        assert!(
+            !Request::QueuePrompt {
+                id: "a".into(),
+                text: "t".into(),
+                sender: "schedule:s".into(),
+            }
+            .idempotent()
+        );
         let respond: RespondParams = serde_json::from_value(serde_json::json!({
             "id": "a", "request_id": "r", "option_id": "accept",
         }))

@@ -159,6 +159,13 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
     }
+    // A marked home (holder fixture): the host-owned services its front keeps.
+    if !sandbox && marked {
+        #[cfg(feature = "extras")]
+        paseo_extras::start_schedules(&ctx).await?;
+        #[cfg(feature = "cluster")]
+        paseo_cluster::start(&ctx).await?;
+    }
     if !sandbox && !marked {
         // Writes the selected skills into the agents' real skill dirs.
         #[cfg(feature = "skills")]
@@ -259,6 +266,12 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         upgrade::init(ctx, &mut reg, process);
         paseo_workspaces::init(ctx, &mut reg).await?;
         paseo_terminals::init(ctx, &mut reg).await?;
+        // Host-owned: the cluster record, links and routing, and the
+        // schedules, whose agent calls go through the holder front.
+        #[cfg(feature = "extras")]
+        paseo_extras::init_schedules(ctx, &mut reg).await?;
+        #[cfg(feature = "cluster")]
+        paseo_cluster::init(ctx, &mut reg).await?;
         holder.register(&mut reg);
         return Ok(reg);
     }

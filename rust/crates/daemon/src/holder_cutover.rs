@@ -5,7 +5,9 @@
 //! 1. Take the daemon's pid lock for the whole cutover, so no daemon runs or
 //!    starts, and refuse while an upgrade attempt is unfinished or a holder
 //!    owns or published anything for the home.
-//! 2. Fence what the holder cannot carry yet ([`fence`]).
+//! 2. Fence what the holder cannot carry yet ([`fence`]): the front keeps
+//!    the cluster and agent-target schedules and heartbeats, not threads,
+//!    workspace-target schedules, provider profiles or other providers.
 //! 3. Keep the legacy data: the host database keeps its agent rows, and a
 //!    private snapshot of it goes to `agent-runtime/legacy-<ms>.db`.
 //! 4. Stage the store next to its final path, pinned to the host id, copy
@@ -179,11 +181,34 @@ fn fence(legacy: &Path) -> anyhow::Result<()> {
         profiles == 0,
         "{profiles} provider profile(s) would not reach the holder"
     );
-    // The holder front runs no cluster links, schedules, heartbeats or threads.
-    for table in ["cluster_entries", "schedules", "heartbeats", "threads"] {
-        let n = rows(table, "")?;
-        ensure!(n == 0, "{n} {table} row(s) need the in-process daemon");
+    // The front keeps the cluster record, links and routing when this build
+    // has them; agent calls routed here reach the holder or a fence.
+    if !cfg!(feature = "cluster") {
+        let n = rows("cluster_entries", "")?;
+        ensure!(
+            n == 0,
+            "{n} cluster_entries row(s) need a build with cluster"
+        );
     }
+    // Schedules and heartbeats stay host-owned and dispatch through the
+    // front, which forwards agent.get and agent.queue_prompt. A workspace
+    // target also needs agent.wait and agent.archive, which it refuses.
+    if cfg!(feature = "extras") {
+        let n = rows(
+            "schedules",
+            "WHERE json_extract(target, '$.kind') IS NOT 'agent'",
+        )?;
+        ensure!(
+            n == 0,
+            "{n} schedule(s) target a workspace; the holder front cannot run them yet"
+        );
+    } else {
+        let n = rows("schedules", "")?;
+        ensure!(n == 0, "{n} schedules row(s) need a build with extras");
+    }
+    // Threads prompt agents through the in-process daemon.
+    let n = rows("threads", "")?;
+    ensure!(n == 0, "{n} threads row(s) need the in-process daemon");
     // A provider the legacy daemon left running would be a second owner.
     let mut live = Vec::new();
     if rows("agent_processes", "")? > 0 {

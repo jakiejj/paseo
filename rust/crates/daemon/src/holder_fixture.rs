@@ -51,6 +51,19 @@ struct PromptParams {
     op: Option<String>,
 }
 
+/// `agent.queue_prompt`'s parameters, as the in-process daemon takes them.
+#[derive(Deserialize, JsonSchema)]
+struct QueuePromptParams {
+    id: String,
+    text: String,
+    /// Label shown in `agent.queue` and on the user item (`schedule:<name>`).
+    sender: String,
+}
+
+/// Why the front answers the agent runtime's other methods and topics with
+/// `unavailable` ([`paseo_core::Registry::fence`]).
+const FENCED: &str = "not served while the agent session holder owns this home's agents";
+
 #[derive(Deserialize, JsonSchema)]
 struct WorkspaceParams {
     workspace_id: String,
@@ -336,6 +349,33 @@ impl Front {
                 }
             },
         );
+        let holder = self.clone();
+        reg.method(
+            "agent.queue_prompt",
+            MethodOpts::internal(
+                "Queue a prompt for an agent in the holder as `sender`; never interrupts \
+                 (schedules and heartbeats)",
+            ),
+            move |_req, p: QueuePromptParams| {
+                let holder = holder.clone();
+                async move {
+                    let prompt = holder
+                        .controller()
+                        .await?
+                        .queue_prompt(&p.id, p.text, &p.sender)
+                        .await
+                        .map_err(holder_error)?;
+                    Ok::<_, ApiError>(serde_json::json!({ "prompt": prompt }))
+                }
+            },
+        );
+        // Names of the agent runtime, its providers and the threads that
+        // prompt agents that neither this front nor the holder serves
+        // ([`Self::register_forwarded`]): a clear refusal, locally and for
+        // calls routed here from cluster hosts.
+        for prefix in ["agent.", "provider.", "profiles.", "thread."] {
+            reg.fence(prefix, FENCED);
+        }
         reg.method(
             "agent.archive_workspace",
             MethodOpts::internal("Archive every live agent in a workspace"),

@@ -25,11 +25,11 @@ use super::holder_start::{
     CLIENT, ENDPOINT, alive, command, get, holder_pid, owned, signal, stop, until,
 };
 
-const MARKER: &str = "agent-store.owner";
+pub(super) const MARKER: &str = "agent-store.owner";
 const STORE: &str = "agent-runtime/paseo.db";
 const FENCED: &str = "requires a daemon that supports the agent session holder";
 
-fn daemon(home: &Path, name: &str, args: &[&str]) -> anyhow::Result<Child> {
+pub(super) fn daemon(home: &Path, name: &str, args: &[&str]) -> anyhow::Result<Child> {
     let mut all = vec!["daemon", "run"];
     all.extend(args);
     Ok(command(home, &all)
@@ -38,7 +38,7 @@ fn daemon(home: &Path, name: &str, args: &[&str]) -> anyhow::Result<Child> {
         .spawn()?)
 }
 
-async fn cutover(home: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
+pub(super) async fn cutover(home: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
     let mut all = vec!["daemon", "holder-cutover"];
     all.extend(args);
     Ok(command(home, &all)
@@ -48,7 +48,7 @@ async fn cutover(home: &Path, args: &[&str]) -> anyhow::Result<std::process::Out
         .await?)
 }
 
-fn refused(output: &std::process::Output, why: &str) -> anyhow::Result<()> {
+pub(super) fn refused(output: &std::process::Output, why: &str) -> anyhow::Result<()> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     ensure!(!output.status.success(), "the cutover ran: {output:?}");
     ensure!(stderr.contains(why), "expected {why:?}: {stderr}");
@@ -56,7 +56,7 @@ fn refused(output: &std::process::Output, why: &str) -> anyhow::Result<()> {
 }
 
 /// The agent rows of the host database, as the legacy daemon left them.
-fn legacy_rows(home: &Path) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+pub(super) fn legacy_rows(home: &Path) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
     let db = rusqlite::Connection::open_with_flags(
         home.join("paseo.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -104,12 +104,12 @@ fn insert_stopped(home: &Path, workspace: &str, id: &str, provider: &str) -> any
     Ok(())
 }
 
-fn turns(home: &Path) -> usize {
+pub(super) fn turns(home: &Path) -> usize {
     provider_requests(home).map_or(0, |calls| count(&calls, "turn/start"))
 }
 
 /// Prompt and wait until the provider ran the turn and the agent is idle again.
-async fn run_turn(
+pub(super) async fn run_turn(
     home: &Path,
     ws: &Client,
     id: &str,

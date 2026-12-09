@@ -22,6 +22,14 @@ mod holder_boot;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_cutover.rs"]
 mod holder_cutover;
+#[cfg(all(
+    unix,
+    feature = "holder-fixture",
+    feature = "cluster",
+    feature = "extras"
+))]
+#[path = "upgrade/holder_mixed.rs"]
+mod holder_mixed;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
@@ -107,6 +115,13 @@ fn main() -> ExitCode {
         ("holder_fixture_reads_waits_and_cancels", 12),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_stops_gracefully", 13),
+        #[cfg(all(
+            unix,
+            feature = "holder-fixture",
+            feature = "cluster",
+            feature = "extras"
+        ))]
+        ("holder_fixture_keeps_host_services", 14),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -135,6 +150,13 @@ fn main() -> ExitCode {
                 12 => holder_agent_routes::reads_waits_and_cancels().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 13 => holder_stop::stops_gracefully().await,
+                #[cfg(all(
+                    unix,
+                    feature = "holder-fixture",
+                    feature = "cluster",
+                    feature = "extras"
+                ))]
+                14 => holder_mixed::keeps_host_services().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

@@ -354,6 +354,8 @@ pub struct Registry {
     /// Callbacks adding capabilities that depend on other state, e.g.
     /// `dictation` through another cluster host. See [`Ctx::capabilities`].
     pub capability_fns: Vec<CapabilityFn>,
+    /// Name prefixes served elsewhere, with why ([`Registry::fence`]).
+    pub fences: Vec<(String, String)>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -493,6 +495,21 @@ impl Registry {
     /// Extra HTTP routes (MCP endpoint, web UI login).
     pub fn http(&mut self, router: axum::Router<()>) {
         self.routes.push(router);
+    }
+
+    /// Answer every method and topic under `prefix` that nothing registered
+    /// with an `unavailable` error saying `why`, instead of "unknown
+    /// method": the host has the feature, but serves it elsewhere or not now.
+    pub fn fence(&mut self, prefix: &str, why: &str) {
+        self.fences.push((prefix.into(), why.into()));
+    }
+
+    /// Why `name` is fenced, when it is ([`Registry::fence`]).
+    pub fn fenced(&self, name: &str) -> Option<&str> {
+        self.fences
+            .iter()
+            .find(|(prefix, _)| name.starts_with(prefix.as_str()))
+            .map(|(_, why)| why.as_str())
     }
 
     /// Advertise a capability in `welcome` (e.g. `dictation`).

@@ -244,12 +244,16 @@ impl Ctx {
         _op: Option<String>,
     ) -> ApiResult<Value> {
         let reg = self.registry();
-        let m = reg.methods.get(method).ok_or_else(|| {
-            ApiError::new(
-                paseo_protocol::code::UNKNOWN_METHOD,
-                format!("unknown method {method}"),
-            )
-        })?;
+        let m = reg
+            .methods
+            .get(method)
+            .ok_or_else(|| match reg.fenced(method) {
+                Some(why) => ApiError::unavailable(format!("{method}: {why}")),
+                None => ApiError::new(
+                    paseo_protocol::code::UNKNOWN_METHOD,
+                    format!("unknown method {method}"),
+                ),
+            })?;
         if !permitted(&caller, m.opts.perm) {
             return Err(ApiError::forbidden(format!(
                 "{} may not call {method}",
@@ -301,12 +305,16 @@ impl Ctx {
         from: Option<u64>,
     ) -> ApiResult<Subscription> {
         let reg = self.registry();
-        let t = reg.topics.get(topic).ok_or_else(|| {
-            ApiError::new(
-                paseo_protocol::code::UNKNOWN_METHOD,
-                format!("unknown topic {topic}"),
-            )
-        })?;
+        let t = reg
+            .topics
+            .get(topic)
+            .ok_or_else(|| match reg.fenced(topic) {
+                Some(why) => ApiError::unavailable(format!("{topic}: {why}")),
+                None => ApiError::new(
+                    paseo_protocol::code::UNKNOWN_METHOD,
+                    format!("unknown topic {topic}"),
+                ),
+            })?;
         if !permitted(&caller, t.opts.perm) {
             return Err(ApiError::forbidden(format!(
                 "{} may not subscribe to {topic}",
