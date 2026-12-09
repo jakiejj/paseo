@@ -102,6 +102,15 @@ const DEFER_QUIET: Duration = Duration::from_secs(2);
 /// this long, so it never stays `done: false` while the agent is idle.
 const STRAY_QUIET: Duration = Duration::from_millis(500);
 
+/// A turn an adapter started without a prompt, as Claude Code does when a
+/// background task it ran finishes: an open `turn` async task
+/// ([`crate::acp::air_client_meta`]). It runs the agent like a prompt turn
+/// until the task ends or the adapter that reported it exits.
+struct ProviderTurn {
+    task: String,
+    conn: Arc<Conn>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Image {
     pub mime: String,
@@ -514,6 +523,8 @@ struct State {
     in_turn: bool,
     /// Bumped by each update applied outside a turn (see [`STRAY_QUIET`]).
     stray: u64,
+    /// A turn the adapter started on its own, while no prompt runs.
+    provider_turn: Option<ProviderTurn>,
     last_active: Instant,
     /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
@@ -672,6 +683,7 @@ impl AgentRt {
                 flush_scheduled: false,
                 in_turn: false,
                 stray: 0,
+                provider_turn: None,
                 last_active: Instant::now(),
                 perm_items: HashMap::new(),
                 rev: last_rev,
@@ -825,8 +837,9 @@ impl AgentRt {
         self.proc_slot().is_some()
     }
 
-    /// Whether Paseo is driving the session: a turn or start in flight, or
-    /// an adapter active within [`OWN_WRITE_GRACE`]. An adapter left idle
+    /// Whether Paseo is driving the session: a turn or start in flight (one
+    /// the adapter started on its own too, [`ProviderTurn`]), or an adapter
+    /// active within [`OWN_WRITE_GRACE`]. An adapter left idle
     /// after a turn or an import does not write, so writes then come from
     /// outside (another daemon, `claude --resume`).
     pub fn driving(&self) -> bool {
@@ -834,6 +847,7 @@ impl AgentRt {
             return true; // a turn holds the state
         };
         st.busy
+            || st.provider_turn.is_some()
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
     }
@@ -847,6 +861,7 @@ impl AgentRt {
         let mut st = self.st.lock().await;
         if st.deleted
             || st.busy
+            || st.provider_turn.is_some()
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
         {
@@ -967,6 +982,88 @@ impl AgentRt {
         self.watch.send_replace(st.agent.clone());
     }
 
+    /// An adapter's async task update: a `turn` task opens a [`ProviderTurn`]
+    /// while no prompt runs, and its final state ends it. Tasks of other types
+    /// are background jobs, which the provider's task source reports.
+    async fn provider_turn_update(&self, st: &mut State, conn: &Arc<Conn>, update: &Value) {
+        let Some(task) = update["asyncTaskId"].as_str() else {
+            return;
+        };
+        if update["sessionUpdate"] == crate::acp::ASYNC_TASK_SPAWNED {
+            if update["taskType"] != crate::acp::ASYNC_TASK_TURN
+                || st.busy
+                || st.provider_turn.is_some()
+                || st.agent.archived
+            {
+                return;
+            }
+            let a = &st.agent;
+            tracing::info!(agent = %a.id, provider = %a.provider, "agent turn started by the provider");
+            st.provider_turn = Some(ProviderTurn {
+                task: task.to_string(),
+                conn: conn.clone(),
+            });
+            // Text from before the turn is not part of it.
+            let effects = st.tl.finish_open();
+            self.apply(st, effects).await;
+            self.update(st, |a| a.status = AgentStatus::Running).await;
+            return;
+        }
+        if !crate::acp::async_task_ended(&update["state"])
+            || !st.provider_turn.as_ref().is_some_and(|t| t.task == task)
+        {
+            return;
+        }
+        let reason = match update["state"].as_str() {
+            Some("stopped") => "cancelled",
+            Some("failed") => "failed",
+            _ => "end_turn",
+        };
+        self.end_provider_turn(st, reason).await;
+    }
+
+    /// End the [`ProviderTurn`] as a prompt turn ends (`turn_loop`); a prompt
+    /// that took the work over ends it instead.
+    async fn end_provider_turn(&self, st: &mut State, reason: &str) {
+        if st.provider_turn.take().is_none() || st.busy {
+            return;
+        }
+        let effects = st.tl.end_turn();
+        self.apply(st, effects).await;
+        self.push(st, TimelineKind::TurnEnd, json!({"reason": reason}))
+            .await;
+        self.update(st, |a| a.last_turn_at = Some(now_ms())).await;
+        agent_api::record(
+            &self.ctx,
+            &st.agent.id,
+            "agent.turn_finished",
+            json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": reason, "rev": st.rev}),
+        )
+        .await;
+        st.last_active = Instant::now();
+        self.update(st, |a| a.status = AgentStatus::Idle).await;
+        if reason == "cancelled" || reason == "interrupted" {
+            return;
+        }
+        let (id, ws, title) = (
+            st.agent.id.clone(),
+            st.agent.workspace_id.clone(),
+            st.agent.title.clone(),
+        );
+        let ctx = self.ctx.clone();
+        // Outside the state lock, as `turn_loop` raises them.
+        tokio::spawn(async move {
+            agent_api::record(
+                &ctx,
+                &id,
+                "agent.finished",
+                json!({"agent_id": id, "workspace_id": ws, "title": title}),
+            )
+            .await;
+            attention::raise_for_agent(&ctx, AttentionKind::AgentFinished, &id, &ws, &title).await;
+        });
+    }
+
     /// Finish out-of-turn text once it goes quiet for [`STRAY_QUIET`].
     fn finish_stray(&self, st: &mut State) {
         let Some(me) = self.me.upgrade() else { return };
@@ -975,7 +1072,7 @@ impl AgentRt {
         tokio::spawn(async move {
             tokio::time::sleep(STRAY_QUIET).await;
             let mut st = me.st.lock().await;
-            if st.stray != stray || st.in_turn {
+            if st.stray != stray || st.in_turn || st.provider_turn.is_some() {
                 return;
             }
             let effects = st.tl.finish_open();
@@ -2208,6 +2305,9 @@ impl AgentRt {
             // Text that arrived since the user message (out-of-turn output
             // while the adapter started) is not part of this reply.
             st.in_turn = true;
+            // The prompt takes over a turn the adapter started; this turn's
+            // end is its end.
+            st.provider_turn = None;
             // From this prompt on, updates are this turn's, not replay.
             st.skip_replay = false;
             let effects = st.tl.finish_open();
@@ -2729,6 +2829,20 @@ impl AgentRt {
         let mut st = self.st.lock().await;
         self.clear_queue(&mut st).await?;
         if !st.busy {
+            // A turn the adapter started: it ends at its task's end.
+            if let Some(turn) = &st.provider_turn
+                && let Some(live) = st.live.clone()
+                && Arc::ptr_eq(&live.conn, &turn.conn)
+            {
+                let a = &st.agent;
+                tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
+                drop(st);
+                return live
+                    .conn
+                    .notify("session/cancel", json!({"sessionId": live.session_id}))
+                    .await
+                    .map_err(internal);
+            }
             return Ok(());
         }
         let pending = self.mark_cancelled(&mut st, by).await;
@@ -3770,7 +3884,12 @@ impl AgentRt {
         let stop = st
             .live
             .as_ref()
-            .is_some_and(|l| !st.busy && l.load_session && st.last_active.elapsed() >= idle_for)
+            .is_some_and(|l| {
+                !st.busy
+                    && st.provider_turn.is_none()
+                    && l.load_session
+                    && st.last_active.elapsed() >= idle_for
+            })
             // Background tasks die with the adapter (TS: `canStopRuntime`).
             && self.tasks_tx.borrow().is_empty();
         let live = stop.then(|| st.live.take()).flatten()?;
@@ -3852,7 +3971,7 @@ fn unreachable_item(agent_id: &str) -> TimelineItem {
 
 #[async_trait]
 impl Handler for AgentRt {
-    async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
+    async fn notification(&self, conn: &Arc<Conn>, method: &str, params: Value) {
         if method.starts_with('_') {
             let _ = self.adapter_notes.send((method.to_string(), params));
             return;
@@ -3880,6 +3999,10 @@ impl Handler for AgentRt {
         }
         st.last_active = Instant::now();
         let _wake = WakeOnDrop(&self.wake);
+        if kind == crate::acp::ASYNC_TASK_SPAWNED || kind == crate::acp::ASYNC_TASK_STATE {
+            self.provider_turn_update(&mut st, conn, update).await;
+            return;
+        }
         if update["sessionUpdate"] == "usage_update" {
             if st.deferring && !st.tl.keeps_turn_open() {
                 st.deferred_reply_done = true;
@@ -3902,7 +4025,7 @@ impl Handler for AgentRt {
         let effects = st.tl.apply(update, Instant::now());
         self.apply(&mut st, effects).await;
         self.schedule_flush(&mut st);
-        if !st.in_turn && st.tl.open_item().is_some() {
+        if !st.in_turn && st.provider_turn.is_none() && st.tl.open_item().is_some() {
             self.finish_stray(&mut st);
         }
     }
@@ -3948,6 +4071,13 @@ impl Handler for AgentRt {
         if ours == Some(true) {
             st.live = None;
             self.cancel_permissions(&mut st, "cancelled", None).await;
+        }
+        if st
+            .provider_turn
+            .as_ref()
+            .is_some_and(|t| Arc::ptr_eq(&t.conn, conn))
+        {
+            self.end_provider_turn(&mut st, "interrupted").await;
         }
     }
 }
@@ -5188,6 +5318,7 @@ fn initialize_params() -> Value {
             // Form elicitations are how claude-agent-acp asks AskUserQuestion
             // (without this it disables the tool) and codex-acp its questions.
             "elicitation": {"form": {}},
+            "_meta": crate::acp::air_client_meta(),
         },
         "clientInfo": {"name": "paseo", "version": paseo_protocol::BUILD_VERSION},
     })

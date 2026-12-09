@@ -691,9 +691,27 @@ pub fn steer_outcome(result: &Value) -> Result<SteerOutcome, RpcError> {
     }
 }
 
-/// Paseo's background-task extension, which native adapters implement
-/// (the ACP adapters' `_session/async_task/*` reach only JetBrains AIR
-/// clients). `{sessionId}` → `{tasks: [{id, kind, command?, cwd?, pid?}]}`:
+/// The client side of the JetBrains AIR ACP extension: the async tasks, which
+/// claude-agent-acp implements. With it an adapter reports the turn it starts
+/// on its own, as Claude Code does for a background task's notification, as an
+/// `async_task_spawned` session update with `taskType: "turn"`, and its end as
+/// an `async_task_state_update`. Background jobs come as tasks of other types;
+/// the runtime takes those from the provider's task source instead.
+pub fn air_client_meta() -> Value {
+    json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}})
+}
+pub const ASYNC_TASK_SPAWNED: &str = "async_task_spawned";
+pub const ASYNC_TASK_STATE: &str = "async_task_state_update";
+/// The `taskType` of a turn the adapter started without a prompt.
+pub const ASYNC_TASK_TURN: &str = "turn";
+
+/// Whether an async task's `state` is final.
+pub fn async_task_ended(state: &Value) -> bool {
+    matches!(state.as_str(), Some("completed" | "failed" | "stopped"))
+}
+
+/// Paseo's background-task extension, which native adapters implement.
+/// `{sessionId}` → `{tasks: [{id, kind, command?, cwd?, pid?}]}`:
 /// what the session left running outside its current turn.
 pub const TASKS_METHOD: &str = "_paseo/tasks";
 /// Adapter → runtime notification `{sessionId}`: the session's background tasks may have

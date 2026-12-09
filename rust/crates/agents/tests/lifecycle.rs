@@ -6126,6 +6126,65 @@ async fn question_form_withdrawn_by_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A turn the adapter starts on its own, as Claude Code does when a
+/// background task it ran finishes (an AIR `turn` async task, which the
+/// runtime asks for at `initialize`), runs the agent like a prompt turn:
+/// Running until the task ends, its text one item through a pause longer
+/// than the out-of-turn quiet, then a turn end and Idle. The session's
+/// background shell task starts no turn.
+#[tokio::test]
+async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("wake later")).await?;
+    let status = |id: String| {
+        let e = &e;
+        async move {
+            let agent: Agent =
+                serde_json::from_value(e.call("agent.get", json!({"id": id})).await?)?;
+            anyhow::Ok(agent.status)
+        }
+    };
+    let mut ran = false;
+    for _ in 0..400 {
+        if status(a.id.clone()).await? == AgentStatus::Running
+            && e.items(&a.id)
+                .await?
+                .iter()
+                .any(|i| i.data["text"] == "woke ")
+        {
+            ran = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ran, "the agent never ran the adapter's turn");
+    let mut ended = false;
+    for _ in 0..400 {
+        let items = e.items(&a.id).await?;
+        if status(a.id.clone()).await? == AgentStatus::Idle
+            && of_kind(&items, TimelineKind::TurnEnd).len() == 2
+        {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ended, "the adapter's turn never ended");
+    let items = e.items(&a.id).await?;
+    let woke: Vec<_> = of_kind(&items, TimelineKind::AssistantMessage)
+        .into_iter()
+        .filter(|i| i.data["text"].as_str().is_some_and(|t| t.contains("woke")))
+        .map(|i| (i.data["text"].clone(), i.done))
+        .collect();
+    assert_eq!(woke, [(json!("woke up"), true)]);
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(
+        ends.last().map(|i| i.data["reason"].clone()),
+        Some(json!("end_turn"))
+    );
+    Ok(())
+}
+
 /// Assistant text the adapter streams after the prompt reply (background
 /// work finishing between turns) becomes its own finished item, and the next
 /// reply does not continue it.

@@ -27,6 +27,12 @@
 //! - contains "stray text": after the prompt reply, streams `bg ` and
 //!   `done` as out-of-turn assistant text (200ms and 250ms later), as
 //!   adapters do for background work that finishes between turns
+//! - contains "wake later": after the prompt reply, as Claude Code does when
+//!   a background task it ran finishes: a `shell` async task ends, then a turn
+//!   of its own streams `woke ` and, 700ms later, `up`. To a client with the
+//!   AIR async tasks (`_meta.jetbrains.air`) the turn is an async task of
+//!   type `turn`, spawned 200ms after the reply and completed 200ms after
+//!   `up`, as claude-agent-acp reports it
 //! - contains "Reply with only a JSON object" (checked first): a thought,
 //!   then `{"summary", "title", "branch"}` in a Markdown fence
 //! - contains "Run this shell command and reply with only its output" (the
@@ -88,6 +94,8 @@ struct Fake {
     effort: String,
     /// Current mode.
     mode: String,
+    /// The client advertised the AIR async tasks.
+    async_tasks: bool,
 }
 
 fn config_models() -> bool {
@@ -613,6 +621,11 @@ impl Fake {
             let p = &msg["params"];
             match method.as_str() {
                 "initialize" => {
+                    let air = &p["clientCapabilities"]["_meta"]["jetbrains"]["air"];
+                    self.async_tasks = air["version"].as_u64().is_some_and(|v| v >= 1)
+                        && air["capabilities"]
+                            .as_array()
+                            .is_some_and(|c| c.iter().any(|c| c == "asyncTasks"));
                     if let Some(ms) = std::env::var("FAKE_ACP_INIT_DELAY_MS")
                         .ok()
                         .and_then(|v| v.parse().ok())
@@ -710,6 +723,35 @@ impl Fake {
                             &sid,
                             json!({"sessionUpdate": "usage_update", "used": 50, "size": 1000}),
                         );
+                    }
+                    if text.contains("wake later") {
+                        let task = |update_: Value| {
+                            if self.async_tasks {
+                                update(&sid, update_);
+                            }
+                        };
+                        task(
+                            json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "bash-1",
+                            "name": "sleep 1", "taskType": "shell", "showInTranscript": true, "canStop": true}),
+                        );
+                        std::thread::sleep(Duration::from_millis(100));
+                        task(
+                            json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "bash-1",
+                            "state": "completed"}),
+                        );
+                        std::thread::sleep(Duration::from_millis(100));
+                        task(
+                            json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "autonomous-turn-1",
+                            "name": "Claude is working", "taskType": "turn",
+                            "description": "Background command finished", "showInTranscript": false}),
+                        );
+                        std::thread::sleep(Duration::from_millis(100));
+                        chunk(&sid, "agent_message_chunk", "woke ");
+                        std::thread::sleep(Duration::from_millis(700));
+                        chunk(&sid, "agent_message_chunk", "up");
+                        std::thread::sleep(Duration::from_millis(200));
+                        task(json!({"sessionUpdate": "async_task_state_update",
+                            "asyncTaskId": "autonomous-turn-1", "state": "completed"}));
                     }
                     if text.contains("stray text") {
                         std::thread::sleep(Duration::from_millis(200));
@@ -843,6 +885,7 @@ pub fn main() {
         model: "m1".into(),
         effort: "medium".into(),
         mode: "default".into(),
+        async_tasks: false,
     }
     .run();
 }
