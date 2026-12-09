@@ -456,9 +456,13 @@ paseo call schedule.create '{
 }'
 paseo call schedule.list
 paseo call schedule.logs '{"id":"sch_example"}'
+paseo call schedule.update '{"id":"sch_example","max_runs":10}'
+paseo call schedule.run_once '{"id":"sch_example"}'
 paseo call schedule.pause '{"id":"sch_example","paused":true}'
 paseo call schedule.delete '{"id":"sch_example"}'
 ```
+
+`schedule.run_once` runs now and counts toward `max_runs`; the cadence does not move.
 
 Agents can create and stop their own heartbeat with the `heartbeat_create` and
 `heartbeat_delete` MCP tools. Schedules skip slots missed while the daemon was down.

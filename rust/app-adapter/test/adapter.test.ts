@@ -2305,7 +2305,6 @@ describe("v1 mappings", () => {
   it("answers features v1 leaves out with empty results instead of errors", async () => {
     const c = client();
     await c.connect();
-    expect(await c.scheduleList()).toMatchObject({ schedules: [], error: null });
     // No forge: no sign-in prompt.
     expect(await c.checkoutPrStatus("/repo")).toMatchObject({
       cwd: "/repo",
@@ -2681,5 +2680,256 @@ describe("isLocalDaemonUrl", () => {
     expect(isLocalDaemonUrl("ws://bakery.entercontinuum.ai:6767/ws")).toBe(false);
     expect(isLocalDaemonUrl("ws://10.0.0.5:6767/ws")).toBe(false);
     expect(isLocalDaemonUrl("not a url")).toBe(false);
+  });
+});
+
+describe("schedules on the Rust daemon", () => {
+  const rsSchedule = (over: Json = {}): Json => ({
+    id: "sch_1",
+    definition: {
+      name: "Nightly",
+      prompt: "Check the queue",
+      cadence: { type: "every", every_ms: 3_600_000 },
+      target: { kind: "agent", agent_id: "agt_1" },
+      max_runs: 5,
+      expires_at: null,
+    },
+    heartbeat: false,
+    next_at: Date.parse("2030-01-01T00:00:00Z"),
+    paused: false,
+    runs: 1,
+    ...over,
+  });
+  const rsRun = (over: Json = {}): Json => ({
+    id: "run_1",
+    started_at: Date.parse("2029-12-31T23:00:00Z"),
+    status: "sent",
+    detail: "prm_1",
+    ...over,
+  });
+  let schedules: Json[];
+  beforeEach(() => {
+    schedules = [rsSchedule(), rsSchedule({ id: "sch_hb", heartbeat: true })];
+    daemon.methods.set("schedule.list", () => schedules);
+    daemon.methods.set("schedule.logs", () => [
+      rsRun(),
+      rsRun({ id: "run_0", status: "failed", detail: "boom" }),
+    ]);
+  });
+
+  it("lists schedules in the TS shape, leaving out heartbeats", async () => {
+    const c = client();
+    await c.connect();
+    const payload = await c.scheduleList();
+    expect(payload.error).toBeNull();
+    expect(payload.schedules).toEqual([
+      {
+        id: "sch_1",
+        name: "Nightly",
+        prompt: "Check the queue",
+        cadence: { type: "every", everyMs: 3_600_000 },
+        target: { type: "agent", agentId: "agt_1" },
+        status: "active",
+        createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+        nextRunAt: "2030-01-01T00:00:00.000Z",
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: 5,
+      },
+    ]);
+  });
+
+  it("reports paused and completed schedules and workspace targets with their cwd", async () => {
+    schedules = [
+      rsSchedule({ paused: true }),
+      rsSchedule({ id: "sch_done", next_at: null }),
+      rsSchedule({
+        id: "sch_ws",
+        definition: {
+          name: "Ws",
+          prompt: "p",
+          cadence: { type: "cron", expression: "0 9 * * *", timezone: "UTC" },
+          target: { kind: "workspace", workspace_id: "w1", provider: "codex" },
+          max_runs: null,
+          expires_at: null,
+        },
+      }),
+    ];
+    const c = client();
+    await c.connect();
+    const { schedules: list } = await c.scheduleList();
+    expect(list.map((s) => s.status)).toEqual(["paused", "completed", "active"]);
+    expect(list[0].nextRunAt).toBeNull();
+    expect(list[2].cadence).toEqual({ type: "cron", expression: "0 9 * * *", timezone: "UTC" });
+    expect(list[2].target).toEqual({
+      type: "new-agent",
+      config: { provider: "codex", cwd: "/repo" },
+    });
+  });
+
+  it("inspects a schedule with its runs, and reports a missing one", async () => {
+    const c = client();
+    await c.connect();
+    const found = await c.scheduleInspect({ id: "sch_1" });
+    expect(found.error).toBeNull();
+    expect(found.schedule?.runs.map((r) => [r.status, r.error])).toEqual([
+      ["succeeded", null],
+      ["failed", "boom"],
+    ]);
+    expect(found.schedule?.lastRunAt).toBe("2029-12-31T23:00:00.000Z");
+    expect(await c.scheduleInspect({ id: "sch_nope" })).toEqual({
+      requestId: expect.any(String),
+      schedule: null,
+      error: "schedule not found",
+    });
+  });
+
+  it("creates an agent schedule, names it when the caller does not, and runs it on create", async () => {
+    daemon.methods.set("schedule.create", (p) =>
+      rsSchedule({ definition: { ...(p as Json), target: p.target } }),
+    );
+    daemon.methods.set("schedule.run_once", () => rsSchedule());
+    const c = client();
+    await c.connect();
+    const payload = await c.scheduleCreate({
+      prompt: "Check the queue",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "agent", agentId: "agt_1" },
+      maxRuns: 3,
+      expiresAt: "2031-01-01T00:00:00.000Z",
+      runOnCreate: true,
+    });
+    expect(payload.error).toBeNull();
+    const [sent] = calls("schedule.create");
+    expect(sent.params).toMatchObject({
+      prompt: "Check the queue",
+      cadence: { type: "cron", expression: "0 9 * * *", timezone: null },
+      target: { kind: "agent", agent_id: "agt_1" },
+      max_runs: 3,
+      expires_at: Date.parse("2031-01-01T00:00:00.000Z"),
+    });
+    expect(String((sent.params as Json).name)).toMatch(/^schedule-/);
+    expect(calls("schedule.run_once")).toHaveLength(1);
+  });
+
+  it("refuses new-agent settings the Rust daemon cannot store, before creating anything", async () => {
+    daemon.methods.set("schedule.create", () => rsSchedule());
+    const c = client();
+    await c.connect();
+    const payload = await c.scheduleCreate({
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/repo", model: "gpt-5" } },
+    });
+    expect(payload).toMatchObject({
+      schedule: null,
+      error: "not supported by this host: schedule model",
+    });
+    expect(calls("schedule.create")).toHaveLength(0);
+  });
+
+  it("creates a workspace schedule from the cwd of a known workspace", async () => {
+    daemon.methods.set("schedule.create", (p) =>
+      rsSchedule({ definition: { ...(p as Json), target: p.target } }),
+    );
+    const c = client();
+    await c.connect();
+    const payload = await c.scheduleCreate({
+      name: "Review",
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/repo" } },
+    });
+    expect(payload.error).toBeNull();
+    expect(calls("schedule.create")[0].params).toMatchObject({
+      name: "Review",
+      target: { kind: "workspace", workspace_id: "w1", provider: "codex" },
+    });
+    const bad = await c.scheduleCreate({
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/elsewhere" } },
+    });
+    expect(bad.error).toBe("No workspace at /elsewhere");
+  });
+
+  it("pauses, resumes and deletes by id", async () => {
+    daemon.methods.set("schedule.pause", () => ({}));
+    daemon.methods.set("schedule.delete", () => ({}));
+    const c = client();
+    await c.connect();
+    await c.schedulePause({ id: "sch_1" });
+    expect(calls("schedule.pause").at(-1)?.params).toEqual({ id: "sch_1", paused: true });
+    await c.scheduleResume({ id: "sch_1" });
+    expect(calls("schedule.pause").at(-1)?.params).toEqual({ id: "sch_1", paused: false });
+    expect(await c.scheduleDelete({ id: "sch_1" })).toMatchObject({
+      scheduleId: "sch_1",
+      error: null,
+    });
+    expect(calls("schedule.delete")[0].params).toEqual({ id: "sch_1" });
+  });
+
+  it("updates the fields the Rust daemon stores and refuses a config change it cannot store", async () => {
+    daemon.methods.set("schedule.update", () => rsSchedule({ paused: true }));
+    const c = client();
+    await c.connect();
+    const ok = await c.scheduleUpdate({
+      id: "sch_1",
+      name: null,
+      prompt: "New prompt",
+      cadence: { type: "cron", expression: "0 8 * * *" },
+      maxRuns: null,
+      expiresAt: "2031-01-01T00:00:00.000Z",
+    });
+    expect(ok.error).toBeNull();
+    expect(ok.schedule?.status).toBe("paused");
+    expect(calls("schedule.update")[0].params).toEqual({
+      id: "sch_1",
+      prompt: "New prompt",
+      cadence: { type: "cron", expression: "0 8 * * *", timezone: null },
+      max_runs: null,
+      expires_at: Date.parse("2031-01-01T00:00:00.000Z"),
+    });
+
+    // The app's edit form sends the stored provider and cwd with empty model/mode: accepted.
+    schedules = [
+      rsSchedule({
+        definition: {
+          ...(rsSchedule().definition as Json),
+          target: { kind: "workspace", workspace_id: "w1", provider: "codex" },
+        },
+      }),
+    ];
+    const same = await c.scheduleUpdate({
+      id: "sch_1",
+      prompt: "p",
+      newAgentConfig: {
+        provider: "codex",
+        cwd: "/repo",
+        model: null,
+        modeId: null,
+        thinkingOptionId: null,
+        archiveOnFinish: true,
+      },
+    });
+    expect(same.error).toBeNull();
+    const moved = await c.scheduleUpdate({
+      id: "sch_1",
+      newAgentConfig: { provider: "claude", cwd: "/repo" },
+    });
+    expect(moved.error).toBe("not supported by this host: schedule provider or cwd");
+  });
+
+  it("runs a schedule now and returns it with its runs", async () => {
+    daemon.methods.set("schedule.run_once", () => rsSchedule({ runs: 2 }));
+    const c = client();
+    await c.connect();
+    const payload = await c.scheduleRunOnce({ id: "sch_1" });
+    expect(payload.error).toBeNull();
+    expect(calls("schedule.run_once")[0].params).toEqual({ id: "sch_1" });
+    expect(payload.schedule?.runs).toHaveLength(2);
+    expect(payload.schedule?.status).toBe("active");
   });
 });

@@ -81,6 +81,8 @@ import type {
   OldDaemonClientConfig,
 } from "./old-client";
 import { installAbsent } from "./absent";
+import { createScheduleApi } from "./schedules";
+import type { CreateScheduleOptions, UpdateScheduleOptions } from "./old-client";
 import { installUnsupported } from "./unsupported";
 import {
   SUBAGENT_EPOCH,
@@ -573,6 +575,10 @@ class AdapterDaemonClient {
    */
   private routeReachable: boolean | null = null;
   private readonly routeListeners = new Set<(s: ConnectionState) => void>();
+  private readonly schedules = createScheduleApi(
+    <T>(method: string, params: unknown) => this.call<T>(method, params),
+    normalizePath,
+  );
   private routeWaiters: (() => void)[] = [];
   private serverInfo: ServerInfoStatusPayload | null = null;
   private hostInfo: HostInfoResult | null = null;
@@ -1241,6 +1247,44 @@ class AdapterDaemonClient {
    */
   private callEntry<T>(method: string, params: unknown): Promise<T> {
     return this.conn.call<T>(method, params, {});
+  }
+
+  // Schedules: the Rust daemon's schedule.* RPCs, answered in the TS payload shapes
+  // (./schedules.ts).
+  async scheduleList(requestId?: string) {
+    return this.schedules.list(requestId);
+  }
+
+  async scheduleInspect(options: { id: string; requestId?: string }) {
+    return this.schedules.inspect(options);
+  }
+
+  async scheduleLogs(options: { id: string; requestId?: string }) {
+    return this.schedules.logs(options);
+  }
+
+  async scheduleCreate(options: CreateScheduleOptions) {
+    return this.schedules.create(options);
+  }
+
+  async scheduleUpdate(options: UpdateScheduleOptions) {
+    return this.schedules.update(options);
+  }
+
+  async schedulePause(options: { id: string; requestId?: string }) {
+    return this.schedules.pause(options, true);
+  }
+
+  async scheduleResume(options: { id: string; requestId?: string }) {
+    return this.schedules.resume(options);
+  }
+
+  async scheduleDelete(options: { id: string; requestId?: string }) {
+    return this.schedules.delete(options);
+  }
+
+  async scheduleRunOnce(options: { id: string; requestId?: string }) {
+    return this.schedules.runOnce(options);
   }
 
   /** The workspace id for an old cwd-keyed request. */

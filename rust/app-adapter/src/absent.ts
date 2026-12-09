@@ -16,8 +16,6 @@ const now = () => new Date().toISOString();
 type AbsentTable = { [K in keyof OldDaemonClient]?: OldDaemonClient[K] };
 
 const ABSENT: AbsentTable = {
-  // Schedules and heartbeats.
-  scheduleList: async (requestId) => ({ requestId: rid(requestId), schedules: [], error: null }),
   // Forge (PRs, checks): the Rust daemon has no forge, so a checkout reports none.
   checkoutPrStatus: async (cwd, requestId) => ({
     cwd,
