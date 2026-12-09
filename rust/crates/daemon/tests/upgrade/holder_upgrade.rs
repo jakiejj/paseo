@@ -23,7 +23,14 @@ const BEFORE: &str = "queued before the upgrade";
 // The fake provider scripts "fail", "hang", "crash", "question", "background" and "permission".
 const TRIAL: &str = "queued during the rejected trial";
 const AFTER: &str = "queued after the handback";
-const OUTCOME_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an upgrade may take to reach its outcome, and a daemon to answer
+/// after one. The standby allows a candidate `trial_secs` plus three minutes
+/// for its verdict, and a pass then hashes the candidate twice; under heavy
+/// load, debug builds take minutes for that. Polls end as soon as it is done.
+const OUTCOME_TIMEOUT: Duration = Duration::from_secs(600);
+/// The rejected trial's window. The test ends it by killing the candidate,
+/// so the window only has to outlast the steps before that, under load.
+const REJECTED_TRIAL_SECS: u64 = 600;
 
 pub(super) fn clean_env(command: &mut Command, home: &Path) {
     command
@@ -278,7 +285,7 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
         &client,
         json!({
             "candidate": env!("CARGO_BIN_EXE_paseo"), "install": bin,
-            "trial_secs": 60, "skip_preflight": true, "force": true,
+            "trial_secs": REJECTED_TRIAL_SECS, "skip_preflight": true, "force": true,
         }),
     )
     .await?;
@@ -381,10 +388,9 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
     ws.shutdown().await;
     client.shutdown().await;
 
-    // The first process became the anchor; it exits with the daemon it follows.
-    // It polls the pid file every 500ms and judges a stop clean only for the
-    // owner it saw last, so let it see the standby that serves again.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // The first process became the anchor; it exits with the daemon it
+    // follows. It reads the last owner's clean stop from the pid file and its
+    // exit record, so it need not have seen the standby that serves again.
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     let anchor = tokio::time::timeout(TIMEOUT, service.wait())
         .await

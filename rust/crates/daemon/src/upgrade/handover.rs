@@ -29,9 +29,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::{Plan, SkippedPeer, UpgradeOutcome, UpgradeRecord, append, dir};
 use crate::listeners::{Listeners, Received};
+pub use crate::pidfile::{EXIT_FILE, record_clean_exit};
 
-/// Written by a daemon that stopped cleanly: its pid.
-pub const EXIT_FILE: &str = "daemon.exit";
 /// Extra time after the trial for the canary's last answer and the verdict.
 const VERDICT_SLACK: Duration = Duration::from_secs(180);
 /// How long a failed candidate may take to drain and exit, past the drain cap.
@@ -584,19 +583,6 @@ pub fn recover_interrupted(home: &Path) {
     let _ = std::fs::remove_file(super::sibling(Path::new(&last.install), ".candidate"));
 }
 
-/// Mark a clean stop for the anchor.
-pub fn record_clean_exit(home: &Path) {
-    let _ = std::fs::write(home.join(EXIT_FILE), std::process::id().to_string());
-}
-
-fn clean_exit_pid(home: &Path) -> Option<u32> {
-    std::fs::read_to_string(home.join(EXIT_FILE))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 /// `paseo daemon anchor`: see the module docs. Returns the exit code.
 pub async fn anchor(home: &Path) -> i32 {
     let mut term = signal(tokio::signal::unix::SignalKind::terminate());
@@ -635,9 +621,9 @@ pub async fn anchor(home: &Path) -> i32 {
                 }
             }
             None => {
-                // A clean stop ends it at once; otherwise a handover may be
-                // between owners, or the daemon died.
-                let clean = owner.is_some() && clean_exit_pid(home) == owner;
+                // The last owner can serve and stop between polls, such as
+                // a standby that stops immediately after a handback.
+                let clean = crate::pidfile::stopped_cleanly(home);
                 let since = *gone_since.get_or_insert_with(tokio::time::Instant::now);
                 let grace = if stopping {
                     Duration::from_secs(2)
@@ -656,6 +642,22 @@ pub async fn anchor(home: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn anchor_sees_a_clean_stop_after_missing_the_pid_transition() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = crate::pidfile::acquire(home, "127.0.0.1:7767")?;
+        record_clean_exit(home);
+        drop(owner);
+
+        // The owner finished before the anchor could observe its PID live.
+        let status = tokio::time::timeout(Duration::from_secs(2), anchor(home))
+            .await
+            .context("the anchor waited after the owner's clean stop")?;
+        assert_eq!(status, 0);
+        Ok(())
+    }
 
     #[test]
     fn hello_carries_the_sockets() -> anyhow::Result<()> {

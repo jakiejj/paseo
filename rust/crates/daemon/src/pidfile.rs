@@ -9,11 +9,13 @@
 //! would let a second daemon lock a fresh inode while a third still waits on
 //! the old one.
 
-use std::fs::{File, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const PID_FILE: &str = "daemon.pid";
+/// Written by a daemon that stopped cleanly: its pid.
+pub const EXIT_FILE: &str = "daemon.exit";
 
 pub(crate) fn path(home: &Path) -> PathBuf {
     home.join(PID_FILE)
@@ -59,11 +61,40 @@ pub fn acquire(home: &Path, listen: &str) -> anyhow::Result<PidLock> {
         }
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
+    // Invalidate the previous run's exit record while holding the exclusive
+    // lock, even if this run uses the same PID (an in-place exec can do so).
+    if let Err(e) = fs::remove_file(home.join(EXIT_FILE))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
+    }
     f.set_len(0)?;
     f.seek(SeekFrom::Start(0))?;
     writeln!(f, "{}\n{listen}", std::process::id())?;
     f.sync_all()?;
     Ok(PidLock { _file: f })
+}
+
+/// Record a clean stop before releasing the pid-file lock.
+pub fn record_clean_exit(home: &Path) {
+    let _ = fs::write(home.join(EXIT_FILE), std::process::id().to_string());
+}
+
+/// The last pid-file owner stopped cleanly. A shared lock keeps an owner
+/// transition from mixing a PID from one run with the exit record of another.
+#[cfg(unix)]
+pub(crate) fn stopped_cleanly(home: &Path) -> bool {
+    let Ok(mut f) = File::open(path(home)) else {
+        return false;
+    };
+    if f.try_lock_shared().is_err() {
+        return false;
+    }
+    let owner = read_pid(&mut f);
+    let exited = fs::read_to_string(home.join(EXIT_FILE))
+        .ok()
+        .and_then(|marker| marker.trim().parse().ok());
+    owner.is_some() && owner == exited
 }
 
 /// Pid of the daemon running for `home`, or `None` when nothing holds the lock.
@@ -138,6 +169,39 @@ pub async fn stop(home: &Path, _timeout: std::time::Duration) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_pid_file_owner_invalidates_a_clean_marker_even_with_the_same_pid() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let owner = acquire(home, "127.0.0.1:7767")?;
+        record_clean_exit(home);
+        assert!(!stopped_cleanly(home));
+        assert!(acquire(home, "127.0.0.1:7767").is_err());
+        drop(owner);
+        assert!(stopped_cleanly(home));
+
+        drop(acquire(home, "127.0.0.1:7767")?);
+        assert!(!stopped_cleanly(home));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_marker_requires_a_matching_pid_file_owner() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        record_clean_exit(home);
+        assert!(!stopped_cleanly(home));
+
+        let owner = acquire(home, "127.0.0.1:7767")?;
+        fs::write(home.join(EXIT_FILE), (std::process::id() + 1).to_string())?;
+        drop(owner);
+        assert!(!stopped_cleanly(home));
+        Ok(())
+    }
 
     #[test]
     fn second_lock_fails_and_release_frees_it() -> anyhow::Result<()> {

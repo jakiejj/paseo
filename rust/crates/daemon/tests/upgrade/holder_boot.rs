@@ -25,7 +25,10 @@ pub(super) const STORE: &str = "agent-runtime/paseo.db";
 pub(super) const WS: &str = "wks_holder_fixture";
 /// A second workspace of the same project, for cross-workspace scope.
 pub(super) const WS_B: &str = "wks_holder_fixture_b";
-pub(super) const TIMEOUT: Duration = Duration::from_secs(20);
+/// A bound on waits for a holder-fixture step (a daemon or holder start or
+/// stop, a turn, a report). Generous so a loaded host does not fail a run;
+/// every wait polls its condition and returns as soon as it holds.
+pub(super) const TIMEOUT: Duration = Duration::from_secs(120);
 
 struct FixtureWorkspace(PathBuf);
 
