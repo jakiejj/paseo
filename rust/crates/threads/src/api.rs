@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use paseo_core::agent_api::AgentApi;
 use paseo_core::attention;
 use paseo_core::protocol::types::AttentionKind;
 use paseo_core::protocol::{CollectionDelta, code};
@@ -11,7 +12,7 @@ use paseo_core::{
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::mentions::{self, Mention, USER};
@@ -117,16 +118,6 @@ struct WaitResult {
     timed_out: bool,
 }
 
-/// `agent.queue_prompt` (internal, `paseo-agents`) on the agent's host.
-#[derive(Serialize, Deserialize, JsonSchema)]
-struct DeliverParams {
-    /// Agent id on the receiving host.
-    id: String,
-    text: String,
-    /// Label shown in `agent.queue` and on the timeline (`thread:<thread id>`).
-    sender: String,
-}
-
 #[derive(Deserialize, JsonSchema)]
 struct TopicParams {
     id: String,
@@ -195,24 +186,22 @@ struct AgentInfo {
     parent: Option<String>,
 }
 
-/// `agent.get` on the agent's host.
+/// The agent, from its host's agent interface.
 async fn agent_info(ctx: &Ctx, agent: &str) -> ApiResult<AgentInfo> {
     let (host, id) = agent
         .split_once('/')
         .ok_or_else(|| ApiError::bad_request(format!("bad agent ref {agent:?}")))?;
-    let call = ctx.call(
-        &Caller::Internal,
-        Some(host),
-        "agent.get",
-        json!({ "id": id }),
-    );
-    let a = tokio::time::timeout(AGENT_LOOKUP, call)
+    let a = tokio::time::timeout(AGENT_LOOKUP, ctx.agent_get(&Caller::Internal, agent))
         .await
         .map_err(|_| ApiError::unavailable(format!("host {host} did not answer for {agent}")))?
         .map_err(|e| ApiError::new(&e.code, format!("agent {agent}: {}", e.message)))?;
     Ok(AgentInfo {
-        title: a["title"].as_str().unwrap_or(id).to_string(),
-        parent: a["parent"].as_str().map(String::from),
+        title: if a.title.is_empty() {
+            id.to_string()
+        } else {
+            a.title
+        },
+        parent: a.parent,
     })
 }
 
@@ -286,26 +275,16 @@ fn created_by(caller: &Caller) -> String {
     }
 }
 
-/// The one place a thread post reaches an agent: `agent.queue_prompt` on the
-/// agent's host, which queues the prompt there through the normal queue (sent
-/// at once when idle). Posting never interrupts. A registry call rather than a
-/// crate dependency: feature crates never depend on each other.
+/// The one place a thread post reaches an agent: the agent interface's queue
+/// on the agent's host, which queues the prompt there through the normal
+/// queue (sent at once when idle). Posting never interrupts.
 async fn deliver(ctx: &Ctx, agent: &str, thread_id: &str, text: &str) -> ApiResult<()> {
-    let (host, id) = agent
+    let (host, _) = agent
         .split_once('/')
         .ok_or_else(|| ApiError::bad_request(format!("bad agent ref {agent:?}")))?;
-    let params = DeliverParams {
-        id: id.into(),
-        text: text.into(),
-        sender: format!("thread:{thread_id}"),
-    };
-    let call = ctx.call(
-        &Caller::Internal,
-        Some(host),
-        "agent.queue_prompt",
-        serde_json::to_value(params).map_err(internal)?,
-    );
-    tokio::time::timeout(DELIVERY, call)
+    let sender = format!("thread:{thread_id}");
+    let queued = ctx.agent_queue_prompt(&Caller::Internal, agent, text, &sender);
+    tokio::time::timeout(DELIVERY, queued)
         .await
         .map_err(|_| ApiError::unavailable(format!("host {host} did not answer")))??;
     Ok(())

@@ -469,11 +469,10 @@ impl Front {
                 }
             },
         );
-        // Names of the agent runtime, its providers and the threads that
-        // prompt agents that neither this front nor the holder serves
-        // ([`Self::register_forwarded`]): a clear refusal, locally and for
-        // calls routed here from cluster hosts.
-        for prefix in ["agent.", "provider.", "profiles.", "thread."] {
+        // Names of the agent runtime and its providers that neither this
+        // front nor the holder serves ([`Self::register_forwarded`]): a clear
+        // refusal, locally and for calls routed here from cluster hosts.
+        for prefix in ["agent.", "provider.", "profiles."] {
             reg.fence(prefix, FENCED);
         }
         reg.method(

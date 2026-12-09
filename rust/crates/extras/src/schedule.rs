@@ -4,14 +4,13 @@ use std::time::Duration;
 
 mod cron;
 
+use paseo_core::agent_api::{AgentApi, NewAgent};
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
-use paseo_core::protocol::types::Agent;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
 
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "extras",
@@ -209,23 +208,6 @@ pub fn register(reg: &mut Registry) {
     );
 }
 
-/// A workspace target creates, waits for and archives an agent each run.
-/// A daemon whose agents live in the agent session holder serves none of
-/// the last two here, so such schedules are refused there.
-fn workspace_runs(ctx: &Ctx) -> ApiResult<()> {
-    let reg = ctx.registry();
-    if ["agent.create", "agent.wait", "agent.archive"]
-        .iter()
-        .all(|m| reg.methods.contains_key(*m))
-    {
-        return Ok(());
-    }
-    Err(ApiError::unavailable(
-        "workspace schedules need agent.wait and agent.archive, which this daemon does not \
-         serve while the agent session holder owns its agents",
-    ))
-}
-
 fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
     match caller {
         Caller::Agent { agent_id, host, .. } if host == &ctx.host_id => Ok(agent_id.clone()),
@@ -253,15 +235,11 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
     }
     match &d.target {
         Target::Agent { agent_id } => {
-            let agent: Agent = ctx
-                .call_internal("agent.get", json!({"id": agent_id}))
-                .await?;
-            if agent.archived {
+            if ctx.agent_get(&Caller::Internal, agent_id).await?.archived {
                 return Err(ApiError::conflict("agent is archived"));
             }
         }
         Target::Workspace { workspace_id, .. } => {
-            workspace_runs(ctx)?;
             if ctx.workspace(workspace_id).await?.archived {
                 return Err(ApiError::conflict("workspace is archived"));
             }
@@ -638,13 +616,7 @@ async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
             // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
             // as failed, as the TypeScript daemon records it. A turn waiting on a permission or a
             // question counts as in flight.
-            let agent: Value = ctx
-                .call_internal("agent.get", json!({ "id": agent_id }))
-                .await?;
-            if matches!(
-                agent["status"].as_str(),
-                Some("starting" | "running" | "blocked")
-            ) {
+            if ctx.agent_get(&Caller::Internal, agent_id).await?.busy() {
                 return Err(ApiError::new(
                     "busy",
                     format!("Agent {agent_id} already has an active run"),
@@ -655,31 +627,24 @@ async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
             } else {
                 "schedule"
             };
-            let result: Value = ctx.call_internal("agent.queue_prompt", json!({
-                "id": agent_id, "text": run.definition.prompt, "sender": format!("{kind}:{}", run.definition.name)
-            })).await?;
-            Ok(result["prompt"].as_str().unwrap_or_default().to_owned())
+            let sender = format!("{kind}:{}", run.definition.name);
+            ctx.agent_queue_prompt(&Caller::Internal, agent_id, &run.definition.prompt, &sender)
+                .await
         }
         Target::Workspace {
             workspace_id,
             provider,
         } => {
-            // Before the create: a run that cannot wait for and archive its
-            // agent must not leave one behind.
-            workspace_runs(ctx)?;
-            let created: Agent = ctx.call_internal("agent.create", json!({
-                "workspace_id": workspace_id, "provider": provider, "prompt": run.definition.prompt,
-                "title": run.definition.name, "op": run.run_id
-            })).await?;
-            let id = created.id;
-            let finished: Agent = ctx.call_internal("agent.wait", json!({"id": id})).await?;
-            if matches!(
-                finished.status,
-                paseo_core::protocol::types::AgentStatus::Idle
-            ) {
-                let _: Value = ctx
-                    .call_internal("agent.archive", json!({"id": id}))
-                    .await?;
+            let new = NewAgent {
+                workspace_id: workspace_id.clone(),
+                provider: provider.clone(),
+                prompt: Some(run.definition.prompt.clone()),
+                title: Some(run.definition.name.clone()),
+                op: Some(run.run_id.clone()),
+            };
+            let id = ctx.agent_create(&Caller::Internal, &new).await?.id;
+            if ctx.agent_wait(&Caller::Internal, &id).await?.status == "idle" {
+                ctx.agent_archive(&Caller::Internal, &id).await?;
             }
             Ok(id)
         }

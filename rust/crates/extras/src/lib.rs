@@ -37,21 +37,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Only the host-local schedules and heartbeats, for a daemon whose agents
-/// live in the agent session holder: they dispatch through the registry,
-/// which forwards their agent calls. Workspace targets are refused there
-/// ([`schedule`]).
-pub async fn init_schedules(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
-    ctx.db.migrate(&[&MIGRATIONS])?;
-    schedule::register(reg);
-    Ok(())
-}
-
-/// [`start`] for [`init_schedules`].
-pub async fn start_schedules(ctx: &Ctx) -> anyhow::Result<()> {
-    schedule::start(ctx).await
-}
-
 /// Runs after every crate registered (registry installed): background tasks, restart recovery.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     schedule::start(ctx).await?;

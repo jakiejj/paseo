@@ -1,9 +1,13 @@
 //! A Bakery-shaped home (a cluster, a schedule and a heartbeat on a Codex
-//! agent) cut over to the agent session holder: the front keeps the
-//! host-owned cluster and schedules, their agent calls reach the one holder
-//! runtime, the runtime's other methods are forwarded to the holder, and
-//! what neither serves is fenced. The cutover still refuses workspace-target
-//! schedules, threads and other providers.
+//! agent, a workspace-target schedule, and a thread the agent is a member
+//! of) cut over to the agent session holder: the front keeps the host-owned
+//! cluster, schedules and threads, and their agent calls reach the one
+//! holder runtime. The runtime's other methods are forwarded to the holder
+//! and what neither serves is fenced. A workspace run creates, waits for and
+//! archives its agent in the holder; a thread post prompts its member there;
+//! the member answers with the token the holder issued, under the thread's
+//! membership and the agent scope rule. The cutover still refuses other
+//! providers.
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,6 +27,10 @@ use super::holder_start::{CLIENT, alive, holder_pid, signal, stop, until};
 
 const SCHEDULED: &str = "scheduled check of the build queue";
 const HEARTBEAT: &str = "heartbeat: report progress";
+const WORKSPACE_RUN: &str = "nightly workspace run";
+const BEFORE: &str = "posted before the cutover";
+const ASK: &str = "please check the QA run";
+const REPLY: &str = "QA run checked";
 const FENCED: &str = "not served while the agent session holder owns this home's agents";
 
 pub async fn keeps_host_services() -> anyhow::Result<()> {
@@ -103,6 +111,21 @@ async fn mcp(url: &str, token: &str, body: Value) -> anyhow::Result<(u16, Value)
     ))
 }
 
+/// One MCP `tools/call` as the agent with `token`; returns its `result`.
+async fn tool(url: &str, token: &str, name: &str, arguments: Value) -> anyhow::Result<Value> {
+    let (status, body) = mcp(
+        url,
+        token,
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }),
+    )
+    .await?;
+    ensure!(status == 200, "{name}: {status}: {body}");
+    Ok(body["result"].clone())
+}
+
 /// A sent run of `schedule` that started at or after `since`.
 async fn sent(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Value> {
     tokio::time::timeout(TIMEOUT, async {
@@ -164,6 +187,15 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .await?;
     let id = created["id"].as_str().context("agent id")?.to_owned();
     run_turn(home, &ws, &id, "first legacy turn", "legacy-1").await?;
+    // Not the agent's descendant: out of its scope.
+    let outsider = ws
+        .call(
+            "agent.create",
+            json!({"workspace_id": workspace, "provider": "codex", "title": "Outsider"}),
+            None,
+        )
+        .await?;
+    let outsider = outsider["id"].as_str().context("outsider id")?.to_owned();
     let cluster = ws
         .call(
             "cluster.create",
@@ -208,6 +240,34 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         )
         .await?;
     agent.shutdown().await;
+    let nightly = ws
+        .call(
+            "schedule.create",
+            json!({
+                "name": "nightly", "prompt": WORKSPACE_RUN,
+                "cadence": {"type": "every", "every_ms": 1000},
+                "target": {"kind": "workspace", "workspace_id": workspace, "provider": "codex"},
+            }),
+            None,
+        )
+        .await?;
+    let nightly = nightly["id"].as_str().context("nightly id")?.to_owned();
+    ws.call(
+        "schedule.pause",
+        json!({"id": nightly, "paused": true}),
+        None,
+    )
+    .await?;
+    let thread = ws
+        .call(
+            "thread.create",
+            json!({"title": "Luna QA", "workspace": workspace, "members": [id]}),
+            None,
+        )
+        .await?;
+    let thread = thread["id"].as_str().context("thread id")?.to_owned();
+    ws.call("thread.post", json!({"id": thread, "text": BEFORE}), None)
+        .await?;
     let schedules = [
         schedule["id"].as_str().context("schedule id")?.to_owned(),
         heartbeat["id"].as_str().context("heartbeat id")?.to_owned(),
@@ -220,7 +280,8 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     stop(home, legacy).await?;
     let clustered = rows(home, "cluster_entries")?;
     ensure!(clustered > 0, "the cluster wrote no entries");
-    assert_eq!(rows(home, "schedules")?, 2);
+    assert_eq!(rows(home, "schedules")?, 3);
+    assert_eq!(rows(home, "threads")?, 1);
     let legacy_agents = legacy_rows(home)?;
 
     // What the front cannot carry is still refused, on a disposable copy.
@@ -231,26 +292,6 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .arg(&copy)
         .status()?;
     ensure!(copied.success());
-    let definition = json!({
-        "name": "nightly", "prompt": "build", "cadence": {"type": "every", "every_ms": 60000},
-        "target": {"kind": "workspace", "workspace_id": workspace, "provider": "codex"},
-    });
-    let target = definition["target"].to_string();
-    sql(
-        &copy,
-        &format!(
-            "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at, paused) \
-             VALUES ('sch_workspace', 'nightly', '{target}', 0, '{definition}', NULL, 1)"
-        ),
-    )?;
-    refused(&cutover(&copy, &[]).await?, "target a workspace")?;
-    sql(&copy, "DELETE FROM schedules WHERE id='sch_workspace'")?;
-    sql(
-        &copy,
-        "INSERT INTO threads(id, title, created_by, created_at) VALUES ('thr_1', 'standup', 'me', 1)",
-    )?;
-    refused(&cutover(&copy, &[]).await?, "threads row(s)")?;
-    sql(&copy, "DELETE FROM threads")?;
     sql(
         &copy,
         "UPDATE agents SET json=json_set(json, '$.provider', 'opencode')",
@@ -264,11 +305,13 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         "a refused cutover marked the copy"
     );
 
-    // The cutover keeps the cluster and the schedules in the host database.
+    // The cutover keeps the cluster, the schedules (the workspace one too)
+    // and the thread in the host database.
     let done = cutover(home, &[]).await?;
     ensure!(done.status.success(), "{done:?}");
     assert_eq!(rows(home, "cluster_entries")?, clustered);
-    assert_eq!(rows(home, "schedules")?, 2);
+    assert_eq!(rows(home, "schedules")?, 3);
+    assert_eq!(rows(home, "threads")?, 1);
 
     // The front starts the holder and serves the host-owned services.
     let mut front = daemon(
@@ -297,6 +340,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         .collect();
     ids.sort();
     let mut expected = schedules.to_vec();
+    expected.push(nightly.clone());
     expected.sort();
     assert_eq!(ids, expected);
 
@@ -385,6 +429,84 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, 401, "the pre-cutover agent token");
 
+    // The thread, its member and its post survive the cutover.
+    let read = ws.call("thread.get", json!({"id": thread}), None).await?;
+    let me = format!("{host_id}/{id}");
+    ensure!(
+        read["thread"]["members"]
+            .as_array()
+            .is_some_and(|m| m.len() == 1 && m[0]["agent"] == me.as_str())
+            && read["posts"][0]["text"] == BEFORE,
+        "{read}"
+    );
+    // A user post mentioning the member prompts it in the holder.
+    let posted = ws
+        .call(
+            "thread.post",
+            json!({"id": thread, "text": ASK, "mentions": [id]}),
+            None,
+        )
+        .await?;
+    assert_eq!(posted["delivered"], json!([me]), "{posted}");
+    until("the thread prompt in the holder", || {
+        provider_requests(home)
+            .is_ok_and(|calls| turn_texts(&calls).iter().any(|t| t.contains(ASK)))
+    })
+    .await?;
+    // The member answers with the token the holder issued: the front checks
+    // it with the holder, then the thread's membership.
+    let reply = tool(
+        &url,
+        &bearer,
+        "thread_post",
+        json!({"id": thread, "text": REPLY}),
+    )
+    .await?;
+    ensure!(reply["isError"] != true, "{reply}");
+    let read = ws
+        .call("thread.get", json!({"id": thread, "after_seq": 2}), None)
+        .await?;
+    ensure!(
+        read["posts"][0]["text"] == REPLY
+            && read["posts"][0]["author_kind"] == "agent"
+            && read["posts"][0]["author_id"] == me.as_str(),
+        "{read}"
+    );
+    // Scope: the agent cannot add an agent that is not its descendant.
+    let denied = tool(
+        &url,
+        &bearer,
+        "thread_join",
+        json!({"id": thread, "agent": outsider}),
+    )
+    .await?;
+    ensure!(
+        denied["isError"] == true
+            && denied
+                .to_string()
+                .contains("not you or one of your child agents"),
+        "{denied}"
+    );
+    // Membership: once removed, the agent cannot post or read.
+    ws.call("thread.leave", json!({"id": thread, "agent": id}), None)
+        .await?;
+    let refused_post = tool(
+        &url,
+        &bearer,
+        "thread_post",
+        json!({"id": thread, "text": "again"}),
+    )
+    .await?;
+    ensure!(
+        refused_post["isError"] == true
+            && refused_post
+                .to_string()
+                .contains("only threads they are members of"),
+        "{refused_post}"
+    );
+    let listed = tool(&url, &bearer, "thread_list", json!({})).await?;
+    ensure!(!listed.to_string().contains(&thread), "{listed}");
+
     // Revoked in the holder's store, the agent's token stops answering on
     // the front: MCP verifies each request, and a WebSocket already holding
     // it is cut (the front asks the holder again while it is open).
@@ -411,7 +533,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     assert_eq!(status, 401, "the revoked holder token");
 
     // The runtime's other methods reach the holder, also when addressed to
-    // this host; the threads, which the holder does not serve, are fenced.
+    // this host.
     for (method, params) in [
         ("agent.wait", json!({"id": id, "timeout_ms": 0})),
         ("agent.timeline.get", json!({"id": id, "limit": 1})),
@@ -424,51 +546,58 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("{method} addressed to this host"))?;
     }
     ws.call("provider.list", json!({}), None).await?;
-    fenced(&ws, "thread.list", json!({}), None).await?;
-    fenced(&ws, "thread.list", json!({}), Some(host_id.clone())).await?;
+    // Runtime names neither the front nor the holder serves are fenced, also when
+    // addressed to this host.
+    fenced(&ws, "profiles.no_such_method", json!({}), None).await?;
+    fenced(
+        &ws,
+        "profiles.no_such_method",
+        json!({}),
+        Some(host_id.clone()),
+    )
+    .await?;
 
-    // With the runtime's methods forwarded, the front runs a workspace
-    // schedule: its agent is created in the holder, waited for and archived.
-    let created = ws
-        .call("schedule.create", definition.clone(), None)
-        .await
-        .context("create a workspace schedule")?;
-    let created_id = created["id"].as_str().context("schedule id")?.to_owned();
-    // Due now rather than at its first cadence.
-    let next = paseo_daemon::upgrade::now_ms();
-    sql(
-        home,
-        &format!("UPDATE schedules SET next_at={next} WHERE id='{created_id}'"),
-    )?;
-    let run = tokio::time::timeout(TIMEOUT, async {
-        loop {
-            let logs = ws
-                .call("schedule.logs", json!({"id": created_id}), None)
-                .await?;
-            if let Some(run) = logs
-                .as_array()
-                .and_then(|l| l.first())
-                .filter(|r| r["status"] != "running")
-            {
-                return anyhow::Ok(run.clone());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .context("the workspace schedule did not run")??;
-    ensure!(run["status"] == "sent", "{run}");
-    sql(
-        home,
-        &format!("UPDATE schedules SET paused=1 WHERE id='{created_id}'"),
-    )?;
-    let scheduled = run["detail"].as_str().context("scheduled agent id")?;
-    let scheduled = ws.call("agent.get", json!({"id": scheduled}), None).await?;
-    ensure!(scheduled["archived"] == true, "{scheduled}");
+    // The workspace schedule creates its agent in the holder, waits for its
+    // turn and archives it, through the front.
+    let since = paseo_daemon::upgrade::now_ms();
+    ws.call(
+        "schedule.pause",
+        json!({"id": nightly, "paused": false}),
+        None,
+    )
+    .await?;
+    let run = sent(&ws, &nightly, since).await?;
+    ws.call(
+        "schedule.pause",
+        json!({"id": nightly, "paused": true}),
+        None,
+    )
+    .await?;
+    let made = run["detail"]
+        .as_str()
+        .context("the run's agent")?
+        .to_owned();
+    ensure!(made != id && made != outsider, "{run}");
+    let ran = ws.call("agent.get", json!({"id": made}), None).await?;
+    ensure!(
+        ran["archived"] == true && ran["workspace_id"] == workspace.as_str(),
+        "{ran}"
+    );
+    ensure!(
+        turn_texts(&provider_requests(home)?)
+            .iter()
+            .any(|t| t.contains(WORKSPACE_RUN)),
+        "the workspace run's turn did not reach a provider"
+    );
     let live = ws
         .call("agent.list", json!({"archived": false}), None)
         .await?;
-    ensure!(live.as_array().is_some_and(|a| a.len() == 1), "{live}");
+    ensure!(
+        live.as_array()
+            .is_some_and(|a| a.len() == 2 && a.iter().all(|a| a["id"] != made.as_str())),
+        "{live}"
+    );
+    assert_eq!(holder_pid(home)?, holder);
     // agent.archive reaches the holder too, here addressed to this host.
     let archived = ws
         .call("agent.archive", json!({"id": id}), Some(host_id.clone()))
@@ -478,7 +607,11 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     let live = ws
         .call("agent.list", json!({"archived": false}), None)
         .await?;
-    ensure!(live.as_array().is_some_and(|a| a.is_empty()), "{live}");
+    ensure!(
+        live.as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["id"] == outsider.as_str()),
+        "{live}"
+    );
 
     // The legacy rows stay as the cutover found them.
     assert_eq!(legacy_rows(home)?, legacy_agents);

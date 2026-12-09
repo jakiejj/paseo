@@ -47,13 +47,21 @@ fn fixture() -> anyhow::Result<Fixture> {
     reg.method(
         "agent.queue_prompt",
         MethodOpts::internal("test"),
-        move |_req, p: DeliverParams| {
+        move |_req, p: QueueParams| {
             paseo_core::lock(&log).push((p.id, p.text, p.sender));
             async move { Ok(json!({"prompt": "prm_1"})) }
         },
     );
     ctx.install_registry(reg);
     Ok(Fixture { ctx, prompts })
+}
+
+/// `agent.queue_prompt`'s parameters, as the agent interface sends them.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct QueueParams {
+    id: String,
+    text: String,
+    sender: String,
 }
 
 fn client() -> Caller {

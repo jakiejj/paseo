@@ -8,8 +8,8 @@
 //!    starts, and refuse while an upgrade attempt is unfinished or a holder
 //!    owns or published anything for the home.
 //! 2. Fence what the holder cannot carry yet ([`fence`]): the front keeps
-//!    the cluster and agent-target schedules and heartbeats, not threads,
-//!    workspace-target schedules, provider profiles or other providers.
+//!    the cluster, schedules, heartbeats and threads, not provider profiles
+//!    or providers other than native Codex and Claude Code.
 //! 3. Keep the legacy data: the host database keeps its agent rows, and a
 //!    private snapshot of it goes to `agent-runtime/legacy-<ms>.db`.
 //! 4. Stage the store next to its final path, pinned to the host id, copy
@@ -227,25 +227,18 @@ fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
             "{n} cluster_entries row(s) need a build with cluster"
         );
     }
-    // Schedules and heartbeats stay host-owned and dispatch through the
-    // front, which forwards agent.get and agent.queue_prompt. A workspace
-    // target also needs agent.wait and agent.archive, which it refuses.
-    if cfg!(feature = "extras") {
-        let n = rows(
-            "schedules",
-            "WHERE json_extract(target, '$.kind') IS NOT 'agent'",
-        )?;
-        ensure!(
-            n == 0,
-            "{n} schedule(s) target a workspace; the holder front cannot run them yet"
-        );
-    } else {
+    // Schedules, heartbeats and threads stay host-owned in the host
+    // database. Their agent calls (agent.get, agent.queue_prompt, and for a
+    // workspace schedule agent.create, agent.wait and agent.archive) go
+    // through the front to the holder, for the caller they had.
+    if !cfg!(feature = "extras") {
         let n = rows("schedules", "")?;
         ensure!(n == 0, "{n} schedules row(s) need a build with extras");
     }
-    // Threads prompt agents through the in-process daemon.
-    let n = rows("threads", "")?;
-    ensure!(n == 0, "{n} threads row(s) need the in-process daemon");
+    if !cfg!(feature = "threads") {
+        let n = rows("threads", "")?;
+        ensure!(n == 0, "{n} threads row(s) need a build with threads");
+    }
     // A provider the legacy daemon left running would be a second owner.
     if !live {
         return Ok(());

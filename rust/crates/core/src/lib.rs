@@ -4,6 +4,7 @@
 //! it creates its tables, registers methods and topics, and stores any service
 //! other crates need in `ctx.services`. Crates never depend on each other.
 
+pub mod agent_api;
 pub mod attention;
 pub mod auth;
 pub mod changes;
