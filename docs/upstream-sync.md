@@ -22,15 +22,31 @@ The script runs in a detached worktree of fork main, so the checkout's branch an
 
 Exit codes:
 
-| Exit | Meaning                                    | What happens next                                                                                                |
-| ---- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| 0    | Up to date, or pushed                      | Nothing                                                                                                          |
-| 2    | Merge conflicts                            | Nothing pushed. The script prints the conflicted files; the scheduled run reports them. Resolve by hand (below). |
-| 3    | A check failed                             | Nothing pushed. The log path is printed.                                                                         |
-| 4    | Fork main moved three times during the run | Nothing pushed. Run again.                                                                                       |
+| Exit | Meaning                                    | What happens next                                                                                                                                                                            |
+| ---- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Up to date, or pushed                      | Nothing                                                                                                                                                                                      |
+| 2    | Merge conflicts                            | Nothing pushed. The script prints the conflicted files; the scheduled run reports them. Inventory, then resolve or ask for review ([Review before a big merge](#review-before-a-big-merge)). |
+| 3    | A check failed                             | Nothing pushed. The log path is printed.                                                                                                                                                     |
+| 4    | Fork main moved three times during the run | Nothing pushed. Run again.                                                                                                                                                                   |
 
 To list a range without the sync, run `scripts/upstream-triage.sh <fork-head> <upstream-head> --dry-run`.
 Run it by hand with `scripts/upstream-sync.sh --dry-run` to get merge and checks without a push. Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
+
+## Review before a big merge
+
+After every fetch that brings new upstream commits, inventory them before you resolve anything. Group the commits by feature, not by commit: user-visible features, fixes, protocol changes, and TS daemon changes that need an RS decision. For each group, say whether it touches an area the fork changed. `git log --oneline fork/main..origin/main` lists the range; `git diff --stat fork/main...origin/main -- <area>` sizes a group.
+
+Then try the merge without committing to it (`jj new main@fork main@origin`, or `scripts/upstream-sync.sh --dry-run`) and list the conflicted files.
+
+A merge is big when any of these hold:
+
+- Upstream redesigned something the fork also changed, so a resolution has to pick one design or combine them. The sidebar in December was one: upstream's Pinned / Workspaces / Archived sections against the fork's Favorites → Recent → by project.
+- A fork feature would be dropped or rewritten to fit upstream's new structure.
+- More than about ten conflicted files in one area.
+
+For a big merge, stop before resolving. Send the user the inventory, the conflicted files grouped by area, and for each design conflict the choices and the one you recommend. Resolve after they decide. Small conflicts (imports, adjacent additions, renamed props) need no review: resolve them, run the checks and push.
+
+The scheduled run follows the same rule. On exit 2 it reports the inventory with the conflicts, and the merge waits for review when it is big.
 
 ## Push races
 
