@@ -14,7 +14,9 @@ use paseo_core::client::Client;
 use paseo_core::config::Config;
 use serde_json::{Value, json};
 
-use super::holder_boot::{FAKE_CODEX, TIMEOUT, launch_token, provider_requests, unix_client};
+use super::holder_boot::{
+    FAKE_CODEX, STORE, TIMEOUT, launch_token, provider_requests, unix_client,
+};
 use super::holder_cutover::{MARKER, cutover, daemon, legacy_rows, refused, run_turn};
 use super::holder_prompt::{count, turn_texts};
 use super::holder_start::{CLIENT, alive, holder_pid, signal, stop, until};
@@ -382,6 +384,31 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(status, 401, "the pre-cutover agent token");
+
+    // Revoked in the holder's store, the agent's token stops answering on
+    // the front: MCP verifies each request, and a WebSocket already holding
+    // it is cut (the front asks the holder again while it is open).
+    let holding = Client::connect(&ws_url, &bearer).await?;
+    let revoked = rusqlite::Connection::open(home.join(STORE))?.execute(
+        "UPDATE tokens SET revoked_at = ?2 WHERE agent_id = ?1 AND revoked_at IS NULL",
+        rusqlite::params![id, paseo_daemon::upgrade::now_ms()],
+    )?;
+    ensure!(revoked >= 1, "no live holder token for {id}");
+    tokio::time::timeout(TIMEOUT, holding.closed())
+        .await
+        .context("the revoked agent's WebSocket stayed open")?;
+    ensure!(
+        holding.close_reason().is_some_and(|(code, _)| code == 4003),
+        "{:?}",
+        holding.close_reason()
+    );
+    let (status, _) = mcp(
+        &url,
+        &bearer,
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}),
+    )
+    .await?;
+    assert_eq!(status, 401, "the revoked holder token");
 
     // The runtime's other methods reach the holder, also when addressed to
     // this host; the threads, which the holder does not serve, are fenced.

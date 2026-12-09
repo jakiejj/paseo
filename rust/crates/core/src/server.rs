@@ -1046,7 +1046,7 @@ async fn run_connection(
             }
             w
         }
-        None => tokio_util::sync::CancellationToken::new(),
+        None => crate::auth::TokenWatch::none(),
     };
     let (mut sink, mut stream) = socket.split();
     let registry = ctx.services.get::<crate::clients::ClientRegistry>();

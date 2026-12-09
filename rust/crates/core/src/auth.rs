@@ -9,14 +9,17 @@
 //! Revocation cuts live connections: a connection holds [`Auth::watch`] for
 //! the token it authenticated with, and every revoke path (`revoke`,
 //! `revoke_agent`, a replicated revocation through `import_client`) fires it.
+//! A delegated agent token is revoked in another process, so its watch asks
+//! that process again every [`DELEGATED_RECHECK`] while a connection holds it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::db::Db;
 use crate::events::Events;
@@ -59,6 +62,9 @@ pub struct Auth {
     events: Events,
     watches: Arc<Watches>,
     authority: Arc<std::sync::OnceLock<Arc<dyn AgentTokenAuthority>>>,
+    /// Tokens the authority said no to, so a bad token costs it one round trip.
+    refused: Arc<Mutex<Refused>>,
+    recheck: Duration,
 }
 
 /// Where this host's agent tokens live when another process runs its agents
@@ -74,6 +80,97 @@ pub trait AgentTokenAuthority: Send + Sync {
 
 /// Token ids [`Auth::verify_id`] hands out for the authority's tokens.
 const DELEGATED: &str = "delegated:";
+
+/// How often a connection on a delegated token asks the authority whether
+/// it was revoked there. MCP over HTTP verifies every request instead.
+pub const DELEGATED_RECHECK: Duration = Duration::from_secs(2);
+
+/// Every token [`Auth::issue`] mints: this prefix, then [`SECRET_BYTES`] as hex.
+const TOKEN_PREFIX: &str = "psk_";
+const SECRET_BYTES: usize = 24;
+
+/// Could `token` be one that some [`Auth`] issued? Others never reach the authority.
+fn issued_shape(token: &str) -> bool {
+    token
+        .strip_prefix(TOKEN_PREFIX)
+        .is_some_and(|s| s.len() == SECRET_BYTES * 2 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Hashes of tokens the authority refused, for [`Refused::TTL`], at most
+/// [`Refused::CAP`] of them; the oldest go first. Errors are never kept.
+#[derive(Default)]
+struct Refused {
+    at: HashMap<String, Instant>,
+    order: VecDeque<(String, Instant)>,
+}
+
+impl Refused {
+    const CAP: usize = 1024;
+    const TTL: Duration = Duration::from_secs(60);
+
+    fn contains(&mut self, hash: &str, now: Instant) -> bool {
+        self.expire(now);
+        self.at.contains_key(hash)
+    }
+
+    fn insert(&mut self, hash: String, now: Instant) {
+        self.expire(now);
+        while self.order.len() >= Self::CAP {
+            self.pop_oldest();
+        }
+        self.at.insert(hash.clone(), now);
+        self.order.push_back((hash, now));
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while self
+            .order
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= Self::TTL)
+        {
+            self.pop_oldest();
+        }
+    }
+
+    fn pop_oldest(&mut self) {
+        if let Some((hash, at)) = self.order.pop_front()
+            && self.at.get(&hash) == Some(&at)
+        {
+            self.at.remove(&hash);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.at.len()
+    }
+}
+
+/// What a connection holds for its token: [`TokenWatch::cancelled`] fires
+/// when the token is revoked. For a delegated token it also keeps asking the
+/// authority until the watch is dropped.
+pub struct TokenWatch {
+    revoked: CancellationToken,
+    _recheck: Option<DropGuard>,
+}
+
+impl TokenWatch {
+    /// A watch that never fires: a connection without a token.
+    pub fn none() -> Self {
+        Self {
+            revoked: CancellationToken::new(),
+            _recheck: None,
+        }
+    }
+
+    pub async fn cancelled(&self) {
+        self.revoked.cancelled().await;
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.revoked.is_cancelled()
+    }
+}
 
 /// One cancellation token per watched token id; revoking cancels and forgets it.
 #[derive(Default)]
@@ -135,6 +232,22 @@ impl Auth {
             events,
             watches: Arc::default(),
             authority: Arc::default(),
+            refused: Arc::default(),
+            recheck: DELEGATED_RECHECK,
+        })
+    }
+
+    /// [`Auth::open`], with delegated watches asking again every `recheck`.
+    #[doc(hidden)]
+    pub fn open_with_recheck(
+        db: &Db,
+        host: &str,
+        events: Events,
+        recheck: Duration,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            recheck,
+            ..Self::open(db, host, events)?
         })
     }
 
@@ -148,14 +261,39 @@ impl Auth {
         }
     }
 
-    /// A token that is cancelled when `token_id` is revoked. Every watcher of
-    /// one token id shares it. Check [`Auth::is_active`] after taking the watch
-    /// to close the race with a revoke that landed just before.
-    pub fn watch(&self, token_id: &str) -> CancellationToken {
-        crate::lock(&self.watches.0)
+    /// Fires when `token_id` is revoked. Every watcher of one token id shares
+    /// the revocation. Check [`Auth::is_active`] after taking the watch to
+    /// close the race with a revoke that landed just before.
+    ///
+    /// A delegated token is revoked in the authority's process, so while this
+    /// watch lives it asks there every [`DELEGATED_RECHECK`]. Only a definite
+    /// "not active" cuts: an unreachable authority keeps the connection.
+    pub fn watch(&self, token_id: &str) -> TokenWatch {
+        let revoked = crate::lock(&self.watches.0)
             .entry(token_id.to_string())
             .or_default()
-            .clone()
+            .clone();
+        let recheck = token_id
+            .strip_prefix(DELEGATED)
+            .zip(self.authority.get().cloned())
+            .zip(tokio::runtime::Handle::try_current().ok())
+            .map(|((id, authority), runtime)| {
+                let stop = CancellationToken::new();
+                runtime.spawn(recheck_delegated(
+                    authority,
+                    self.watches.clone(),
+                    token_id.to_string(),
+                    id.to_string(),
+                    revoked.clone(),
+                    stop.clone(),
+                    self.recheck,
+                ));
+                stop.drop_guard()
+            });
+        TokenWatch {
+            revoked,
+            _recheck: recheck,
+        }
     }
 
     /// Is the token with this id present and not revoked?
@@ -231,7 +369,7 @@ impl Auth {
         workspace_id: Option<&str>,
         expires_at: Option<i64>,
     ) -> anyhow::Result<(TokenInfo, String)> {
-        let token = format!("psk_{}", secret(24));
+        let token = format!("{TOKEN_PREFIX}{}", secret(SECRET_BYTES));
         let info = TokenInfo {
             id: new_id("tok"),
             name: name.into(),
@@ -276,7 +414,16 @@ impl Auth {
             Some((_, Caller::Agent { .. })) | None => {}
             found => return Ok(found),
         }
-        Ok(match authority.verify(token).await? {
+        // A bad token costs the authority at most one round trip per
+        // `Refused::TTL`, and one that no Auth could have issued costs none.
+        if !issued_shape(token) {
+            return Ok(None);
+        }
+        let key = hash(token);
+        if crate::lock(&self.refused).contains(&key, Instant::now()) {
+            return Ok(None);
+        }
+        let found = match authority.verify(token).await? {
             Some((id, caller @ Caller::Agent { .. })) if matches!(&caller, Caller::Agent { host, .. } if *host == self.host) => {
                 Some((format!("{DELEGATED}{id}"), caller))
             }
@@ -288,7 +435,11 @@ impl Auth {
                 None
             }
             None => None,
-        })
+        };
+        if found.is_none() {
+            crate::lock(&self.refused).insert(key, Instant::now());
+        }
+        Ok(found)
     }
 
     async fn verify_local(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
@@ -487,6 +638,36 @@ impl Auth {
     }
 }
 
+/// Ask `authority` about `id` every `every` until it says the token is no
+/// longer active (then cut `token_id`'s watchers), the watch is cut, or its
+/// connection drops the watch (`stop`).
+async fn recheck_delegated(
+    authority: Arc<dyn AgentTokenAuthority>,
+    watches: Arc<Watches>,
+    token_id: String,
+    id: String,
+    revoked: CancellationToken,
+    stop: CancellationToken,
+    every: Duration,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = revoked.cancelled() => return,
+            () = tokio::time::sleep(every) => {}
+        }
+        match authority.is_active(&id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(token = %token_id, "delegated token revoked; cutting its connections");
+                watches.cut(&[token_id]);
+                return;
+            }
+            Err(e) => tracing::debug!(token = %token_id, "delegated token recheck failed: {e:#}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +683,170 @@ mod tests {
         async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
             self.0.is_active(token_id).await
         }
+    }
+
+    /// The holder's auth, counting what the front asks it; `fail` makes it unreachable.
+    #[derive(Clone)]
+    struct Counted {
+        auth: Auth,
+        verifies: Arc<std::sync::atomic::AtomicUsize>,
+        actives: Arc<std::sync::atomic::AtomicUsize>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Counted {
+        fn new(auth: &Auth) -> Self {
+            Self {
+                auth: auth.clone(),
+                verifies: Arc::default(),
+                actives: Arc::default(),
+                fail: Arc::default(),
+            }
+        }
+        fn verifies(&self) -> usize {
+            self.verifies.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn actives(&self) -> usize {
+            self.actives.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn set_failing(&self, fail: bool) {
+            self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn failing(&self) -> anyhow::Result<()> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("the holder is unreachable");
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentTokenAuthority for Counted {
+        async fn verify(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
+            self.verifies
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.failing()?;
+            self.auth.verify_id(token).await
+        }
+        async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
+            self.actives
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.failing()?;
+            self.auth.is_active(token_id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_tokens_cost_the_authority_one_round_trip() -> anyhow::Result<()> {
+        let auth = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let holder = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let counted = Counted::new(&holder);
+        auth.delegate_agent_tokens(Arc::new(counted.clone()));
+        let (_, client) = auth.issue_client("phone").await?;
+        let (_, live) = holder.issue_agent("agent:a", "a", "w").await?;
+        let (_, smuggled) = holder.issue_client("smuggled").await?;
+        assert!(issued_shape(&client) && issued_shape(&live));
+
+        // This store's own tokens never reach the authority.
+        assert!(auth.verify(&client).await?.is_some());
+        // Nor does a token no Auth could have issued.
+        for bad in [
+            "",
+            "nope",
+            "psk_",
+            "psk_abc",
+            &format!("{live}0"),
+            &live.replace("psk_", "psx_"),
+        ] {
+            assert!(auth.verify(bad).await?.is_none(), "{bad}");
+        }
+        assert_eq!(counted.verifies(), 0);
+
+        // An unknown well-formed token, and a non-agent answer, are asked once.
+        let unknown = format!("{TOKEN_PREFIX}{}", secret(SECRET_BYTES));
+        for _ in 0..3 {
+            assert!(auth.verify(&unknown).await?.is_none());
+            assert!(auth.verify(&smuggled).await?.is_none());
+        }
+        assert_eq!(counted.verifies(), 2);
+
+        // A live token is asked every time, so a revocation there is seen at once.
+        assert!(auth.verify(&live).await?.is_some());
+        assert!(auth.verify(&live).await?.is_some());
+        assert_eq!(counted.verifies(), 4);
+        holder.revoke_agent("a").await?;
+        assert!(auth.verify(&live).await?.is_none());
+        assert!(auth.verify(&live).await?.is_none());
+        assert_eq!(counted.verifies(), 5);
+
+        // An unreachable authority is an error each time, never a cached refusal.
+        let (_, later) = holder.issue_agent("agent:b", "b", "w").await?;
+        counted.set_failing(true);
+        assert!(auth.verify(&later).await.is_err());
+        assert!(auth.verify(&later).await.is_err());
+        counted.set_failing(false);
+        assert!(auth.verify(&later).await?.is_some());
+        assert_eq!(counted.verifies(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn refused_tokens_are_bounded_and_expire() {
+        let mut refused = Refused::default();
+        let start = Instant::now();
+        for i in 0..Refused::CAP + 10 {
+            refused.insert(format!("h{i}"), start);
+        }
+        assert_eq!(refused.len(), Refused::CAP);
+        assert!(!refused.contains("h0", start), "the oldest go first");
+        assert!(refused.contains(&format!("h{}", Refused::CAP + 9), start));
+        // Refused again later: the newer entry is what counts.
+        refused.insert("h500".into(), start + Duration::from_secs(30));
+        let later = start + Refused::TTL;
+        assert!(refused.contains("h500", later));
+        assert!(!refused.contains("h501", later));
+        assert_eq!(refused.len(), 1);
+        assert!(!refused.contains("h500", start + Duration::from_secs(30) + Refused::TTL));
+    }
+
+    #[tokio::test]
+    async fn revoking_a_delegated_token_cuts_its_live_connections() -> anyhow::Result<()> {
+        let every = Duration::from_millis(20);
+        let auth = Auth::open_with_recheck(&Db::open_in_memory()?, "h1", Events::default(), every)?;
+        let holder = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let counted = Counted::new(&holder);
+        auth.delegate_agent_tokens(Arc::new(counted.clone()));
+        let (_, live) = holder.issue_agent("agent:a", "a", "w").await?;
+        let (id, _) = auth.verify_id(&live).await?.expect("the holder's token");
+        let first = auth.watch(&id);
+        let second = auth.watch(&id);
+
+        // An unreachable holder keeps the connections.
+        counted.set_failing(true);
+        tokio::time::sleep(every * 5).await;
+        assert!(counted.actives() >= 2);
+        assert!(!first.is_cancelled() && !second.is_cancelled());
+        counted.set_failing(false);
+
+        holder.revoke_agent("a").await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            first.cancelled().await;
+            second.cancelled().await;
+        })
+        .await?;
+
+        // A dropped watch stops asking.
+        let (_, other) = holder.issue_agent("agent:b", "b", "w").await?;
+        let (id, _) = auth.verify_id(&other).await?.expect("the holder's token");
+        let watch = auth.watch(&id);
+        tokio::time::sleep(every * 3).await;
+        assert!(!watch.is_cancelled());
+        drop(watch);
+        tokio::time::sleep(every * 2).await;
+        let asked = counted.actives();
+        tokio::time::sleep(every * 5).await;
+        assert_eq!(counted.actives(), asked, "a dropped watch kept asking");
+        Ok(())
     }
 
     #[tokio::test]

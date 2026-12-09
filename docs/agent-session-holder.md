@@ -38,6 +38,8 @@ Give the agent runtime its own installed binary version, schema upgrades, and lo
 
 Upgrade the runtime separately. Drain its active turns, persist queued prompts, and transfer exclusive store and provider ownership before resuming dispatch. Permit runtime handback only to a build that can read the current agent store and continue from its durable queue. If a runtime upgrade cannot preserve a running turn, wait for it or surface an explicit interruption through existing recovery behavior. A host reboot, runtime crash, or provider exit uses provider recovery.
 
+An operator stops the runtime with `paseo daemon holder-stop`. It talks to the runtime's own endpoint, so it works while the daemon is down, never takes the controller lease, and refuses an endpoint that does not own the marked store. It stops only an idle runtime: queued prompts stay in the store, providers stop, and the endpoint and owner lock are released before it reports success. An active turn or pending approval refuses the stop and names the agents. `--wait <dur>` pauses admission and queued dispatch while active turns finish, up to five minutes, then leaves the runtime serving if they have not. It never answers an approval or kills a provider.
+
 ## Delivery and acceptance
 
 1. Extract an in-process interface around the existing agent runtime. Run the existing lifecycle, queue, permission, timeline, and provider checks against it before adding IPC.
