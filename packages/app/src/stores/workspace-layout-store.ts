@@ -541,6 +541,21 @@ export function selectExplorerSidebarPaneId(
 }
 
 /**
+ * The tab the workspace had focused when the user left it, or null when it has no layout (never
+ * opened on this device). Closing the focused tab already moved focus to its successor, or to a
+ * New tab launcher when it was the last, so a non-null id is a tab that still exists.
+ */
+export function selectRememberedFocusedTabId(
+  state: Pick<WorkspaceLayoutStore, "layoutByWorkspace">,
+  workspaceKey: string,
+): string | null {
+  const stored = state.layoutByWorkspace[workspaceKey];
+  if (!stored) return null;
+  const layout = normalizeLayout(stored);
+  return findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId ?? null;
+}
+
+/**
  * The sheet tab a reveal of this target would show, or null when it opens as a tab. A caller
  * that hosts the sheet itself (a list showing it in place) renders this without opening it.
  */

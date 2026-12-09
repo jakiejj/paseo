@@ -23,7 +23,10 @@ export interface NavigateToWorkspaceInput {
   serverId: string;
   workspaceId: string;
   target?: WorkspaceTabTarget;
-  /** The sidebar or command center picked it: with no `target`, land on the dot's agent tab. */
+  /**
+   * The sidebar or command center picked it: with no `target` and no remembered focused tab,
+   * land on the dot's tab. A remembered tab always wins (`openTargetFor`).
+   */
   openOnDrivingTab?: boolean;
   surface?: "sidebar";
   pin?: boolean;

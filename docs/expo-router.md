@@ -71,7 +71,10 @@ branch on its current route.
 Pass only `serverId` and `workspaceId` to restore the workspace’s selected tab.
 When the action names a specific tab, pass it as `target`; that explicit choice
 is authoritative. Callers should not choose between separate route and tab
-navigation APIs.
+navigation APIs. The sidebar and Command Center pass `openOnDrivingTab`, which
+lands on the tab behind the sidebar dot only when the layout store has hydrated
+and the workspace has no layout yet (never opened on this device). A return to a
+workspace never moves its focus.
 
 The root stack owns `h/[serverId]`; the host stack owns
 `workspace/[workspaceId]/index`. Repeated global-route hops must `POP_TO` the

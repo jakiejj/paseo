@@ -615,4 +615,46 @@ test.describe("Workspace navigation regression", () => {
       await firstWorkspace.cleanup();
     }
   });
+
+  test("returning to a workspace from the sidebar keeps the tab the user left focused", async ({
+    page,
+  }) => {
+    const serverId = getServerId();
+
+    const firstWorkspace = await seedWorkspace({ repoPrefix: "workspace-tab-focus-a-" });
+    const secondWorkspace = await seedWorkspace({ repoPrefix: "workspace-tab-focus-b-" });
+
+    try {
+      const leftAgent = await createMockIdleAgent(firstWorkspace.client, {
+        cwd: firstWorkspace.repoPath,
+        workspaceId: firstWorkspace.workspaceId,
+        title: `workspace-tab-focus-left-${Date.now()}`,
+      });
+      // Created second, so it drives the workspace's sidebar dot.
+      const latestAgent = await createMockIdleAgent(firstWorkspace.client, {
+        cwd: firstWorkspace.repoPath,
+        workspaceId: firstWorkspace.workspaceId,
+        title: `workspace-tab-focus-latest-${Date.now()}`,
+      });
+
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openWorkspaceWithAgents(page, [leftAgent, latestAgent]);
+
+      const agentTab = (agentId: string) =>
+        page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }).first();
+      await agentTab(leftAgent.id).click();
+      await expect(agentTab(leftAgent.id)).toHaveAttribute("aria-selected", "true");
+
+      await switchWorkspaceViaSidebar({ page, serverId, workspaceId: secondWorkspace.workspaceId });
+      await switchWorkspaceViaSidebar({ page, serverId, workspaceId: firstWorkspace.workspaceId });
+
+      await waitForWorkspaceTabsVisible(page);
+      await expect(agentTab(leftAgent.id)).toHaveAttribute("aria-selected", "true");
+      await expect(agentTab(latestAgent.id)).toHaveAttribute("aria-selected", "false");
+    } finally {
+      await secondWorkspace.cleanup();
+      await firstWorkspace.cleanup();
+    }
+  });
 });
