@@ -146,6 +146,9 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             Err(e) => return fail_early(home, &plan, format!("database snapshot: {e}")),
         }
     };
+    // While this standby holds them: a holder it starts hands its agents
+    // this MCP address (`holder-run` reads it from the pidfile).
+    let listen = listeners.listen();
     let mut cut_over = None;
     if plan.cutover {
         match cutover(home, &rec.attempt).await {
@@ -168,7 +171,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     if let Some(bump) = rec.holder_bump {
         let drain = Duration::from_secs(plan.drain_secs);
         let exe = plan.install.candidate_exe();
-        match super::holder_bump::hand_over(home, &rec.attempt, bump, &exe, drain).await {
+        match super::holder_bump::hand_over(home, &rec.attempt, bump, &exe, drain, &listen).await {
             Ok(note) => cut_over = Some(note),
             Err(e) => {
                 let _ = hand_back_db(home, &rec.attempt, &snap);
@@ -192,7 +195,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
         Err(e) => {
             let _ = hand_back_db(home, &rec.attempt, &snap);
             let reason = format!("start the candidate: {e:#}");
-            let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
+            let reason = holder_back(home, &plan, &listen, &mut rec, plan.drain_secs, reason).await;
             return finish_fail(home, &plan, &rec, reason, false);
         }
     };
@@ -218,7 +221,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     Ok(Msg::Stop) => {
                         wait_exit(&mut child, Duration::from_secs(plan.drain_secs) + EXIT_SLACK).await;
                         let _ = hand_back_db(home, &rec.attempt, &snap);
-                        let reason = holder_back(home, &plan, &mut rec, 0, "the candidate was stopped during its trial".into()).await;
+                        let reason = holder_back(home, &plan, &listen, &mut rec, 0, "the candidate was stopped during its trial".into()).await;
                         append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                         plan.install.discard();
                         return Verdict::Stop;
@@ -239,7 +242,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             _ = recv(&mut term) => {
                 forward_stop(&mut child).await;
                 let _ = hand_back_db(home, &rec.attempt, &snap);
-                let reason = holder_back(home, &plan, &mut rec, 0, "the service stopped during the trial".into()).await;
+                let reason = holder_back(home, &plan, &listen, &mut rec, 0, "the service stopped during the trial".into()).await;
                 append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                 plan.install.discard();
                 return Verdict::Stop;
@@ -247,7 +250,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             _ = recv(&mut int) => {
                 forward_stop(&mut child).await;
                 let _ = hand_back_db(home, &rec.attempt, &snap);
-                let reason = holder_back(home, &plan, &mut rec, 0, "interrupted during the trial".into()).await;
+                let reason = holder_back(home, &plan, &listen, &mut rec, 0, "interrupted during the trial".into()).await;
                 append(home, &rec.with(UpgradeOutcome::Aborted, Some(reason)));
                 plan.install.discard();
                 return Verdict::Stop;
@@ -280,7 +283,8 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     kill(&mut child).await;
                 }
                 let restored = hand_back_db(home, &rec.attempt, &snap).unwrap_or(false);
-                let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
+                let reason =
+                    holder_back(home, &plan, &listen, &mut rec, plan.drain_secs, reason).await;
                 finish_fail(home, &plan, &rec, reason, restored)
             }
         },
@@ -300,7 +304,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     false
                 }
             };
-            let reason = holder_back(home, &plan, &mut rec, plan.drain_secs, reason).await;
+            let reason = holder_back(home, &plan, &listen, &mut rec, plan.drain_secs, reason).await;
             finish_fail(home, &plan, &rec, reason, restored)
         }
     }
@@ -333,6 +337,7 @@ async fn cutover(home: &Path, attempt: &str) -> anyhow::Result<String> {
 async fn holder_back(
     home: &Path,
     plan: &Plan,
+    listen: &str,
     rec: &mut UpgradeRecord,
     wait_secs: u64,
     reason: String,
@@ -341,9 +346,14 @@ async fn holder_back(
         return reason;
     }
     let exe = plan.install.candidate_exe();
-    let back =
-        super::holder_bump::hand_back(home, &rec.attempt, &exe, Duration::from_secs(wait_secs))
-            .await;
+    let back = super::holder_bump::hand_back(
+        home,
+        &rec.attempt,
+        &exe,
+        Duration::from_secs(wait_secs),
+        listen,
+    )
+    .await;
     rec.agent_store_restored = back.restored;
     match back.error {
         Some(error) => format!("{reason}; {error}"),

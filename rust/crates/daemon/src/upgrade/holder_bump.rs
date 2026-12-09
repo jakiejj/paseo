@@ -85,10 +85,13 @@ pub(super) async fn hand_over(
     bump: HolderBump,
     candidate: &Path,
     cap: Duration,
+    listen: &str,
 ) -> anyhow::Result<String> {
     let store = store(home)?;
-    // As for the cutover: no daemon starts on the home meanwhile.
-    let _daemon = crate::pidfile::acquire(home, "agent-holder-bump")
+    // As for the cutover: no daemon starts on the home meanwhile. The lock
+    // records the address the standby holds: the holder takes the agents'
+    // MCP URL from it.
+    let _daemon = crate::pidfile::acquire(home, listen)
         .context("hold the daemon lock while the holder is replaced")?;
     let how = stop_holder(home, cap, |wait| crate::holder_owner::stop(home, wait))
         .await
@@ -144,10 +147,12 @@ pub(super) async fn hand_back(
     attempt: &str,
     candidate: &Path,
     cap: Duration,
+    listen: &str,
 ) -> Handback {
     let mut restored = false;
-    // A candidate that has not exited yet may still hold it.
-    let _daemon = crate::pidfile::acquire(home, "agent-holder-bump")
+    // A candidate that has not exited yet may still hold it. The address
+    // as in [`hand_over`].
+    let _daemon = crate::pidfile::acquire(home, listen)
         .inspect_err(|e| tracing::warn!("upgrade handback: {e:#}"))
         .ok();
     let result = async {

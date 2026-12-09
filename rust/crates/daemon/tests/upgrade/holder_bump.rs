@@ -15,6 +15,9 @@
 //!   store in a format this build does not read. The standby stops that
 //!   holder, restores the store snapshot, starts its own holder and serves
 //!   again.
+//!
+//! Each holder, the ones the standby starts included, hands its provider
+//! sessions the front's MCP endpoint.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -48,6 +51,7 @@ pub async fn hands_back() -> anyhow::Result<()> {
 /// A home cut over to the holder by a deploy, served from `bin`, with an
 /// idle agent that has a provider session.
 struct Home {
+    port: u16,
     bin: PathBuf,
     serving: u32,
     holder: u32,
@@ -98,6 +102,7 @@ async fn cut_over(home: &Path) -> anyhow::Result<Home> {
         .context("no provider session")?;
     client.shutdown().await;
     Ok(Home {
+        port,
         bin,
         serving: owner(home).context("no daemon")?,
         holder: holder_pid(home)?,
@@ -167,6 +172,25 @@ fn bump_note(home: &Path, attempt: &str) -> anyhow::Result<String> {
         .find(|r| r.outcome == UpgradeOutcome::Trial)
         .and_then(|r| r.reason)
         .with_context(|| format!("no trial note: {:?}", outcome(home, attempt)))
+}
+
+/// The provider session launches (`thread/start`, `thread/resume`) so far:
+/// each one's Paseo MCP URL is the front's.
+fn mcp_urls_are_the_fronts(calls: &[Value], port: u16) -> anyhow::Result<usize> {
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let launches: Vec<&Value> = calls
+        .iter()
+        .filter(|c| c["method"] == "thread/start" || c["method"] == "thread/resume")
+        .collect();
+    for call in &launches {
+        let got = &call["params"]["config"]["mcp_servers"]["paseo"]["url"];
+        ensure!(
+            got == url.as_str(),
+            "{} with MCP URL {got}, not {url}",
+            call["method"]
+        );
+    }
+    Ok(launches.len())
 }
 
 async fn prompt(client: &Client, id: &str, text: &str, op: &str) -> anyhow::Result<Value> {
@@ -291,6 +315,10 @@ async fn pass(home: &Path) -> anyhow::Result<()> {
     let calls = provider_requests(home)?;
     assert_eq!(count(&calls, "thread/start"), 1, "one provider session");
     ensure!(turn_texts(&calls).last().is_some_and(|t| t.contains(BACK)));
+    // The cutover's holder, the bumped one and the one bumped back each
+    // launched the session.
+    let launches = mcp_urls_are_the_fronts(&calls, h.port)?;
+    ensure!(launches >= 3, "{launches} provider session launches");
     Ok(())
 }
 
@@ -367,6 +395,9 @@ async fn fail(home: &Path) -> anyhow::Result<()> {
         turns.len() == 2 && turns[0].contains(FIRST) && turns[1].contains(AFTER),
         "provider turns {turns:?}"
     );
+    // The holder the standby started on the handback resumed the session.
+    let launches = mcp_urls_are_the_fronts(&calls, h.port)?;
+    ensure!(launches >= 2, "{launches} provider session launches");
     ensure!(
         std::fs::read_to_string(&h.bin)?.contains(&format!("PROTOCOL={} ", h.protocol)),
         "the failed candidate was installed"

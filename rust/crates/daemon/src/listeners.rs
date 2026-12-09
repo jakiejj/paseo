@@ -102,6 +102,13 @@ impl Listeners {
         })
     }
 
+    /// The TCP addresses as `[server] listen` writes them, for the pidfile.
+    #[cfg(unix)]
+    pub fn listen(&self) -> String {
+        let addrs: Vec<&str> = self.tcp.iter().map(|(a, _)| a.as_str()).collect();
+        addrs.join(",")
+    }
+
     /// What to send the next daemon: each TCP listener's address, whether
     /// the local socket is among them, and the descriptors in that order.
     #[cfg(unix)]
