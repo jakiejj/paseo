@@ -177,6 +177,32 @@ async fn wait_for_endpoint(
     }
 }
 
+/// The holder answers for the agent tokens it issued: agents present them
+/// to this daemon's MCP endpoint and socket
+/// ([`paseo_core::auth::Auth::delegate_agent_tokens`]).
+pub struct HolderTokens(pub Arc<Front>);
+
+#[async_trait::async_trait]
+impl paseo_core::auth::AgentTokenAuthority for HolderTokens {
+    async fn verify(&self, token: &str) -> anyhow::Result<Option<(String, paseo_core::Caller)>> {
+        self.0
+            .controller()
+            .await
+            .map_err(anyhow::Error::from)?
+            .verify_token(token)
+            .await
+    }
+
+    async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
+        self.0
+            .controller()
+            .await
+            .map_err(anyhow::Error::from)?
+            .token_active(token_id)
+            .await
+    }
+}
+
 impl Front {
     pub async fn connect(home: &Path, marker: &Path) -> anyhow::Result<Self> {
         let (home, store) = marked_store(home, marker)?;

@@ -70,7 +70,23 @@ pub async fn run_owner() -> anyhow::Result<()> {
         .open(home.join("agent-runtime/owner.lock"))?;
     owner_lock.try_lock()?;
 
-    let ctx = Ctx::with_db(Config::load(&home)?, Db::open(&store)?)?;
+    // As `daemon holder-run` does: the store keeps the host's id, so the
+    // agents' refs and tokens name this host.
+    let host = paseo_core::ctx::host_id(&Db::open(&home.join("paseo.db"))?)?;
+    let db = Db::open(&store)?;
+    db.migrate(&[&paseo_core::ctx::MIGRATIONS])?;
+    db.with(|c| {
+        c.execute(
+            "INSERT OR IGNORE INTO meta (k, v) VALUES ('host_id', ?1)",
+            [&host],
+        )?;
+        Ok(())
+    })?;
+    let ctx = Ctx::with_db(Config::load(&home)?, db)?;
+    ensure!(
+        ctx.host_id == host,
+        "the fixture store did not keep the host id"
+    );
     let workspace: Arc<dyn WorkspaceService> = Arc::new(FixtureWorkspace(home.join("repo")));
     ctx.services.put(workspace);
     let mut registry = ctx.new_registry();
@@ -177,6 +193,24 @@ pub(super) fn provider_requests(home: &Path) -> anyhow::Result<Vec<Value>> {
         .lines()
         .map(serde_json::from_str::<Value>)
         .collect::<Result<_, _>>()?)
+}
+
+/// The Paseo MCP endpoint and agent token the runtime gave the provider at
+/// its last launch (Codex's `mcp_servers` config). In a holder these come
+/// from the holder: the daemon only answers for them.
+pub(super) fn launch_token(home: &Path) -> anyhow::Result<(String, String)> {
+    let launched = provider_requests(home)?
+        .into_iter()
+        .rev()
+        .find(|c| matches!(c["method"].as_str(), Some("thread/start" | "thread/resume")))
+        .context("no provider launch")?;
+    let paseo = &launched["params"]["config"]["mcp_servers"]["paseo"];
+    let token = paseo["http_headers"]["Authorization"]
+        .as_str()
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .with_context(|| format!("no MCP token in {launched}"))?;
+    let url = paseo["url"].as_str().context("no MCP url")?;
+    Ok((url.to_owned(), token.to_owned()))
 }
 
 pub async fn boots_and_reattaches() -> anyhow::Result<()> {

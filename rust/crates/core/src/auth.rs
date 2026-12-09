@@ -58,7 +58,22 @@ pub struct Auth {
     host: String,
     events: Events,
     watches: Arc<Watches>,
+    authority: Arc<std::sync::OnceLock<Arc<dyn AgentTokenAuthority>>>,
 }
+
+/// Where this host's agent tokens live when another process runs its agents
+/// (the agent session holder): it issues and revokes them in its own store,
+/// and answers for them here ([`Auth::delegate_agent_tokens`]).
+#[async_trait::async_trait]
+pub trait AgentTokenAuthority: Send + Sync {
+    /// `(token id, caller)` for a token it issued and has not revoked.
+    async fn verify(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>>;
+    /// Whether the token with this id is still live.
+    async fn is_active(&self, token_id: &str) -> anyhow::Result<bool>;
+}
+
+/// Token ids [`Auth::verify_id`] hands out for the authority's tokens.
+const DELEGATED: &str = "delegated:";
 
 /// One cancellation token per watched token id; revoking cancels and forgets it.
 #[derive(Default)]
@@ -119,7 +134,18 @@ impl Auth {
             host: host.into(),
             events,
             watches: Arc::default(),
+            authority: Arc::default(),
         })
+    }
+
+    /// From now on agent tokens are `authority`'s: agent tokens in this
+    /// database no longer verify (they predate the move), and a token this
+    /// database does not know is asked there. Only an agent of this host
+    /// comes back from it. Set once.
+    pub fn delegate_agent_tokens(&self, authority: Arc<dyn AgentTokenAuthority>) {
+        if self.authority.set(authority).is_err() {
+            tracing::warn!("agent tokens were already delegated");
+        }
     }
 
     /// A token that is cancelled when `token_id` is revoked. Every watcher of
@@ -134,6 +160,12 @@ impl Auth {
 
     /// Is the token with this id present and not revoked?
     pub async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
+        if let Some(id) = token_id.strip_prefix(DELEGATED) {
+            return match self.authority.get() {
+                Some(authority) => authority.is_active(id).await,
+                None => Ok(false),
+            };
+        }
         let id = token_id.to_string();
         self.db
             .call(move |c| {
@@ -236,6 +268,30 @@ impl Auth {
     /// Resolve a presented token to `(token id, caller)`. Connections keep the
     /// id to [`Auth::watch`] it.
     pub async fn verify_id(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
+        let local = self.verify_local(token).await?;
+        let Some(authority) = self.authority.get() else {
+            return Ok(local);
+        };
+        match local {
+            Some((_, Caller::Agent { .. })) | None => {}
+            found => return Ok(found),
+        }
+        Ok(match authority.verify(token).await? {
+            Some((id, caller @ Caller::Agent { .. })) if matches!(&caller, Caller::Agent { host, .. } if *host == self.host) => {
+                Some((format!("{DELEGATED}{id}"), caller))
+            }
+            Some((_, other)) => {
+                tracing::warn!(
+                    caller = other.name(),
+                    "the agent token authority answered a non-agent caller"
+                );
+                None
+            }
+            None => None,
+        })
+    }
+
+    async fn verify_local(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
         let (h, now) = (hash(token), now_ms());
         let host = self.host.clone();
         self.db
@@ -434,6 +490,70 @@ impl Auth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another store's auth, as the agent session holder keeps it.
+    struct Elsewhere(Auth);
+
+    #[async_trait::async_trait]
+    impl AgentTokenAuthority for Elsewhere {
+        async fn verify(&self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
+            self.0.verify_id(token).await
+        }
+        async fn is_active(&self, token_id: &str) -> anyhow::Result<bool> {
+            self.0.is_active(token_id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_agent_tokens_verify_only_there() -> anyhow::Result<()> {
+        let auth = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let holder = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let foreign = Auth::open(&Db::open_in_memory()?, "h2", Events::default())?;
+        let (_, client) = auth.issue_client("phone").await?;
+        let (_, stale) = auth.issue_agent("agent:a", "a", "w").await?;
+        let (_, live) = holder.issue_agent("agent:a", "a", "w").await?;
+        let (_, holder_client) = holder.issue_client("smuggled").await?;
+        let (_, other_host) = foreign.issue_agent("agent:b", "b", "w").await?;
+        assert!(
+            auth.verify(&live).await?.is_none(),
+            "unknown before delegating"
+        );
+        assert!(auth.verify(&stale).await?.is_some());
+
+        auth.delegate_agent_tokens(Arc::new(Elsewhere(holder.clone())));
+        assert_eq!(
+            auth.verify(&client).await?,
+            Some(Caller::Client {
+                name: "phone".into()
+            })
+        );
+        assert!(
+            auth.verify(&stale).await?.is_none(),
+            "this store's agent tokens are stale"
+        );
+        let (id, caller) = auth
+            .verify_id(&live)
+            .await?
+            .expect("the holder's agent token");
+        assert!(
+            matches!(&caller, Caller::Agent { agent_id, host, .. } if agent_id == "a" && host == "h1")
+        );
+        assert!(id.starts_with(DELEGATED));
+        assert!(auth.is_active(&id).await?);
+        // Only an agent of this host comes back.
+        assert!(auth.verify(&holder_client).await?.is_none());
+        let elsewhere = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        elsewhere.delegate_agent_tokens(Arc::new(Elsewhere(foreign)));
+        assert!(
+            elsewhere.verify(&other_host).await?.is_none(),
+            "an agent of another host"
+        );
+        // Revoked there, gone here.
+        holder.revoke_agent("a").await?;
+        assert!(auth.verify(&live).await?.is_none());
+        assert!(!auth.is_active(&id).await?);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn delete_expiring_removes_only_short_lived_tokens() -> anyhow::Result<()> {

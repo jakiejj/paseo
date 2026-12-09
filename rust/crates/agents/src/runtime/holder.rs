@@ -111,6 +111,15 @@ enum Request {
         op_key: Option<String>,
         caller: Caller,
     },
+    /// An agent token the runtime issued at launch, presented to the
+    /// daemon (its MCP endpoint): `(token id, caller)` when it is live.
+    VerifyToken {
+        token: String,
+    },
+    /// Whether the token with this id is still live.
+    TokenActive {
+        id: String,
+    },
     /// `agent.queue_prompt` (internal: schedules, heartbeats): queue as
     /// `sender`, never interrupting.
     QueuePrompt {
@@ -139,6 +148,8 @@ impl Request {
             Self::Respond { .. } => "agent.permission.respond",
             Self::Prompt { .. } => "agent.prompt",
             Self::QueuePrompt { .. } => "agent.queue_prompt",
+            Self::VerifyToken { .. } => "auth.verify",
+            Self::TokenActive { .. } => "auth.active",
             Self::Create { .. } => "agent.create",
             Self::Methods => "holder.methods",
         }
@@ -152,7 +163,9 @@ impl Request {
             | Self::Get { .. }
             | Self::Permissions { .. }
             | Self::Queue { .. }
-            | Self::Methods => true,
+            | Self::Methods
+            | Self::VerifyToken { .. }
+            | Self::TokenActive { .. } => true,
             Self::Prompt { op_key, .. } => op_key.is_some(),
             Self::Create { params, .. } => params.get("op").is_some_and(|op| op.is_string()),
             Self::Respond { .. } | Self::QueuePrompt { .. } => false,
@@ -221,6 +234,8 @@ enum Response {
     Prompted(ApiResult<PromptResult>),
     Methods(ApiResult<Vec<RemoteMethod>>),
     Queued(ApiResult<String>),
+    Token(ApiResult<Option<(String, Caller)>>),
+    Active(ApiResult<bool>),
 }
 
 struct EndpointDirectory {
@@ -504,6 +519,22 @@ async fn serve_controller(
                 }
                 _ => Err(stop::admission_closed()),
             }),
+            // Only agent tokens: the holder issues no other kind.
+            Request::VerifyToken { token } => {
+                Response::Token(match agents.ctx.auth.verify_id(&token).await {
+                    Ok(Some((id, caller @ Caller::Agent { .. }))) => Ok(Some((id, caller))),
+                    Ok(_) => Ok(None),
+                    Err(e) => Err(paseo_core::internal(e)),
+                })
+            }
+            Request::TokenActive { id } => Response::Active(
+                agents
+                    .ctx
+                    .auth
+                    .is_active(&id)
+                    .await
+                    .map_err(paseo_core::internal),
+            ),
             Request::QueuePrompt { id, text, sender } => {
                 Response::Queued(match *admission.read().await {
                     stop::Admission::Open => agents.queue_prompt(&id, text, &sender).await,
@@ -697,6 +728,19 @@ impl Controller {
             caller: caller.clone(),
         })
         .await
+    }
+
+    /// Verify an agent token this holder issued ([`Request::VerifyToken`]).
+    pub async fn verify_token(&mut self, token: &str) -> anyhow::Result<Option<(String, Caller)>> {
+        self.exchange(Request::VerifyToken {
+            token: token.into(),
+        })
+        .await
+    }
+
+    /// Whether the agent token with this id is live.
+    pub async fn token_active(&mut self, id: &str) -> anyhow::Result<bool> {
+        self.exchange(Request::TokenActive { id: id.into() }).await
     }
 
     /// Forward `agent.queue_prompt`; returns the queued prompt's id. Not

@@ -14,7 +14,7 @@ use paseo_core::client::Client;
 use paseo_core::config::Config;
 use serde_json::{Value, json};
 
-use super::holder_boot::{FAKE_CODEX, TIMEOUT, provider_requests, unix_client};
+use super::holder_boot::{FAKE_CODEX, TIMEOUT, launch_token, provider_requests, unix_client};
 use super::holder_cutover::{MARKER, cutover, daemon, legacy_rows, refused, run_turn};
 use super::holder_prompt::{count, turn_texts};
 use super::holder_start::{CLIENT, alive, holder_pid, signal, stop, until};
@@ -80,6 +80,25 @@ async fn fenced(
         "{method}: {error:?}"
     );
     Ok(())
+}
+
+/// One MCP JSON-RPC request to `url` with `token`, as an agent sends it.
+async fn mcp(url: &str, token: &str, body: Value) -> anyhow::Result<(u16, Value)> {
+    let response = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .body(body.to_string())
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let text = response.text().await?;
+    Ok((
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    ))
 }
 
 /// A sent run of `schedule` that started at or after `since`.
@@ -314,6 +333,55 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     );
     assert_eq!(count(&calls, "thread/resume"), resumed + 1);
     assert_eq!(holder_pid(home)?, holder);
+
+    // The agent's own token is the one the holder issued at its launch: the
+    // front's MCP endpoint answers it as that agent. The token the legacy
+    // daemon issued for it is stale.
+    let (url, bearer) = launch_token(home)?;
+    let (status, tools) = mcp(
+        &url,
+        &bearer,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await?;
+    ensure!(status == 200, "{status}: {tools}");
+    ensure!(
+        tools["result"]["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|t| t["name"] == "heartbeat_create")),
+        "{tools}"
+    );
+    let (status, beat) = mcp(
+        &url,
+        &bearer,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "heartbeat_create", "arguments": {
+                "name": "self-check", "prompt": "report", "every_ms": 3_600_000,
+            }},
+        }),
+    )
+    .await?;
+    ensure!(
+        status == 200 && beat["result"]["isError"] != true,
+        "{status}: {beat}"
+    );
+    let listed = ws.call("schedule.list", json!({}), None).await?;
+    ensure!(
+        listed.as_array().is_some_and(|all| all.iter().any(|s| {
+            s["heartbeat"] == true
+                && s["definition"]["name"] == "self-check"
+                && s["definition"]["target"]["agent_id"] == id.as_str()
+        })),
+        "{listed}"
+    );
+    let (status, _) = mcp(
+        &url,
+        &agent_token,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    )
+    .await?;
+    assert_eq!(status, 401, "the pre-cutover agent token");
 
     // The runtime's other methods reach the holder, also when addressed to
     // this host; the threads, which the holder does not serve, are fenced.

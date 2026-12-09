@@ -142,10 +142,18 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
     #[cfg(all(unix, feature = "holder-fixture"))]
     if let Some(holder) = holder {
         let holder = std::sync::Arc::new(holder);
-        ctx.services.put(holder.clone());
+        // The holder issues and revokes the agents' tokens; it answers for
+        // them when an agent calls this daemon.
+        ctx.auth
+            .delegate_agent_tokens(std::sync::Arc::new(holder_fixture::HolderTokens(
+                holder.clone(),
+            )));
         // The agents half of the scope rule lives with the agents.
         ctx.scopes
-            .add(std::sync::Arc::new(holder_fixture::HolderScope(holder)));
+            .add(std::sync::Arc::new(holder_fixture::HolderScope(
+                holder.clone(),
+            )));
+        ctx.services.put(holder);
     }
     let reg = registry_with(&ctx, process).await?;
     ctx.install_registry(reg);
@@ -273,6 +281,9 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         #[cfg(feature = "cluster")]
         paseo_cluster::init(ctx, &mut reg).await?;
         holder.register(&mut reg);
+        // Agents reach this daemon's tools here with their holder tokens.
+        #[cfg(feature = "mcp")]
+        paseo_mcp::init(ctx, &mut reg).await?;
         return Ok(reg);
     }
     update::init(ctx, &mut reg);

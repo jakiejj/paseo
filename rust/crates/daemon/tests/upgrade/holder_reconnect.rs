@@ -13,14 +13,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
-use paseo_core::Ctx;
 use paseo_core::client::Client;
-use paseo_core::config::Config;
 use paseo_protocol::types::{Agent, AgentStatus};
 use serde_json::{Value, json};
 use tokio::process::Child;
 
-use super::holder_boot::{STORE, TIMEOUT, provider_requests, unix_client};
+use super::holder_boot::{STORE, TIMEOUT, launch_token, provider_requests, unix_client};
 use super::holder_prompt::{count, queue, turn_texts};
 use super::holder_start::{
     CLIENT, ENDPOINT, alive, command, get, holder_pid, marked_home, owned, signal, stop, until,
@@ -202,14 +200,11 @@ async fn run(home: &Path, holders: &mut Vec<u32>) -> anyhow::Result<()> {
     ensure!(reattached(home) == 4, "the next request reattached");
     ws.shutdown().await;
 
-    // Authorization holds on the retried request: the agent's own token is
-    // refused again, not sent with the daemon's authority.
+    // Authorization holds on the retried request: the agent's own token
+    // (the holder issued it at launch) is refused again, not sent with the
+    // daemon's authority.
     stop(home, first).await?;
-    let agent_token = Ctx::open(Config::load(home)?)?
-        .auth
-        .issue_agent("holder-self", &id, &workspace)
-        .await?
-        .1;
+    let (_, agent_token) = launch_token(home)?;
     let mut second = daemon(home, 2)?;
     unix_client(home, &mut second).await?.shutdown().await;
     let own = Client::connect(&ws_url, &agent_token).await?;

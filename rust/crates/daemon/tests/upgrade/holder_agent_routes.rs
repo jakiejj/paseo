@@ -2,7 +2,7 @@
 
 use anyhow::{Context, ensure};
 use paseo_core::client::{Client, ClientEvent, SubHandle};
-use paseo_core::{Ctx, config::Config};
+use paseo_core::{Ctx, config::Config, db::Db};
 use serde_json::{Value, json};
 
 use super::holder_boot::{TIMEOUT, WS_B, daemon, provider_pid, provider_requests, unix_client};
@@ -39,8 +39,9 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     let id = json!({ "id": agent_id });
     let home = fixture.home.clone();
     let ws_url = format!("ws://127.0.0.1:{}/ws", fixture.port);
+    // Agent tokens are the holder's to issue and verify.
     let outside_token = {
-        let ctx = Ctx::open(Config::load(&home)?)?;
+        let ctx = Ctx::with_db(Config::load(&home)?, Db::open(&fixture.store)?)?;
         ctx.auth
             .issue_agent("other-workspace", "agt_other", "wks_other")
             .await?

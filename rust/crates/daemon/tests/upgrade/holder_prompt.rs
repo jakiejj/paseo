@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
 
 use super::holder_boot::{
-    FAKE_CODEX, OWNER, STORE, TIMEOUT, WS, daemon, provider_pid, provider_requests, unix_client,
+    FAKE_CODEX, OWNER, STORE, TIMEOUT, daemon, provider_pid, provider_requests, unix_client,
 };
 
 const CLIENT: &str = "holder-prompt";
@@ -74,16 +74,7 @@ impl Fixture {
         let store = home.join(STORE);
         paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
         std::fs::create_dir(home.join("repo"))?;
-        // Pin the store to the host's id, as `paseo daemon holder-run` does,
-        // so agent refs and scope checks agree on both sides.
-        let host = paseo_core::ctx::host_id(&Db::open(&home.join("paseo.db"))?)?;
-        let pinned = Db::open(&store)?;
-        pinned.migrate(&[&paseo_core::ctx::MIGRATIONS])?;
-        pinned.with(|c| {
-            c.execute("INSERT INTO meta (k, v) VALUES ('host_id', ?1)", [&host])?;
-            Ok(())
-        })?;
-        drop(pinned);
+        drop(Db::open(&store)?);
         std::os::unix::fs::symlink(&store, home.join("agent-store.owner"))?;
         let port = super::free_port()?;
         let executable = std::env::current_exe()?;
@@ -119,16 +110,22 @@ impl Fixture {
                 .context("holder agent report prefix")?,
         )?;
         let initial_provider = provider_pid(&store, &initial)?;
-        let (token, agent_token) = {
-            let ctx = Ctx::open(Config::load(&home)?)?;
-            let client = ctx.auth.issue_client(CLIENT).await?.1;
-            let agent = ctx
-                .auth
-                .issue_agent("holder-self", &initial.id, WS)
-                .await?
-                .1;
-            (client, agent)
-        };
+        let token = Ctx::open(Config::load(&home)?)?
+            .auth
+            .issue_client(CLIENT)
+            .await?
+            .1;
+        // The agent's own token is the one its holder issued at launch.
+        let agent_token = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                if let Ok((_, token)) = super::holder_boot::launch_token(&home) {
+                    return token;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context("the initial agent's launch token")?;
         Ok(Self {
             _temp: temp,
             home,
