@@ -350,6 +350,20 @@ export interface SelectionMenuConfig {
   copyImageUrlPluralTemplates: ReadonlyArray<string>;
 }
 
+/**
+ * The text selection after it changed (iOS, with `customSelectionActions`). Empty `selectedText`
+ * means nothing is selected. The box bounds the selected line boxes, in window coordinates.
+ */
+export interface OnTextSelectionChangeEvent {
+  selectedText: string;
+  selectionStart: CodegenTypes.Int32;
+  selectionEnd: CodegenTypes.Int32;
+  x: CodegenTypes.Double;
+  y: CodegenTypes.Double;
+  width: CodegenTypes.Double;
+  height: CodegenTypes.Double;
+}
+
 export interface OnContextMenuItemPressEvent {
   itemText: string;
   selectedText: string;
@@ -660,6 +674,13 @@ export interface NativeProps extends ViewProps {
    * Receives the item label, the currently selected text, and the selection range.
    */
   onContextMenuItemPress?: CodegenTypes.BubblingEventHandler<OnContextMenuItemPressEvent>;
+  /**
+   * The app shows its own actions for a text selection (iOS): native reports each selection
+   * change through `onTextSelectionChange` and leaves `contextMenuItems` out of the edit menu.
+   * Binaries without this prop keep the items in the menu.
+   */
+  customSelectionActions?: CodegenTypes.WithDefault<boolean, false>;
+  onTextSelectionChange?: CodegenTypes.DirectEventHandler<OnTextSelectionChangeEvent>;
   /**
    * Sets the text break strategy on Android (API 23+).
    * @default 'highQuality'

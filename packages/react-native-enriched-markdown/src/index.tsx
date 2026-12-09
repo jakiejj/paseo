@@ -5,7 +5,10 @@ export type {
   LinkRendererProps,
 } from './types/MarkdownRenderers';
 export type { LinkVariantStyle, LinkPillStyle } from './types/MarkdownStyle';
-export type { LinkPillContent } from './types/MarkdownTextProps';
+export type {
+  LinkPillContent,
+  TextSelectionChangeEvent,
+} from './types/MarkdownTextProps';
 export type {
   LinkContextMenuItem,
   LinkRecognition,

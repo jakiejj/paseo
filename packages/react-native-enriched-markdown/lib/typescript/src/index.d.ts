@@ -1,6 +1,6 @@
 export type { MarkdownRenderers, CodeBlockRendererProps, BlockquoteRendererProps, LinkRendererProps, } from './types/MarkdownRenderers';
 export type { LinkVariantStyle, LinkPillStyle } from './types/MarkdownStyle';
-export type { LinkPillContent } from './types/MarkdownTextProps';
+export type { LinkPillContent, TextSelectionChangeEvent, } from './types/MarkdownTextProps';
 export type { LinkContextMenuItem, LinkRecognition, } from './types/MarkdownTextProps';
 export { default as EnrichedMarkdownText } from './native/EnrichedMarkdownText';
 export declare function isMarkdownParserReady(): boolean;

@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import React from "react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { QUICK_EMOJIS } from "./quote";
+import { SelectionActionBar } from "./selection-bar";
+
+vi.mock("react-native", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-native")>();
+  const ReactModule = await import("react");
+  return {
+    ...actual,
+    View: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
+      ReactModule.createElement("div", { "data-testid": testID }, children),
+  };
+});
+vi.mock("react-native-unistyles", async () => import("../../test-stubs/react-native-unistyles"));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@/components/ui/button", () => ({
+  Button: ({
+    children,
+    accessibilityLabel,
+    leftIcon,
+    onPress,
+  }: {
+    children: React.ReactNode;
+    accessibilityLabel?: string;
+    leftIcon?: unknown;
+    onPress: () => void;
+  }) =>
+    React.createElement(
+      "button",
+      {
+        type: "button",
+        "aria-label": accessibilityLabel,
+        "data-icon": leftIcon ? "yes" : "no",
+        onClick: onPress,
+      },
+      children,
+    ),
+}));
+
+afterEach(cleanup);
+
+function buttonTexts(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll("button")).map((button) => button.textContent ?? "");
+}
+
+it("offers Quote, with its icon, then the five quick emojis in order", () => {
+  const { container } = render(<SelectionActionBar onQuote={vi.fn()} onReact={vi.fn()} />);
+  expect(buttonTexts(container)).toEqual(["message.actions.quote", ...QUICK_EMOJIS]);
+  expect(QUICK_EMOJIS).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
+  expect(container.querySelector("button")?.getAttribute("data-icon")).toBe("yes");
+});
+
+it("leaves out what the surface does not offer", () => {
+  const quoteOnly = render(<SelectionActionBar onQuote={vi.fn()} />);
+  expect(buttonTexts(quoteOnly.container)).toEqual(["message.actions.quote"]);
+  cleanup();
+  const reactOnly = render(<SelectionActionBar onReact={vi.fn()} />);
+  expect(buttonTexts(reactOnly.container)).toEqual([...QUICK_EMOJIS]);
+});
+
+it("quotes, and reacts with the pressed emoji", () => {
+  const onQuote = vi.fn();
+  const onReact = vi.fn();
+  const { getByText, getByLabelText } = render(
+    <SelectionActionBar onQuote={onQuote} onReact={onReact} />,
+  );
+  fireEvent.click(getByText("message.actions.quote"));
+  fireEvent.click(getByLabelText("🤔"));
+  expect(onQuote).toHaveBeenCalledTimes(1);
+  expect(onReact).toHaveBeenCalledWith("🤔");
+});

@@ -44,6 +44,7 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
     linkContextMenuItems(convertRawProp(context, rawProps, "linkContextMenuItems", sourceProps.linkContextMenuItems, {})),
     selectionMenuConfig(convertRawProp(context, rawProps, "selectionMenuConfig", sourceProps.selectionMenuConfig, {})),
     accessibilityLabels(convertRawProp(context, rawProps, "accessibilityLabels", sourceProps.accessibilityLabels, {})),
+    customSelectionActions(convertRawProp(context, rawProps, "customSelectionActions", sourceProps.customSelectionActions, {false})),
     textBreakStrategy(convertRawProp(context, rawProps, "textBreakStrategy", sourceProps.textBreakStrategy, {std::string{"highQuality"}})),
     lineBreakStrategyIOS(convertRawProp(context, rawProps, "lineBreakStrategyIOS", sourceProps.lineBreakStrategyIOS, {std::string{"none"}})),
     writingDirection(convertRawProp(context, rawProps, "writingDirection", sourceProps.writingDirection, {std::string{"first-strong"}})),
@@ -164,6 +165,10 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
     
   if (accessibilityLabels != oldProps->accessibilityLabels) {
     result["accessibilityLabels"] = toDynamic(accessibilityLabels);
+  }
+    
+  if (customSelectionActions != oldProps->customSelectionActions) {
+    result["customSelectionActions"] = customSelectionActions;
   }
     
   if (textBreakStrategy != oldProps->textBreakStrategy) {
@@ -362,6 +367,7 @@ EnrichedMarkdownTextProps::EnrichedMarkdownTextProps(
     linkContextMenuItems(convertRawProp(context, rawProps, "linkContextMenuItems", sourceProps.linkContextMenuItems, {})),
     selectionMenuConfig(convertRawProp(context, rawProps, "selectionMenuConfig", sourceProps.selectionMenuConfig, {})),
     accessibilityLabels(convertRawProp(context, rawProps, "accessibilityLabels", sourceProps.accessibilityLabels, {})),
+    customSelectionActions(convertRawProp(context, rawProps, "customSelectionActions", sourceProps.customSelectionActions, {false})),
     textBreakStrategy(convertRawProp(context, rawProps, "textBreakStrategy", sourceProps.textBreakStrategy, {std::string{"highQuality"}})),
     lineBreakStrategyIOS(convertRawProp(context, rawProps, "lineBreakStrategyIOS", sourceProps.lineBreakStrategyIOS, {std::string{"none"}})),
     writingDirection(convertRawProp(context, rawProps, "writingDirection", sourceProps.writingDirection, {std::string{"first-strong"}})),
@@ -482,6 +488,10 @@ folly::dynamic EnrichedMarkdownTextProps::getDiffProps(
     
   if (accessibilityLabels != oldProps->accessibilityLabels) {
     result["accessibilityLabels"] = toDynamic(accessibilityLabels);
+  }
+    
+  if (customSelectionActions != oldProps->customSelectionActions) {
+    result["customSelectionActions"] = customSelectionActions;
   }
     
   if (textBreakStrategy != oldProps->textBreakStrategy) {

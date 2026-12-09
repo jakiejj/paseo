@@ -45,6 +45,16 @@ export interface LinkContextMenuItem {
 }
 
 /**
+ * The text selection after it changed. Empty `text` means nothing is selected. `rect` bounds the
+ * selected line boxes in window coordinates; `selection` is as in a context menu item's press.
+ */
+export interface TextSelectionChangeEvent {
+  text: string;
+  selection: { start: number; end: number };
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+/**
  * Public context menu item. Each item includes a JS-side `onPress` callback
  * that is called when the user taps the item in the selection context menu.
  */
@@ -382,6 +392,13 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * @platform ios, android
    */
   contextMenuItems?: ContextMenuItem[];
+  /**
+   * Called when the text selection changes, for an app that shows its own actions next to a
+   * selection. With it, `contextMenuItems` leave the edit menu; a binary without the native event
+   * never calls it and keeps them in the menu.
+   * @platform ios
+   */
+  onTextSelectionChange?: (event: TextSelectionChangeEvent) => void;
   /**
    * Items of the native menu shown when a link is long-pressed, keyed by a URL
    * regex pattern like `markdownStyle.linkVariants`: the longest pattern that

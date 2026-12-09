@@ -14,6 +14,7 @@ import EnrichedMarkdownTextNativeComponent, {
 import type {
   MarkdownStyleInternal,
   OnRequestSpanRectsResultEvent,
+  OnTextSelectionChangeEvent,
 } from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent, {
   Commands as NativeCommands,
@@ -202,6 +203,7 @@ const EnrichedMarkdownTextView = forwardRef<
   streamingConfig,
   spoilerOverlay = 'particles',
   contextMenuItems,
+  onTextSelectionChange,
   linkContextMenuItems,
   imageRequestHeaders,
   linkPillContent,
@@ -278,6 +280,21 @@ const EnrichedMarkdownTextView = forwardRef<
         ?.filter((item) => item.visible !== false)
         .map((item) => ({ text: item.text, icon: item.icon })),
     [contextMenuItems]
+  );
+
+  const onTextSelectionChangeRef = useRef(onTextSelectionChange);
+  onTextSelectionChangeRef.current = onTextSelectionChange;
+  const handleTextSelectionChange = useCallback(
+    (event: NativeSyntheticEvent<OnTextSelectionChangeEvent>) => {
+      const { selectedText, selectionStart, selectionEnd, x, y, width, height } =
+        event.nativeEvent;
+      onTextSelectionChangeRef.current?.({
+        text: selectedText,
+        selection: { start: selectionStart, end: selectionEnd },
+        rect: { x, y, width, height },
+      });
+    },
+    []
   );
 
   const linkContextMenuItemsRef = useRef(linkContextMenuItems);
@@ -526,6 +543,10 @@ const EnrichedMarkdownTextView = forwardRef<
     spoilerOverlay,
     style: containerStyle,
     contextMenuItems: nativeContextMenuItems,
+    // Only iOS reports selection changes; elsewhere the items stay in the menu.
+    customSelectionActions:
+      Platform.OS === 'ios' && onTextSelectionChange != null,
+    onTextSelectionChange: handleTextSelectionChange,
     linkContextMenuItems: nativeLinkContextMenuItems,
     onLinkContextMenuItemPress: handleLinkContextMenuItemPress,
     imageRequestHeaders: nativeImageRequestHeaders,

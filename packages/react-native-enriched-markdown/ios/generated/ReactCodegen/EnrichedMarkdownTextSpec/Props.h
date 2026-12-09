@@ -3583,6 +3583,7 @@ class EnrichedMarkdownProps final : public ViewProps {
   std::vector<EnrichedMarkdownLinkContextMenuItemsStruct> linkContextMenuItems{};
   EnrichedMarkdownSelectionMenuConfigStruct selectionMenuConfig{};
   EnrichedMarkdownAccessibilityLabelsStruct accessibilityLabels{};
+  bool customSelectionActions{false};
   std::string textBreakStrategy{std::string{"highQuality"}};
   std::string lineBreakStrategyIOS{std::string{"none"}};
   std::string writingDirection{std::string{"first-strong"}};
@@ -8135,6 +8136,7 @@ class EnrichedMarkdownTextProps final : public ViewProps {
   std::vector<EnrichedMarkdownTextLinkContextMenuItemsStruct> linkContextMenuItems{};
   EnrichedMarkdownTextSelectionMenuConfigStruct selectionMenuConfig{};
   EnrichedMarkdownTextAccessibilityLabelsStruct accessibilityLabels{};
+  bool customSelectionActions{false};
   std::string textBreakStrategy{std::string{"highQuality"}};
   std::string lineBreakStrategyIOS{std::string{"none"}};
   std::string writingDirection{std::string{"first-strong"}};

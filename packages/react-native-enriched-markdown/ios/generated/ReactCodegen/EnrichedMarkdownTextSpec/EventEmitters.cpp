@@ -117,6 +117,21 @@ payload.setProperty(runtime, "selectionEnd", event.selectionEnd);
 }
 
 
+void EnrichedMarkdownEventEmitter::onTextSelectionChange(OnTextSelectionChange event) const {
+  dispatchEvent("textSelectionChange", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "selectedText", event.selectedText);
+payload.setProperty(runtime, "selectionStart", event.selectionStart);
+payload.setProperty(runtime, "selectionEnd", event.selectionEnd);
+payload.setProperty(runtime, "x", event.x);
+payload.setProperty(runtime, "y", event.y);
+payload.setProperty(runtime, "width", event.width);
+payload.setProperty(runtime, "height", event.height);
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownTextInputEventEmitter::onChangeText(OnChangeText event) const {
   dispatchEvent("changeText", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
@@ -468,6 +483,21 @@ void EnrichedMarkdownTextEventEmitter::onContextMenuItemPress(OnContextMenuItemP
 payload.setProperty(runtime, "selectedText", event.selectedText);
 payload.setProperty(runtime, "selectionStart", event.selectionStart);
 payload.setProperty(runtime, "selectionEnd", event.selectionEnd);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onTextSelectionChange(OnTextSelectionChange event) const {
+  dispatchEvent("textSelectionChange", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "selectedText", event.selectedText);
+payload.setProperty(runtime, "selectionStart", event.selectionStart);
+payload.setProperty(runtime, "selectionEnd", event.selectionEnd);
+payload.setProperty(runtime, "x", event.x);
+payload.setProperty(runtime, "y", event.y);
+payload.setProperty(runtime, "width", event.width);
+payload.setProperty(runtime, "height", event.height);
     return payload;
   });
 }

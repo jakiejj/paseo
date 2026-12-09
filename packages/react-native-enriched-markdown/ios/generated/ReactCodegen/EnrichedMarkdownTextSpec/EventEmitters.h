@@ -70,6 +70,16 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
     int selectionStart;
     int selectionEnd;
     };
+
+  struct OnTextSelectionChange {
+      std::string selectedText;
+    int selectionStart;
+    int selectionEnd;
+    double x;
+    double y;
+    double width;
+    double height;
+    };
   void onLinkPress(OnLinkPress value) const;
 
   void onLinkLongPress(OnLinkLongPress value) const;
@@ -89,6 +99,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   void onLinkContextMenuItemPress(OnLinkContextMenuItemPress value) const;
 
   void onContextMenuItemPress(OnContextMenuItemPress value) const;
+
+  void onTextSelectionChange(OnTextSelectionChange value) const;
 };
 class EnrichedMarkdownTextInputEventEmitter : public ViewEventEmitter {
  public:
@@ -357,6 +369,16 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
     int selectionStart;
     int selectionEnd;
     };
+
+  struct OnTextSelectionChange {
+      std::string selectedText;
+    int selectionStart;
+    int selectionEnd;
+    double x;
+    double y;
+    double width;
+    double height;
+    };
   void onLinkPress(OnLinkPress value) const;
 
   void onLinkLongPress(OnLinkLongPress value) const;
@@ -376,5 +398,7 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   void onLinkContextMenuItemPress(OnLinkContextMenuItemPress value) const;
 
   void onContextMenuItemPress(OnContextMenuItemPress value) const;
+
+  void onTextSelectionChange(OnTextSelectionChange value) const;
 };
 } // namespace facebook::react

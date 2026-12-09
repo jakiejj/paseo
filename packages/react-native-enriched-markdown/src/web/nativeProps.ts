@@ -42,6 +42,7 @@ export const NATIVE_ONLY_PROP_NAMES: Record<NativeOnlyPropName, true> = {
   streamingConfig: true,
   spoilerOverlay: true,
   contextMenuItems: true,
+  onTextSelectionChange: true,
   imageRequestHeaders: true,
   linkPillContent: true,
   linkContextMenuItems: true,

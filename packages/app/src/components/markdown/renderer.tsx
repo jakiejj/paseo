@@ -13,6 +13,7 @@ import {
   EnrichedMarkdownText,
   type EnrichedMarkdownTextInstance,
   type TextContextMenuItem,
+  type TextSelectionChangeEvent,
   type LinkPressEvent,
 } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
@@ -97,6 +98,11 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   softBreaks?: MarkdownSoftBreaks;
   /** Native only: extra items in the text selection menu. */
   contextMenuItems?: TextContextMenuItem[];
+  /**
+   * Native only: the text selection after each change. A binary that reports it shows the app's
+   * own selection actions instead of `contextMenuItems` (iOS).
+   */
+  onTextSelectionChange?: (event: TextSelectionChangeEvent) => void;
   /**
    * Native only: receives the text view of the whole reply, when the reply is one text view,
    * so a caller can ask where a span of it sits. Unset while the reply is split into parts.
@@ -215,6 +221,7 @@ const MarkdownPart = memo(function MarkdownPart({
   commandHints = null,
   imageOccurrence,
   contextMenuItems,
+  onTextSelectionChange,
   spanTextRef,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
@@ -318,6 +325,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 enableLinkPreview={false}
                 enableBlockContextMenu={false}
                 contextMenuItems={isWeb ? undefined : contextMenuItems}
+                onTextSelectionChange={isWeb ? undefined : onTextSelectionChange}
                 // JS reveal owns pacing; native fade animation is a separate experiment.
                 streamingAnimation={false}
                 onLinkPress={pressLink}

@@ -36,6 +36,7 @@ export const NATIVE_ONLY_PROP_NAMES = {
   streamingConfig: true,
   spoilerOverlay: true,
   contextMenuItems: true,
+  onTextSelectionChange: true,
   imageRequestHeaders: true,
   linkPillContent: true,
   linkContextMenuItems: true,

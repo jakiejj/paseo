@@ -20,6 +20,7 @@ import { RustRewindButton } from "@/rust-v2/rewind-button";
 import { useReplyReactions } from "@/rust-v2/reaction-state";
 import {
   useAssistantQuoteDraft,
+  useAssistantSelectionChange,
   useAssistantSelectionMenu,
 } from "@/assistant-selection-copy/actions";
 import { NATIVE_CHIP_WIDTH } from "@/assistant-selection-copy/span-rects";
@@ -1176,6 +1177,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
   const selectionMenu = useAssistantSelectionMenu(messageId, revealedMessage);
+  const reportSelection = useAssistantSelectionChange(messageId, revealedMessage);
   const quoteDraft = useAssistantQuoteDraft(messageId);
   const containerRef = useRef<View>(null);
   const replyTextRef = useRef<EnrichedMarkdownTextInstance>(null);
@@ -1244,6 +1246,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           workspaceRoot={workspaceRoot}
           serverId={serverId}
           contextMenuItems={selectionMenu}
+          onTextSelectionChange={reportSelection}
           spanTextRef={replyTextRef}
         />
       </View>

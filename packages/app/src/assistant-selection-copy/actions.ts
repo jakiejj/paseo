@@ -1,7 +1,10 @@
 import { recordFeatureUse } from "@/feature-usage";
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { TextContextMenuItem as ContextMenuItem } from "react-native-enriched-markdown";
+import type {
+  TextContextMenuItem as ContextMenuItem,
+  TextSelectionChangeEvent,
+} from "react-native-enriched-markdown";
 import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft, type SubmitQuoteReply } from "./quote";
 
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
@@ -43,6 +46,64 @@ export function useAssistantQuoteDraft(
 /** The quote draft state, for a list that must close the draft when it starts to scroll. */
 export function useAssistantQuoteDraftValue(): AssistantQuoteDraftValue | null {
   return useContext(AssistantQuoteDraftContext);
+}
+
+/** Selected text of one reply, reported by the native text view, with its box in window coordinates. */
+export interface NativeReplySelection {
+  messageId: string;
+  markdown: string;
+  occurrence: number | undefined;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+/**
+ * Where a reply reports its text selection on native; null clears that reply's selection, so a
+ * reply losing its selection after another gained one leaves the other's bar. The surface shows
+ * the bar for the last selection. Unset on web, which reads the DOM selection itself.
+ */
+export type ReportReplySelection = (
+  messageId: string,
+  selection: NativeReplySelection | null,
+) => void;
+
+export const AssistantSelectionReportContext = createContext<ReportReplySelection | null>(null);
+
+/**
+ * The selection a native text view reported, or null when nothing usable is selected. `source` is
+ * the reply's Markdown; with it the selection carries its occurrence, as the menu items do.
+ */
+export function replySelectionFromEvent(
+  event: TextSelectionChangeEvent,
+  messageId: string,
+  source?: string,
+): NativeReplySelection | null {
+  const { text, selection, rect } = event;
+  if (!text.trim() || rect.width <= 0 || rect.height <= 0) return null;
+  return {
+    messageId,
+    markdown: text,
+    occurrence:
+      source === undefined ? undefined : occurrenceAtOffset(source, text, selection.start),
+    rect,
+  };
+}
+
+/**
+ * The selection-change handler for the reply `messageId` (native). Undefined where the surface
+ * offers no actions; then the text view keeps its own menu.
+ */
+export function useAssistantSelectionChange(
+  messageId: string | undefined,
+  source?: string,
+): ((event: TextSelectionChangeEvent) => void) | undefined {
+  const actions = useContext(AssistantSelectionActionsContext);
+  const report = useContext(AssistantSelectionReportContext);
+  const offersActions = Boolean(actions?.openQuote || actions?.onReact);
+  return useMemo(() => {
+    if (!report || !messageId || !offersActions) return undefined;
+    return (event: TextSelectionChangeEvent) =>
+      report(messageId, replySelectionFromEvent(event, messageId, source));
+  }, [messageId, offersActions, report, source]);
 }
 
 interface SelectionMenuLabels {

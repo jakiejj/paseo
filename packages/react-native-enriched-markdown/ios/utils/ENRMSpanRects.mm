@@ -1,4 +1,5 @@
 #import "ENRMSpanRects.h"
+#import "ENRMLinkPillText.h"
 
 NSRange ENRMFindQuote(NSString *text, NSString *quote, NSInteger occurrence)
 {
@@ -59,6 +60,22 @@ NSArray<NSArray<NSNumber *> *> *ENRMSpanLineRects(ENRMPlatformTextView *textView
                                                         @(relativeBox.size.width), @(relativeBox.size.height), @(lineEnd.x) ]];
                                    }];
   return rects;
+}
+
+NSString *ENRMSelectionInWindow(ENRMPlatformTextView *textView, RCTUIView *coordinateView, CGRect *windowRect)
+{
+  *windowRect = CGRectZero;
+  NSRange range = textView.selectedRange;
+  if (range.location == NSNotFound || range.length == 0 || NSMaxRange(range) > textView.textStorage.length)
+    return @"";
+  CGRect box = CGRectNull;
+  for (NSArray<NSNumber *> *line in ENRMSpanLineRects(textView, range, coordinateView)) {
+    box = CGRectUnion(box, CGRectMake(line[0].doubleValue, line[1].doubleValue, line[2].doubleValue, line[3].doubleValue));
+  }
+  if (CGRectIsNull(box))
+    return @"";
+  *windowRect = [coordinateView convertRect:box toView:nil];
+  return ENRMStringByExpandingLinkPills([textView.textStorage attributedSubstringFromRange:range]) ?: @"";
 }
 
 NSString *ENRMSpanRectsJSON(NSArray<NSArray<NSNumber *> *> *rects)

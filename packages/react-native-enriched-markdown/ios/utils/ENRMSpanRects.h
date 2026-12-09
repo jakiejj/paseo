@@ -10,6 +10,10 @@ NSRange ENRMFindQuote(NSString *text, NSString *quote, NSInteger occurrence);
 /// Empty when the range is not inside the text or has no glyphs.
 NSArray<NSArray<NSNumber *> *> *ENRMSpanLineRects(ENRMPlatformTextView *textView, NSRange range, RCTUIView *coordinateView);
 
+/// The selected text of `textView` (link pills expanded, as the edit menu's items read it) and the box around its
+/// line boxes in window coordinates. Empty text and `CGRectZero` when nothing with glyphs is selected.
+NSString *ENRMSelectionInWindow(ENRMPlatformTextView *textView, RCTUIView *coordinateView, CGRect *windowRect);
+
 /// JSON for the `lines` field of `onRequestSpanRectsResult`: an array of [x, y, width, height, lineRight].
 NSString *ENRMSpanRectsJSON(NSArray<NSArray<NSNumber *> *> *rects);
 

@@ -98,6 +98,7 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
   streamingConfig,
   spoilerOverlay = 'particles',
   contextMenuItems,
+  onTextSelectionChange,
   linkContextMenuItems,
   imageRequestHeaders,
   linkPillContent,
@@ -158,6 +159,32 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
     text: item.text,
     icon: item.icon
   })), [contextMenuItems]);
+  const onTextSelectionChangeRef = useRef(onTextSelectionChange);
+  onTextSelectionChangeRef.current = onTextSelectionChange;
+  const handleTextSelectionChange = useCallback(event => {
+    const {
+      selectedText,
+      selectionStart,
+      selectionEnd,
+      x,
+      y,
+      width,
+      height
+    } = event.nativeEvent;
+    onTextSelectionChangeRef.current?.({
+      text: selectedText,
+      selection: {
+        start: selectionStart,
+        end: selectionEnd
+      },
+      rect: {
+        x,
+        y,
+        width,
+        height
+      }
+    });
+  }, []);
   const linkContextMenuItemsRef = useRef(linkContextMenuItems);
   linkContextMenuItemsRef.current = linkContextMenuItems;
   // Callbacks change on most renders; native only needs to hear about the menus
@@ -375,6 +402,9 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
     spoilerOverlay,
     style: containerStyle,
     contextMenuItems: nativeContextMenuItems,
+    // Only iOS reports selection changes; elsewhere the items stay in the menu.
+    customSelectionActions: Platform.OS === 'ios' && onTextSelectionChange != null,
+    onTextSelectionChange: handleTextSelectionChange,
     linkContextMenuItems: nativeLinkContextMenuItems,
     onLinkContextMenuItemPress: handleLinkContextMenuItemPress,
     imageRequestHeaders: nativeImageRequestHeaders,

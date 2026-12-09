@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildSelectionMenu } from "./actions";
+import { buildSelectionMenu, replySelectionFromEvent } from "./actions";
 
 const event = (text: string, start = 0) => ({
   text,
@@ -52,5 +52,45 @@ describe("buildSelectionMenu", () => {
       quote: "Quote",
     });
     expect(menu).toBeUndefined();
+  });
+});
+
+describe("replySelectionFromEvent", () => {
+  const rect = { x: 10, y: 300, width: 120, height: 40 };
+
+  it("carries the selected text, the message and the window box", () => {
+    const selection = replySelectionFromEvent(
+      { text: "some text", selection: { start: 0, end: 9 }, rect },
+      "m1",
+    );
+    expect(selection).toEqual({
+      messageId: "m1",
+      markdown: "some text",
+      occurrence: undefined,
+      rect,
+    });
+  });
+
+  it("carries the occurrence of the selection when the reply source is known", () => {
+    const source = "Say yes to **yes** and yes.";
+    const selection = replySelectionFromEvent(
+      { text: "yes", selection: { start: 19, end: 22 }, rect },
+      "m1",
+      source,
+    );
+    expect(selection?.occurrence).toBe(2);
+  });
+
+  it("is null for an empty, blank or unplaced selection", () => {
+    const empty = { x: 0, y: 0, width: 0, height: 0 };
+    expect(
+      replySelectionFromEvent({ text: "", selection: { start: 0, end: 0 }, rect: empty }, "m1"),
+    ).toBeNull();
+    expect(
+      replySelectionFromEvent({ text: "  ", selection: { start: 0, end: 2 }, rect }, "m1"),
+    ).toBeNull();
+    expect(
+      replySelectionFromEvent({ text: "yes", selection: { start: 0, end: 3 }, rect: empty }, "m1"),
+    ).toBeNull();
   });
 });

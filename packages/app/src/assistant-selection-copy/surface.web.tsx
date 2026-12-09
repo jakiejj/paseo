@@ -11,14 +11,17 @@ import {
 } from "react";
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import TextQuote from "lucide-react-native/icons/text-quote";
-import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
 import { QuoteReplyInput } from "./quote-reply-input";
 import type { QuoteSelection, SubmitQuoteReply } from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
-import { QUICK_EMOJIS } from "./quote";
+import {
+  QUOTE_BAR_HALF_WIDTH,
+  REACT_BAR_HALF_WIDTH,
+  SELECTION_BAR_HEIGHT,
+  SelectionActionBar,
+} from "./selection-bar";
+import { placeSelectionBar } from "./selection-bar-placement";
 
 // Where a quote's reply input sits: after the span's last line, as a reaction's chips do.
 const QUOTE_REPLY_WIDTH = 320;
@@ -37,17 +40,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
   },
 }));
-
-const barStyle = { flexDirection: "row", alignItems: "center", gap: 4 } as const;
-
-function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: string) => void }) {
-  const press = useCallback(() => onReact(emoji), [emoji, onReact]);
-  return (
-    <Button size="sm" variant="ghost" onPress={press} accessibilityLabel={emoji}>
-      {emoji}
-    </Button>
-  );
-}
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
@@ -72,11 +64,8 @@ interface QuoteAnchor {
 }
 
 const DISPLAY_CONTENTS: CSSProperties = { display: "contents" };
-// Room the Quote button needs above the selection before it flips below it.
-const QUOTE_BUTTON_CLEARANCE = 36;
-const QUOTE_BUTTON_HALF_WIDTH = 44;
-// With the emoji row beside Quote, the bar is wider.
-const REACT_BAR_HALF_WIDTH = 150;
+// Room the bar needs above the selection before it flips below it.
+const SELECTION_BAR_CLEARANCE = 36;
 const MESSAGE_ID_SELECTOR = "[data-assistant-message-id]";
 
 /** A quote whose reply is being typed: the span it quotes stays live, and the input sits at its end. */
@@ -158,7 +147,6 @@ export function AssistantSelectionCopySurface({
   onQuote,
   onReact,
 }: AssistantSelectionCopySurfaceProps) {
-  const { t } = useTranslation();
   const hostRef = useRef<View>(null);
   const [anchor, setAnchor] = useState<QuoteAnchor | null>(null);
   const [draft, setDraft] = useState<QuoteDraft | null>(null);
@@ -198,15 +186,26 @@ export function AssistantSelectionCopySurface({
       }
       const rect = range.getBoundingClientRect();
       const box = host.getBoundingClientRect();
-      const above = rect.top - box.top - QUOTE_BUTTON_CLEARANCE;
-      const center = rect.left - box.left + rect.width / 2;
-      const halfWidth = onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BUTTON_HALF_WIDTH;
+      const placement = placeSelectionBar({
+        selection: {
+          top: rect.top - box.top,
+          bottom: rect.bottom - box.top,
+          left: rect.left - box.left,
+          right: rect.right - box.left,
+        },
+        host: { width: box.width, height: box.height },
+        halfWidth: onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH,
+        barHeight: SELECTION_BAR_HEIGHT,
+        above: SELECTION_BAR_CLEARANCE,
+        below: 4,
+        prefer: "above",
+      });
       setAnchor({
         markdown: content.plainText,
         messageId: selectedMessageId(range),
         occurrence: occurrenceOfSelection(range, content.plainText),
-        top: above >= 0 ? above : rect.bottom - box.top + 4,
-        left: Math.min(Math.max(center, halfWidth), Math.max(box.width - halfWidth, halfWidth)),
+        top: placement.top,
+        left: placement.center,
       });
     });
   }, [onQuote, onReact]);
@@ -339,18 +338,10 @@ export function AssistantSelectionCopySurface({
         ) : null}
         {anchor ? (
           <div onMouseDown={keepSelection} style={anchorStyle}>
-            <View style={barStyle}>
-              {onQuote ? (
-                <Button size="sm" leftIcon={TextQuote} onPress={handleQuote}>
-                  {t("message.actions.quote")}
-                </Button>
-              ) : null}
-              {onReact && anchor.messageId
-                ? QUICK_EMOJIS.map((emoji) => (
-                    <EmojiButton key={emoji} emoji={emoji} onReact={handleReact} />
-                  ))
-                : null}
-            </View>
+            <SelectionActionBar
+              onQuote={onQuote ? handleQuote : undefined}
+              onReact={onReact && anchor.messageId ? handleReact : undefined}
+            />
           </div>
         ) : null}
       </View>

@@ -126,6 +126,9 @@ typedef NS_OPTIONS(NSUInteger, ENRMDirtyFlags) {
   ENRMLinkContextMenus *_linkContextMenus;
   NSArray<NSString *> *_contextMenuItemTexts;
   NSArray<NSString *> *_contextMenuItemIcons;
+  BOOL _customSelectionActions;
+  // The text view whose selection was reported last; only it reports the selection gone.
+  __weak ENRMPlatformTextView *_selectionReporter;
   ENRMSelectionMenuConfig _selectionMenuConfig;
   ENRMSelectionMenuLabels _selectionMenuLabels;
 
@@ -737,6 +740,7 @@ typedef NS_OPTIONS(NSUInteger, ENRMDirtyFlags) {
     _contextMenuItemTexts = ENRMContextMenuTextsFromItems(newViewProps.contextMenuItems);
     _contextMenuItemIcons = ENRMContextMenuIconsFromItems(newViewProps.contextMenuItems);
   }
+  _customSelectionActions = newViewProps.customSelectionActions;
 
   _selectionMenuLabels = ENRMParseSelectionMenuLabels(newViewProps.selectionMenuConfig);
   _selectionMenuConfig =
@@ -878,6 +882,8 @@ typedef NS_OPTIONS(NSUInteger, ENRMDirtyFlags) {
   _linkContextMenus.entries = @[];
   _contextMenuItemTexts = nil;
   _contextMenuItemIcons = nil;
+  _customSelectionActions = NO;
+  _selectionReporter = nil;
   _fontScaleObserver.allowFontScaling = resetProps->allowFontScaling;
   _accessibilityLabels = nil;
   _accessibilityElements = nil;
@@ -987,6 +993,33 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
     });
 }
 
+#if !TARGET_OS_OSX
+- (void)textViewDidChangeSelection:(UITextView *)textView
+{
+  if (!_customSelectionActions)
+    return;
+  auto emitter = std::static_pointer_cast<EnrichedMarkdownTextEventEmitter const>(_eventEmitter);
+  if (!emitter)
+    return;
+  CGRect box = CGRectZero;
+  NSString *text = ENRMSelectionInWindow(textView, self, &box);
+  NSRange range = textView.selectedRange;
+  BOOL selected = text.length > 0;
+  if (!selected && _selectionReporter != textView)
+    return;
+  _selectionReporter = selected ? textView : nil;
+  emitter->onTextSelectionChange({
+      .selectedText = std::string(text.UTF8String ?: ""),
+      .selectionStart = selected ? (int)range.location : 0,
+      .selectionEnd = selected ? (int)NSMaxRange(range) : 0,
+      .x = box.origin.x,
+      .y = box.origin.y,
+      .width = box.size.width,
+      .height = box.size.height,
+  });
+}
+#endif
+
 - (void)updateEventEmitter:(const facebook::react::EventEmitter::Shared &)eventEmitter
 {
   [super updateEventEmitter:eventEmitter];
@@ -1093,8 +1126,11 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
                                 selectionStart:selectionStart
                                   selectionEnd:selectionEnd];
       };
+  // With custom selection actions the app shows them itself, next to the selection.
   NSMutableArray<UIAction *> *customActions =
-      ENRMBuildContextMenuActions(_contextMenuItemTexts, _contextMenuItemIcons, textView, range, handler);
+      _customSelectionActions
+          ? nil
+          : ENRMBuildContextMenuActions(_contextMenuItemTexts, _contextMenuItemIcons, textView, range, handler);
 
   return buildEditMenuForSelection(textView.attributedText, range, _cachedMarkdown, _config, suggestedActions,
                                    customActions, _selectionMenuConfig);
