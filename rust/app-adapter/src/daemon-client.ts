@@ -2709,6 +2709,7 @@ class AdapterDaemonClient {
       enabled: true,
       models: toModelDefinitions(p.id, p.models),
       modes: toModes(p.modes),
+      ...(p.default_mode ? { defaultModeId: p.default_mode } : {}),
       fetchedAt: this.providersFetchedAt ?? undefined,
     };
   }

@@ -79,6 +79,13 @@ pub struct Choice {
     pub thinking_options: Vec<Choice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_thinking_option_id: Option<String>,
+    /// Modes only: the app's icon name for the mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Modes only: the app's color tier for the mode (`dangerous` for one that approves
+    /// without asking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_tier: Option<String>,
 }
 
 impl Choice {
@@ -108,6 +115,11 @@ pub struct ProviderInfo {
     pub diagnostic: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
+    /// The mode new agents start in, when the provider's plugin declares one (its default
+    /// unattended mode, `ProviderPlugin::auto_accept_mode`). The modes' `is_default` only says
+    /// what a session last reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
 }
 
 struct Provider {
@@ -128,6 +140,8 @@ impl From<paseo_plugin::ProviderChoice> for Choice {
         Self {
             description: c.description,
             is_default: c.is_default,
+            icon: c.icon,
+            color_tier: c.color_tier,
             ..Choice::new(&c.id, &c.name)
         }
     }
@@ -490,6 +504,13 @@ impl Providers {
                 if cat.modes.is_empty() {
                     cat.modes = p.fallback.modes.clone();
                 }
+                let mut default_mode = None;
+                if let Some(auto) = p.plugin.as_ref().and_then(|p| p.auto_accept_mode()) {
+                    if auto.mode.is_default {
+                        default_mode = Some(auto.mode.id.clone());
+                    }
+                    with_auto_accept(&mut cat.modes, auto);
+                }
                 ProviderInfo {
                     id: id.clone(),
                     name: p.name.clone(),
@@ -497,10 +518,24 @@ impl Providers {
                     diagnostic,
                     models: cat.models,
                     modes: cat.modes,
+                    default_mode,
                 }
             })
             .collect()
     }
+}
+
+/// The provider's modes with its unattended mode added (TS `autoAcceptMode`): last, and the
+/// default when the plugin makes it one.
+fn with_auto_accept(modes: &mut Vec<Choice>, auto: paseo_plugin::AutoAcceptMode) {
+    let mode: Choice = auto.mode.into();
+    modes.retain(|m| m.id != mode.id);
+    if mode.is_default {
+        for m in modes.iter_mut() {
+            m.is_default = false;
+        }
+    }
+    modes.push(mode);
 }
 
 /// What a plugin's status check gets: `command` resolved to a path, and the

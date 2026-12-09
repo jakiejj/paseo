@@ -89,6 +89,24 @@ pub struct ProviderChoice {
     /// What a new session starts with.
     #[serde(default)]
     pub is_default: bool,
+    /// Modes only: the app's icon name (`ShieldOff`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Modes only: the app's color tier (`dangerous`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_tier: Option<String>,
+}
+
+/// An unattended mode the daemon adds to the provider's own modes
+/// ([`ProviderPlugin::auto_accept_mode`]). The session runs in `native_mode`, and the daemon
+/// approves ACP permission requests that offer `allow_once` without asking. Elicitations
+/// (questions) are still asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoAcceptMode {
+    /// The mode as listed. `is_default`: new sessions start in it.
+    pub mode: ProviderChoice,
+    /// The adapter's mode the session runs in meanwhile.
+    pub native_mode: String,
 }
 
 impl ProviderChoice {
@@ -213,6 +231,12 @@ pub trait ProviderPlugin: Send + Sync {
     /// ready once this long passes without an update. `None` (the default) takes the response as
     /// the end of the replay.
     fn load_replay_quiet_period(&self) -> Option<Duration> {
+        None
+    }
+
+    /// An unattended mode that approves `allow_once` permission requests (TS `autoAcceptMode`);
+    /// none by default.
+    fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {
         None
     }
 

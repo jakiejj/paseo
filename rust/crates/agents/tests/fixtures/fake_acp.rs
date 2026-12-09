@@ -52,6 +52,8 @@
 //! handles `session/set_config_option` for both. `$FAKE_ACP_MODE_OPTION`
 //! adds the mode as a `mode` select too (like claude-agent-acp).
 //! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
+//! `$FAKE_ACP_PERMISSION_ON_SET_MODE` makes `session/set_mode` send a
+//! `session/request_permission` 300ms before its reply, without awaiting it.
 //! `--version` prints `$FAKE_ACP_VERSION` (default 1.5.18) and exits, as
 //! `agy --version` does.
 //! `$FAKE_ACP_STEERING` advertises the steering extension (`_meta.steering`)
@@ -729,6 +731,24 @@ impl Fake {
                 "session/set_mode" => {
                     self.mode = p["modeId"].as_str().unwrap_or_default().to_string();
                     let sid = p["sessionId"].as_str().unwrap_or_default();
+                    if std::env::var_os("FAKE_ACP_PERMISSION_ON_SET_MODE").is_some() {
+                        // Already in the new mode, before the reply: ask, and
+                        // don't wait for the answer.
+                        let n = self.next_id;
+                        self.next_id += 1;
+                        send(
+                            &json!({"jsonrpc": "2.0", "id": n, "method": "session/request_permission", "params": {
+                                "sessionId": sid,
+                                "toolCall": {"toolCallId": "mode_switch_call", "title": "Run ls",
+                                             "kind": "execute", "status": "pending"},
+                                "options": [
+                                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                                ],
+                            }}),
+                        );
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
                     update(
                         sid,
                         json!({"sessionUpdate": "current_mode_update", "currentModeId": p["modeId"]}),

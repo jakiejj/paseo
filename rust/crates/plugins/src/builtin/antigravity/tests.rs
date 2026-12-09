@@ -55,6 +55,24 @@ fn keeps_relayed_subagent_calls_out_and_waits_for_the_load_replay() {
     );
 }
 
+/// TS `autoAcceptMode` in `createAntigravityProvider`.
+#[test]
+fn full_access_is_the_default_unattended_mode_over_agy_default() {
+    let auto = provider()
+        .auto_accept_mode()
+        .expect("Antigravity has Full access");
+    assert_eq!(auto.native_mode, "default");
+    assert_eq!(auto.mode.id, "full-access");
+    assert_eq!(auto.mode.name, "Full access");
+    assert_eq!(
+        auto.mode.description.as_deref(),
+        Some("Approve tool requests without asking.")
+    );
+    assert!(auto.mode.is_default);
+    assert_eq!(auto.mode.icon.as_deref(), Some("ShieldOff"));
+    assert_eq!(auto.mode.color_tier.as_deref(), Some("dangerous"));
+}
+
 /// A fake `agy` shell script in a temp dir. Every run appends its arguments to `requests.log`.
 struct Fake {
     _dir: tempfile::TempDir,

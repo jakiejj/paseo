@@ -259,12 +259,37 @@ async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()>
     Ok(())
 }
 
+/// [`antigravity_home`] whose fake agy logs every message it receives to `acp.log`.
+fn antigravity_logged_home() -> anyhow::Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("repo"))?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\nenv = {{ FAKE_ACP_LOG = {:?} }}\n",
+            dir.path().join("acp.log")
+        ),
+    )?;
+    Ok(dir)
+}
+
+/// The answers the fake agy got to its `session/request_permission`s.
+fn permission_answers(home: &Path) -> Vec<Value> {
+    read_log(home)
+        .into_iter()
+        .filter(|m| m.get("method").is_none() && m["result"]["outcome"].is_object())
+        .map(|m| m["result"]["outcome"].clone())
+        .collect()
+}
+
 /// agy 1.5.21 relays a subagent's approval-gated tool call onto the parent session as
 /// `<child-session-uuid>:<call-id>`. It stays off the parent's timeline, yet still backs the
-/// permission it asks for. TS: "keeps relayed subagent tool calls off the parent timeline".
-#[tokio::test]
-async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::Result<()> {
-    let dir = antigravity_home("")?;
+/// permission it asks for (`default` mode) or is approved unasked (Full access). TS: "keeps
+/// relayed subagent tool calls off the parent timeline in $mode mode".
+async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
+    let asks = mode == "default";
+    let dir = antigravity_logged_home()?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     let call = |method: &'static str, params: Value| {
         let ctx = ctx.clone();
@@ -272,33 +297,46 @@ async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::R
     };
     let agent = call(
         "agent.create",
-        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "Delegate and relay"}),
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "Delegate and relay",
+               "mode": mode}),
     )
     .await?;
     let id = agent["id"].clone();
-    let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
-    assert_eq!(blocked["status"], "blocked");
-    let items: Vec<TimelineItem> =
-        serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
-    let perm = items
-        .iter()
-        .find(|i| i.kind == TimelineKind::Permission)
-        .ok_or_else(|| anyhow::anyhow!("no permission: {items:?}"))?;
-    // The request sent only the call's id: the rest is the relayed call's own data.
-    assert_eq!(perm.data["title"], "Run cat /etc/hostname");
-    assert_eq!(perm.data["kind"], "execute");
-    assert_eq!(perm.data["input"]["CommandLine"], "cat /etc/hostname");
-    let request_id = perm.data["request_id"].clone();
-    call(
-        "agent.permission.respond",
-        json!({"id": id, "request_id": request_id, "option_id": "allow_once"}),
-    )
-    .await?;
+    if asks {
+        let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+        assert_eq!(blocked["status"], "blocked");
+        let items: Vec<TimelineItem> =
+            serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
+        let perm = items
+            .iter()
+            .find(|i| i.kind == TimelineKind::Permission)
+            .ok_or_else(|| anyhow::anyhow!("no permission: {items:?}"))?;
+        // The request sent only the call's id: the rest is the relayed call's own data.
+        assert_eq!(perm.data["title"], "Run cat /etc/hostname");
+        assert_eq!(perm.data["kind"], "execute");
+        assert_eq!(perm.data["input"]["CommandLine"], "cat /etc/hostname");
+        let request_id = perm.data["request_id"].clone();
+        call(
+            "agent.permission.respond",
+            json!({"id": id, "request_id": request_id, "option_id": "allow_once"}),
+        )
+        .await?;
+    }
     let done = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
     assert_eq!(done["status"], "idle");
+    assert_eq!(done["mode"], mode);
+    assert_eq!(
+        permission_answers(dir.path()),
+        [json!({"outcome": "selected", "optionId": "allow_once"})]
+    );
 
     let items: Vec<TimelineItem> =
         serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
+    assert_eq!(
+        items.iter().any(|i| i.kind == TimelineKind::Permission),
+        asks,
+        "{items:?}"
+    );
     let calls: Vec<&str> = items
         .iter()
         .filter(|i| i.kind == TimelineKind::ToolCall)
@@ -314,13 +352,213 @@ async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::R
         text,
         "Compare against [local.txt](file:///tmp/agy-probe-11541/local.txt) after `SIGINT`."
     );
-    // The permission item ends the first part of the reply (TS shows permissions outside the
-    // timeline, so its reply stays one message). The relayed call adds no further split.
+    // A permission item ends the first part of the reply (TS shows permissions outside the
+    // timeline, so its reply stays one message). The relayed call adds no split of its own.
     let messages = items
         .iter()
         .filter(|i| i.kind == TimelineKind::AssistantMessage)
         .count();
-    assert_eq!(messages, 2, "{items:?}");
+    assert_eq!(messages, if asks { 2 } else { 1 }, "{items:?}");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::Result<()> {
+    relayed_subagent_call("default").await
+}
+
+#[tokio::test]
+async fn antigravity_relayed_subagent_calls_are_approved_in_full_access() -> anyhow::Result<()> {
+    relayed_subagent_call("full-access").await
+}
+
+/// Antigravity's Full access (TS `autoAcceptMode`): listed last and as the default, with the
+/// app's danger styling; a new agent starts in it with agy in its `default` mode. It approves
+/// `allow_once` unasked, still asks questions, and is entered or left only between turns.
+#[tokio::test]
+async fn antigravity_full_access_mode() -> anyhow::Result<()> {
+    let dir = antigravity_logged_home()?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { call_as(&ctx, &phone(), method, params).await }
+    };
+    let agent = call(
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "needs permission"}),
+    )
+    .await?;
+    let id = agent["id"].clone();
+    let done = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(done["status"], "idle");
+    assert_eq!(done["mode"], "full-access");
+    assert_eq!(
+        permission_answers(dir.path()),
+        [json!({"outcome": "selected", "optionId": "allow"})]
+    );
+
+    let list = call("provider.list", json!({ "probe": false })).await?;
+    let entry = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["id"] == "antigravity")
+        .cloned()
+        .unwrap_or_default();
+    // The app starts new agents in it too (`defaultModeId`).
+    assert_eq!(entry["default_mode"], "full-access");
+    let modes = entry["modes"].clone();
+    assert_eq!(
+        modes,
+        json!([
+            {"id": "default", "name": "Default"},
+            {"id": "plan", "name": "Plan"},
+            {"id": "full-access", "name": "Full access",
+             "description": "Approve tool requests without asking.", "is_default": true,
+             "icon": "ShieldOff", "color_tier": "dangerous"},
+        ])
+    );
+
+    // Questions are still asked.
+    call("agent.prompt", json!({"id": id, "text": "question"})).await?;
+    let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(blocked["status"], "blocked");
+    // Not while a permission waits, nor while a turn runs.
+    let refused = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    call("agent.cancel", json!({"id": id})).await?;
+    call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    call("agent.prompt", json!({"id": id, "text": "hang"})).await?;
+    let home = dir.path().to_path_buf();
+    // The create prompt, "question", then "hang".
+    until("hang prompt", || {
+        read_log(&home)
+            .iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .count()
+            == 3
+    })
+    .await?;
+    let refused = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    call("agent.cancel", json!({"id": id})).await?;
+    call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+
+    // Between turns: out of it and back. Out of it, permissions are asked.
+    let left = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await?;
+    assert_eq!(left["mode"], "plan");
+    let back = call("agent.set_mode", json!({"id": id, "mode": "full-access"})).await?;
+    assert_eq!(back["mode"], "full-access");
+    let set: Vec<Value> = read_log(dir.path())
+        .into_iter()
+        .filter(|m| m["method"] == "session/set_mode")
+        .map(|m| m["params"]["modeId"].clone())
+        .collect();
+    assert_eq!(set, [json!("plan"), json!("default")]);
+    call("agent.set_mode", json!({"id": id, "mode": "default"})).await?;
+    call(
+        "agent.prompt",
+        json!({"id": id, "text": "needs permission"}),
+    )
+    .await?;
+    let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(blocked["status"], "blocked");
+    assert_eq!(permission_answers(dir.path()).len(), 1);
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// agy can ask for a permission while `session/set_mode` is still on its way back: the session
+/// already runs in the new mode, so Full access must not approve it.
+#[tokio::test]
+async fn antigravity_full_access_approves_nothing_while_leaving() -> anyhow::Result<()> {
+    let dir = antigravity_home("FAKE_ACP_PERMISSION_ON_SET_MODE = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { call_as(&ctx, &phone(), method, params).await }
+    };
+    let agent = call(
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hi"}),
+    )
+    .await?;
+    let id = agent["id"].clone();
+    let done = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
+    assert_eq!(done["mode"], "full-access");
+    let left = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await?;
+    assert_eq!(left["mode"], "plan");
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(call("agent.timeline.get", json!({"id": id})).await?)?;
+    let perm = items
+        .iter()
+        .find(|i| i.kind == TimelineKind::Permission)
+        .ok_or_else(|| anyhow::anyhow!("approved unasked: {items:?}"))?;
+    assert_eq!(perm.data["title"], "Run ls");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// An agent's Antigravity child on another provider starts in Full access, the default, as a
+/// new agent does (TS `applyInitialConfig`).
+#[tokio::test]
+async fn antigravity_child_starts_in_full_access() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir(dir.path().join("repo"))?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\n[agents.providers.fake]\ncommand = {bin:?}\nname = \"Fake\"\n"
+        ),
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let parent = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hi", "mode": "default"}),
+    )
+    .await?;
+    let parent_id = parent["id"].as_str().unwrap_or_default().to_string();
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": parent_id, "timeout_ms": 10_000}),
+    )
+    .await?;
+    let me = Caller::Agent {
+        name: "agent".into(),
+        agent_id: parent_id.clone(),
+        workspace_id: WS.into(),
+        host: ctx.host_id.clone(),
+    };
+    let child = call_as(
+        &ctx,
+        &me,
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hi"}),
+    )
+    .await?;
+    let done = call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": child["id"], "timeout_ms": 10_000}),
+    )
+    .await?;
+    assert!(
+        done["parent"]
+            .as_str()
+            .is_some_and(|p| p.ends_with(&parent_id)),
+        "{done}"
+    );
+    assert_eq!(done["mode"], "full-access");
     ctx.cancel.cancel();
     paseo_agents::shutdown(&ctx).await;
     Ok(())

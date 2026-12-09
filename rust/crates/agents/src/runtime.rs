@@ -4,7 +4,7 @@
 //! Lock rule: never hold `st` across an ACP request. The adapter's reader task
 //! needs `st` to handle the notifications that precede every response.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -379,6 +379,9 @@ struct State {
     /// is dropped until the next prompt; only session state updates
     /// ([`is_state_update`]) apply (TS `replayWindow = "skip"`).
     skip_replay: bool,
+    /// A mode switch is under way: the unattended mode approves nothing until
+    /// it is done (`AgentRt::set_mode`).
+    unattended_paused: bool,
     token: Option<String>,
     /// Bumped by archive, so an adapter start racing it can tell.
     epoch: u64,
@@ -534,6 +537,7 @@ impl AgentRt {
                 drop_updates: false,
                 last_update: Instant::now(),
                 skip_replay: false,
+                unattended_paused: false,
                 token: None,
                 epoch: 0,
                 flush_scheduled: false,
@@ -2142,8 +2146,20 @@ impl AgentRt {
             .await?;
         // The merged catalog: an adapter may omit the lists on `session/load`.
         let Catalog { models, modes } = self.providers.catalog(&agent.provider);
+        // The unattended mode (`ProviderPlugin::auto_accept_mode`) runs the
+        // session in its native mode. An agent created without a mode starts in
+        // it when it is the default, children included (TS
+        // `applyInitialConfig`). `child_mode` leaves a child without a mode only
+        // when it runs on another provider than its parent.
+        let auto = self.auto_accept(&agent.provider);
+        let wanted_mode = agent.mode.clone().or_else(|| {
+            auto.as_ref()
+                .filter(|a| a.mode.is_default)
+                .map(|a| a.mode.id.clone())
+        });
+        let native_want = native_mode(auto.as_ref(), wanted_mode.clone());
         // Apply what was asked for at create (or set while no process ran).
-        if let Some(want) = &agent.mode
+        if let Some(want) = &native_want
             && cur_mode.as_ref() != Some(want)
             && modes.iter().any(|m| &m.id == want)
         {
@@ -2251,8 +2267,8 @@ impl AgentRt {
         // A child runs in the mode it was created with or not at all: any
         // other could skip the permission prompts its parent runs under.
         if agent.parent.is_some()
-            && let Some(want) = &agent.mode
-            && let Some(cur) = cur_mode.as_ref().filter(|c| *c != want)
+            && let Some(want) = native_mode(auto.as_ref(), agent.mode.clone())
+            && let Some(cur) = cur_mode.as_ref().filter(|c| **c != want)
         {
             let msg = format!("This agent must run in mode {want}, but its session is in {cur}");
             self.system(&msg).await;
@@ -2295,6 +2311,7 @@ impl AgentRt {
         store::save_config_options(&self.ctx, &agent.id, &opts).await?;
         st.config_options = opts;
         let sid = session_id.clone();
+        let cur_mode = cur_mode.map(|m| shown_mode(auto.as_ref(), wanted_mode.as_deref(), m));
         self.update(&mut st, |a| {
             a.session_id = Some(sid);
             a.capabilities = capabilities;
@@ -2510,6 +2527,9 @@ impl AgentRt {
     }
 
     async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {
+        if let Some(option) = self.auto_approval(&params).await {
+            return Ok(json!({"outcome": {"outcome": "selected", "optionId": option}}));
+        }
         let withdrawn = crate::acp::request_withdrawn();
         let Some((request_id, rx)) = self.open_permission(&params, None, withdrawn.clone()).await
         else {
@@ -2518,6 +2538,38 @@ impl AgentRt {
         let outcome =
             answer_or_withdrawn(rx, &withdrawn, self.withdraw_permission(&request_id)).await?;
         Ok(json!({"outcome": outcome.unwrap_or_else(cancelled_outcome)}))
+    }
+
+    /// The option to approve `params` (a `session/request_permission`) with,
+    /// unasked: the agent is in its provider's unattended mode, the request
+    /// is for its own session, the turn is not being cancelled, and the
+    /// request offers `allow_once` among allow options of distinct kinds (TS
+    /// `autoAcceptMode`). Elicitations never come here.
+    async fn auto_approval(&self, params: &Value) -> Option<String> {
+        let st = self.st.lock().await;
+        let auto = self.auto_accept(&st.agent.provider)?;
+        let live = st.live.as_ref()?;
+        if st.agent.mode.as_deref() != Some(auto.mode.id.as_str())
+            || params["sessionId"].as_str() != Some(live.session_id.as_str())
+            || (st.busy && st.cancelled)
+            || st.agent.archived
+            || st.unattended_paused
+        {
+            return None;
+        }
+        let allow: Vec<&Value> = params["options"]
+            .as_array()?
+            .iter()
+            .filter(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("allow")))
+            .collect();
+        let kinds: HashSet<&str> = allow.iter().filter_map(|o| o["kind"].as_str()).collect();
+        if kinds.len() != allow.len() {
+            return None;
+        }
+        let once = allow.iter().find(|o| o["kind"] == "allow_once")?;
+        let option = once["optionId"].as_str()?.to_string();
+        tracing::info!(agent = %st.agent.id, provider = %st.agent.provider, option = %option, mode = %auto.mode.id, "permission approved by the unattended mode");
+        Some(option)
     }
 
     /// Push the permission item of `params` (as `session/request_permission`
@@ -2728,7 +2780,39 @@ impl AgentRt {
     }
 
     pub async fn set_mode(&self, mode: &str) -> ApiResult<Agent> {
-        self.set_choice("mode", mode, |a, v| a.mode = Some(v)).await
+        let Some(auto) = self.auto_accept(&self.agent().provider) else {
+            return self.set_choice("mode", mode, |a, v| a.mode = Some(v)).await;
+        };
+        // Into or out of the unattended mode only between turns: a running
+        // turn or a waiting permission was started under the other rules.
+        {
+            let mut st = self.st.lock().await;
+            let unattended = st.agent.mode.as_deref() == Some(auto.mode.id.as_str());
+            if unattended != (mode == auto.mode.id) && (st.busy || !st.perm_items.is_empty()) {
+                return Err(ApiError::failed_precondition(format!(
+                    "Finish or stop the current turn before switching to or from {}.",
+                    auto.mode.name
+                )));
+            }
+            // Until the switch is done the session may already run in the new
+            // mode while `agent.mode` still names the unattended one: approve
+            // nothing meanwhile (TS turns `autoAccept` off before switching).
+            st.unattended_paused = true;
+        }
+        let native = native_mode(Some(&auto), Some(mode.to_string())).unwrap_or_default();
+        let shown = mode.to_string();
+        let r = self
+            .set_choice("mode", &native, move |a, _| a.mode = Some(shown))
+            .await;
+        self.st.lock().await.unattended_paused = false;
+        r
+    }
+
+    /// The provider's unattended mode (`ProviderPlugin::auto_accept_mode`).
+    fn auto_accept(&self, provider: &str) -> Option<paseo_plugin::AutoAcceptMode> {
+        self.providers
+            .plugin(provider)
+            .and_then(|p| p.auto_accept_mode())
     }
 
     pub async fn set_model(&self, model: &str) -> ApiResult<Agent> {
@@ -2899,6 +2983,8 @@ impl AgentRt {
             }
         }
         st.config_options = opts;
+        let auto = self.auto_accept(&st.agent.provider);
+        let mode = mode.map(|m| shown_mode(auto.as_ref(), st.agent.mode.as_deref(), m));
         if mode.is_some() || model.is_some() {
             self.update(st, |a| {
                 if mode.is_some() {
@@ -3348,6 +3434,35 @@ fn is_state_update(kind: &str) -> bool {
     )
 }
 
+/// The adapter mode a session runs in for the agent mode `mode`: the
+/// unattended mode's native mode for it, else `mode` itself.
+fn native_mode(
+    auto: Option<&paseo_plugin::AutoAcceptMode>,
+    mode: Option<String>,
+) -> Option<String> {
+    match (auto, mode) {
+        (Some(a), Some(m)) if m == a.mode.id => Some(a.native_mode.clone()),
+        (_, m) => m,
+    }
+}
+
+/// The agent mode to show when the session reports `native`: still the
+/// unattended mode while the agent is in it (`current`) and the session runs
+/// in its native mode; the adapter's own mode otherwise, which also leaves
+/// the unattended mode when the session moved to another one.
+fn shown_mode(
+    auto: Option<&paseo_plugin::AutoAcceptMode>,
+    current: Option<&str>,
+    native: String,
+) -> String {
+    match auto {
+        Some(a) if current == Some(a.mode.id.as_str()) && native == a.native_mode => {
+            a.mode.id.clone()
+        }
+        _ => native,
+    }
+}
+
 fn unreachable_item(agent_id: &str) -> TimelineItem {
     TimelineItem {
         id: String::new(),
@@ -3399,6 +3514,8 @@ impl Handler for AgentRt {
         }
         if update["sessionUpdate"] == "current_mode_update" {
             if let Some(m) = update["currentModeId"].as_str().map(String::from) {
+                let auto = self.auto_accept(&st.agent.provider);
+                let m = shown_mode(auto.as_ref(), st.agent.mode.as_deref(), m);
                 self.update(&mut st, |a| a.mode = Some(m)).await;
             }
             return;

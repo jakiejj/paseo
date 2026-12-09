@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paseo_plugin::{
-    CommandKind, Plugin, PluginInfo, ProviderLaunch, ProviderPlugin, ProviderStatus, ToolCall,
-    ToolCallContext, ToolCallPatch, async_trait,
+    AutoAcceptMode, CommandKind, Plugin, PluginInfo, ProviderChoice, ProviderLaunch,
+    ProviderPlugin, ProviderStatus, ToolCall, ToolCallContext, ToolCallPatch, async_trait,
 };
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -151,6 +151,21 @@ impl ProviderPlugin for Antigravity {
     /// agy streams the loaded session's history after its `session/load` response.
     fn load_replay_quiet_period(&self) -> Option<Duration> {
         Some(LOAD_REPLAY_QUIET)
+    }
+
+    /// Full access, the default: agy runs in its `default` mode and the daemon approves its
+    /// `allow_once` requests (TS `autoAcceptMode`). Its questions are still asked.
+    fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {
+        Some(AutoAcceptMode {
+            mode: ProviderChoice {
+                description: Some("Approve tool requests without asking.".into()),
+                is_default: true,
+                icon: Some("ShieldOff".into()),
+                color_tier: Some("dangerous".into()),
+                ..ProviderChoice::new("full-access", "Full access")
+            },
+            native_mode: "default".into(),
+        })
     }
 
     // COMPAT(antigravityAcpV1DeferredTurn): remove once Antigravity CLI supports ACP v2 state_update.

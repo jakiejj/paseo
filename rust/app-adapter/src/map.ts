@@ -121,6 +121,8 @@ export function toModes(modes: Choice[]): AgentMode[] {
     id: m.id,
     label: m.name,
     ...(m.description ? { description: m.description } : {}),
+    ...(m.icon ? { icon: m.icon } : {}),
+    ...(m.color_tier ? { colorTier: m.color_tier } : {}),
   }));
 }
 

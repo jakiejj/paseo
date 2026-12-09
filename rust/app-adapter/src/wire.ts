@@ -330,6 +330,10 @@ export interface Choice {
   /** Models only: the thinking (reasoning effort) levels. */
   thinking_options?: Choice[];
   default_thinking_option_id?: string;
+  /** Modes only: the app's icon name (`ShieldOff`). Absent from daemons before Full access. */
+  icon?: string;
+  /** Modes only: the app's color tier (`dangerous`). Absent from daemons before Full access. */
+  color_tier?: string;
 }
 
 export interface ProviderInfo {
@@ -338,6 +342,11 @@ export interface ProviderInfo {
   available: boolean;
   models: Choice[];
   modes: Choice[];
+  /**
+   * The mode new agents start in, when the provider's plugin declares one (Antigravity's Full
+   * access). Absent otherwise, and from daemons before it.
+   */
+  default_mode?: string;
 }
 
 /** `file.list` entry; `path` is relative to the workspace root. */

@@ -16,8 +16,9 @@ pub mod usage;
 
 pub use async_trait::async_trait;
 pub use provider::{
-    CommandKind, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin, ProviderPlugins,
-    ProviderStatus, RewindFork, SessionRewind, ToolCall, ToolCallContext, ToolCallPatch,
+    AutoAcceptMode, CommandKind, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
+    ProviderPlugins, ProviderStatus, RewindFork, SessionRewind, ToolCall, ToolCallContext,
+    ToolCallPatch,
 };
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};

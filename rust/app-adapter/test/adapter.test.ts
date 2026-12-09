@@ -11,7 +11,7 @@ import {
 import { createHostChannelTransport } from "../src/hosts";
 import { createPaseoApi } from "../src/index";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
-import { toAgentSnapshot, toProjectDescriptor, toWorkspaceDescriptor } from "../src/map";
+import { toAgentSnapshot, toModes, toProjectDescriptor, toWorkspaceDescriptor } from "../src/map";
 import {
   type Agent,
   FRAME_END,
@@ -114,6 +114,33 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const c of clients.splice(0)) await c.close();
   await daemon.stop();
+});
+
+describe("modes", () => {
+  it("keeps an unattended mode's icon and color tier for the app", () => {
+    expect(
+      toModes([
+        { id: "default", name: "Default" },
+        {
+          id: "full-access",
+          name: "Full access",
+          description: "Approve tool requests without asking.",
+          is_default: true,
+          icon: "ShieldOff",
+          color_tier: "dangerous",
+        },
+      ]),
+    ).toEqual([
+      { id: "default", label: "Default" },
+      {
+        id: "full-access",
+        label: "Full access",
+        description: "Approve tool requests without asking.",
+        icon: "ShieldOff",
+        colorTier: "dangerous",
+      },
+    ]);
+  });
 });
 
 describe("connection", () => {
@@ -1351,6 +1378,44 @@ describe("providers", () => {
     expect(calls("provider.list")).toHaveLength(1);
     await c.refreshProvidersSnapshot();
     expect(calls("provider.list")).toHaveLength(2);
+  });
+
+  it("passes a plugin-declared default mode on as defaultModeId", async () => {
+    daemon.methods.set("provider.list", () => [
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        available: true,
+        models: [],
+        modes: [
+          { id: "default", name: "Default" },
+          {
+            id: "full-access",
+            name: "Full access",
+            is_default: true,
+            icon: "ShieldOff",
+            color_tier: "dangerous",
+          },
+        ],
+        default_mode: "full-access",
+      },
+      // Daemons before default_mode, and providers without a declared default.
+      {
+        id: "claude",
+        name: "Claude",
+        available: true,
+        models: [],
+        modes: [{ id: "default", name: "Default", is_default: true }],
+      },
+    ]);
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providersSnapshot === true);
+    const snap = await c.getProvidersSnapshot();
+    expect(snap.entries.map((e) => [e.provider, e.defaultModeId])).toEqual([
+      ["antigravity", "full-access"],
+      ["claude", undefined],
+    ]);
   });
 });
 
