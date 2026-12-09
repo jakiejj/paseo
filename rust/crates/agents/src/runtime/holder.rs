@@ -25,7 +25,7 @@ use crate::PromptResult;
 pub const DIRECTORY: &str = "agent-holder";
 const RECORD: &str = "endpoint.json";
 const SOCKET: &str = "s";
-const PROTOCOL: u32 = 6;
+const PROTOCOL: u32 = 7;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -43,11 +43,27 @@ struct Hello {
     /// a probe never fences its controller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     probe: bool,
+    /// Who asks for the lease: random per controller, kept across its
+    /// reattaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    controller: Option<String>,
+    /// Reattach after losing the connection: take the lease only while this
+    /// `controller` still holds it, so a reattach never takes it from
+    /// another controller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resume: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct HelloAck {
     protocol: u32,
+    /// The controller lease this holder generation granted last; each
+    /// granted controller hello adds one. A probe changes nothing.
+    #[serde(default)]
+    lease: u64,
+    /// Why a resume hello was refused; no lease changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +102,84 @@ enum Request {
         params: serde_json::Value,
         caller: Caller,
     },
+}
+
+impl Request {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "agent.list",
+            Self::Get { .. } => "agent.get",
+            Self::Permissions { .. } => "agent.permissions",
+            Self::Queue { .. } => "agent.queue",
+            Self::Respond { .. } => "agent.permission.respond",
+            Self::Prompt { .. } => "agent.prompt",
+            Self::Create { .. } => "agent.create",
+        }
+    }
+
+    /// Safe to send again after a lost reply: a read, or a prompt or
+    /// create whose `op` the holder applies once.
+    fn idempotent(&self) -> bool {
+        match self {
+            Self::List { .. }
+            | Self::Get { .. }
+            | Self::Permissions { .. }
+            | Self::Queue { .. } => true,
+            Self::Prompt { op_key, .. } => op_key.is_some(),
+            Self::Create { params, .. } => params.get("op").is_some_and(|op| op.is_string()),
+            Self::Respond { .. } => false,
+        }
+    }
+
+    /// The fault-injection label: the method, and `:<op>` when it has one.
+    fn label(&self) -> String {
+        let op = match self {
+            Self::Prompt { op_key, .. } => op_key.clone(),
+            Self::Create { params, .. } => params
+                .get("op")
+                .and_then(|op| op.as_str())
+                .map(str::to_owned),
+            _ => None,
+        };
+        match op {
+            Some(op) => format!("{}:{op}", self.kind()),
+            None => self.kind().to_owned(),
+        }
+    }
+}
+
+/// Test faults for the holder fixture; always empty without the
+/// `holder-fault` feature. `PASEO_HOLDER_FAULT_DROP_REPLY` lists request labels
+/// ([`Request::label`]), comma-separated: the next request with each label
+/// is applied and its reply dropped with the connection, once.
+#[derive(Clone, Default)]
+struct Faults(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Faults {
+    fn from_env() -> Self {
+        #[cfg(not(feature = "holder-fault"))]
+        let labels = String::new();
+        #[cfg(feature = "holder-fault")]
+        let labels = std::env::var("PASEO_HOLDER_FAULT_DROP_REPLY").unwrap_or_default();
+        Self(Arc::new(std::sync::Mutex::new(
+            labels
+                .split(',')
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )))
+    }
+
+    fn armed(&self) -> bool {
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    fn drop_reply(&self, label: &str) -> bool {
+        let mut labels = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let found = labels.iter().position(|l| l == label);
+        found.map(|i| labels.remove(i)).is_some()
+    }
 }
 
 #[derive(Serialize)]
@@ -159,6 +253,8 @@ impl Listener {
             secret: ids::secret(32),
             store,
             probe: false,
+            controller: None,
+            resume: false,
         };
         fsutil::write_private(&directory.0.join(RECORD), &serde_json::to_vec(&hello)?)?;
         Ok(Self {
@@ -173,6 +269,9 @@ impl Listener {
     pub async fn serve(self) -> anyhow::Result<()> {
         let mut controller = JoinSet::new();
         let mut lease = CancellationToken::new();
+        let mut granted = 0u64;
+        let mut holder_of_lease: Option<String> = None;
+        let faults = Faults::from_env();
         loop {
             let (mut stream, _) = self.listener.accept().await?;
             if !matches!(stream.peer_cred(), Ok(peer) if peer.uid() == self.owner) {
@@ -188,13 +287,19 @@ impl Listener {
             {
                 continue;
             }
-            if hello.probe {
+            let refused = (hello.resume
+                && (hello.controller.is_none() || hello.controller != holder_of_lease))
+                .then(|| format!("another controller took the lease (now {granted})"));
+            if hello.probe || refused.is_some() {
                 // Passive: the current controller keeps its lease.
-                let _ = tokio::time::timeout(
-                    IO_TIMEOUT,
-                    write_frame(&mut stream, &HelloAck { protocol: PROTOCOL }, MAX_RESPONSE),
-                )
-                .await;
+                let ack = HelloAck {
+                    protocol: PROTOCOL,
+                    lease: granted,
+                    refused,
+                };
+                let _ =
+                    tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE))
+                        .await;
                 continue;
             }
 
@@ -202,7 +307,20 @@ impl Listener {
             lease.cancel();
             let _ = controller.join_next().await;
             lease = CancellationToken::new();
-            controller.spawn(serve_controller(self.agents.clone(), stream, lease.clone()));
+            granted += 1;
+            holder_of_lease = hello.controller.clone();
+            tracing::info!(
+                lease = granted,
+                resumed = hello.resume,
+                "agent holder controller attached"
+            );
+            controller.spawn(serve_controller(
+                self.agents.clone(),
+                stream,
+                lease.clone(),
+                granted,
+                faults.clone(),
+            ));
         }
     }
 }
@@ -211,18 +329,22 @@ async fn serve_controller(
     agents: Arc<Agents>,
     mut stream: UnixStream,
     lease: CancellationToken,
+    granted: u64,
+    faults: Faults,
 ) -> anyhow::Result<()> {
-    tokio::time::timeout(
-        IO_TIMEOUT,
-        write_frame(&mut stream, &HelloAck { protocol: PROTOCOL }, MAX_RESPONSE),
-    )
-    .await??;
+    let ack = HelloAck {
+        protocol: PROTOCOL,
+        lease: granted,
+        refused: None,
+    };
+    tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
     loop {
-        let request = tokio::select! {
+        let request: Request = tokio::select! {
             biased;
             _ = lease.cancelled() => return Ok(()),
             request = read_frame(&mut stream, MAX_REQUEST) => request?,
         };
+        let label = faults.armed().then(|| request.label());
         let result = match request {
             Request::List {
                 workspace_id,
@@ -261,6 +383,12 @@ async fn serve_controller(
                 })
             }
         };
+        if let Some(label) = label
+            && faults.drop_reply(&label)
+        {
+            tracing::warn!(request = %label, "fault injection: applied, reply dropped");
+            return Ok(());
+        }
         tokio::select! {
             biased;
             _ = lease.cancelled() => return Ok(()),
@@ -271,36 +399,108 @@ async fn serve_controller(
     }
 }
 
-pub struct Controller(Option<UnixStream>);
+/// A daemon's connection to one holder generation.
+///
+/// After socket I/O loss it reattaches on the next request, but only to the
+/// generation it first authenticated with (the endpoint secret), served by
+/// the same running process, and only while no other controller took the
+/// lease since ([`Hello::resume`]). It never starts or adopts a holder. Any
+/// other finding fences it for good: the daemon has to attach again from the
+/// start, with its checks.
+///
+/// After a loss, idempotent requests (reads, and a prompt or create with an
+/// `op`) are sent once more; the holder applies an `op` once. Others report
+/// that their outcome is unknown instead of being sent again.
+pub struct Controller {
+    stream: Option<UnixStream>,
+    link: Link,
+}
+
+struct Link {
+    /// This controller's id in its hellos ([`Hello::controller`]).
+    id: String,
+    home: PathBuf,
+    store: Option<PathBuf>,
+    secret: String,
+    /// The holder process, and its start time and command line.
+    pid: Option<u32>,
+    identity: Option<(String, String)>,
+    lease: u64,
+    fenced: Option<String>,
+}
+
+/// What a passive probe saw.
+pub struct Probe {
+    pub protocol: u32,
+    /// The process that answered, when the platform reports it.
+    pub pid: Option<u32>,
+    /// The holder's last granted controller lease.
+    pub lease: u64,
+}
+
+enum Lost {
+    /// Worth another try on a later request.
+    Transient(anyhow::Error),
+    /// Never reattach: the holder is gone, replaced or controlled by another.
+    Fenced(String),
+}
 
 impl Controller {
     pub async fn connect(home: &Path) -> anyhow::Result<Self> {
-        Self::connect_endpoint(home, None).await
+        Self::attach(home, None).await
     }
 
     pub async fn connect_to_store(home: &Path, store: &Path) -> anyhow::Result<Self> {
-        Self::connect_endpoint(home, Some(store)).await
+        Self::attach(home, Some(store)).await
     }
 
     /// Check that the holder for `store` is running, authenticates this
     /// build and speaks its protocol, without taking the controller lease.
     pub async fn probe_store(home: &Path, store: &Path) -> anyhow::Result<u32> {
-        Ok(Self::probe_peer(home, store).await?.0)
+        Ok(Self::probe(home, store).await?.protocol)
     }
 
-    /// [`Self::probe_store`], also returning the pid of the process that
-    /// answered, when the platform reports it.
-    pub async fn probe_peer(home: &Path, store: &Path) -> anyhow::Result<(u32, Option<u32>)> {
-        let stream = handshake(home, Some(store), true).await?;
-        let pid = stream
-            .peer_cred()?
-            .pid()
-            .and_then(|pid| u32::try_from(pid).ok());
-        Ok((PROTOCOL, pid))
+    /// [`Self::probe_store`], with what the probe saw.
+    pub async fn probe(home: &Path, store: &Path) -> anyhow::Result<Probe> {
+        let mut record = read_record(home, Some(store))?;
+        record.probe = true;
+        let (stream, ack) = say_hello(home, &record).await?;
+        Ok(Probe {
+            protocol: ack.protocol,
+            pid: peer_pid(&stream)?,
+            lease: ack.lease,
+        })
     }
 
-    async fn connect_endpoint(home: &Path, store: Option<&Path>) -> anyhow::Result<Self> {
-        Ok(Self(Some(handshake(home, store, false).await?)))
+    async fn attach(home: &Path, store: Option<&Path>) -> anyhow::Result<Self> {
+        let id = ids::secret(16);
+        let mut record = read_record(home, store)?;
+        record.controller = Some(id.clone());
+        let (stream, ack) = say_hello(home, &record).await?;
+        let pid = peer_pid(&stream)?;
+        Ok(Self {
+            stream: Some(stream),
+            link: Link {
+                id,
+                home: home.to_path_buf(),
+                store: store.map(Path::to_path_buf),
+                secret: record.secret,
+                pid,
+                identity: pid.and_then(crate::procs::identity),
+                lease: ack.lease,
+                fenced: None,
+            },
+        })
+    }
+
+    /// The controller lease this connection holds.
+    pub fn lease(&self) -> u64 {
+        self.link.lease
+    }
+
+    /// Why this connection will not reattach, once it is fenced.
+    pub fn fenced(&self) -> Option<&str> {
+        self.link.fenced.as_deref()
     }
 
     pub async fn list(
@@ -327,6 +527,8 @@ impl Controller {
         self.exchange(Request::Queue { id: id.into() }).await
     }
 
+    /// Not sent again after a loss: a second answer would fail or answer a
+    /// later request.
     pub async fn respond(
         &mut self,
         params: RespondParams,
@@ -374,17 +576,123 @@ impl Controller {
     }
 
     async fn exchange<T: DeserializeOwned>(&mut self, request: Request) -> anyhow::Result<T> {
-        let mut stream = self.0.take().context("agent holder connection closed")?;
-        let result = tokio::time::timeout(IO_TIMEOUT, async {
-            write_frame(&mut stream, &request, MAX_REQUEST).await?;
-            read_frame::<ApiResult<T>>(&mut stream, MAX_RESPONSE).await
-        })
-        .await??;
-        // An interrupted exchange drops the stream so a later read cannot
-        // take the response for the previous request.
-        self.0 = Some(stream);
-        Ok(result?)
+        let kind = request.kind();
+        let mut lost_once = false;
+        loop {
+            if self.stream.is_none() {
+                let again = if lost_once { " again" } else { "" };
+                self.reattach()
+                    .await
+                    .with_context(|| format!("{kind} was not sent{again}"))?;
+            }
+            let mut stream = self
+                .stream
+                .take()
+                .context("agent holder connection closed")?;
+            let exchanged = tokio::time::timeout(IO_TIMEOUT, async {
+                write_frame(&mut stream, &request, MAX_REQUEST).await?;
+                read_frame::<ApiResult<T>>(&mut stream, MAX_RESPONSE).await
+            })
+            .await;
+            let error = match exchanged {
+                Ok(Ok(result)) => {
+                    self.stream = Some(stream);
+                    return Ok(result?);
+                }
+                Ok(Err(e)) => anyhow::Error::from(e),
+                Err(e) => anyhow::Error::from(e),
+            };
+            // Dropped, so a later read never takes the reply to this request.
+            drop(stream);
+            if !request.idempotent() {
+                anyhow::bail!(
+                    "the agent holder connection was lost before the reply to {kind} \
+                     ({error:#}); it may have been applied, so it was not sent again: \
+                     check the agent before retrying"
+                );
+            }
+            if lost_once {
+                return Err(error.context(format!(
+                    "the agent holder connection was lost twice during {kind}"
+                )));
+            }
+            lost_once = true;
+            tracing::warn!(
+                request = kind,
+                "agent holder connection lost ({error:#}); reattaching to send it again"
+            );
+        }
     }
+
+    async fn reattach(&mut self) -> anyhow::Result<()> {
+        if let Some(why) = &self.link.fenced {
+            anyhow::bail!("{}", fenced_message(why));
+        }
+        match self.resume().await {
+            Ok(()) => Ok(()),
+            Err(Lost::Transient(e)) => Err(e.context("reattach to the agent holder")),
+            Err(Lost::Fenced(why)) => {
+                tracing::warn!("agent holder link fenced: {why}");
+                let message = fenced_message(&why);
+                self.link.fenced = Some(why);
+                anyhow::bail!("{message}")
+            }
+        }
+    }
+
+    async fn resume(&mut self) -> Result<(), Lost> {
+        let link = &self.link;
+        if !link.home.join(DIRECTORY).join(RECORD).exists() {
+            return Err(Lost::Fenced(
+                "its endpoint is gone: the holder stopped".into(),
+            ));
+        }
+        let mut record = read_record(&link.home, link.store.as_deref())
+            .map_err(|e| Lost::Fenced(format!("its endpoint is not valid: {e:#}")))?;
+        if !bool::from(record.secret.as_bytes().ct_eq(link.secret.as_bytes())) {
+            return Err(Lost::Fenced(
+                "its endpoint belongs to a new holder generation".into(),
+            ));
+        }
+        if let Some(pid) = link.pid
+            && link.identity.is_some()
+            && crate::procs::identity(pid) != link.identity
+        {
+            return Err(Lost::Fenced(format!(
+                "holder pid {pid} is no longer running"
+            )));
+        }
+        record.controller = Some(link.id.clone());
+        record.resume = true;
+        let (stream, ack) = say_hello(&link.home, &record)
+            .await
+            .map_err(Lost::Transient)?;
+        if let Some(refused) = ack.refused {
+            return Err(Lost::Fenced(refused));
+        }
+        let peer = peer_pid(&stream).map_err(Lost::Transient)?;
+        if link.pid.is_some() && peer != link.pid {
+            return Err(Lost::Fenced(format!(
+                "pid {peer:?} answered, not holder pid {:?}",
+                link.pid
+            )));
+        }
+        tracing::info!(
+            lease = ack.lease,
+            previous = link.lease,
+            "reattached to the agent holder"
+        );
+        self.link.lease = ack.lease;
+        self.stream = Some(stream);
+        Ok(())
+    }
+}
+
+fn fenced_message(why: &str) -> String {
+    format!(
+        "the agent holder link is fenced ({why}); restart the daemon to attach again \
+         (it never starts or adopts another holder by itself)"
+    )
 }
 
 /// The daemon's half of `agent.create`: may `caller` start an agent in
@@ -393,17 +701,16 @@ pub async fn authorize_create(ctx: &Ctx, caller: &Caller, workspace_id: &str) ->
     crate::api::check_child_workspace(ctx, caller, workspace_id).await
 }
 
-/// Authenticate to the holder endpoint of `home`; see [`Hello::probe`].
-async fn handshake(home: &Path, store: Option<&Path>, probe: bool) -> anyhow::Result<UnixStream> {
-    let directory = home.join(DIRECTORY);
-    let record = directory.join(RECORD);
+/// The holder's endpoint record for `store`, checked; see [`Hello`].
+fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
+    let record = home.join(DIRECTORY).join(RECORD);
     let owner = fs::metadata(home)?.uid();
     let metadata = fs::symlink_metadata(&record)?;
     ensure!(
         metadata.is_file() && metadata.uid() == owner && metadata.mode() & 0o077 == 0,
         "agent holder endpoint is not a private file owned by the Paseo home owner"
     );
-    let mut hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
+    let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
     ensure!(
         hello.store.as_deref() == store,
         "agent holder endpoint does not own the marked store"
@@ -413,22 +720,35 @@ async fn handshake(home: &Path, store: Option<&Path>, probe: bool) -> anyhow::Re
         "incompatible agent holder protocol {}",
         hello.protocol
     );
-    hello.probe = probe;
+    Ok(hello)
+}
+
+/// Authenticate with `hello` (see [`Hello::probe`], [`Hello::resume`]).
+async fn say_hello(home: &Path, hello: &Hello) -> anyhow::Result<(UnixStream, HelloAck)> {
+    let owner = fs::metadata(home)?.uid();
+    let socket = home.join(DIRECTORY).join(SOCKET);
     tokio::time::timeout(IO_TIMEOUT, async {
-        let mut stream = UnixStream::connect(directory.join(SOCKET)).await?;
+        let mut stream = UnixStream::connect(socket).await?;
         ensure!(
             stream.peer_cred()?.uid() == owner,
             "agent holder peer does not own the endpoint"
         );
-        write_frame(&mut stream, &hello, MAX_HELLO).await?;
+        write_frame(&mut stream, hello, MAX_HELLO).await?;
         let ack: HelloAck = read_frame(&mut stream, MAX_RESPONSE).await?;
         ensure!(
             ack.protocol == PROTOCOL,
             "incompatible agent holder protocol"
         );
-        anyhow::Ok(stream)
+        anyhow::Ok((stream, ack))
     })
     .await?
+}
+
+fn peer_pid(stream: &UnixStream) -> anyhow::Result<Option<u32>> {
+    Ok(stream
+        .peer_cred()?
+        .pid()
+        .and_then(|pid| u32::try_from(pid).ok()))
 }
 
 async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream, limit: usize) -> io::Result<T> {
@@ -458,4 +778,59 @@ async fn write_frame<T: Serialize>(
     }
     stream.write_u32(payload.len() as u32).await?;
     stream.write_all(&payload).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caller() -> Caller {
+        Caller::Client {
+            name: "test".into(),
+        }
+    }
+
+    #[test]
+    fn only_idempotent_requests_are_sent_again() {
+        let prompt = |op: Option<&str>| Request::Prompt {
+            id: "agt_1".into(),
+            text: "hi".into(),
+            images: Vec::new(),
+            op_key: op.map(str::to_owned),
+            caller: caller(),
+        };
+        let create = |params| Request::Create {
+            params,
+            caller: caller(),
+        };
+        for read in [
+            Request::List {
+                workspace_id: None,
+                archived: None,
+            },
+            Request::Get { id: "a".into() },
+            Request::Permissions { id: "a".into() },
+            Request::Queue { id: "a".into() },
+        ] {
+            assert!(read.idempotent(), "{}", read.kind());
+        }
+        assert!(prompt(Some("op-1")).idempotent());
+        assert!(!prompt(None).idempotent());
+        assert!(create(serde_json::json!({"op": "op-1"})).idempotent());
+        assert!(!create(serde_json::json!({})).idempotent());
+        assert!(!create(serde_json::json!({"op": 1})).idempotent());
+        let respond: RespondParams = serde_json::from_value(serde_json::json!({
+            "id": "a", "request_id": "r", "option_id": "accept",
+        }))
+        .expect("respond params");
+        assert!(
+            !Request::Respond {
+                params: respond,
+                actor: "x".into(),
+            }
+            .idempotent()
+        );
+        assert_eq!(prompt(Some("op-1")).label(), "agent.prompt:op-1");
+        assert_eq!(prompt(None).label(), "agent.prompt");
+    }
 }

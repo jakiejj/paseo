@@ -99,6 +99,10 @@ pub struct Facts {
     /// The process that answered it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_pid: Option<u32>,
+    /// The holder's last granted controller lease; a probe never takes one,
+    /// and each controller attach or reattach adds one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe_error: Option<String>,
     /// Adapter process groups the store records that still run.
@@ -218,13 +222,14 @@ async fn gather(home: &Path) -> anyhow::Result<Facts> {
     if f.endpoint_record {
         let probe = tokio::time::timeout(
             PROBE_TIMEOUT,
-            paseo_agents::holder::Controller::probe_peer(home, &store),
+            paseo_agents::holder::Controller::probe(home, &store),
         )
         .await;
         match probe {
-            Ok(Ok((protocol, peer))) => {
-                f.protocol = Some(protocol);
-                f.peer_pid = peer;
+            Ok(Ok(probe)) => {
+                f.protocol = Some(probe.protocol);
+                f.peer_pid = probe.pid;
+                f.lease = Some(probe.lease);
             }
             Ok(Err(e)) => f.probe_error = Some(format!("{e:#}")),
             Err(_) => f.probe_error = Some("the probe timed out".into()),

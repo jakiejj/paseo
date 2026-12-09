@@ -23,6 +23,9 @@ mod holder_cutover;
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_reconnect.rs"]
+mod holder_reconnect;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_recovery.rs"]
 mod holder_recovery;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -92,6 +95,8 @@ fn main() -> ExitCode {
         ("holder_fixture_cuts_over", 9),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_recovers", 10),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_reconnects", 11),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
             continue;
@@ -114,6 +119,8 @@ fn main() -> ExitCode {
                 9 => holder_cutover::cuts_over().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 10 => holder_recovery::recovers().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                11 => holder_reconnect::reconnects().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }
         });

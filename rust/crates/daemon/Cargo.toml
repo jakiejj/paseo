@@ -82,7 +82,7 @@ harness = false
 
 [features]
 # Isolated persistent-holder boot fixture. Keep out of packaged builds.
-holder-fixture = ["dep:async-trait"]
+holder-fixture = ["dep:async-trait", "paseo-agents/holder-fault"]
 default = ["portable", "et"]
 # Every feature except `et`: builds with a Rust toolchain alone (no protoc,
 # libsodium, OpenSSL or the private et-tunnel repo). CI and paseo-codegen use
