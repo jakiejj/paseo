@@ -151,7 +151,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     let listen = listeners.listen();
     let mut cut_over = None;
     if plan.cutover {
-        match cutover(home, &rec.attempt).await {
+        match cutover(home, &rec.attempt, &plan.exe).await {
             Ok(note) => cut_over = Some(note),
             Err(e) => {
                 // Before the marker nothing changed and this daemon serves
@@ -171,7 +171,17 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     if let Some(bump) = rec.holder_bump {
         let drain = Duration::from_secs(plan.drain_secs);
         let exe = plan.install.candidate_exe();
-        match super::holder_bump::hand_over(home, &rec.attempt, bump, &exe, drain, &listen).await {
+        match super::holder_bump::hand_over(
+            home,
+            &rec.attempt,
+            bump,
+            &exe,
+            drain,
+            &listen,
+            &plan.exe,
+        )
+        .await
+        {
             Ok(note) => cut_over = Some(note),
             Err(e) => {
                 let _ = hand_back_db(home, &rec.attempt, &snap);
@@ -315,13 +325,13 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
 /// then start the holder from this binary, the build that serves again on a
 /// fail. The candidate attaches to it like any holder-attached candidate.
 /// Returns the note for the trial record.
-async fn cutover(home: &Path, attempt: &str) -> anyhow::Result<String> {
+async fn cutover(home: &Path, attempt: &str, exe: &Path) -> anyhow::Result<String> {
     let (h, a) = (home.to_path_buf(), attempt.to_string());
     let report =
         tokio::task::spawn_blocking(move || crate::holder_cutover::run_for_upgrade(&h, &a))
             .await??;
     tracing::info!(store = %report.store, rows = ?report.rows, "upgrade: agent store cut over");
-    crate::holder_fixture::ensure_started(home, &home.join(crate::AGENT_STORE_OWNER_FILE))
+    crate::holder_fixture::ensure_started(home, &home.join(crate::AGENT_STORE_OWNER_FILE), exe)
         .await
         .context("start the agent holder after the cutover")?;
     Ok(format!(
@@ -352,6 +362,7 @@ async fn holder_back(
         &exe,
         Duration::from_secs(wait_secs),
         listen,
+        &plan.exe,
     )
     .await;
     rec.agent_store_restored = back.restored;

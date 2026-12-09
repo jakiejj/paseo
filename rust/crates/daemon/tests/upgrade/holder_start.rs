@@ -83,6 +83,7 @@ pub(super) fn endpoint(home: &Path) -> anyhow::Result<u64> {
 }
 
 /// Running, and not a zombie.
+#[cfg(target_os = "linux")]
 pub(super) fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
@@ -91,6 +92,20 @@ pub(super) fn alive(pid: u32) -> bool {
                 .map(|(_, rest)| !rest.starts_with('Z'))
         })
         .unwrap_or(false)
+}
+
+/// Running, and not a zombie (`ps`, where there is no `/proc`).
+#[cfg(not(target_os = "linux"))]
+pub(super) fn alive(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            let stat = String::from_utf8_lossy(&o.stdout);
+            !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+        })
 }
 
 /// Whether some process holds the store's owner lock.

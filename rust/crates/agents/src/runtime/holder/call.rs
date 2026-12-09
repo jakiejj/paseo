@@ -300,14 +300,14 @@ impl CallClient {
     }
 
     async fn open(&self, request: &Call) -> anyhow::Result<UnixStream> {
-        let (mut stream, ack) = say_hello(&self.home, &self.hello).await?;
+        let (mut stream, ack, pid) = say_hello(&self.home, &self.hello).await?;
         match ack.refused {
             Some(reason) if reason == LEASE_EXPIRED => return Err(LeaseExpired.into()),
             Some(reason) => anyhow::bail!("{reason}"),
             None => {}
         }
         ensure!(
-            ack.lease == self.lease && peer_pid(&stream)? == self.pid,
+            ack.lease == self.lease && pid == self.pid,
             "agent holder call socket changed owner"
         );
         patiently("the agent holder", self.pid, Patience::HOLDER, async {

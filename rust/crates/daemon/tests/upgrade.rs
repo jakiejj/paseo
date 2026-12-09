@@ -43,6 +43,9 @@ mod holder_methods;
 ))]
 #[path = "upgrade/holder_mixed.rs"]
 mod holder_mixed;
+#[cfg(unix)]
+#[path = "upgrade/holder_moved.rs"]
+mod holder_moved;
 #[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_plugins.rs"]
 mod holder_plugins;
@@ -163,6 +166,8 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         ("holder_upgrades_from_the_previous_build", 28),
         #[cfg(unix)]
+        ("holder_config_cuts_over_from_a_moved_binary", 30),
+        #[cfg(unix)]
         ("holder_config_cutover_hands_back", 16),
         #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
         ("holder_fixture_delivers_agent_events", 21),
@@ -227,6 +232,8 @@ fn main() -> ExitCode {
                 15 => holder_enable::cuts_over_on_upgrade().await,
                 #[cfg(unix)]
                 28 => holder_previous::upgrades_from_the_previous_build().await,
+                #[cfg(unix)]
+                30 => holder_moved::cuts_over_from_a_moved_binary().await,
                 #[cfg(unix)]
                 16 => holder_enable::hands_back_after_cutover().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]

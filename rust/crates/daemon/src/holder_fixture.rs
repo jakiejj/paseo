@@ -121,18 +121,26 @@ pub(crate) const HOLDER_LOG: &str = "agent-runtime/holder.log";
 /// clears the stale endpoint and stops the dead holder's adapters before
 /// recovery. The lock admits one holder; a start whose holder loses it waits
 /// for the winner's endpoint.
-pub async fn ensure_started(home: &Path, marker: &Path) -> anyhow::Result<()> {
-    ensure_started_with(home, marker, None).await
+///
+/// `exe` is this build's stable path ([`crate::upgrade::Process::exe`]), not
+/// the running executable: an upgrade runs a build from a staged copy that a
+/// pass moves away (a macOS app bundle), and only Linux follows the move.
+pub async fn ensure_started(home: &Path, marker: &Path, exe: &Path) -> anyhow::Result<()> {
+    start(home, marker, exe, true).await
 }
 
-/// [`ensure_started`] with the holder run by `exe` instead of this build: a
-/// holder protocol bump starts the candidate's holder
+/// [`ensure_started`] with the holder run by the candidate `exe`: a holder
+/// protocol bump starts the candidate's holder
 /// ([`crate::upgrade::holder_bump`]). That build checks the store itself.
-pub(crate) async fn ensure_started_with(
+pub(crate) async fn ensure_started_candidate(
     home: &Path,
     marker: &Path,
-    exe: Option<&Path>,
+    exe: &Path,
 ) -> anyhow::Result<()> {
+    start(home, marker, exe, false).await
+}
+
+async fn start(home: &Path, marker: &Path, exe: &Path, this_build: bool) -> anyhow::Result<()> {
     let (home, store) = marked_store(home, marker)?;
     let endpoint = home.join(DIRECTORY);
     // Read before checking the lock: a record read while no holder owns the
@@ -170,7 +178,7 @@ pub(crate) async fn ensure_started_with(
         }
         (None, false) => {}
     }
-    if exe.is_none() {
+    if this_build {
         crate::holder_owner::check_store(&store, None)?;
     }
     // The holder pins the store to this host id; a fresh home has none yet.
@@ -179,10 +187,6 @@ pub(crate) async fn ensure_started_with(
         .create(true)
         .append(true)
         .open(home.join(HOLDER_LOG))?;
-    let exe = match exe {
-        Some(exe) => exe.to_path_buf(),
-        None => std::env::current_exe()?,
-    };
     let mut child = std::process::Command::new(exe)
         .args(["daemon", "holder-run"])
         .env("PASEO_RS_HOME", &home)

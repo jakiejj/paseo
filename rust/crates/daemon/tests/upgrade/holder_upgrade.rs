@@ -55,9 +55,20 @@ pub(super) fn owner(home: &Path) -> Option<u32> {
     paseo_daemon::pidfile::running(home).ok().flatten()
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn command_of(pid: u32) -> String {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
+        .unwrap_or_default()
+}
+
+/// A process's command line (`ps`, where there is no `/proc`).
+#[cfg(not(target_os = "linux"))]
+pub(super) fn command_of(pid: u32) -> String {
+    std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default()
 }
 

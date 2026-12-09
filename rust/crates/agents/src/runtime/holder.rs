@@ -788,10 +788,10 @@ impl Controller {
     pub async fn probe(home: &Path, store: &Path) -> anyhow::Result<Probe> {
         let mut record = read_record(home, Some(store))?;
         record.probe = true;
-        let (stream, ack) = say_hello(home, &record).await?;
+        let (_, ack, pid) = say_hello(home, &record).await?;
         Ok(Probe {
             protocol: ack.protocol,
-            pid: peer_pid(&stream)?,
+            pid,
             lease: ack.lease,
         })
     }
@@ -800,8 +800,7 @@ impl Controller {
         let id = ids::secret(16);
         let mut record = read_record(home, store)?;
         record.controller = Some(id.clone());
-        let (stream, ack) = say_hello(home, &record).await?;
-        let pid = peer_pid(&stream)?;
+        let (stream, ack, pid) = say_hello(home, &record).await?;
         Ok(Self {
             stream: Some(stream),
             link: Link {
@@ -1042,13 +1041,12 @@ impl Controller {
         }
         record.controller = Some(link.id.clone());
         record.resume = true;
-        let (stream, ack) = say_hello(&link.home, &record)
+        let (stream, ack, peer) = say_hello(&link.home, &record)
             .await
             .map_err(Lost::Transient)?;
         if let Some(refused) = ack.refused {
             return Err(Lost::Fenced(refused));
         }
-        let peer = peer_pid(&stream).map_err(Lost::Transient)?;
         if link.pid.is_some() && peer != link.pid {
             return Err(Lost::Fenced(format!(
                 "pid {peer:?} answered, not holder pid {:?}",
@@ -1102,7 +1100,13 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
 }
 
 /// Authenticate with `hello` (see [`Hello::probe`], [`Hello::resume`]).
-async fn say_hello(home: &Path, hello: &Hello) -> anyhow::Result<(UnixStream, HelloAck)> {
+/// Also returns the holder's pid, read before the exchange: the holder
+/// closes a probe or a refused connection after its ack, and on macOS a
+/// socket whose peer closed has no peer credentials (`ENOTCONN`).
+async fn say_hello(
+    home: &Path,
+    hello: &Hello,
+) -> anyhow::Result<(UnixStream, HelloAck, Option<u32>)> {
     let owner = fs::metadata(home)?.uid();
     let socket = home.join(DIRECTORY).join(SOCKET);
     let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(socket)).await??;
@@ -1123,7 +1127,7 @@ async fn say_hello(home: &Path, hello: &Hello) -> anyhow::Result<(UnixStream, He
         anyhow::Ok(ack)
     })
     .await??;
-    Ok((stream, ack))
+    Ok((stream, ack, peer))
 }
 
 fn peer_pid(stream: &UnixStream) -> anyhow::Result<Option<u32>> {

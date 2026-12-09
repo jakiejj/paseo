@@ -505,6 +505,9 @@ pub struct Plan {
     /// to the agent session holder and starts it before the candidate starts
     /// (`handover::standby`).
     pub cutover: bool,
+    /// This daemon's stable binary ([`Process::exe`]): the build that serves
+    /// again on a fail, so the one that runs a holder the standby starts.
+    pub exe: PathBuf,
 }
 
 /// The upgrade state of one daemon process, a service on the [`Ctx`].
@@ -862,6 +865,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         peers: Vec::new(),
         skipped_peers: Vec::new(),
         cutover,
+        exe: up.process.exe(),
     };
     let (ctx2, up2) = (ctx.clone(), up.clone());
     let skip_preflight = p.skip_preflight;

@@ -12,8 +12,7 @@ use tokio::sync::RwLock;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::{
-    IO_TIMEOUT, MAX_RESPONSE, Patience, patiently, peer_pid, read_frame, read_record, say_hello,
-    write_frame,
+    IO_TIMEOUT, MAX_RESPONSE, Patience, patiently, read_frame, read_record, say_hello, write_frame,
 };
 use crate::runtime::{Agents, DRAIN_HOLDER};
 
@@ -39,8 +38,7 @@ pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Re
     let mut hello = read_record(home, Some(store))?;
     hello.probe = true;
     hello.stop_wait_secs = Some(wait_secs);
-    let (mut stream, ack) = say_hello(home, &hello).await?;
-    let pid = peer_pid(&stream)?;
+    let (mut stream, ack, pid) = say_hello(home, &hello).await?;
     ensure!(
         ack.stop_supported,
         "this agent holder does not support holder-stop"

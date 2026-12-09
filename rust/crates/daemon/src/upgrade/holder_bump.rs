@@ -86,6 +86,7 @@ pub(super) async fn hand_over(
     candidate: &Path,
     cap: Duration,
     listen: &str,
+    this: &Path,
 ) -> anyhow::Result<String> {
     let store = store(home)?;
     // As for the cutover: no daemon starts on the home meanwhile. The lock
@@ -102,7 +103,7 @@ pub(super) async fn hand_over(
         tokio::task::spawn_blocking(move || snapshot_store(&s, &d))
             .await?
             .context("snapshot the agent store")?;
-        crate::holder_fixture::ensure_started_with(home, &marker(home), Some(candidate))
+        crate::holder_fixture::ensure_started_candidate(home, &marker(home), candidate)
             .await
             .context("start the candidate's agent holder")
     }
@@ -112,7 +113,7 @@ pub(super) async fn hand_over(
             let h = home.to_path_buf();
             tokio::task::spawn_blocking(move || terminate(&h)).await??;
             restore(home, attempt)?;
-            crate::holder_fixture::ensure_started(home, &marker(home)).await
+            crate::holder_fixture::ensure_started(home, &marker(home), this).await
         }
         .await;
         let _ = std::fs::remove_file(&snapshot);
@@ -148,6 +149,7 @@ pub(super) async fn hand_back(
     candidate: &Path,
     cap: Duration,
     listen: &str,
+    this: &Path,
 ) -> Handback {
     let mut restored = false;
     // A candidate that has not exited yet may still hold it. The address
@@ -160,7 +162,7 @@ pub(super) async fn hand_back(
             .await
             .context("stop the candidate's agent holder")?;
         restored = restore(home, attempt)?;
-        crate::holder_fixture::ensure_started(home, &marker(home))
+        crate::holder_fixture::ensure_started(home, &marker(home), this)
             .await
             .context("start this build's agent holder")
     }

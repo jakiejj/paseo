@@ -132,7 +132,8 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         // Fail closed with the diagnosis: a holder that may still run
         // providers is never replaced from here.
         if process.holder_start
-            && let Err(e) = holder_fixture::ensure_started(&config.home, &marker).await
+            && let Err(e) =
+                holder_fixture::ensure_started(&config.home, &marker, &process.exe()).await
         {
             return Err(holder_status::unavailable(&config.home, e).await);
         }
