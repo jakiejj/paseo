@@ -38,7 +38,16 @@ pub const OWNER_LOCK: &str = "agent-runtime/owner.lock";
 /// In [`DIRECTORY`]: the endpoint record and the socket.
 pub const RECORD: &str = "endpoint.json";
 pub const SOCKET: &str = "s";
-pub const PROTOCOL: u32 = 9;
+/// Bump it whenever a daemon of this build cannot run beside a holder of
+/// the previous one: a changed message, or a method or topic the daemon now
+/// needs the holder to serve ([`paseo_core::agent_api::METHODS`] and
+/// [`paseo_core::agent_api::TOPICS`], pinned by a test below). An upgrade then
+/// replaces the running holder; without the bump the candidate attaches to
+/// the old holder and exits at startup.
+///
+/// 10: the holder serves `provider.plugins.reload` and reads the plugin
+/// settings from the daemon's database.
+pub const PROTOCOL: u32 = 10;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1122,6 +1131,39 @@ async fn write_frame<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The daemon refuses to start unless whatever runs its agents serves
+    /// every method and topic of the agent interface, and a daemon attaches to
+    /// a running holder of its own protocol. A change to the interface
+    /// therefore needs a [`PROTOCOL`] bump: update both together.
+    #[test]
+    fn the_agent_interface_changes_with_the_protocol() {
+        let mut interface: Vec<&str> = paseo_core::agent_api::METHODS
+            .iter()
+            .chain(paseo_core::agent_api::TOPICS)
+            .copied()
+            .collect();
+        interface.sort_unstable();
+        assert_eq!(
+            (PROTOCOL, interface),
+            (
+                10,
+                vec![
+                    "agent.archive",
+                    "agent.archive_workspace",
+                    "agent.create",
+                    "agent.events",
+                    "agent.get",
+                    "agent.handoff",
+                    "agent.list",
+                    "agent.queue_prompt",
+                    "agent.wait",
+                    "provider.plugins.reload",
+                ]
+            ),
+            "the agent interface changed: bump holder::PROTOCOL with it"
+        );
+    }
 
     fn caller() -> Caller {
         Caller::Client {

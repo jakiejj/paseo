@@ -185,6 +185,7 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     rec = rec.with(UpgradeOutcome::Trial, cut_over);
     rec.trial_ends_at = Some(super::now_ms() + i64::try_from(plan.trial_secs * 1000).unwrap_or(0));
     append(home, &rec);
+    let log_from = log_len(home);
     let spawned = spawn(&plan, listeners, args);
     let (mut child, sock) = match spawned {
         Ok(x) => x,
@@ -228,7 +229,8 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                 // The candidate closed its end: it died or exited.
                 Ok(None) | Err(_) => {
                     let status = wait_exit(&mut child, Duration::from_secs(10)).await;
-                    break Err((format!("the candidate exited before its verdict ({status}){}", if ready { "" } else { " without serving" }), false));
+                    let why = exit_reason(home, log_from).map(|e| format!(": {e}")).unwrap_or_default();
+                    break Err((format!("the candidate exited before its verdict ({status}){}{why}", if ready { "" } else { " without serving" }), false));
                 }
             },
             _ = tokio::time::sleep_until(verdict_at) => {
@@ -365,6 +367,28 @@ fn finish_fail(
     append(home, &r);
     plan.install.discard();
     Verdict::Fail
+}
+
+/// What a daemon that fails logs before it exits, followed by the error.
+pub const EXITED: &str = "daemon exited: ";
+
+fn log_len(home: &Path) -> u64 {
+    std::fs::metadata(home.join(crate::logfile::LOG_FILE)).map_or(0, |m| m.len())
+}
+
+/// The error the candidate logged as it exited ([`EXITED`]): the last such
+/// line written to the daemon log, which the candidate shares with the
+/// standby, after byte `from` (the whole file once it rotated).
+fn exit_reason(home: &Path, from: u64) -> Option<String> {
+    let log = std::fs::read(home.join(crate::logfile::LOG_FILE)).ok()?;
+    let from = usize::try_from(from)
+        .ok()
+        .filter(|&f| f <= log.len())
+        .unwrap_or(0);
+    let log = String::from_utf8_lossy(&log[from..]);
+    let line = log.lines().rev().find(|l| l.contains(EXITED))?;
+    let (_, error) = line.split_once(EXITED)?;
+    Some(error.trim().to_owned())
 }
 
 fn spawn(
@@ -704,6 +728,28 @@ pub async fn anchor(home: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The standby reports the error the candidate logged as it exited, and
+    /// not one an earlier run logged before the candidate started.
+    #[test]
+    fn reads_the_candidates_exit_error() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let log = home.path().join(crate::logfile::LOG_FILE);
+        std::fs::write(&log, format!("t ERROR paseo: {EXITED}an earlier run\n"))?;
+        let from = log_len(home.path());
+        assert_eq!(exit_reason(home.path(), from), None);
+        let mut text = std::fs::read_to_string(&log)?;
+        text.push_str("t INFO paseo: starting\n");
+        text.push_str(&format!(
+            "t ERROR paseo: {EXITED}this daemon does not serve the agent interface: [\"x\"] missing\n"
+        ));
+        std::fs::write(&log, text)?;
+        assert_eq!(
+            exit_reason(home.path(), from).as_deref(),
+            Some("this daemon does not serve the agent interface: [\"x\"] missing")
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn anchor_sees_a_clean_stop_after_missing_the_pid_transition() -> anyhow::Result<()> {

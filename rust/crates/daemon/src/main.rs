@@ -850,7 +850,12 @@ async fn daemon_run(
         if handed_back && let Err(e) = &end {
             paseo_daemon::upgrade::note_serve_again_failed(&config.home, e);
         }
-        let end = end?;
+        // The error also goes to the log: an upgrade candidate's stderr is the
+        // standby's, which a service manager may not keep, and the standby
+        // reads the reason from here (`upgrade::handover::exit_reason`).
+        let end = end.inspect_err(|e| {
+            tracing::error!("{}{e:#}", paseo_daemon::upgrade::handover::EXITED);
+        })?;
         // Serving again after a handback attaches to the holder or fails closed.
         #[cfg(unix)]
         {

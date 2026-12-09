@@ -47,6 +47,9 @@ mod holder_mixed;
 #[path = "upgrade/holder_plugins.rs"]
 mod holder_plugins;
 #[cfg(unix)]
+#[path = "upgrade/holder_previous.rs"]
+mod holder_previous;
+#[cfg(unix)]
 #[cfg_attr(not(feature = "holder-fixture"), allow(dead_code))]
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
@@ -152,6 +155,8 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         ("holder_config_cuts_over_on_upgrade", 15),
         #[cfg(unix)]
+        ("holder_upgrades_from_the_previous_build", 28),
+        #[cfg(unix)]
         ("holder_config_cutover_hands_back", 16),
         #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
         ("holder_fixture_delivers_agent_events", 21),
@@ -163,6 +168,7 @@ fn main() -> ExitCode {
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_front_serves_the_daemon_methods", 25),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_runtime_follows_plugin_settings", 26),
     ] {
         if filter.as_deref().is_some_and(|x| !name.contains(x)) {
@@ -210,6 +216,8 @@ fn main() -> ExitCode {
                 #[cfg(unix)]
                 15 => holder_enable::cuts_over_on_upgrade().await,
                 #[cfg(unix)]
+                28 => holder_previous::upgrades_from_the_previous_build().await,
+                #[cfg(unix)]
                 16 => holder_enable::hands_back_after_cutover().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
                 21 => holder_events::delivers_agent_events().await,
@@ -221,6 +229,7 @@ fn main() -> ExitCode {
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 25 => holder_methods::serves_the_daemon_methods().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
                 26 => holder_plugins::follows_plugin_settings().await,
                 _ => rollback_finishes_after_the_cli_is_killed().await,
             }

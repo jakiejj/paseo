@@ -114,7 +114,9 @@ A failed or refused attempt skips that build's sha256 from then on, as for any u
 
 ### Holder protocol bumps
 
-A candidate that speaks another holder protocol than the running holder cannot attach to it, so the upgrade replaces the holder too. Before the drain, when the candidate's `holder-probe` fails, the running daemon runs the candidate's `paseo daemon holder-capable`. If it reports another protocol and `enabled true`, the attempt is a bump and its records carry `holder_bump: {from, to}`. Any other probe failure stays `preflight_failed`. After the drain, the standby:
+A candidate that speaks another holder protocol than the running holder cannot attach to it, so the upgrade replaces the holder too.
+
+Bump `PROTOCOL` in `rust/crates/agents/src/runtime/holder.rs` whenever a daemon of the new build cannot run beside a holder of the old one: a changed message, or a method or topic the daemon now needs the holder to serve (the agent interface, `agent_api::METHODS` and `TOPICS`, which a test pins to the protocol). Without the bump the candidate attaches to the old holder, refuses to start (`this daemon does not serve the agent interface: [...] missing`), and the attempt fails after its drain. Upgrade test `holder_upgrades_from_the_previous_build` deploys this build onto a holder home that the build in `$PASEO_UPGRADE_FROM` cut over; run it with the installed binary before a change to the holder lands. Before the drain, when the candidate's `holder-probe` fails, the running daemon runs the candidate's `paseo daemon holder-capable`. If it reports another protocol and `enabled true`, the attempt is a bump and its records carry `holder_bump: {from, to}`. Any other probe failure stays `preflight_failed`. After the drain, the standby:
 
 - stops the holder with `holder-stop`, waiting up to `drain_secs` for active turns and retrying while an approval is pending. If the holder still refuses, the standby sends SIGTERM, the holder's clean stop, which interrupts what still runs;
 - snapshots the agent store to `upgrade/<attempt>.agents.db`;
