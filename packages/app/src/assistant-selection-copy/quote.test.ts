@@ -1,8 +1,8 @@
 import type { ComposerFocusOptions } from "@/composer/model";
 import { quoteReplyScrollTarget } from "./quote-reply-visibility";
-import { describe, expect, it } from "vitest";
-import type { AnchorRect } from "@/components/assistant-reaction-anchors";
-import { lastAnchorLine, placeReactions, relativeLineRects } from "./span-rects";
+import { describe, expect, it, vi } from "vitest";
+import { anchorReactions, lastAnchorLine, type AnchorRect } from "./reaction-placement";
+import { relativeLineRects } from "./span-rects";
 import {
   occurrenceAtOffset,
   QUICK_EMOJIS,
@@ -282,59 +282,89 @@ describe("native span placement", () => {
     expect(lastAnchorLine([])).toBeUndefined();
   });
 
-  it("keeps a reaction in the row when its span has no measured rects", () => {
+  it("keeps a reaction in the row when it has no anchor or its span has no measured rects", () => {
     const reactions = [
       { emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } },
       { emoji: "❓" },
     ];
-    expect(placeReactions(reactions, {})).toEqual({ groups: [], unplaced: reactions });
-  });
-
-  it("uses the final span endpoint when iOS reports no text after it", () => {
-    const anchor = { quote: "selected words", occurrence: 0 };
-    const lines = [
-      { left: 100, top: 0, width: 100, height: 20, lineRight: 200 },
-      { left: 10, top: 20, width: 80, height: 20, lineRight: 90 },
-    ];
-    const rects = { ["0\u0000selected words"]: lines };
-    expect(placeReactions([{ emoji: "👍", anchor }], rects, 200).groups[0]).toMatchObject({
-      left: 94,
-      top: 20,
+    expect(anchorReactions(reactions, () => undefined)).toEqual({
+      groups: [],
+      unplaced: reactions,
     });
-    lines[1] = { ...lines[1]!, lineRight: 130 };
-    expect(placeReactions([{ emoji: "👍", anchor }], rects, 200).groups[0]).toMatchObject({
-      left: 204,
-      top: 20,
+    expect(anchorReactions(reactions, () => [{ left: 0, top: 0, width: 0, height: 20 }])).toEqual({
+      groups: [],
+      unplaced: reactions,
     });
   });
+});
 
-  it("uses the gutter on the final line and keeps extra chips in the footer", () => {
-    const rects = {
-      [`0\u0000the cache`]: [
-        { left: 110, top: 0, width: 90, height: 20 },
-        { left: 10, top: 20, width: 80, height: 20 },
-      ],
-    };
-    const placed = placeReactions(
-      [
-        { emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } },
-        { emoji: "❓", anchor: { quote: "the cache", occurrence: 0 } },
-      ],
-      rects,
-      200,
+describe("reaction placement (shared by web and native)", () => {
+  const twoLines: AnchorRect[] = [
+    { left: 110, top: 0, width: 190, height: 20 },
+    { left: 10, top: 20, width: 80, height: 20 },
+  ];
+
+  it("puts the chips just after the span's last line, over any text that follows it", () => {
+    const placed = anchorReactions(
+      [{ emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } }],
+      () => twoLines,
     );
-    expect(placed.unplaced).toEqual([
-      { emoji: "❓", anchor: { quote: "the cache", occurrence: 0 } },
-    ]);
     expect(placed.groups).toEqual([
-      {
-        key: "0\u0000the cache",
-        left: 204,
-        top: 20,
-        emojis: ["👍"],
-        highlights: rects["0\u0000the cache"],
-      },
+      { key: "0\u0000the cache", left: 94, top: 20, emojis: ["👍"], highlights: twoLines },
     ]);
+  });
+
+  it("gives reactions on one span one group: one row of chips and one underline per line", () => {
+    const measure = vi.fn(() => twoLines);
+    const anchor = { quote: "the cache", occurrence: 0 };
+    const placed = anchorReactions(
+      [
+        { emoji: "👍", anchor },
+        { emoji: "❓", anchor },
+        { emoji: "👍", anchor },
+      ],
+      measure,
+    );
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(placed.unplaced).toEqual([]);
+    expect(placed.groups).toHaveLength(1);
+    expect(placed.groups[0]).toMatchObject({ emojis: ["👍", "❓"], highlights: twoLines });
+  });
+
+  it("places spans that end on the same line separately, each after its own end", () => {
+    const rects: Record<string, AnchorRect[]> = {
+      "0\u0000alpha": [{ left: 0, top: 0, width: 40, height: 20 }],
+      "0\u0000beta": [{ left: 100, top: 0, width: 30, height: 20 }],
+    };
+    const placed = anchorReactions(
+      [
+        { emoji: "👍", anchor: { quote: "alpha", occurrence: 0 } },
+        { emoji: "🤔", anchor: { quote: "beta", occurrence: 0 } },
+      ],
+      (_quote, _occurrence, key) => rects[key],
+    );
+    expect(placed.groups.map((group) => [group.emojis, group.left, group.top])).toEqual([
+      [["👍"], 44, 0],
+      [["🤔"], 134, 0],
+    ]);
+  });
+
+  it("keeps a group inside the reply when it is given the reply's edge (native)", () => {
+    const anchor = { quote: "end of line", occurrence: 0 };
+    const atEdge = [{ left: 200, top: 40, width: 150, height: 20 }];
+    const bounds = { right: 360, groupWidth: (count: number) => count * 36 + (count - 1) * 4 };
+    const one = anchorReactions([{ emoji: "👍", anchor }], () => atEdge, bounds);
+    expect(one.groups[0]).toMatchObject({ left: 324, top: 40 });
+    const two = anchorReactions(
+      [
+        { emoji: "👍", anchor },
+        { emoji: "👎", anchor },
+      ],
+      () => atEdge,
+      bounds,
+    );
+    expect(two.groups[0]?.left).toBe(284);
+    expect(anchorReactions([{ emoji: "👍", anchor }], () => atEdge).groups[0]?.left).toBe(354);
   });
 });
 

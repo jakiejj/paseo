@@ -14,9 +14,7 @@ NSRange ENRMFindQuote(NSString *text, NSString *quote, NSInteger occurrence)
     return NSMakeRange(NSNotFound, 0);
 
   NSString *pattern = [words componentsJoinedByString:@"\\s+"];
-  NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern
-                                                                        options:NSRegularExpressionCaseInsensitive
-                                                                          error:NULL];
+  NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
   NSArray<NSTextCheckingResult *> *matches = [regex matchesInString:text options:0 range:NSMakeRange(0, text.length)];
   return (NSUInteger)occurrence < matches.count ? matches[(NSUInteger)occurrence].range : NSMakeRange(NSNotFound, 0);
 }
@@ -59,6 +57,58 @@ NSArray<NSArray<NSNumber *> *> *ENRMSpanLineRects(ENRMPlatformTextView *textView
                                      [rects addObject:@[ @(relativeBox.origin.x), @(relativeBox.origin.y),
                                                         @(relativeBox.size.width), @(relativeBox.size.height), @(lineEnd.x) ]];
                                    }];
+  return rects;
+}
+
+/// Appends the text under `view` in reading order, recording where each text view's text starts.
+static void ENRMCollectSpanText(RCTUIView *view, NSMutableString *text, NSMutableArray<ENRMPlatformTextView *> *views,
+                                NSMutableArray<NSValue *> *ranges)
+{
+  NSString *part = nil;
+  ENRMPlatformTextView *textView = nil;
+  SEL codeSelector = NSSelectorFromString(@"attributedCode");
+  if ([view isKindOfClass:[ENRMPlatformTextView class]]) {
+    textView = (ENRMPlatformTextView *)view;
+    part = textView.textStorage.string ?: @"";
+  } else if ([view respondsToSelector:codeSelector]) {
+    id code = [view valueForKey:@"attributedCode"];
+    part = [code isKindOfClass:[NSAttributedString class]] ? ((NSAttributedString *)code).string : @"";
+  }
+  if (part) {
+    if (text.length > 0)
+      [text appendString:@"\n"];
+    if (textView) {
+      [views addObject:textView];
+      [ranges addObject:[NSValue valueWithRange:NSMakeRange(text.length, part.length)]];
+    }
+    [text appendString:part];
+    return;
+  }
+  for (RCTUIView *child in view.subviews) {
+    ENRMCollectSpanText(child, text, views, ranges);
+  }
+}
+
+NSArray<NSArray<NSNumber *> *> *ENRMQuoteLineRects(NSArray<RCTUIView *> *segments, NSString *quote, NSInteger occurrence,
+                                                   RCTUIView *coordinateView)
+{
+  NSMutableString *text = [NSMutableString string];
+  NSMutableArray<ENRMPlatformTextView *> *views = [NSMutableArray array];
+  NSMutableArray<NSValue *> *ranges = [NSMutableArray array];
+  for (RCTUIView *segment in segments) {
+    ENRMCollectSpanText(segment, text, views, ranges);
+  }
+  NSMutableArray<NSArray<NSNumber *> *> *rects = [NSMutableArray array];
+  NSRange span = ENRMFindQuote(text, quote, occurrence);
+  if (span.location == NSNotFound)
+    return rects;
+  for (NSUInteger i = 0; i < views.count; i++) {
+    NSRange range = ranges[i].rangeValue;
+    NSRange hit = NSIntersectionRange(range, span);
+    if (hit.length > 0)
+      [rects addObjectsFromArray:ENRMSpanLineRects(views[i], NSMakeRange(hit.location - range.location, hit.length),
+                                                   coordinateView)];
+  }
   return rects;
 }
 

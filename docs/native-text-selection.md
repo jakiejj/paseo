@@ -24,9 +24,11 @@ A reply that loses its selection reports it only from the text view that reporte
 
 ## Span rects
 
-Native reaction chips sit after the span’s endpoint when the final line is clear and the chip fits. If there is trailing text or insufficient room, the chip stays on the same line in reserved space to the right of the reply. The quote input takes its own row below the reply. The chat scrolls that row above the composer when the keyboard opens. Native asks the text view for the span's line boxes with `Commands.requestSpanRects` and reads the answer from `onRequestSpanRectsResult` (a JSON `lines` payload, matched by `requestId`). Web measures the DOM instead.
+Reaction chips go where they go on web: just after the last line of the quoted span, over any text that follows it, with every reaction on that span in one group and a dotted underline on each of its lines. `assistant-selection-copy/reaction-placement.ts` owns that rule for both platforms; each platform only measures the span's line boxes. Native also keeps a group inside the reply, since a phone has no margin past it. The quote input takes its own row below the reply, and the chat scrolls that row above the composer when the keyboard opens.
 
-- iOS resolves the quoted text and occurrence against the actual rendered text. Generated list markers and separators do not shift the measured span.
-- `EnrichedMarkdown` (the `github` flavor the chat uses) joins its text segments with `"\n"`. A segment that is not text (code block, table, math, quote container) makes it answer no rects.
+Native asks the text view for the line boxes with `Commands.requestSpanRects` and reads the answer from `onRequestSpanRectsResult` (a JSON `lines` payload, matched by `requestId`). Web measures the DOM.
+
+- iOS finds the quote in the rendered text, so generated list markers and separators do not shift the span. Matching is case-sensitive and the app strips Markdown from the quote first, as web's matching does; otherwise both count different occurrences and a chip lands on another span.
+- `EnrichedMarkdown` (the `github` flavor the chat uses) reads its segments in order, joined with `"\n"`, including text views nested in quote containers. A code block is drawn rather than laid out in a text view: its code counts toward occurrences but has no line boxes. Table cells and math add nothing, so a quote that also appears in a table earlier in the reply can count differently from web.
 - The request reaches the text view only when the reply is one Markdown part and not a Mermaid split (`spanTextRef` in `components/markdown/renderer.tsx`). Other replies keep the under-the-reply fallback.
 - Android has no command; the handle answers an empty list there. Chips without a measured position stay below the reply.

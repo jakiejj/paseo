@@ -1491,32 +1491,7 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
 /// separators cannot shift its range.
 - (void)requestSpanRects:(NSInteger)requestId quote:(NSString *)quote occurrence:(NSInteger)occurrence
 {
-  NSMutableArray<NSArray<NSNumber *> *> *rects = [NSMutableArray array];
-  NSMutableString *text = [NSMutableString string];
-  NSMutableArray<ENRMPlatformTextView *> *views = [NSMutableArray array];
-  NSMutableArray<NSValue *> *ranges = [NSMutableArray array];
-  for (RCTUIView *segment in _segmentViews) {
-    if (![segment isKindOfClass:[EnrichedMarkdownInternalText class]]) {
-      [views removeAllObjects];
-      break;
-    }
-    ENRMPlatformTextView *view = ((EnrichedMarkdownInternalText *)segment).textView;
-    if (views.count > 0)
-      [text appendString:@"\n"];
-    NSString *part = view.textStorage.string ?: @"";
-    [ranges addObject:[NSValue valueWithRange:NSMakeRange(text.length, part.length)]];
-    [views addObject:view];
-    [text appendString:part];
-  }
-  NSRange span = ENRMFindQuote(text, quote, occurrence);
-  if (span.location != NSNotFound) {
-    for (NSUInteger i = 0; i < views.count; i++) {
-      NSRange range = ranges[i].rangeValue;
-      NSRange hit = NSIntersectionRange(range, span);
-      if (hit.length > 0)
-        [rects addObjectsFromArray:ENRMSpanLineRects(views[i], NSMakeRange(hit.location - range.location, hit.length), self)];
-    }
-  }
+  NSArray<NSArray<NSNumber *> *> *rects = ENRMQuoteLineRects(_segmentViews, quote, occurrence, self);
   auto emitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
   if (emitter) {
     NSString *json = ENRMSpanRectsJSON(rects);

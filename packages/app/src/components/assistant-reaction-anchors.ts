@@ -1,44 +1,30 @@
-// Places a reply's reaction chips on the span they answer. Native asks the text view where the
-// span's line boxes are (`assistant-selection-copy/span-rects.ts`). Web finds the span in the
-// rendered reply (`assistant-reaction-anchors.web.ts`). A reaction whose span cannot be measured
-// (before layout, span not found, call failed) stays in the chip row under the reply.
+// Places a reply's reaction chips on the span they answer, as web does (`reaction-placement.ts`).
+// Native asks the text view where the span's line boxes are (`assistant-selection-copy/span-rects.ts`).
+// A reaction whose span cannot be measured (before layout, span not found, reply split into parts)
+// stays in the chip row under the reply.
 
-import { useMemo, type RefObject } from "react";
-import { Platform, type View } from "react-native";
+import { useCallback, useMemo, type RefObject } from "react";
+import type { View } from "react-native";
 import type { EnrichedMarkdownTextInstance } from "react-native-enriched-markdown";
 import {
   anchorKey,
-  placeReactions,
-  useSpanRects,
-  type SpanAnchor,
-} from "@/assistant-selection-copy/span-rects";
+  anchorReactions,
+  type AnchoredReactions,
+  type ReactionBounds,
+} from "@/assistant-selection-copy/reaction-placement";
+import { useSpanRects, type SpanAnchor } from "@/assistant-selection-copy/span-rects";
 import type { ReplyReaction } from "@/types/stream";
 
-export const NATIVE_REACTION_GUTTER = Platform.OS === "ios" ? 44 : 0;
+export type {
+  AnchorRect,
+  AnchoredReactionGroup,
+  AnchoredReactions,
+} from "@/assistant-selection-copy/reaction-placement";
 
-export interface AnchorRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  lineRight?: number;
-}
-
-/** The chips of one quoted span, and the span's line boxes. Positions are relative to the reply. */
-export interface AnchoredReactionGroup {
-  key: string;
-  /** After the span’s endpoint or in the gutter on its final line. */
-  left: number;
-  top: number;
-  emojis: string[];
-  highlights: AnchorRect[];
-}
-
-export interface AnchoredReactions {
-  groups: AnchoredReactionGroup[];
-  /** Reactions drawn in the chip row under the reply. */
-  unplaced: ReplyReaction[];
-}
+// A chip's width and the space between chips in a group, for keeping a group inside the reply.
+// They follow the chip style in `message.tsx` (8 px padding each side, 1 px border, a ~18 px emoji).
+const CHIP_WIDTH = 36;
+const CHIP_GAP = 4;
 
 function spanAnchorsOf(reactions: readonly ReplyReaction[] | undefined): SpanAnchor[] {
   const seen = new Map<string, SpanAnchor>();
@@ -57,13 +43,22 @@ export function useAnchoredReactions(
   contentKey: string,
   text: RefObject<EnrichedMarkdownTextInstance | null>,
   layoutKey: string,
-  gutterLeft?: number,
+  /** The reply's width: a chip group stays inside it, since a phone has no margin past it. */
+  rowWidth?: number,
 ): AnchoredReactions {
   const anchors = useMemo(() => spanAnchorsOf(reactions), [reactions]);
   const rects = useSpanRects(container, text, contentKey, anchors, layoutKey);
-
-  return useMemo(
-    () => placeReactions(reactions, rects, gutterLeft),
-    [reactions, rects, gutterLeft],
+  const measure = useCallback(
+    (_quote: string, _occurrence: number, key: string) => rects[key],
+    [rects],
   );
+  const bounds = useMemo<ReactionBounds | undefined>(
+    () =>
+      rowWidth && rowWidth > 0
+        ? { right: rowWidth, groupWidth: (count) => count * CHIP_WIDTH + (count - 1) * CHIP_GAP }
+        : undefined,
+    [rowWidth],
+  );
+
+  return useMemo(() => anchorReactions(reactions, measure, bounds), [reactions, measure, bounds]);
 }

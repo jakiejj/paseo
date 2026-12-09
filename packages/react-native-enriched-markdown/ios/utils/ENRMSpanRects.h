@@ -3,12 +3,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Finds the zero-based match in actual rendered text, allowing whitespace runs.
+/// Finds the zero-based match in actual rendered text, allowing whitespace runs. Case-sensitive, as
+/// the app's web matching is, so both count the same occurrences.
 NSRange ENRMFindQuote(NSString *text, NSString *quote, NSInteger occurrence);
 
 /// The line boxes `range` covers in `textView`, relative to the Markdown host: one rect per line.
 /// Empty when the range is not inside the text or has no glyphs.
 NSArray<NSArray<NSNumber *> *> *ENRMSpanLineRects(ENRMPlatformTextView *textView, NSRange range, RCTUIView *coordinateView);
+
+/// The line boxes of the `occurrence`th match of `quote` in the text of `segments`, relative to
+/// `coordinateView`. Segments are read in order, nested text views included; a drawn code pane
+/// adds its code so a match inside it still counts, but has no line boxes.
+NSArray<NSArray<NSNumber *> *> *ENRMQuoteLineRects(NSArray<RCTUIView *> *segments, NSString *quote, NSInteger occurrence,
+                                                   RCTUIView *coordinateView);
 
 /// The selected text of `textView` (link pills expanded, as the edit menu's items read it) and the box around its
 /// line boxes in window coordinates. Empty text and `CGRectZero` when nothing with glyphs is selected.

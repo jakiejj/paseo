@@ -23,12 +23,8 @@ import {
   useAssistantSelectionChange,
   useAssistantSelectionMenu,
 } from "@/assistant-selection-copy/actions";
-import { NATIVE_CHIP_WIDTH } from "@/assistant-selection-copy/span-rects";
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
-import {
-  NATIVE_REACTION_GUTTER,
-  useAnchoredReactions,
-} from "@/components/assistant-reaction-anchors";
+import { useAnchoredReactions } from "@/components/assistant-reaction-anchors";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -887,15 +883,6 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     marginTop: theme.spacing[1],
   },
-  nativeReactionGutter: { marginRight: NATIVE_REACTION_GUTTER },
-  nativeAnchoredChip: {
-    width: NATIVE_CHIP_WIDTH,
-    height: 20,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-  },
   reactionChip: {
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
@@ -1183,18 +1170,14 @@ export const AssistantMessage = memo(function AssistantMessage({
   const replyTextRef = useRef<EnrichedMarkdownTextInstance>(null);
   // The row's size: a change re-measures the spans placed against it (native).
   const [rowSize, setRowSize] = useState({ width: 0, height: 0 });
-  const reserveGutter =
-    NATIVE_REACTION_GUTTER > 0 &&
-    rowSize.width >= 200 &&
-    (chips?.some((chip) => chip.anchor) ?? false);
-  const rowLayoutKey = `${rowSize.width}x${rowSize.height}:${reserveGutter}`;
+  const rowLayoutKey = `${rowSize.width}x${rowSize.height}`;
   const anchored = useAnchoredReactions(
     containerRef,
     chips,
     revealedMessage,
     replyTextRef,
     rowLayoutKey,
-    reserveGutter ? rowSize.width - NATIVE_REACTION_GUTTER : undefined,
+    rowSize.width,
   );
   const reactionChipOpacity = useSettings((settings) => settings.reactionChipOpacity);
   const fullMessageByteLength = useMemo(
@@ -1237,19 +1220,17 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <View style={reserveGutter ? assistantMessageStylesheet.nativeReactionGutter : undefined}>
-        <MarkdownRenderer
-          text={revealedMessage}
-          agentCommands
-          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
-          client={client}
-          workspaceRoot={workspaceRoot}
-          serverId={serverId}
-          contextMenuItems={selectionMenu}
-          onTextSelectionChange={reportSelection}
-          spanTextRef={replyTextRef}
-        />
-      </View>
+      <MarkdownRenderer
+        text={revealedMessage}
+        agentCommands
+        streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
+        client={client}
+        workspaceRoot={workspaceRoot}
+        serverId={serverId}
+        contextMenuItems={selectionMenu}
+        onTextSelectionChange={reportSelection}
+        spanTextRef={replyTextRef}
+      />
       {quoteDraft ? (
         <QuoteReplyRow
           onSubmit={quoteDraft.submit}
@@ -1264,13 +1245,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           style={assistantMessageStylesheet.anchoredChips(reactionChipOpacity)}
         >
           {group.emojis.map((emoji) => (
-            <View
-              key={emoji}
-              style={[
-                assistantMessageStylesheet.reactionChip,
-                !isWeb && assistantMessageStylesheet.nativeAnchoredChip,
-              ]}
-            >
+            <View key={emoji} style={assistantMessageStylesheet.reactionChip}>
               <Text style={assistantMessageStylesheet.reactionEmoji}>{emoji}</Text>
             </View>
           ))}
