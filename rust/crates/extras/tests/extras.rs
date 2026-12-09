@@ -2216,3 +2216,70 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
     ctx.cancel.cancel();
     Ok(())
 }
+
+#[tokio::test]
+async fn update_changes_the_definition_and_keeps_runs_and_pause() -> anyhow::Result<()> {
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
+    })
+    .await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let make = |name: &'static str| {
+        let call = call.clone();
+        async move {
+            call(
+                "schedule.create",
+                json!({
+                    "name": name, "prompt": "Check",
+                    "cadence": {"type": "every", "every_ms": 3_600_000},
+                    "target": {"kind": "agent", "agent_id": "agt_1"}
+                }),
+            )
+            .await
+        }
+    };
+    let first = make("Daily").await?;
+    make("Other").await?;
+    call("schedule.pause", json!({"id": first["id"], "paused": true})).await?;
+
+    let updated = call(
+        "schedule.update",
+        json!({
+            "id": first["id"], "name": "Hourly", "prompt": "Check again",
+            "cadence": {"type": "every", "every_ms": 60_000}, "max_runs": 3
+        }),
+    )
+    .await?;
+    assert_eq!(updated["definition"]["name"], "Hourly");
+    assert_eq!(updated["definition"]["prompt"], "Check again");
+    assert_eq!(updated["definition"]["max_runs"], 3);
+    assert_eq!(updated["paused"], true, "an update keeps the pause");
+    let clear = call(
+        "schedule.update",
+        json!({"id": first["id"], "max_runs": null}),
+    )
+    .await?;
+    assert_eq!(clear["definition"]["max_runs"], Value::Null);
+
+    let clash = call(
+        "schedule.update",
+        json!({"id": first["id"], "name": "Other"}),
+    )
+    .await
+    .expect_err("names stay unique per target");
+    assert_eq!(clash.code, "conflict");
+    let missing = call("schedule.update", json!({"id": "sch_missing", "name": "x"}))
+        .await
+        .expect_err("unknown schedules are reported");
+    assert_eq!(missing.code, "not_found");
+    ctx.cancel.cancel();
+    Ok(())
+}

@@ -10,7 +10,7 @@ use paseo_core::protocol::types::Agent;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 pub static MIGRATIONS: Migrations = Migrations {
@@ -95,6 +95,28 @@ struct Id {
     id: String,
 }
 
+/// Absent stays `None`; `null` clears the limit; a value sets it.
+fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Update {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    cadence: Option<Cadence>,
+    #[serde(default, deserialize_with = "nullable")]
+    max_runs: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "nullable")]
+    expires_at: Option<Option<i64>>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct Pause {
     id: String,
@@ -139,6 +161,11 @@ pub fn register(reg: &mut Registry) {
         "schedule.pause",
         MethodOpts::client("Pause or resume a recurring prompt"),
         |req, p: Pause| async move { pause(&req.ctx, p.id, p.paused).await },
+    );
+    reg.method(
+        "schedule.update",
+        MethodOpts::client("Change a recurring prompt's name, prompt, cadence or limits"),
+        |req, p: Update| async move { update(&req.ctx, p).await },
     );
     reg.method(
         "schedule.run_once",
@@ -451,6 +478,85 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
         .map_err(internal)??;
     deliver(ctx.clone(), claimed).await;
     get(ctx, id).await
+}
+
+/// Changes the definition in place. Runs, the target and the pause state are kept; a new
+/// cadence moves `next_at` for an active or paused schedule.
+async fn update(ctx: &Ctx, p: Update) -> ApiResult<Schedule> {
+    let now = now_ms();
+    if p.name.as_deref().is_some_and(|n| n.trim().is_empty())
+        || p.prompt.as_deref().is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(ApiError::bad_request("name and prompt are required"));
+    }
+    let id = p.id.clone();
+    let read_id = id.clone();
+    ctx.db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let row: Option<(String, Option<i64>, bool)> = tx
+                .query_row(
+                    "SELECT definition, next_at, heartbeat FROM schedules WHERE id=?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((definition, next_at, heartbeat)) = row else {
+                return Ok(Err(ApiError::not_found("schedule not found")));
+            };
+            if heartbeat {
+                return Ok(Err(ApiError::not_found("schedule not found")));
+            }
+            let mut d: Definition = serde_json::from_str(&definition)?;
+            if let Some(name) = p.name {
+                d.name = name;
+            }
+            if let Some(prompt) = p.prompt {
+                d.prompt = prompt;
+            }
+            let cadence_changed = p.cadence.is_some();
+            if let Some(cadence) = p.cadence {
+                d.cadence = cadence;
+            }
+            if let Some(max_runs) = p.max_runs {
+                d.max_runs = max_runs;
+            }
+            if let Some(expires_at) = p.expires_at {
+                d.expires_at = expires_at;
+            }
+            if d.max_runs == Some(0) || d.expires_at.is_some_and(|t| t <= now) {
+                return Ok(Err(ApiError::bad_request(
+                    "the schedule must have at least one future run",
+                )));
+            }
+            let next_at = match (cadence_changed, next_at) {
+                (true, Some(_)) => match d.cadence.next(now) {
+                    Ok(at) => Some(at),
+                    Err(e) => return Ok(Err(ApiError::bad_request(e))),
+                },
+                (_, next_at) => next_at,
+            };
+            let json = serde_json::to_string(&d)?;
+            match tx.execute(
+                "UPDATE schedules SET name=?2, definition=?3, next_at=?4 WHERE id=?1",
+                params![id, d.name, json, next_at],
+            ) {
+                Ok(_) => {}
+                Err(e)
+                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+                {
+                    return Ok(Err(ApiError::conflict(
+                        "a schedule with this name already exists",
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            }
+            tx.commit()?;
+            Ok(Ok(()))
+        })
+        .await
+        .map_err(internal)??;
+    get(ctx, read_id).await
 }
 
 async fn get(ctx: &Ctx, id: String) -> ApiResult<Schedule> {

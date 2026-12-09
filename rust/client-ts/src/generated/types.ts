@@ -2961,6 +2961,15 @@ export interface UnlinkParams {
   peer?: string | null;
 }
 
+export interface Update {
+  cadence?: CadenceInput | null;
+  expires_at?: number | null;
+  id: string;
+  max_runs?: number | null;
+  name?: string | null;
+  prompt?: string | null;
+}
+
 export interface UpdateParams {
   /**
    * Archive the workspace (and its daemon-made directory) when its pull
