@@ -489,7 +489,12 @@ function createBottomAnchorControllerDriver(
       lastRouteRequestKey = request.requestKey;
       createRequest(request);
     },
+    // An explicit jump takes the viewport from a gesture still settling: a fling's momentum would
+    // otherwise end short of the end and cancel the jump. A submit keeps waiting for the gesture.
     requestLocalAnchor(request) {
+      if (request.reason === "jump-to-bottom") {
+        isUserScrollActive = false;
+      }
       createRequest(request);
     },
     // The gesture owns the viewport, so following stops until it ends: content growing at the end

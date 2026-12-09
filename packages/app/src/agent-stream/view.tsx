@@ -60,6 +60,7 @@ import { useSessionStore } from "@/stores/session-store";
 import {
   ComposerAutoHideTail,
   useComposerAutoHide,
+  useComposerAutoHideJumpToLatest,
   useComposerAutoHideScrollObserver,
 } from "@/composer/auto-hide";
 import { useRevealedText } from "@/hooks/use-revealed-text";
@@ -723,6 +724,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         onError: handleTimelineHistoryLoadError,
       });
     }, [agentId, handleTimelineHistoryLoadError, isTimelineDetached, resolvedServerId]);
+    // The pill that stands in for a hidden composer returns to the latest messages the same way.
+    useComposerAutoHideJumpToLatest(scrollToBottom);
 
     const setInlineDetailsExpanded = useCallback(
       (itemId: string, expanded: boolean) => {

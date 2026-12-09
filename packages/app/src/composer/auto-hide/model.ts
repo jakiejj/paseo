@@ -27,6 +27,11 @@ export interface ComposerAutoHideState {
   last: { offsetY: number; distanceFromEnd: number } | null;
 }
 
+/**
+ * A short deliberate scroll away from the latest messages hides the composer. Movement toward them
+ * starts the count again, so a jitter or a settling fling never adds up to it.
+ */
+export const HIDE_SCROLL_DISTANCE = 90;
 /** A short scroll back toward the latest messages brings the composer back. */
 export const REVEAL_SCROLL_DISTANCE = 24;
 /** The reader has reached the latest messages. */
@@ -92,7 +97,7 @@ export function observeTimelineScroll(
   next.towardDistance = 0;
   next.awayDistance = state.awayDistance - movement;
   const canHide = state.visibility !== "hidden" && state.pins.size === 0;
-  if (canHide && next.awayDistance >= sample.viewportHeight) {
+  if (canHide && next.awayDistance >= HIDE_SCROLL_DISTANCE) {
     return { ...next, visibility: "hidden", awayDistance: 0 };
   }
   return next;

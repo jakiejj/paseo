@@ -71,8 +71,8 @@ test("a phone chat slides its composer away while reading back and returns it fr
       await expectComposerShown(page);
       await page.screenshot({ path: testInfo.outputPath(`expanded-${colorScheme}.png`) });
 
-      // Less than a viewport of reading back keeps the composer.
-      await scrollChatAwayFromBottom(page, { deltaY: -200, minDistanceFromBottom: 100 });
+      // A scroll back shorter than the hide distance keeps the composer.
+      await scrollChatAwayFromBottom(page, { deltaY: -60, minDistanceFromBottom: 40 });
       await expectComposerShown(page);
 
       await scrollChatAwayFromBottom(page, { deltaY: -1400, minDistanceFromBottom: 1000 });
@@ -112,6 +112,22 @@ test("a phone chat slides its composer away while reading back and returns it fr
       await page.mouse.wheel(0, 100_000);
       await expect.poll(async () => (await readScrollMetrics(page)).distanceFromBottom).toBe(0);
     }
+
+    // Latest returns to the end and follows output from there, as the scroll-to-bottom button did.
+    await scrollChatAwayFromBottom(page, { deltaY: -1400, minDistanceFromBottom: 1000 });
+    await expectComposerHidden(page);
+    await page.getByTestId("composer-auto-hide-latest").click();
+    await expectComposerShown(page);
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceFromBottom).toBe(0);
+    const followedPrompt = "composer-auto-hide-follow: emit 3 coalesced agent stream updates";
+    const contentBefore = (await readScrollMetrics(page)).contentHeight;
+    await chat.client.sendAgentMessage(chat.agentId, followedPrompt);
+    await expectTimelinePromptVisible(page, followedPrompt);
+    await chat.client.waitForFinish(chat.agentId, 15_000);
+    await expect
+      .poll(async () => (await readScrollMetrics(page)).contentHeight)
+      .toBeGreaterThan(contentBefore);
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceFromBottom).toBe(0);
   } finally {
     await chat.cleanup();
   }

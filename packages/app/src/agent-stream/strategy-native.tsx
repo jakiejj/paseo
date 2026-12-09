@@ -500,6 +500,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
+        // An explicit jump ends a fling still settling (the controller drops the gesture too), so
+        // the momentum's late end cannot read as the reader stopping short and cancel the jump.
+        if (reason === "jump-to-bottom" && isUserScrollActiveRef.current) {
+          clearPendingUserScrollEnd();
+          isUserScrollActiveRef.current = false;
+          drawDistanceExpansion.resumeAfterScroll();
+        }
         bottomAnchorController.requestLocalAnchor({
           agentId,
           reason,
@@ -517,7 +524,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, viewportRef]);
+  }, [
+    agentId,
+    bottomAnchorController,
+    clearPendingUserScrollEnd,
+    drawDistanceExpansion,
+    holdRow,
+    viewportRef,
+  ]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the

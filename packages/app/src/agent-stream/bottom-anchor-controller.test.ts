@@ -541,6 +541,27 @@ describe("bottom anchor controller driver", () => {
     expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
   });
 
+  it("lets an explicit jump-to-bottom take the viewport from a fling still settling", () => {
+    const harness = createDriverHarness({ isNearBottom: false });
+
+    harness.driver.beginUserScroll();
+    harness.driver.requestLocalAnchor({ agentId: "agent-1", reason: "jump-to-bottom" });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(1);
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
+  it("keeps a submit during a gesture waiting for the gesture to end", () => {
+    const harness = createDriverHarness({ isNearBottom: false });
+
+    harness.driver.beginUserScroll();
+    harness.driver.requestLocalAnchor({ agentId: "agent-1", reason: "message-sent" });
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(0);
+  });
+
   it("scrolls for a viewport resize while following", () => {
     const harness = createDriverHarness();
 

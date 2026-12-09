@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   finishComposerReveal,
+  HIDE_SCROLL_DISTANCE,
   INITIAL_COMPOSER_AUTO_HIDE_STATE,
   observeTimelineScroll,
   requestComposerReveal,
@@ -35,7 +36,7 @@ function pinned(...pins: ComposerPin[]): ComposerAutoHideState {
 }
 
 function hiddenAt(offsetY: number): ComposerAutoHideState {
-  const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 400, offsetY]);
+  const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 100, offsetY]);
   expect(state.visibility).toBe("hidden");
   return state;
 }
@@ -60,27 +61,28 @@ describe("resolveReaderMovement", () => {
 });
 
 describe("hiding", () => {
-  it("stays shown for scrolls shorter than a viewport", () => {
-    const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 300, END - 650]);
+  it("stays shown for scrolls shorter than the hide distance", () => {
+    const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 40, END - 89]);
     expect(state.visibility).toBe("shown");
   });
 
-  it("hides after about one viewport of movement away from the latest messages", () => {
+  it("hides after a short deliberate scroll away from the latest messages", () => {
     const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [
       END,
-      END - 300,
-      END - 600,
-      END - 700,
+      END - 30,
+      END - 60,
+      END - HIDE_SCROLL_DISTANCE,
     ]);
+    expect(HIDE_SCROLL_DISTANCE).toBe(90);
     expect(state.visibility).toBe("hidden");
   });
 
   it("starts counting again after the reader moves back toward the latest messages", () => {
     const state = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [
       END,
-      END - 600,
-      END - 590,
-      END - 1_100,
+      END - 60,
+      END - 55,
+      END - 140,
     ]);
     expect(state.visibility).toBe("shown");
   });
@@ -94,14 +96,14 @@ describe("hiding", () => {
   });
 
   it("does not hide when older history loads above the reader", () => {
-    const start = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 300]);
+    const start = scrollThrough(INITIAL_COMPOSER_AUTO_HIDE_STATE, [END, END - 50]);
     const state = observeTimelineScroll(start, {
-      offsetY: END - 300 + 4_000,
+      offsetY: END - 50 + 4_000,
       contentHeight: CONTENT + 4_000,
       viewportHeight: VIEWPORT,
     });
     expect(state.visibility).toBe("shown");
-    expect(state.awayDistance).toBe(300);
+    expect(state.awayDistance).toBe(50);
   });
 });
 
@@ -128,6 +130,7 @@ describe("never hiding", () => {
     const whilePinned = scrollThrough(pinned("focus"), [END, END - 650]);
     const released = setComposerPin(whilePinned, "focus", false);
     expect(scrollTo(released, END - 700).visibility).toBe("shown");
+    expect(scrollTo(released, END - 740).visibility).toBe("hidden");
   });
 });
 
@@ -137,8 +140,8 @@ describe("showing again", () => {
     expect(state.visibility).toBe("revealing");
   });
 
-  it("ignores a jitter smaller than the reveal distance", () => {
-    const state = scrollTo(hiddenAt(END - 800), END - 790);
+  it("ignores a jitter or a settling fling smaller than the reveal distance", () => {
+    const state = scrollThrough(hiddenAt(END - 800), [END - 790, END - 900, END - 895]);
     expect(state.visibility).toBe("hidden");
   });
 

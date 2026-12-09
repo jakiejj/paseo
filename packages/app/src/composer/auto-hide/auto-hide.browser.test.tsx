@@ -1,4 +1,4 @@
-import React, { act, useCallback, useMemo } from "react";
+import React, { act, useCallback, useMemo, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   ScrollView,
@@ -17,6 +17,7 @@ import {
   ComposerAutoHideProvider,
   ComposerAutoHideReporter,
   ComposerAutoHideTail,
+  useComposerAutoHideJumpToLatest,
   useComposerAutoHideScrollObserver,
 } from "./index";
 import { ComposerAutoHidePill } from "./pill";
@@ -33,8 +34,15 @@ function createTextSource(text: string): ComposerTextSource {
   return { getSnapshot: () => text, subscribe: () => () => {} };
 }
 
-function Timeline() {
+/** The timeline's return to the latest messages: record the request, then scroll to the end. */
+function Timeline({ onJumpToLatest }: { onJumpToLatest: () => void }) {
   const observe = useComposerAutoHideScrollObserver();
+  const scrollRef = useRef<ScrollView>(null);
+  const jumpToLatest = useCallback(() => {
+    onJumpToLatest();
+    scrollRef.current?.scrollToEnd({ animated: false });
+  }, [onJumpToLatest]);
+  useComposerAutoHideJumpToLatest(jumpToLatest);
   const report = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -47,7 +55,7 @@ function Timeline() {
     [observe],
   );
   return (
-    <ScrollView testID="timeline" scrollEventThrottle={0} onScroll={report}>
+    <ScrollView ref={scrollRef} testID="timeline" scrollEventThrottle={0} onScroll={report}>
       {ROWS.map((row) => (
         <View key={row} testID={`row-${row}`} style={rowStyle}>
           <Text>Message {row}</Text>
@@ -75,16 +83,10 @@ function Chat({ draft, ...harness }: Harness & { draft: string }) {
     [harness.focus, harness.startDictation],
   );
   return (
-    <ComposerAutoHideProvider
-      enabled
-      needsInput={false}
-      trackClearance={0}
-      pillTransparency={0.75}
-      onJumpToLatest={harness.jumpToLatest}
-    >
+    <ComposerAutoHideProvider enabled needsInput={false} trackClearance={0} pillTransparency={0.75}>
       <View style={screenStyle}>
         <ComposerDock>
-          <Timeline />
+          <Timeline onJumpToLatest={harness.jumpToLatest} />
           <View testID="composer" style={composerStyle}>
             <ComposerAutoHideReporter
               text={text}
@@ -160,12 +162,12 @@ async function scrollTimelineTo(offset: number) {
   await new Promise(requestAnimationFrame);
 }
 
-/** Scroll back from the end in steps, as a finger would. */
+/** Scroll back from the end in small steps, as a finger would. */
 async function scrollUpFromEnd(distance: number) {
   const timeline = element("timeline");
   const end = timeline.scrollHeight - timeline.clientHeight;
   await scrollTimelineTo(end);
-  for (let moved = 100; moved <= distance; moved += 100) {
+  for (let moved = 20; moved <= distance; moved += 20) {
     await scrollTimelineTo(end - moved);
   }
 }
@@ -198,18 +200,18 @@ describe("composer auto-hide on a phone", () => {
     await page.viewport(390, 844);
   });
 
-  it("stays in place for a short scroll back", async () => {
+  it("stays in place for a scroll back shorter than the hide distance", async () => {
     mount();
-    await scrollUpFromEnd(300);
+    await scrollUpFromEnd(80);
     expect(isComposerFloating()).toBe(false);
   });
 
-  it("slides away after a viewport of scrolling back without moving what the reader sees", async () => {
+  it("slides away after a short deliberate scroll back without moving what the reader sees", async () => {
     mount();
     const timeline = element("timeline");
     const rangeBefore = timeline.scrollHeight - timeline.clientHeight;
 
-    await scrollUpFromEnd(800);
+    await scrollUpFromEnd(100);
     const offsetAtHide = timeline.scrollTop;
     const readingTopAtHide = rowTop(37);
 
@@ -244,6 +246,7 @@ describe("composer auto-hide on a phone", () => {
     await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
     expect(timeline.scrollTop).toBe(offset);
     expect(rowTop(45)).toBe(top);
+    expect(harness.jumpToLatest).not.toHaveBeenCalled();
     expect(opacityOf("composer-auto-hide-pill")).toBe(0);
   });
 
@@ -284,16 +287,23 @@ describe("composer auto-hide on a phone", () => {
     expect(harness.jumpToLatest).not.toHaveBeenCalled();
   });
 
-  it("jumps to the latest messages once the composer is back in place", async () => {
+  it("returns to the latest messages from the latest button and stays at the end", async () => {
     const harness = mount();
     await scrollUpFromEnd(800);
     await vi.waitFor(expectPillResting);
+    const timeline = element("timeline");
+    const distanceFromEnd = () =>
+      timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop;
 
     await page.getByTestId("composer-auto-hide-latest").click();
 
-    expect(harness.jumpToLatest).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(harness.jumpToLatest).toHaveBeenCalledTimes(1));
-    expect(isComposerFloating()).toBe(false);
+    // The timeline's scroll-to-bottom runs at once, not after the composer settles.
+    expect(harness.jumpToLatest).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThanOrEqual(1));
+    // The composer takes its place again without pulling the timeline off its end.
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+    expect(distanceFromEnd()).toBeLessThanOrEqual(1);
+    expect(harness.jumpToLatest).toHaveBeenCalledTimes(1);
   });
 
   it("comes back on a small scroll toward the latest messages", async () => {

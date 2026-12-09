@@ -39,20 +39,18 @@ export interface ComposerAutoHideStore {
   /** Puts the composer back in place at once, for when auto-hide turns off. */
   reset: () => void;
   attachComposer: (target: ComposerAutoHideTarget) => () => void;
+  /** The timeline's own return to the latest messages, the one its scroll-to-bottom button runs. */
+  attachJumpToLatest: (jump: () => void) => () => void;
   revealAndJumpToLatest: () => void;
   revealAndFocus: () => void;
   revealAndDictate: () => void;
 }
 
-export function createComposerAutoHideStore(input: {
-  jumpToLatest: () => void;
-  /** Runs after the composer is laid out below the timeline again. */
-  afterLayout: (run: () => void) => void;
-}): ComposerAutoHideStore {
+export function createComposerAutoHideStore(): ComposerAutoHideStore {
   let state: ComposerAutoHideState = INITIAL_COMPOSER_AUTO_HIDE_STATE;
   let snapshot: ComposerAutoHideSnapshot = { visibility: state.visibility, composerHeight: 0 };
   let target: ComposerAutoHideTarget | null = null;
-  let afterReveal: (() => void) | null = null;
+  let jumpToLatest: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: ComposerAutoHideSnapshot) {
@@ -68,7 +66,6 @@ export function createComposerAutoHideStore(input: {
 
   function apply(next: ComposerAutoHideState) {
     state = next;
-    if (state.visibility === "hidden") afterReveal = null;
     publish({ ...snapshot, visibility: state.visibility });
   }
 
@@ -89,15 +86,8 @@ export function createComposerAutoHideStore(input: {
     setComposerHeight: (height) => {
       if (height > 0) publish({ ...snapshot, composerHeight: height });
     },
-    finishReveal: () => {
-      apply(finishComposerReveal(state));
-      if (state.visibility !== "shown" || !afterReveal) return;
-      const run = afterReveal;
-      afterReveal = null;
-      input.afterLayout(run);
-    },
+    finishReveal: () => apply(finishComposerReveal(state)),
     reset: () => {
-      afterReveal = null;
       apply({ ...INITIAL_COMPOSER_AUTO_HIDE_STATE, pins: state.pins });
     },
     attachComposer: (next) => {
@@ -106,14 +96,17 @@ export function createComposerAutoHideStore(input: {
         if (target === next) target = null;
       };
     },
-    // The jump waits for the composer to take its place again: the timeline shrinks while it is
-    // detached, which moves nothing, and only then scrolls to the end.
+    attachJumpToLatest: (next) => {
+      jumpToLatest = next;
+      return () => {
+        if (jumpToLatest === next) jumpToLatest = null;
+      };
+    },
+    // The jump starts at once and follows output from the end, as the scroll-to-bottom button does.
+    // The composer slides back over the space the timeline keeps for it, and taking its place again
+    // shrinks the timeline and that space together, so the end stays where it is.
     revealAndJumpToLatest: () => {
-      if (state.visibility === "shown") {
-        input.jumpToLatest();
-        return;
-      }
-      afterReveal = input.jumpToLatest;
+      jumpToLatest?.();
       reveal();
     },
     revealAndFocus: () => {

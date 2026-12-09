@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -45,10 +44,6 @@ interface ComposerAutoHideContextValue {
 
 const ComposerAutoHideContext = createContext<ComposerAutoHideContextValue | null>(null);
 
-function afterNextFrame(run: () => void) {
-  requestAnimationFrame(() => run());
-}
-
 /**
  * Hides one chat's composer while the reader scrolls back through the conversation on a compact
  * layout. A chat outside this provider keeps its composer in place; `enabled` turns the behaviour
@@ -59,7 +54,6 @@ export function ComposerAutoHideProvider({
   needsInput,
   trackClearance,
   pillTransparency,
-  onJumpToLatest,
   children,
 }: {
   enabled: boolean;
@@ -67,17 +61,9 @@ export function ComposerAutoHideProvider({
   needsInput: boolean;
   trackClearance: number;
   pillTransparency: number;
-  onJumpToLatest: () => void;
   children: ReactNode;
 }) {
-  const onJumpToLatestRef = useRef(onJumpToLatest);
-  onJumpToLatestRef.current = onJumpToLatest;
-  const [store] = useState(() =>
-    createComposerAutoHideStore({
-      jumpToLatest: () => onJumpToLatestRef.current(),
-      afterLayout: afterNextFrame,
-    }),
-  );
+  const [store] = useState(createComposerAutoHideStore);
   const progress = useSharedValue(0);
   const composerHeight = useSharedValue(0);
 
@@ -346,6 +332,12 @@ export function useComposerAutoHidePill(): ComposerAutoHidePillState | null {
     visibility,
     store: context.store,
   };
+}
+
+/** Gives the pill's latest button the timeline's own return to the latest messages. */
+export function useComposerAutoHideJumpToLatest(jump: () => void) {
+  const store = useComposerAutoHide();
+  useEffect(() => store?.attachJumpToLatest(jump), [jump, store]);
 }
 
 /** Forwards the timeline's scroll positions while auto-hide is on. */

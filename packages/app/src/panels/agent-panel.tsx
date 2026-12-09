@@ -1258,9 +1258,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
   const showsAgentTracks = showsTrack && !draft;
-  const jumpToLatest = useCallback(() => {
-    streamViewRef.current?.scrollToBottom("jump-to-bottom");
-  }, [streamViewRef]);
   const parentAddress = useParentAgentAddress(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAddress = showsComposer ? parentAddress : null;
@@ -1430,7 +1427,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       fullscreen={isComposerFullscreen}
       canAutoHideComposer={hasAgentComposer}
       reservesTrack={showsAgentTracks}
-      onJumpToLatest={jumpToLatest}
     >
       {dockContent}
       {composerSection}
@@ -1568,7 +1564,6 @@ function ChatSurface({
   fullscreen,
   canAutoHideComposer,
   reservesTrack,
-  onJumpToLatest,
 }: {
   serverId: string;
   agentId: string;
@@ -1578,7 +1573,6 @@ function ChatSurface({
   /** The chat has an agent composer that may hide while the reader scrolls back. */
   canAutoHideComposer: boolean;
   reservesTrack: boolean;
-  onJumpToLatest: () => void;
 }) {
   const isCompact = useIsCompactFormFactor();
   const isAutoHideOn = useSettings((settings) => settings.composerAutoHide);
@@ -1594,7 +1588,6 @@ function ChatSurface({
       needsInput={isWaitingForUserInput}
       trackClearance={reservesTrack ? resolveComposerTrackControlClearance(isCompact) : 0}
       pillTransparency={pillTransparency}
-      onJumpToLatest={onJumpToLatest}
     >
       <OverlayDismissalScope>
         <ChatColumnRailSurface serverId={serverId}>
