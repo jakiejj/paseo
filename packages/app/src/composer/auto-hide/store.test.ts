@@ -28,14 +28,14 @@ describe("the pill's buttons", () => {
     const store = hiddenStore();
     const { jump, focus, startDictation } = attach(store);
 
-    store.revealAndJumpToLatest();
+    store.jumpToLatest();
 
     expect(jump).toHaveBeenCalledTimes(1);
-    expect(store.getSnapshot().visibility).toBe("revealing");
+    expect(store.getSnapshot().visibility).toBe("hidden");
     expect(focus).not.toHaveBeenCalled();
     expect(startDictation).not.toHaveBeenCalled();
 
-    store.finishReveal();
+    store.observeScroll({ offsetY: END, contentHeight: CONTENT, viewportHeight: VIEWPORT });
     expect(jump).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot().visibility).toBe("shown");
   });
@@ -70,9 +70,9 @@ describe("the pill's buttons", () => {
     store.attachJumpToLatest(first);
     const detachSecond = store.attachJumpToLatest(second);
 
-    store.revealAndJumpToLatest();
+    store.jumpToLatest();
     detachSecond();
-    store.revealAndJumpToLatest();
+    store.jumpToLatest();
 
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);

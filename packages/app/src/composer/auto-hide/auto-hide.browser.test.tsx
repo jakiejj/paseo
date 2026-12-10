@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { page } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ComposerDock } from "@/composer/dock";
-import type { ComposerTextSource } from "@/composer/text-source";
 import {
   ComposerAutoHideProvider,
   ComposerAutoHideReporter,
@@ -29,10 +28,6 @@ const ROW_HEIGHT = 80;
 const ROW_COUNT = 60;
 const COMPOSER_HEIGHT = 120;
 const ROWS = Array.from({ length: ROW_COUNT }, (_, index) => index);
-
-function createTextSource(text: string): ComposerTextSource {
-  return { getSnapshot: () => text, subscribe: () => () => {} };
-}
 
 /** The timeline's return to the latest messages: record the request, then scroll to the end. */
 function Timeline({ onJumpToLatest }: { onJumpToLatest: () => void }) {
@@ -81,7 +76,6 @@ function Chat({
   attachmentCount,
   ...harness
 }: Harness & { draft: string; attachmentCount: number }) {
-  const text = useMemo(() => createTextSource(draft), [draft]);
   const target = useMemo(
     () => ({ focus: harness.focus, startDictation: harness.startDictation }),
     [harness.focus, harness.startDictation],
@@ -92,8 +86,8 @@ function Chat({
         <ComposerDock>
           <Timeline onJumpToLatest={harness.jumpToLatest} />
           <View testID="composer" style={composerStyle}>
+            <input aria-label="Draft" data-testid="draft" defaultValue={draft} />
             <ComposerAutoHideReporter
-              text={text}
               attachmentCount={attachmentCount}
               isDictating={false}
               target={target}
@@ -205,34 +199,28 @@ describe("composer auto-hide on a phone", () => {
     await page.viewport(390, 844);
   });
 
-  it("stays in place for a scroll back shorter than the hide distance", async () => {
-    mount();
-    await scrollUpFromEnd(80);
-    expect(isComposerFloating()).toBe(false);
-  });
-
-  it("slides away after a short deliberate scroll back without moving what the reader sees", async () => {
+  it("scrolls the composer out with the timeline and shows controls only after it leaves", async () => {
     mount();
     const timeline = element("timeline");
-    const rangeBefore = timeline.scrollHeight - timeline.clientHeight;
+    const end = timeline.scrollHeight - timeline.clientHeight;
+    const composerTop = () => element("composer").getBoundingClientRect().top;
+    await scrollTimelineTo(end);
+    const dockedTop = composerTop();
+    const slotHeight = composerSlot().getBoundingClientRect().height;
+    const lastRowTop = rowTop(59);
 
-    await scrollUpFromEnd(100);
-    const offsetAtHide = timeline.scrollTop;
-    const readingTopAtHide = rowTop(37);
-
+    await scrollTimelineTo(end - 40);
     await vi.waitFor(() => expect(isComposerFloating()).toBe(true));
-    // The timeline grew by the composer's height and gained as much space at its end, in one
-    // commit: the scroll range and position are unchanged, so no row moved.
-    expect(timeline.scrollHeight - timeline.clientHeight).toBe(rangeBefore);
-    expect(timeline.scrollTop).toBe(offsetAtHide);
-    expect(rowTop(37)).toBe(readingTopAtHide);
-    expect(element("composer-auto-hide-tail").getBoundingClientRect().height).toBe(
-      composerSlot().getBoundingClientRect().height,
-    );
+    expect(timeline.scrollHeight - timeline.clientHeight).toBe(end);
+    expect(timeline.scrollTop).toBe(end - 40);
+    expect(rowTop(59)).toBeCloseTo(lastRowTop + 40, 0);
+    await vi.waitFor(() => expect(composerTop()).toBeCloseTo(dockedTop + 40, 0));
+    expect(opacityOf("composer-auto-hide-pill")).toBe(0);
+    expect(element("composer-auto-hide-tail").getBoundingClientRect().height).toBe(slotHeight);
 
-    // The composer leaves the screen and the pill settles with 75% transparent fills.
+    await scrollTimelineTo(end - slotHeight - 20);
     await vi.waitFor(() => {
-      expect(element("composer").getBoundingClientRect().top).toBeGreaterThanOrEqual(844);
+      expect(composerTop()).toBeGreaterThanOrEqual(844);
       expectPillResting();
     });
   });
@@ -311,15 +299,26 @@ describe("composer auto-hide on a phone", () => {
     expect(harness.jumpToLatest).toHaveBeenCalledTimes(1);
   });
 
-  it("comes back on a small scroll toward the latest messages", async () => {
+  it("stays out of the way until the reader scrolls back to the end", async () => {
     mount();
     await scrollUpFromEnd(800);
-    await vi.waitFor(() => expect(isComposerFloating()).toBe(true));
+    await vi.waitFor(expectPillResting);
     const timeline = element("timeline");
+    const end = timeline.scrollHeight - timeline.clientHeight;
 
     await scrollTimelineTo(timeline.scrollTop + 40);
+    expectPillResting();
+    expect(isComposerFloating()).toBe(true);
 
+    await scrollTimelineTo(end - 40);
+    await vi.waitFor(() => expect(opacityOf("composer-auto-hide-pill")).toBe(0));
+    expect(isComposerFloating()).toBe(true);
+
+    await scrollTimelineTo(end);
     await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+    expect(timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop).toBeLessThanOrEqual(
+      1,
+    );
   });
 
   it("folds attachments away with the composer and counts them on the pill", async () => {
@@ -349,10 +348,15 @@ describe("composer auto-hide on a phone", () => {
     expect(document.querySelector("[data-testid=composer-auto-hide-attachments]")).toBeNull();
   });
 
-  it("never hides while the composer holds a draft", async () => {
+  it("scrolls a draft offscreen and keeps it when the composer returns", async () => {
     mount("half-written reply");
-    await scrollUpFromEnd(1_600);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(isComposerFloating()).toBe(false);
+    const input = element("draft") as HTMLInputElement;
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+
+    await page.getByTestId("composer-auto-hide-latest").click();
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+    expect(element("draft")).toBe(input);
+    expect(input.value).toBe("half-written reply");
   });
 });

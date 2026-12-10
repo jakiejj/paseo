@@ -18,6 +18,7 @@ export interface ComposerAutoHideTarget {
 
 export interface ComposerAutoHideSnapshot {
   visibility: ComposerVisibility;
+  distanceFromEnd: number;
   /** The composer slot's laid-out height; the timeline reserves it while the composer floats. */
   composerHeight: number;
   /** Attachments in the composer, which fold away with it; the pill counts them. */
@@ -44,7 +45,7 @@ export interface ComposerAutoHideStore {
   attachComposer: (target: ComposerAutoHideTarget) => () => void;
   /** The timeline's own return to the latest messages, the one its scroll-to-bottom button runs. */
   attachJumpToLatest: (jump: () => void) => () => void;
-  revealAndJumpToLatest: () => void;
+  jumpToLatest: () => void;
   revealAndFocus: () => void;
   revealAndDictate: () => void;
 }
@@ -53,6 +54,7 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
   let state: ComposerAutoHideState = INITIAL_COMPOSER_AUTO_HIDE_STATE;
   let snapshot: ComposerAutoHideSnapshot = {
     visibility: state.visibility,
+    distanceFromEnd: 0,
     composerHeight: 0,
     attachmentCount: 0,
   };
@@ -63,6 +65,7 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
   function publish(next: ComposerAutoHideSnapshot) {
     if (
       next.visibility === snapshot.visibility &&
+      next.distanceFromEnd === snapshot.distanceFromEnd &&
       next.composerHeight === snapshot.composerHeight &&
       next.attachmentCount === snapshot.attachmentCount
     ) {
@@ -74,7 +77,11 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
 
   function apply(next: ComposerAutoHideState) {
     state = next;
-    publish({ ...snapshot, visibility: state.visibility });
+    publish({
+      ...snapshot,
+      visibility: state.visibility,
+      distanceFromEnd: state.visibility === "hidden" ? (state.last?.distanceFromEnd ?? 0) : 0,
+    });
   }
 
   function reveal() {
@@ -111,13 +118,7 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
         if (jumpToLatest === next) jumpToLatest = null;
       };
     },
-    // The jump starts at once and follows output from the end, as the scroll-to-bottom button does.
-    // The composer slides back over the space the timeline keeps for it, and taking its place again
-    // shrinks the timeline and that space together, so the end stays where it is.
-    revealAndJumpToLatest: () => {
-      jumpToLatest?.();
-      reveal();
-    },
+    jumpToLatest: () => jumpToLatest?.(),
     revealAndFocus: () => {
       reveal();
       target?.focus();

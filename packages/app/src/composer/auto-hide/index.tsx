@@ -17,7 +17,6 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import type { ComposerTextSource } from "@/composer/text-source";
 import type { ComposerPin, ComposerVisibility, TimelineScrollSample } from "./model";
 import {
   createComposerAutoHideStore,
@@ -80,25 +79,33 @@ export function ComposerAutoHideProvider({
   );
   return (
     <ComposerAutoHideContext.Provider value={value}>
-      <SlideDriver store={store} progress={progress} />
+      <SlideDriver store={store} progress={progress} trackClearance={trackClearance} />
       {children}
     </ComposerAutoHideContext.Provider>
   );
 }
 
-/** Starts each slide after the commit that floats the composer, so layout never moves mid-slide. */
+/** Moves the floating composer with the scroll without re-rendering it on each scroll event. */
 function SlideDriver({
   store,
   progress,
+  trackClearance,
 }: {
   store: ComposerAutoHideStore;
   progress: SharedValue<number>;
+  trackClearance: number;
 }) {
   const visibility = useSyncExternalStore(store.subscribe, () => store.getSnapshot().visibility);
   useEffect(() => {
     if (visibility === "hidden") {
-      progress.value = withTiming(1, SLIDE_TIMING);
-      return;
+      const updateProgress = () => {
+        const snapshot = store.getSnapshot();
+        if (snapshot.visibility !== "hidden") return;
+        const height = snapshot.composerHeight + trackClearance;
+        progress.value = height > 0 ? Math.min(1, snapshot.distanceFromEnd / height) : 0;
+      };
+      updateProgress();
+      return store.subscribe(updateProgress);
     }
     if (visibility === "revealing") {
       const finishReveal = store.finishReveal;
@@ -108,7 +115,7 @@ function SlideDriver({
       return;
     }
     progress.value = 0;
-  }, [progress, store, visibility]);
+  }, [progress, store, trackClearance, visibility]);
   return null;
 }
 
@@ -153,18 +160,12 @@ function useComposerPin(store: ComposerAutoHideStore, pin: ComposerPin, active: 
   }, [active, pin, store]);
 }
 
-/**
- * Tells the chat's auto-hide what keeps the composer on screen (written text, dictation) and how
- * many attachments fold away with it, and lets the pill focus the composer or start dictation in it. Focus is reported by the input's
- * focus callback through `useComposerAutoHideReporting`.
- */
+/** Reports active dictation, attachments, and the actions available while the composer is offscreen. */
 export function ComposerAutoHideReporter({
-  text,
   attachmentCount,
   isDictating,
   target,
 }: {
-  text: ComposerTextSource;
   attachmentCount: number;
   isDictating: boolean;
   target: ComposerAutoHideTarget;
@@ -173,7 +174,6 @@ export function ComposerAutoHideReporter({
   return store ? (
     <Reporter
       store={store}
-      text={text}
       attachmentCount={attachmentCount}
       isDictating={isDictating}
       target={target}
@@ -183,22 +183,15 @@ export function ComposerAutoHideReporter({
 
 function Reporter({
   store,
-  text,
   attachmentCount,
   isDictating,
   target,
 }: {
   store: ComposerAutoHideStore;
-  text: ComposerTextSource;
   attachmentCount: number;
   isDictating: boolean;
   target: ComposerAutoHideTarget;
 }) {
-  const readHasText = () => text.getSnapshot().length > 0;
-  const hasText = useSyncExternalStore(text.subscribe, readHasText, readHasText);
-  // Written text keeps the composer on screen. Attachments fold away with it and the pill counts
-  // them, so a photo waiting to be sent does not hold the composer over the conversation.
-  useComposerPin(store, "draft", hasText);
   useEffect(() => store.setAttachmentCount(attachmentCount), [attachmentCount, store]);
   useEffect(() => () => store.setAttachmentCount(0), [store]);
   useComposerPin(store, "dictation", isDictating);
@@ -319,9 +312,8 @@ export function ComposerAutoHideTail() {
 }
 
 export interface ComposerAutoHidePillState {
-  progress: SharedValue<number>;
   pillTransparency: number;
-  visibility: ComposerVisibility;
+  controlsVisible: boolean;
   attachmentCount: number;
   store: ComposerAutoHideStore;
 }
@@ -329,13 +321,19 @@ export interface ComposerAutoHidePillState {
 /** What the pill needs to draw itself, or null outside an enabled auto-hide. */
 export function useComposerAutoHidePill(): ComposerAutoHidePillState | null {
   const context = useContext(ComposerAutoHideContext);
-  const visibility = useVisibility(context);
+  const controlsVisible = useAutoHideSnapshot(
+    context,
+    (snapshot) =>
+      snapshot.visibility === "hidden" &&
+      snapshot.composerHeight > 0 &&
+      snapshot.distanceFromEnd >= snapshot.composerHeight + (context?.trackClearance ?? 0),
+    false,
+  );
   const attachmentCount = useAutoHideSnapshot(context, (snapshot) => snapshot.attachmentCount, 0);
   if (!context?.enabled) return null;
   return {
-    progress: context.progress,
     pillTransparency: context.pillTransparency,
-    visibility,
+    controlsVisible,
     attachmentCount,
     store: context.store,
   };

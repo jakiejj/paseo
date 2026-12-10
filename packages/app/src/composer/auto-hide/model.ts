@@ -1,14 +1,14 @@
 /**
  * When the compact composer gets out of the way of reading.
  *
- * `shown` lays the composer out below the timeline. `hidden` and `revealing` float it over the
- * timeline while it slides out of and back into view, so the timeline keeps one size for the whole
- * motion and the reader's rows never move. `revealing` becomes `shown` when the slide finishes.
+ * `shown` lays the composer out below the timeline. `hidden` floats it over its reserved
+ * space at the end of the timeline, where it moves with the scroll. `revealing` slides it back
+ * into place for an explicit action while reading older messages.
  */
 export type ComposerVisibility = "shown" | "hidden" | "revealing";
 
 /** Conditions under which the composer stays on screen. */
-export type ComposerPin = "focus" | "draft" | "dictation" | "needs-input";
+export type ComposerPin = "focus" | "dictation" | "needs-input";
 
 /** One scroll position of the timeline, in content pixels. */
 export interface TimelineScrollSample {
@@ -20,28 +20,15 @@ export interface TimelineScrollSample {
 export interface ComposerAutoHideState {
   visibility: ComposerVisibility;
   pins: ReadonlySet<ComposerPin>;
-  /** Movement away from the latest messages since the reader last moved toward them. */
-  awayDistance: number;
-  /** Movement toward the latest messages since the reader last moved away. */
-  towardDistance: number;
   last: { offsetY: number; distanceFromEnd: number } | null;
 }
 
-/**
- * A short deliberate scroll away from the latest messages hides the composer. Movement toward them
- * starts the count again, so a jitter or a settling fling never adds up to it.
- */
-export const HIDE_SCROLL_DISTANCE = 90;
-/** A short scroll back toward the latest messages brings the composer back. */
-export const REVEAL_SCROLL_DISTANCE = 24;
 /** The reader has reached the latest messages. */
 export const AT_END_DISTANCE = 8;
 
 export const INITIAL_COMPOSER_AUTO_HIDE_STATE: ComposerAutoHideState = {
   visibility: "shown",
   pins: new Set(),
-  awayDistance: 0,
-  towardDistance: 0,
   last: null,
 };
 
@@ -70,7 +57,7 @@ export function resolveReaderMovement(input: {
 
 function reveal(state: ComposerAutoHideState): ComposerAutoHideState {
   if (state.visibility !== "hidden") return state;
-  return { ...state, visibility: "revealing", awayDistance: 0, towardDistance: 0 };
+  return { ...state, visibility: "revealing" };
 }
 
 export function observeTimelineScroll(
@@ -79,28 +66,19 @@ export function observeTimelineScroll(
 ): ComposerAutoHideState {
   const endDistance = distanceFromEnd(sample);
   const last = { offsetY: sample.offsetY, distanceFromEnd: endDistance };
-  if (!state.last) return { ...state, last };
-  const movement = resolveReaderMovement({
-    offsetDelta: sample.offsetY - state.last.offsetY,
-    endDistanceDelta: endDistance - state.last.distanceFromEnd,
-  });
-  const next: ComposerAutoHideState = { ...state, last };
+  const next = { ...state, last };
   if (endDistance <= AT_END_DISTANCE) {
-    return reveal({ ...next, awayDistance: 0, towardDistance: 0 });
+    return state.visibility === "hidden" ? { ...next, visibility: "shown" } : next;
   }
-  if (movement === 0) return next;
-  if (movement > 0) {
-    next.awayDistance = 0;
-    next.towardDistance = state.towardDistance + movement;
-    return next.towardDistance >= REVEAL_SCROLL_DISTANCE ? reveal(next) : next;
-  }
-  next.towardDistance = 0;
-  next.awayDistance = state.awayDistance - movement;
-  const canHide = state.visibility !== "hidden" && state.pins.size === 0;
-  if (canHide && next.awayDistance >= HIDE_SCROLL_DISTANCE) {
-    return { ...next, visibility: "hidden", awayDistance: 0 };
-  }
-  return next;
+  if (state.pins.size > 0 || state.visibility === "hidden") return next;
+
+  const movement = state.last
+    ? resolveReaderMovement({
+        offsetDelta: sample.offsetY - state.last.offsetY,
+        endDistanceDelta: endDistance - state.last.distanceFromEnd,
+      })
+    : 0;
+  return movement < 0 ? { ...next, visibility: "hidden" } : next;
 }
 
 export function setComposerPin(
@@ -112,8 +90,11 @@ export function setComposerPin(
   const pins = new Set(state.pins);
   if (active) pins.add(pin);
   else pins.delete(pin);
-  const next = { ...state, pins, awayDistance: 0 };
-  return active ? reveal(next) : next;
+  const next = { ...state, pins };
+  if (active) return reveal(next);
+  return pins.size === 0 && state.last && state.last.distanceFromEnd > AT_END_DISTANCE
+    ? { ...next, visibility: "hidden" }
+    : next;
 }
 
 /** The pill brings the composer back. */

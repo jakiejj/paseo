@@ -2683,7 +2683,6 @@ function ComposerContentImpl({
   return (
     <>
       <ComposerAutoHideReporter
-        text={textSource}
         attachmentCount={selectedAttachments.length + pendingFiles.length}
         isDictating={areDictationControlsVisible}
         target={autoHideTarget}

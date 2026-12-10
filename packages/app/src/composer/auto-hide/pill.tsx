@@ -20,8 +20,6 @@ import { resolveComposerBottomPlacement } from "@/composer/dock/internal/capacit
 import { SPACING } from "@/styles/theme";
 import { useComposerAutoHidePill, type ComposerAutoHidePillState } from "./index";
 
-/** How far the pill rises as it fades in. */
-const PILL_RISE = SPACING[2];
 const ATTACHMENT_GLYPH_SIZE = 12;
 
 /**
@@ -38,12 +36,11 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const glyphSize = useIconButtonChromeGlyphSize("large");
-  const { progress, pillTransparency, visibility, attachmentCount, store } = pill;
+  const { pillTransparency, controlsVisible, attachmentCount, store } = pill;
   const messageLabel = t("composer.autoHide.message");
   const attachmentsLabel =
     attachmentCount > 0 ? t("composer.autoHide.attachments", { count: attachmentCount }) : null;
   const pressed = useSharedValue(0);
-  const isInteractive = visibility === "hidden";
   const bottom = resolveComposerBottomPlacement({
     safeAreaBottom: insets.bottom,
     contentSpacing: SPACING[4],
@@ -52,13 +49,7 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
   const right = SPACING[4] + insets.right;
   const placement = useMemo(() => ({ bottom, right }), [bottom, right]);
   // The dependencies let web builds without the worklets plugin subscribe to the shared values.
-  const fade = useAnimatedStyle(
-    () => ({
-      opacity: progress.value,
-      transform: [{ translateY: (1 - progress.value) * PILL_RISE }],
-    }),
-    [progress],
-  );
+  const visibilityStyle = { opacity: controlsVisible ? 1 : 0 };
   const fill = useAnimatedStyle(
     () => ({ opacity: pressed.value === 1 ? 1 : 1 - pillTransparency }),
     [pressed, pillTransparency],
@@ -71,11 +62,11 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
   }, [pressed]);
 
   return (
-    <Animated.View
-      style={[pillLayout.frame, placement, fade]}
-      pointerEvents={isInteractive ? "box-none" : "none"}
-      accessibilityElementsHidden={!isInteractive}
-      importantForAccessibility={isInteractive ? "auto" : "no-hide-descendants"}
+    <View
+      style={[pillLayout.frame, placement, visibilityStyle]}
+      pointerEvents={controlsVisible ? "box-none" : "none"}
+      accessibilityElementsHidden={!controlsVisible}
+      importantForAccessibility={controlsVisible ? "auto" : "no-hide-descendants"}
       testID="composer-auto-hide-pill"
     >
       <View style={styles.row}>
@@ -86,7 +77,7 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
             round
             size="large"
             label={t("composer.autoHide.latest")}
-            onPress={store.revealAndJumpToLatest}
+            onPress={store.jumpToLatest}
             onPressIn={pressIn}
             onPressOut={pressOut}
             testID="composer-auto-hide-latest"
@@ -124,7 +115,7 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
           </PressHighlight>
         </View>
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
