@@ -1153,6 +1153,141 @@ describe("terminals and uploads", () => {
     fresh.handle.close();
   });
 
+  it("maps voice mode onto voice.start: events, audio upload, playback acks and stop", async () => {
+    daemon.capabilities = ["dictation", "speech"];
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["dictation", "speech"],
+    }));
+    daemon.methods.set("speech.readiness", () => ({
+      realtimeVoice: { enabled: true, available: true, reasonCode: "ready", message: "ok" },
+    }));
+    let finish: (() => void) | null = null;
+    daemon.methods.set("voice.start", (_p, _msg, emit) => {
+      emit("started", { session: "vce_1", channel: 9, agentId: "agt_1" });
+      emit("voice_input_state", { isSpeaking: true });
+      emit("audio_output", {
+        id: "aud_1:0",
+        groupId: "aud_1",
+        chunkIndex: 0,
+        isLastChunk: true,
+        audio: "AAA=",
+        format: "pcm",
+        isVoiceMode: true,
+      });
+      return new Promise((resolve) => {
+        finish = () => resolve({ ok: true });
+      });
+    });
+    daemon.methods.set("voice.played", () => ({ ok: true }));
+    daemon.methods.set("voice.stop", () => {
+      finish?.();
+      return { ok: true };
+    });
+    const c = client();
+    const seen: string[] = [];
+    c.on("voice_input_state", (m) => seen.push(`speaking:${String(m.payload.isSpeaking)}`));
+    c.on("audio_output", (m) => seen.push(`audio:${m.payload.id}`));
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.speechSettings === true);
+    expect(c.getLastServerInfoMessage()?.capabilities?.voice?.voice).toEqual({
+      enabled: true,
+      reason: "",
+    });
+
+    const r = await c.setVoiceMode(true, "agt_1");
+    expect(r).toMatchObject({ enabled: true, agentId: "agt_1", accepted: true, error: null });
+    expect(calls("voice.start")[0].params).toEqual({ agent: "agt_1" });
+    await until(() => seen.length === 2);
+    expect(seen).toEqual(["speaking:true", "audio:aud_1:0"]);
+
+    await c.sendVoiceAudioChunk(Buffer.from("pcm1").toString("base64"), "audio/pcm", false);
+    await c.sendVoiceAudioChunk(Buffer.from("pcm2").toString("base64"), "audio/pcm", false);
+    await until(() => daemon.uploads.length === 2);
+    expect(daemon.uploads.map((u) => [u.channel, Buffer.from(u.payload).toString()])).toEqual([
+      [9, "pcm1"],
+      [9, "pcm2"],
+    ]);
+
+    await c.audioPlayed("aud_1:0");
+    expect(calls("voice.played")[0].params).toEqual({ session: "vce_1", id: "aud_1:0" });
+
+    await expect(c.setVoiceMode(false)).resolves.toMatchObject({ enabled: false, accepted: true });
+    expect(calls("voice.stop")[0].params).toEqual({ session: "vce_1" });
+  });
+
+  it("refuses voice mode with the host's reason and reason code", async () => {
+    daemon.capabilities = ["speech"];
+    daemon.methods.set("voice.start", () => {
+      throw new FakeError(
+        "failed_precondition",
+        "Voice mode is off. Turn it on in Settings > Voice.",
+        {
+          reasonCode: "disabled",
+        },
+      );
+    });
+    const c = client();
+    await c.connect();
+    await expect(c.setVoiceMode(true, "agt_1")).rejects.toThrow(
+      "Voice mode is off. Turn it on in Settings > Voice. (disabled)",
+    );
+  });
+
+  it("reports voice unsupported without the speech capability", async () => {
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    const info = c.getLastServerInfoMessage()!;
+    expect(info.capabilities?.voice?.voice).toEqual({
+      enabled: false,
+      reason: "Voice mode is not supported by this host",
+    });
+    expect(info.features?.speechSettings).toBeUndefined();
+  });
+
+  it("reads and patches speech settings through the daemon config", async () => {
+    daemon.capabilities = ["speech"];
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["speech"],
+    }));
+    daemon.methods.set("speech.readiness", () => ({
+      realtimeVoice: { enabled: false, available: false, reasonCode: "disabled", message: "off" },
+    }));
+    daemon.methods.set("provider.list", () => []);
+    const features = {
+      dictation: { enabled: true, stt: { provider: "openai", hasApiKey: false } },
+      voiceMode: {
+        enabled: false,
+        stt: { provider: "openai", hasApiKey: false },
+        tts: { provider: "openai", hasApiKey: false },
+      },
+    };
+    daemon.methods.set("speech.settings.get", () => ({ features, envOverrides: {} }));
+    daemon.methods.set("speech.settings.patch", () => ({ features, envOverrides: {} }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    const read = await c.getDaemonConfig();
+    expect(read.config.features).toEqual(features);
+    expect(read.config.envOverrides).toEqual({});
+    await c.patchDaemonConfig({ features: { voiceMode: { enabled: true } } });
+    expect(calls("speech.settings.patch")[0].params).toEqual({
+      patch: { voiceMode: { enabled: true } },
+    });
+    expect(c.getLastServerInfoMessage()?.capabilities?.voice?.voice).toEqual({
+      enabled: false,
+      reason: "off",
+    });
+  });
+
   it("uploads dictation audio on the allocated channel and ends with END", async () => {
     daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
     daemon.methods.set("dictation.finish", () => ({ text: "hello world" }));

@@ -126,6 +126,15 @@ keeps each cluster's entry host as a saved host in `runtime/host-runtime.ts`.
 | ------------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `startDictationStream` / chunk / finish / cancel | `dictation/dictation-stream-sender.ts:22-30`, `hooks/use-dictation.ts:173` | `dictation.start` returns an upload channel. Chunks go as binary frames on that channel. Finish sends an `END` frame, then calls `dictation.finish` |
 
+## Voice mode
+
+| What                                                                                    | Where                                                                        | Adapter                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setVoiceMode(enabled, agentId)`                                                        | `voice/voice-runtime.ts`, `contexts/session-context.tsx`                     | One `voice.start {agent, host?}` call on the entry host (its upload channel is on this socket). Its first event, `started`, answers the old `set_voice_mode_response`; later events (`voice_input_state`, `transcription_result`, `audio_output`, `activity_log`) are dispatched as the old messages. Disabling calls `voice.stop`. A refusal throws `"<message> (<reasonCode>)"` |
+| `sendVoiceAudioChunk` / `audioPlayed` / `abortRequest`                                  | `voice/voice-runtime.ts`                                                     | Binary frames on the session's channel / `voice.played {session, id}` / `voice.abort {session}`                                                                                                                                                                                                                                                                                   |
+| `capabilities.voice.voice`, `features.speechSettings`                                   | `utils/server-info-capabilities.ts`, `screens/settings/voice/voice-page.tsx` | `speech.readiness` on the entry host (`realtimeVoice`); the flag while `host.info` lists `speech`                                                                                                                                                                                                                                                                                 |
+| `getDaemonConfig` / `patchDaemonConfig` `features`, `envOverrides`; local speech models | `screens/settings/voice/`                                                    | `speech.settings.get` / `speech.settings.patch {patch}` (server_info re-sent after a patch); `speech.local_models.*`                                                                                                                                                                                                                                                              |
+
 ## Everything else
 
 The old client has 254 public members (`src/old-methods.ts`). Left-out features the app reads
@@ -138,6 +147,6 @@ catalog and the legacy `listProviderUsage`. Members the adapter does not port ar
 - `send*` is a no-op.
 - Every other member rejects with `DaemonRpcError("unsupported", "<name> is not supported by this host")`.
 
-Voice, forge actions (PRs/issues), and the typed
+Forge actions (PRs/issues), and the typed
 `createPaseoApi` SDK namespaces fall here. `createPaseoApi(client)` returns an object whose `client`
 is the adapter; every namespace call rejects as unsupported.

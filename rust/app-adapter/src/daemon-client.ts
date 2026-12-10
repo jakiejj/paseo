@@ -12,6 +12,7 @@ import type {
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import type {
   DaemonClientsSnapshot,
   DaemonSessionSummary,
@@ -34,6 +35,7 @@ import type {
   ProjectPlacementPayload,
   ServerInfoStatusPayload,
   SessionOutboundMessage,
+  SetVoiceModeResponseMessage,
   UsageReportEntry,
   WorkspaceDescriptorPayload,
   WorkspaceRecoveryState,
@@ -452,6 +454,34 @@ interface Message {
   payload?: unknown;
 }
 
+type SetVoiceModePayload = SetVoiceModeResponseMessage["payload"];
+
+/** `voice.start`'s first event. */
+interface VoiceStarted {
+  session: string;
+  channel: number;
+  agentId: string;
+}
+
+/** One `voice.start` call: voice mode with one agent, on this socket's host. */
+interface VoiceSession {
+  agentId: string;
+  started: Promise<VoiceStarted>;
+  cancel: AbortController;
+}
+
+/** One `speech.readiness` state (the TS `SpeechReadinessState`). */
+interface SpeechReadinessState {
+  enabled: boolean;
+  available: boolean;
+  reasonCode: string;
+  message: string;
+}
+
+/** `voice.start` lasts as long as voice mode; the connection's call timeout must not end it. */
+const VOICE_CALL_TIMEOUT_MS = 2 ** 31 - 1;
+const VOICE_UNSUPPORTED = "Voice mode is not supported by this host";
+
 // Provider subagents; see the "provider subagents" section of DaemonClient.
 type ProviderSubagentListPayload = Awaited<ReturnType<OldDaemonClient["listProviderSubagents"]>>;
 type ProviderSubagentTimelinePayload = Awaited<
@@ -518,6 +548,19 @@ function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
     timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * A refused `voice.start` as the old client throws it: the reason, then the reason code in
+ * parentheses (`daemon-client-core.ts` setVoiceMode).
+ */
+function voiceModeError(error: unknown): Error {
+  if (error instanceof DaemonRpcError) {
+    const data = error.data as { reasonCode?: unknown } | undefined;
+    const code = typeof data?.reasonCode === "string" ? data.reasonCode.trim() : "";
+    return new Error(code ? `${error.userMessage} (${code})` : error.userMessage);
+  }
+  return error instanceof Error ? error : new Error(String(error));
 }
 
 function decodeBase64(b64: string): Uint8Array {
@@ -610,6 +653,7 @@ class AdapterDaemonClient {
   private readonly callListeners = new Set<(method: string, params: unknown) => void>();
   private topicSource: RustTopicSource | null = null;
   private readonly dictation = new Map<string, DictationSession>();
+  private voice: VoiceSession | null = null;
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
@@ -849,6 +893,7 @@ class AdapterDaemonClient {
     }
     const info = this.hostInfo;
     const dictation = info.capabilities.includes("dictation");
+    const voice = await this.voiceCapability();
     this.serverInfo = {
       status: "server_info",
       protocolVersion: info.protocol,
@@ -862,7 +907,7 @@ class AdapterDaemonClient {
             enabled: dictation,
             reason: dictation ? "" : "No dictation key is set on this host",
           },
-          voice: { enabled: false, reason: "Voice mode is not supported by this host" },
+          voice,
         },
       },
       features: {
@@ -917,6 +962,8 @@ class AdapterDaemonClient {
         workspaceSetupRun: true,
         // daemon.clients: the Devices view's connected clients, observed live.
         connectedClients: true,
+        // speech.settings.* through get/patchDaemonConfig `features`; see voiceCapability.
+        ...(info.capabilities.includes("speech") ? { speechSettings: true } : {}),
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
         // usage.features.record; the app counts UI feature uses only when this is set (src/feature-usage).
@@ -2509,10 +2556,16 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const supportsProfiles = this.hostInfo?.capabilities.includes("agent_profiles");
-    const [providers, profiles] = await Promise.all([
+    const [providers, profiles, speech] = await Promise.all([
       this.loadProviders(),
       supportsProfiles
         ? this.call<ProviderProfile[]>("provider.profiles.list", {})
+        : Promise.resolve(undefined),
+      this.hostHasSpeech()
+        ? this.call<Pick<MutableDaemonConfig, "features" | "envOverrides">>(
+            "speech.settings.get",
+            {},
+          )
         : Promise.resolve(undefined),
     ]);
     return {
@@ -2523,6 +2576,7 @@ class AdapterDaemonClient {
           terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
         }),
         ...(profiles ? { agentProfiles: profiles.map(toAgentProfile) } : {}),
+        ...(speech ? { features: speech.features, envOverrides: speech.envOverrides } : {}),
       },
     };
   }
@@ -2532,8 +2586,19 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const keys = Object.keys(patch);
-    if (keys.some((key) => key !== "mcp" && key !== "agentProfiles")) {
+    const editable = new Set([
+      "mcp",
+      "agentProfiles",
+      ...(this.hostHasSpeech() ? ["features"] : []),
+    ]);
+    if (keys.some((key) => !editable.has(key))) {
       throw notSupported("Changing these host settings");
+    }
+    if (patch.features) {
+      await this.call("speech.settings.patch", { patch: patch.features });
+      // Voice readiness follows the settings; the app reads it from server_info.
+      const welcome = this.conn.welcome;
+      if (welcome) await this.refreshServerInfo(welcome);
     }
     if (patch.agentProfiles) {
       if (!this.hostInfo?.capabilities.includes("agent_profiles")) {
@@ -2912,6 +2977,157 @@ class AdapterDaemonClient {
         error: errorMessage(error),
       };
     }
+  }
+
+  // ---------------------------------------------------------------- voice
+
+  private hostHasSpeech(): boolean {
+    return this.hostInfo?.capabilities.includes("speech") === true;
+  }
+
+  /**
+   * `capabilities.voice.voice` for server_info. Voice mode runs on the host this socket reaches
+   * (its audio streams on an upload channel of this socket), so readiness is that host's; agent
+   * calls and the agent's `speak` cross to the agent's host (`voice.start {host}`).
+   */
+  private async voiceCapability(): Promise<{ enabled: boolean; reason: string }> {
+    if (!this.conn.welcome?.capabilities.includes("speech")) {
+      return { enabled: false, reason: VOICE_UNSUPPORTED };
+    }
+    try {
+      const r = await this.callEntry<{ realtimeVoice: SpeechReadinessState }>(
+        "speech.readiness",
+        {},
+      );
+      const v = r.realtimeVoice;
+      return { enabled: v.enabled, reason: v.available ? "" : v.message };
+    } catch (error) {
+      this.logger.warn({ err: error }, "speech.readiness failed");
+      return { enabled: false, reason: VOICE_UNSUPPORTED };
+    }
+  }
+
+  /**
+   * `set_voice_mode`. Voice mode is one `voice.start` call on the entry host, whose events are
+   * the old session messages (`voice_input_state`, `transcription_result`, `audio_output`,
+   * `activity_log`); its first event, `started`, answers this. Disabling, or enabling another
+   * agent, ends the current call.
+   */
+  async setVoiceMode(enabled: boolean, agentId?: string): Promise<SetVoiceModePayload> {
+    const requestId = this.requestId();
+    await this.stopVoice();
+    if (!enabled) {
+      return { requestId, enabled: false, agentId: null, accepted: true, error: null };
+    }
+    if (!agentId) throw new Error("set_voice_mode: agentId is required");
+    const session = this.startVoice(agentId);
+    try {
+      await session.started;
+    } catch (error) {
+      if (this.voice === session) this.voice = null;
+      throw voiceModeError(error);
+    }
+    return { requestId, enabled: true, agentId, accepted: true, error: null };
+  }
+
+  private startVoice(agentId: string): VoiceSession {
+    const cancel = new AbortController();
+    let resolve!: (s: VoiceStarted) => void;
+    let reject!: (e: unknown) => void;
+    const started = new Promise<VoiceStarted>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    started.catch(() => undefined);
+    const session: VoiceSession = { agentId, started, cancel };
+    this.voice = session;
+    this.conn
+      .call(
+        "voice.start",
+        { agent: agentId, ...(this.host ? { host: this.host } : {}) },
+        {
+          timeoutMs: VOICE_CALL_TIMEOUT_MS,
+          signal: cancel.signal,
+          onEvent: (event, data) => {
+            if (event === "started") {
+              resolve(data as VoiceStarted);
+              return;
+            }
+            if (this.voice === session) this.dispatch({ type: event, payload: data });
+          },
+        },
+      )
+      .then(
+        () => reject(new Error("Voice mode ended")),
+        (error: unknown) => {
+          reject(error);
+          if (!cancel.signal.aborted) this.logger.warn({ err: error }, "voice.start ended");
+        },
+      )
+      .finally(() => {
+        if (this.voice === session) this.voice = null;
+      });
+    return session;
+  }
+
+  private async stopVoice(): Promise<void> {
+    const session = this.voice;
+    if (!session) return;
+    this.voice = null;
+    try {
+      const { session: id } = await session.started;
+      await this.conn.call("voice.stop", { session: id }, { timeoutMs: 5_000 });
+    } catch {
+      // Not started, or the socket is gone (which ends the session anyway).
+    }
+    session.cancel.abort();
+  }
+
+  /** Microphone PCM for voice mode, on the session's upload channel. */
+  async sendVoiceAudioChunk(audio: string, _format: string, _isLast = false): Promise<void> {
+    const session = this.voice;
+    if (!session) return;
+    // Chunks wait on the same resolved promise, so they upload in the order they came.
+    await session.started.then(
+      (s) => this.conn.upload(s.channel, decodeBase64(audio), false),
+      () => undefined,
+    );
+  }
+
+  /** The app played an `audio_output` chunk; the agent's `speak` moves on. */
+  async audioPlayed(id: string): Promise<void> {
+    const session = this.voice;
+    if (!session) return;
+    try {
+      const s = await session.started;
+      await this.conn.call("voice.played", { session: s.session, id }, {});
+    } catch (error) {
+      this.logger.warn({ err: error }, "voice.played failed");
+    }
+  }
+
+  /** Stop voice playback and the voice agent's running turn. */
+  async abortRequest(): Promise<void> {
+    const session = this.voice;
+    if (!session) return;
+    const s = await session.started;
+    await this.conn.call("voice.abort", { session: s.session }, {});
+  }
+
+  async listLocalSpeechModels(_requestId?: string): Promise<LocalSpeechModel[]> {
+    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    const r = await this.call<{ models: LocalSpeechModel[] }>("speech.local_models.list", {});
+    return r.models;
+  }
+
+  async downloadLocalSpeechModel(modelId: string, _requestId?: string): Promise<void> {
+    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    await this.call("speech.local_models.download", { modelId });
+  }
+
+  async deleteLocalSpeechModel(modelId: string, _requestId?: string): Promise<void> {
+    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    await this.call("speech.local_models.delete", { modelId });
   }
 
   // ---------------------------------------------------------------- dictation

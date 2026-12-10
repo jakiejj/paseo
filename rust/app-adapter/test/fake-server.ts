@@ -50,6 +50,8 @@ export class FakeDaemon {
   cluster: string | undefined;
   /** The caller's connection id, sent as the welcome's `session_id` when set. */
   sessionId: string | undefined;
+  /** The welcome's capability list. */
+  capabilities: string[] = ["dictation"];
   /** Refuse new sockets, as an unreachable host would. */
   down = false;
   /** Codecs this fake can pick from a hello's offer (`deflate`, or `zstd` as a passthrough). Empty: never compress. */
@@ -260,7 +262,7 @@ export class FakeDaemon {
               host: this.hostId,
               ...(this.cluster ? { cluster: this.cluster } : {}),
               ...(this.sessionId ? { session_id: this.sessionId } : {}),
-              capabilities: ["dictation"],
+              capabilities: this.capabilities,
               caller: "c1",
             },
           }),
