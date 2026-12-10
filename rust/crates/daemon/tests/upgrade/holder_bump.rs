@@ -16,6 +16,14 @@
 //!   holder, restores the store snapshot, starts its own holder and serves
 //!   again.
 //!
+//! - [`refreshes`]: candidates of the same protocol but another build. With
+//!   the agent idle the standby replaces the holder (a holder refresh) and
+//!   the session carries on. With a turn waiting on its approval, preflight
+//!   waits for it to end and then refreshes; when it stays blocked past
+//!   `refresh_wait_secs` the holder and the turn are kept. A turn that starts
+//!   after preflight chose a refresh (held at the test-only refresh gate)
+//!   makes the standby keep the holder too.
+//!
 //! Each holder, the ones the standby starts included, hands its provider
 //! sessions the front's MCP endpoint.
 
@@ -24,12 +32,14 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use paseo_core::client::Client;
-use paseo_daemon::upgrade::{HolderBump, UpgradeOutcome, history};
+use paseo_daemon::upgrade::{HolderBump, HolderRefresh, UpgradeOutcome, history};
 use paseo_protocol::types::{Agent, AgentStatus};
 use serde_json::{Value, json};
 
 use super::holder_boot::{STORE, TIMEOUT, provider_requests};
-use super::holder_enable::{ENABLED, cli, config, deploy, idle, isolated, start_deploy};
+use super::holder_enable::{
+    ENABLED, cli, config, config_upgrade, deploy, finish_deploy, idle, isolated, start_deploy,
+};
 use super::holder_prompt::{count, turn_texts};
 use super::holder_start::{alive, get, holder_pid, signal};
 use super::holder_upgrade::{command_of, local, owner, record};
@@ -46,6 +56,10 @@ pub async fn bumps_and_passes() -> anyhow::Result<()> {
 
 pub async fn hands_back() -> anyhow::Result<()> {
     isolated(|home| Box::pin(async move { fail(&home).await })).await
+}
+
+pub async fn refreshes() -> anyhow::Result<()> {
+    isolated(|home| Box::pin(async move { refresh(&home).await })).await
 }
 
 /// A home cut over to the holder by a deploy, served from `bin`, with an
@@ -128,6 +142,22 @@ async fn base_protocol(home: &Path) -> anyhow::Result<u32> {
         .and_then(|rest| rest.split(' ').next())
         .with_context(|| format!("holder-capable said {said:?}"))?
         .parse()?)
+}
+
+/// This build, speaking holder protocol `protocol` and reporting the holder
+/// build `build`.
+fn built(home: &Path, protocol: u32, build: &str) -> anyhow::Result<PathBuf> {
+    let real = home.join("bin/paseo-real");
+    let script = home.join(format!("bin/paseo-{build}"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nPASEO_HOLDER_FAULT_PROTOCOL={protocol} PASEO_HOLDER_FAULT_BUILD={build} exec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )?;
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(script)
 }
 
 /// This build, speaking holder protocol `protocol`.
@@ -320,6 +350,187 @@ async fn pass(home: &Path) -> anyhow::Result<()> {
     let launches = mcp_urls_are_the_fronts(&calls, h.port)?;
     ensure!(launches >= 3, "{launches} provider session launches");
     Ok(())
+}
+
+async fn refresh(home: &Path) -> anyhow::Result<()> {
+    let h = cut_over(home).await?;
+    // Read by the daemon the next deploy starts: its preflight waits up to a
+    // minute for busy agents.
+    config_upgrade(home, h.port, "refresh_wait_secs = 60\n", ENABLED)?;
+
+    // Idle: another build of the same protocol replaces the holder.
+    let next = built(home, h.protocol, "refresh-1")?;
+    let (attempt, passed) = deploy(&h.bin, home, &next, "refresh", &[]).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the refresh did not pass: {records:?}");
+    let last = records.last().context("no record")?;
+    ensure!(
+        last.holder_bump.is_none()
+            && last.holder_refresh
+                == Some(HolderRefresh {
+                    from: Some(paseo_protocol::BUILD_VERSION.to_string()),
+                    to: "refresh-1".into(),
+                }),
+        "{last:?}"
+    );
+    let note = bump_note(home, &attempt)?;
+    ensure!(
+        note.contains("agent holder build") && note.contains("stopped idle"),
+        "{note}"
+    );
+    let holder = holder_pid(home)?;
+    ensure!(holder != h.holder && alive(holder) && !alive(h.holder));
+    ensure!(endpoint_protocol(home)? == h.protocol);
+    let client = local(home).await?;
+    prompt(&client, &h.id, AFTER, "after-refresh").await?;
+    let agent = idle(&client, &h.id).await?;
+    ensure!(
+        agent.session_id.as_deref() == Some(h.session.as_str()),
+        "{agent:?}"
+    );
+
+    // Busy, then idle within the wait: preflight waits, then the holder is
+    // replaced. The old daemon serves meanwhile, so the turn can be ended.
+    blocked(&client, &h.id, "blocked-at-refresh-2").await?;
+    client.shutdown().await;
+    let waits = said(home, WAITS);
+    let later = built(home, h.protocol, "refresh-2")?;
+    let attempt = start_deploy(&h.bin, home, &later, "wait", &[]).await?;
+    until_said(home, WAITS, waits).await?;
+    // Read by the daemon this deploy starts: it gives up at once.
+    config_upgrade(home, h.port, "refresh_wait_secs = 2\n", ENABLED)?;
+    let client = local(home).await?;
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    client.shutdown().await;
+    let passed = finish_deploy(&h.bin, home, &attempt).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the waiting refresh did not pass: {records:?}");
+    let last = records.last().context("no record")?;
+    ensure!(
+        last.holder_refresh
+            == Some(HolderRefresh {
+                from: Some("refresh-1".into()),
+                to: "refresh-2".into(),
+            }),
+        "{last:?}"
+    );
+    let replaced = holder_pid(home)?;
+    ensure!(replaced != holder && alive(replaced) && !alive(holder));
+
+    // Busy throughout the wait: the next build keeps the holder.
+    let client = local(home).await?;
+    idle(&client, &h.id).await?;
+    blocked(&client, &h.id, "blocked-at-refresh-3").await?;
+    client.shutdown().await;
+    let kept = built(home, h.protocol, "refresh-3")?;
+    let (attempt, passed) = deploy(&h.bin, home, &kept, "busy", &[]).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the busy deploy did not pass: {records:?}");
+    ensure!(
+        records
+            .iter()
+            .all(|r| r.holder_refresh.is_none() && r.holder_bump.is_none()),
+        "{records:?}"
+    );
+    ensure!(
+        holder_pid(home)? == replaced && alive(replaced),
+        "the busy holder was replaced"
+    );
+    let client = local(home).await?;
+    ensure!(get(&client, &h.id).await?.status == AgentStatus::Blocked);
+
+    // Idle at preflight, but a turn starts before the standby stops the
+    // holder: the holder refuses to stop and keeps the turn.
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    idle(&client, &h.id).await?;
+    client.shutdown().await;
+    let gate = home.join("upgrade/refresh-gate");
+    std::fs::write(&gate, b"")?;
+    let raced = built(home, h.protocol, "refresh-4")?;
+    let attempt = start_deploy(&h.bin, home, &raced, "race", &[]).await?;
+    let reached = home.join("upgrade/refresh-gate.reached");
+    tokio::time::timeout(TIMEOUT, async {
+        while !reached.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("preflight did not reach the refresh gate")?;
+    let client = local(home).await?;
+    blocked(&client, &h.id, "blocked-after-preflight").await?;
+    client.shutdown().await;
+    std::fs::remove_file(&gate)?;
+    let passed = finish_deploy(&h.bin, home, &attempt).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the raced deploy did not pass: {records:?}");
+    ensure!(
+        records.iter().any(|r| r
+            .holder_refresh
+            .as_ref()
+            .is_some_and(|r| r.to == "refresh-4")),
+        "preflight chose no refresh: {records:?}"
+    );
+    ensure!(
+        records.last().is_some_and(|r| r.holder_refresh.is_none()),
+        "{records:?}"
+    );
+    let note = bump_note(home, &attempt)?;
+    ensure!(note.contains("kept, not refresh-4"), "{note}");
+    ensure!(
+        holder_pid(home)? == replaced && alive(replaced),
+        "the holder with a turn was replaced"
+    );
+    let client = local(home).await?;
+    ensure!(get(&client, &h.id).await?.status == AgentStatus::Blocked);
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    client.shutdown().await;
+
+    let calls = provider_requests(home)?;
+    assert_eq!(count(&calls, "thread/start"), 1, "one provider session");
+    let launches = mcp_urls_are_the_fronts(&calls, h.port)?;
+    ensure!(launches >= 3, "{launches} provider session launches");
+    Ok(())
+}
+
+/// What the daemon logs when a refresh waits for busy agents.
+const WAITS: &str = "refresh waits for busy agents to go idle";
+
+/// Prompt `id` with a turn that waits on its approval, and wait until it does.
+async fn blocked(client: &Client, id: &str, op: &str) -> anyhow::Result<()> {
+    prompt(client, id, BLOCKED, op).await?;
+    tokio::time::timeout(TIMEOUT, async {
+        while get(client, id).await?.status != AgentStatus::Blocked {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("the turn did not block on its permission")?
+}
+
+/// How often the daemon log says `text`.
+fn said(home: &Path, text: &str) -> usize {
+    std::fs::read_to_string(home.join("daemon.log"))
+        .unwrap_or_default()
+        .matches(text)
+        .count()
+}
+
+/// Until the daemon log says `text` more often than `before`.
+async fn until_said(home: &Path, text: &str, before: usize) -> anyhow::Result<()> {
+    tokio::time::timeout(TIMEOUT, async {
+        while said(home, text) <= before {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("the daemon never said {text:?}"))
 }
 
 async fn fail(home: &Path) -> anyhow::Result<()> {

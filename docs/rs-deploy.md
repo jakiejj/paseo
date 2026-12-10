@@ -116,7 +116,7 @@ A failed or refused attempt skips that build's sha256 from then on, as for any u
 
 A candidate that speaks another holder protocol than the running holder cannot attach to it, so the upgrade replaces the holder too.
 
-Bump `PROTOCOL` in `rust/crates/agents/src/runtime/holder.rs` whenever a daemon of the new build cannot run beside a holder of the old one: a changed message, or a method or topic the daemon now needs the holder to serve (the agent interface, `agent_api::METHODS` and `TOPICS`, which a test pins to the protocol). Without the bump the candidate attaches to the old holder, refuses to start (`this daemon does not serve the agent interface: [...] missing`), and the attempt fails after its drain. Upgrade test `holder_upgrades_from_the_previous_build` deploys this build onto a holder home that the build in `$PASEO_UPGRADE_FROM` cut over; run it with the installed binary before a change to the holder lands. Before the drain, when the candidate's `holder-probe` fails, the running daemon runs the candidate's `paseo daemon holder-capable`. If it reports another protocol and `enabled true`, the attempt is a bump and its records carry `holder_bump: {from, to}`. Any other probe failure stays `preflight_failed`. After the drain, the standby:
+Bump `PROTOCOL` in `rust/crates/agents/src/runtime/holder.rs` whenever a daemon of the new build cannot run beside a holder of the old one: a changed message, or a method or topic the daemon now needs the holder to serve (the agent interface, `agent_api::METHODS` and `TOPICS`, which a test pins to the protocol). A change to what the holder does, with the same interface, ships as a [refresh](#holder-refreshes) instead. Without the bump the candidate attaches to the old holder, refuses to start (`this daemon does not serve the agent interface: [...] missing`), and the attempt fails after its drain. Upgrade test `holder_upgrades_from_the_previous_build` deploys this build onto a holder home that the build in `$PASEO_UPGRADE_FROM` cut over; run it with the installed binary before a change to the holder lands. Before the drain, when the candidate's `holder-probe` fails, the running daemon runs the candidate's `paseo daemon holder-capable`. If it reports another protocol and `enabled true`, the attempt is a bump and its records carry `holder_bump: {from, to}`. Any other probe failure stays `preflight_failed`. After the drain, the standby:
 
 - stops the holder with `holder-stop`, waiting up to `drain_secs` for active turns and retrying while an approval is pending. If the holder still refuses, the standby sends SIGTERM, the holder's clean stop, which interrupts what still runs;
 - snapshots the agent store to `upgrade/<attempt>.agents.db`;
@@ -125,6 +125,15 @@ Bump `PROTOCOL` in `rust/crates/agents/src/runtime/holder.rs` whenever a daemon 
 The trial record's reason reads `agent holder protocol <from> to <to>: the old holder …`. Nothing serves while the old holder stops, so a bump can add up to `drain_secs` of downtime.
 
 On a pass the candidate's holder stays. On a fail or a stop, the standby stops the candidate's holder the same way, through the candidate's `holder-stop`. If its own build no longer reads the agent store, it moves the store to `upgrade/<attempt>.failed.agents.db` and restores the snapshot (`agent_store_restored`). It then starts its own holder and serves again. A daemon that starts after a standby died mid-bump stops a holder of another protocol with SIGTERM and restores the store the same way before it starts its holder. A `--rollback` across a protocol change is a bump the other way. A cutover still needs a candidate with the running build's protocol.
+
+### Holder refreshes
+
+A change to holder code alone needs no bump. The holder reports its build in `HelloAck.build` (builds before this change report none). When the candidate attaches but its `paseo daemon holder-build` names another build, preflight checks `agent.list` every second for an agent starting, running or blocked on an approval. Once none is, it sets `holder_refresh: {from, to}`. The old daemon serves while preflight waits, so turns finish and approvals get answered. After `[upgrade] refresh_wait_secs` (600) of busy agents it gives up, and the deploy goes on as a plain attach that keeps the holder (`agent holder kept: another build, but agents stayed busy` in `daemon.log`). After the drain the standby asks the holder to stop once, with no wait:
+
+- an idle holder stops, and the standby snapshots the store and starts the candidate's holder as for a bump. The trial reason reads `agent holder build <from> to <to>: the old holder stopped idle; …`;
+- a holder that refuses, because a turn started between preflight and drain, keeps serving. The standby clears `holder_refresh`, the candidate attaches to it, and the trial reason reads `agent holder build <from> kept, not <to>: …`.
+
+A refresh never interrupts a turn and never sends SIGTERM. A host whose agents never go idle for the length of a wait keeps its holder until a later deploy, a bump, or a manual `holder-stop`. A fail or stop hands back as for a bump. After an interrupted refresh the candidate's holder speaks the same protocol, so the next daemon attaches to it. Upgrade test `holder_fixture_refreshes_an_idle_holder` covers an idle holder, a wait that ends idle, a wait that runs out, and a turn that starts after preflight.
 
 ### Recovering the holder
 
@@ -168,6 +177,7 @@ canary_providers = ["claude", "codex"]  # in order; the next runs when one canno
 # canary_model = "haiku"    # the first provider's model; default haiku for claude, else the provider's default
 canary_timeout_secs = 180
 health_every_secs = 15
+refresh_wait_secs = 600     # how long preflight waits for idle agents to replace a holder of another build
 ```
 
 ```toml
@@ -175,7 +185,7 @@ health_every_secs = 15
 enabled = false             # see "Turning on the agent session holder"
 ```
 
-A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read.
+A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read. Set `refresh_wait_secs` only once every binary on the host has holder refreshes; the 600 s default needs no key.
 
 ## Testing
 

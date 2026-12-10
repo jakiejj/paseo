@@ -72,6 +72,17 @@ pub fn protocol() -> u32 {
     #[cfg(not(feature = "holder-fault"))]
     PROTOCOL
 }
+/// This build, as a holder reports it in its acks: an upgrade replaces an
+/// idle holder whose build differs from the candidate's (a holder refresh),
+/// without a protocol bump. `holder-fault` builds take it from
+/// `$PASEO_HOLDER_FAULT_BUILD`.
+pub fn build() -> String {
+    #[cfg(feature = "holder-fault")]
+    if let Ok(b) = std::env::var("PASEO_HOLDER_FAULT_BUILD") {
+        return b;
+    }
+    paseo_protocol::BUILD_VERSION.to_string()
+}
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
 /// After authentication: a prompt carries its images, as on the client socket.
@@ -119,6 +130,9 @@ struct HelloAck {
     refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stop_supported: bool,
+    /// The holder's [`build`]; holders before it send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -529,6 +543,7 @@ impl Listener {
                     lease: granted,
                     refused,
                     stop_supported: false,
+                    build: Some(build()),
                 };
                 if ack.refused.is_some() {
                     let _ = tokio::time::timeout(
@@ -557,6 +572,7 @@ impl Listener {
                     lease: granted,
                     refused,
                     stop_supported: allow_stop,
+                    build: Some(build()),
                 };
                 let written =
                     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE))
@@ -612,6 +628,7 @@ async fn serve_controller(
         lease: granted,
         refused: None,
         stop_supported: false,
+        build: Some(build()),
     };
     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
     loop {
@@ -763,6 +780,8 @@ pub struct Probe {
     pub pid: Option<u32>,
     /// The holder's last granted controller lease.
     pub lease: u64,
+    /// The holder's [`build`]; `None` from a holder that does not say.
+    pub build: Option<String>,
 }
 
 enum Lost {
@@ -796,6 +815,7 @@ impl Controller {
             protocol: ack.protocol,
             pid,
             lease: ack.lease,
+            build: ack.build,
         })
     }
 

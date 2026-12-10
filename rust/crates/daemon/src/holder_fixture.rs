@@ -102,8 +102,13 @@ pub(crate) fn marked_store(home: &Path, marker: &Path) -> anyhow::Result<(PathBu
 /// Check, without taking the controller lease, that this build can attach
 /// to the holder that owns `home`'s marked store. Returns the holder protocol.
 pub async fn probe(home: &Path) -> anyhow::Result<u32> {
+    Ok(probe_holder(home).await?.protocol)
+}
+
+/// [`probe`], with what the holder said: its build too.
+pub async fn probe_holder(home: &Path) -> anyhow::Result<paseo_agents::holder::Probe> {
     let (home, store) = marked_store(home, &home.join(crate::AGENT_STORE_OWNER_FILE))?;
-    Controller::probe_store(&home, &store)
+    Controller::probe(&home, &store)
         .await
         .context("probe the marked agent holder")
 }

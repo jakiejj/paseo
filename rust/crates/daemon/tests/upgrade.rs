@@ -176,6 +176,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_bump_hands_back", 20),
         #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_refreshes_an_idle_holder", 31),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_front_serves_the_daemon_methods", 25),
@@ -242,6 +244,8 @@ fn main() -> ExitCode {
                 19 => holder_bump::bumps_and_passes().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 20 => holder_bump::hands_back().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                31 => holder_bump::refreshes().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

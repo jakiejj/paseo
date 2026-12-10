@@ -21,6 +21,15 @@
 //!
 //! SIGTERM is the fallback because a holder of any protocol stops cleanly on
 //! it.
+//!
+//! A refresh replaces a holder the candidate could attach to but that runs
+//! another build, so holder code ships without a protocol bump. Preflight
+//! sets `holder_refresh` only while no agent is busy; [`hand_over`] then asks
+//! the holder to stop once, without waiting. A holder that refuses (a turn
+//! started meanwhile) keeps serving and the candidate attaches to it: a
+//! refresh never interrupts a turn. Steps 3 and 4 are the same as for a bump;
+//! after an interrupted refresh the candidate's holder speaks this build's
+//! protocol, so [`recover`] leaves it running.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -29,7 +38,7 @@ use std::time::Duration;
 use anyhow::{Context as _, ensure};
 use tokio::time::Instant;
 
-use super::{HolderBump, dir};
+use super::{HolderBump, HolderRefresh, dir};
 use crate::holder_owner::{OWNER_LOCK, check_store, claimed};
 
 /// How long a holder may take to exit after SIGTERM.
@@ -82,21 +91,37 @@ fn parse_capable(line: &str) -> Option<(u32, bool)> {
 pub(super) async fn hand_over(
     home: &Path,
     attempt: &str,
-    bump: HolderBump,
+    why: &Replacement,
     candidate: &Path,
     cap: Duration,
     listen: &str,
     this: &Path,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<HandOver> {
     let store = store(home)?;
     // As for the cutover: no daemon starts on the home meanwhile. The lock
     // records the address the standby holds: the holder takes the agents'
     // MCP URL from it.
     let _daemon = crate::pidfile::acquire(home, listen)
         .context("hold the daemon lock while the holder is replaced")?;
-    let how = stop_holder(home, cap, |wait| crate::holder_owner::stop(home, wait))
-        .await
-        .context("stop the running agent holder")?;
+    let how = match why {
+        Replacement::Bump(_) => {
+            stop_holder(home, cap, |wait| crate::holder_owner::stop(home, wait))
+                .await
+                .context("stop the running agent holder")?
+        }
+        // Only an idle holder: it refuses at once while a turn runs or an
+        // approval waits, and then keeps serving.
+        Replacement::Refresh(r) => match crate::holder_owner::stop(home, 0).await {
+            Ok(()) => "stopped idle".to_string(),
+            Err(e) => {
+                return Ok(HandOver::Kept(format!(
+                    "agent holder build {} kept, not {}: {e:#}",
+                    r.from.as_deref().unwrap_or("unknown"),
+                    r.to
+                )));
+            }
+        },
+    };
     let snapshot = snapshot_path(home, attempt);
     let started = async {
         let (s, d) = (store.clone(), snapshot.clone());
@@ -122,10 +147,34 @@ pub(super) async fn hand_over(
             Err(back) => error.context(format!("restarting this build's agent holder: {back:#}")),
         });
     }
-    Ok(format!(
-        "agent holder protocol {} to {}: the old holder {how}; the candidate's holder runs the agents",
-        bump.from, bump.to
-    ))
+    let change = match why {
+        Replacement::Bump(b) => format!("protocol {} to {}", b.from, b.to),
+        Replacement::Refresh(r) => format!(
+            "build {} to {}",
+            r.from.as_deref().unwrap_or("unknown"),
+            r.to
+        ),
+    };
+    Ok(HandOver::Replaced(format!(
+        "agent holder {change}: the old holder {how}; the candidate's holder runs the agents"
+    )))
+}
+
+/// Why the standby replaces the holder.
+pub(super) enum Replacement {
+    /// The candidate cannot attach: the holder is replaced, interrupting
+    /// turns that outlast the wait.
+    Bump(HolderBump),
+    /// The candidate attaches but is another build: the holder is replaced
+    /// only while idle.
+    Refresh(HolderRefresh),
+}
+
+/// What [`hand_over`] did, with the note for the trial record.
+pub(super) enum HandOver {
+    Replaced(String),
+    /// A refresh found the holder busy; it keeps serving.
+    Kept(String),
 }
 
 /// After a pass: the snapshot is not needed.

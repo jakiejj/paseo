@@ -229,6 +229,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         trial_ends_at: None,
         db_restored: false,
         holder_bump: None,
+        holder_refresh: None,
         agent_store_restored: false,
         inconclusive: false,
         peers_reachable_before: Vec::new(),

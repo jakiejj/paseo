@@ -361,6 +361,11 @@ enum DaemonCmd {
     #[cfg(unix)]
     #[command(hide = true)]
     HolderCapable,
+    /// Print the build this binary's holder reports (internal: an upgrade
+    /// replaces an idle holder of another build).
+    #[cfg(unix)]
+    #[command(hide = true)]
+    HolderBuild,
     /// Run the home's agent session holder (internal; the fixture daemon
     /// starts it).
     #[cfg(unix)]
@@ -1047,6 +1052,17 @@ async fn real_main() -> anyhow::Result<i32> {
         } => {
             let protocol = paseo_daemon::holder_probe(&config.home).await?;
             println!("{}{protocol}", paseo_daemon::upgrade::HOLDER_PROBE_OK);
+            return Ok(0);
+        }
+        #[cfg(unix)]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderBuild,
+        } => {
+            println!(
+                "{}{}",
+                paseo_daemon::upgrade::HOLDER_BUILD,
+                paseo_agents::holder::build()
+            );
             return Ok(0);
         }
         #[cfg(unix)]

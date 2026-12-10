@@ -168,13 +168,19 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             }
         }
     }
-    if let Some(bump) = rec.holder_bump {
+    use super::holder_bump::{HandOver, Replacement};
+    let replacement = match (rec.holder_bump, rec.holder_refresh.clone()) {
+        (Some(bump), _) => Some(Replacement::Bump(bump)),
+        (None, Some(refresh)) => Some(Replacement::Refresh(refresh)),
+        (None, None) => None,
+    };
+    if let Some(why) = replacement {
         let drain = Duration::from_secs(plan.drain_secs);
         let exe = plan.install.candidate_exe();
         match super::holder_bump::hand_over(
             home,
             &rec.attempt,
-            bump,
+            &why,
             &exe,
             drain,
             &listen,
@@ -182,16 +188,20 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
         )
         .await
         {
-            Ok(note) => cut_over = Some(note),
+            Ok(HandOver::Replaced(note)) => cut_over = Some(note),
+            Ok(HandOver::Kept(note)) => {
+                // The candidate attaches to the running holder, as without a refresh.
+                tracing::info!("upgrade: {note}");
+                rec.holder_refresh = None;
+                cut_over = Some(note);
+            }
             Err(e) => {
                 let _ = hand_back_db(home, &rec.attempt, &snap);
-                return finish_fail(
-                    home,
-                    &plan,
-                    &rec,
-                    format!("agent holder protocol bump: {e:#}"),
-                    false,
-                );
+                let what = match why {
+                    Replacement::Bump(_) => "agent holder protocol bump",
+                    Replacement::Refresh(_) => "agent holder refresh",
+                };
+                return finish_fail(home, &plan, &rec, format!("{what}: {e:#}"), false);
             }
         }
     }
@@ -352,7 +362,7 @@ async fn holder_back(
     wait_secs: u64,
     reason: String,
 ) -> String {
-    if rec.holder_bump.is_none() {
+    if rec.holder_bump.is_none() && rec.holder_refresh.is_none() {
         return reason;
     }
     let exe = plan.install.candidate_exe();
@@ -666,9 +676,9 @@ pub fn recover_interrupted(home: &Path) {
     } else {
         false
     };
-    // A standby that died in a holder protocol bump may have left the
-    // candidate's holder running.
-    let agents_restored = last.holder_bump.is_some()
+    // A standby that died in a holder protocol bump or refresh may have left
+    // the candidate's holder running.
+    let agents_restored = (last.holder_bump.is_some() || last.holder_refresh.is_some())
         && matches!(
             last.outcome,
             UpgradeOutcome::Draining | UpgradeOutcome::Trial
@@ -860,6 +870,7 @@ mod tests {
             trial_ends_at: Some(2),
             db_restored: false,
             holder_bump: None,
+            holder_refresh: None,
             agent_store_restored: false,
             inconclusive: false,
             peers_reachable_before: Vec::new(),

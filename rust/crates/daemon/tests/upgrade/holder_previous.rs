@@ -2,7 +2,8 @@
 //! deploys it: the previous build (`$PASEO_UPGRADE_FROM`, a `paseo` binary)
 //! runs the home in process with `[holder] enabled = true`, an ordinary
 //! deploy of itself cuts it over, and the deploy of this build then passes,
-//! attached to the running holder or replacing it in a holder protocol bump.
+//! attached to the running holder or replacing it (a protocol bump, or a
+//! refresh of the idle holder of another build).
 //! The agent keeps its provider session and runs its next turn.
 //!
 //! Without `$PASEO_UPGRADE_FROM` the test reports itself skipped: build the
@@ -93,12 +94,15 @@ async fn run(home: &Path, previous: &Path) -> anyhow::Result<()> {
         passed,
         "the upgrade to this build did not pass: {records:?}"
     );
-    let bumped = records.iter().any(|r| r.holder_bump.is_some());
+    // A bump, or a refresh of the idle holder of another build.
+    let replaced = records
+        .iter()
+        .any(|r| r.holder_bump.is_some() || r.holder_refresh.is_some());
     let holder = holder_pid(home)?;
     ensure!(alive(holder), "no holder after the upgrade");
     ensure!(
-        bumped == (holder != old_holder),
-        "holder {old_holder} -> {holder}, bump {bumped}: {records:?}"
+        replaced == (holder != old_holder),
+        "holder {old_holder} -> {holder}, replaced {replaced}: {records:?}"
     );
 
     let client = local(home).await?;

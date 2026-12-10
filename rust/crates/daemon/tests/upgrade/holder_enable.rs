@@ -73,6 +73,17 @@ pub(super) async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> a
 }
 
 pub(super) fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
+    config_upgrade(home, port, "", extra)
+}
+
+/// [`config`] with `upgrade` appended to its `[upgrade]` section. Keys only
+/// this build knows break older builds, which reject unknown keys.
+pub(super) fn config_upgrade(
+    home: &Path,
+    port: u16,
+    upgrade: &str,
+    extra: &str,
+) -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
     let log = home.join("codex.log");
     std::fs::write(
@@ -84,7 +95,7 @@ pub(super) fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> 
              [agents.providers.codex]\nadapter = \"native\"\ncommand = {executable:?}\n\
              args = [\"app-server\"]\nenv = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n\n\
              [agents.providers.other]\ncommand = {executable:?}\nname = \"Other\"\n\
-             env = {{ {} = \"1\" }}\n{UPGRADE}{extra}",
+             env = {{ {} = \"1\" }}\n{UPGRADE}{upgrade}{extra}",
             // An ACP provider the holder is not qualified for: a live agent of
             // it fences the cutover.
             super::FAKE_ENV,
@@ -112,13 +123,19 @@ pub(super) async fn deploy(
     extra: &[&str],
 ) -> anyhow::Result<(String, bool)> {
     let attempt = start_deploy(bin, home, candidate, label, extra).await?;
+    let passed = finish_deploy(bin, home, &attempt).await?;
+    Ok((attempt, passed))
+}
+
+/// The follower's wait for a started deploy: whether it passed.
+pub(super) async fn finish_deploy(bin: &Path, home: &Path, attempt: &str) -> anyhow::Result<bool> {
     let waited = tokio::time::timeout(
         Duration::from_secs(180),
-        cli(bin, home, &["daemon", "upgrades", "--wait", &attempt]).output(),
+        cli(bin, home, &["daemon", "upgrades", "--wait", attempt]).output(),
     )
     .await
     .context("daemon upgrades --wait did not return")??;
-    Ok((attempt, waited.status.success()))
+    Ok(waited.status.success())
 }
 
 /// The deploy wrapper's start: `paseo --json daemon upgrade`, and the attempt

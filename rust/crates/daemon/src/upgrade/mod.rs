@@ -70,6 +70,10 @@ pub struct UpgradeConfig {
     pub canary_timeout_secs: u64,
     /// How often the trial checks health.
     pub health_every_secs: u64,
+    /// How long preflight waits for busy agents to go idle when the
+    /// candidate is another holder build, before it gives up on replacing
+    /// the holder and attaches as is. The old daemon serves meanwhile.
+    pub refresh_wait_secs: u64,
 }
 
 impl Default for UpgradeConfig {
@@ -83,6 +87,7 @@ impl Default for UpgradeConfig {
             canary_model: None,
             canary_timeout_secs: 180,
             health_every_secs: 15,
+            refresh_wait_secs: 600,
         }
     }
 }
@@ -179,6 +184,11 @@ pub struct UpgradeRecord {
     /// standby replaces the holder too (`holder_bump`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder_bump: Option<HolderBump>,
+    /// The candidate attaches to the running holder but is another build,
+    /// and no agent was busy: the standby replaces the holder if it is still
+    /// idle (`holder_bump`, a holder refresh). Cleared when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_refresh: Option<HolderRefresh>,
     /// A fail that says nothing about the build: the trial's canary found
     /// no provider that could run a turn (no quota, signed out, rate
     /// limited). Its sha256 is not skipped, and CI does not count it.
@@ -205,6 +215,15 @@ pub struct HolderBump {
     pub from: u32,
     /// The candidate's.
     pub to: u32,
+}
+
+/// The builds of a holder refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HolderRefresh {
+    /// The running holder's; `None` from a holder that does not say.
+    pub from: Option<String>,
+    /// The candidate's.
+    pub to: String,
 }
 
 /// A peer excluded from the trial's before/after reachability comparison.
@@ -496,6 +515,8 @@ pub struct Plan {
     pub install: Install,
     pub trial_secs: u64,
     pub drain_secs: u64,
+    /// `[upgrade] refresh_wait_secs`.
+    pub refresh_wait_secs: u64,
     /// Cluster hosts reachable right before the handover; the candidate
     /// must reach them again.
     pub peers: Vec<String>,
@@ -851,6 +872,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         trial_ends_at: None,
         db_restored: false,
         holder_bump: None,
+        holder_refresh: None,
         agent_store_restored: false,
         inconclusive: false,
         peers_reachable_before: Vec::new(),
@@ -862,6 +884,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         install,
         trial_secs: p.trial_secs.unwrap_or(cfg.trial_secs),
         drain_secs: cfg.drain_secs,
+        refresh_wait_secs: cfg.refresh_wait_secs,
         peers: Vec::new(),
         skipped_peers: Vec::new(),
         cutover,
@@ -901,8 +924,21 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     // serves again on a fail, must attach to the running holder, unless the
     // candidate runs holder mode with another protocol (a holder protocol
     // bump: the standby replaces the holder).
-    if crate::holder_attached(ctx)
-        && let Err(e) = check_holder(ctx, &plan.install.candidate_exe()).await
+    let checked = if crate::holder_attached(ctx) {
+        Some(check_holder(ctx, &plan.install.candidate_exe()).await)
+    } else {
+        None
+    };
+    if let Some(Ok(running)) = &checked {
+        plan.record.holder_refresh = holder_refresh(
+            ctx,
+            &plan.install.candidate_exe(),
+            running.as_deref(),
+            Duration::from_secs(plan.refresh_wait_secs),
+        )
+        .await;
+    }
+    if let Some(Err(e)) = checked
         && let Err(e) = holder_bump(ctx, &plan.install.candidate_exe(), e)
             .await
             .map(|bump| plan.record.holder_bump = Some(bump))
@@ -1113,10 +1149,13 @@ async fn check_cutover(_: &Ctx, _: &Path) -> anyhow::Result<()> {
 /// fail) and the candidate binary must each authenticate to the running
 /// holder and speak its protocol. Neither takes the controller lease.
 #[cfg(unix)]
-async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
+async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<Option<String>> {
     use anyhow::Context as _;
     let home = &ctx.config.home;
-    let protocol = crate::holder_probe(home).await.context("this daemon")?;
+    let probe = crate::holder_fixture::probe_holder(home)
+        .await
+        .context("this daemon")?;
+    let protocol = probe.protocol;
     let output = run_candidate(home, candidate, "holder-probe").await?;
     let expect = format!("{HOLDER_PROBE_OK}{protocol}");
     anyhow::ensure!(
@@ -1125,12 +1164,115 @@ async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(())
+    Ok(probe.build)
 }
 
 #[cfg(not(unix))]
-async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<()> {
+async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<Option<String>> {
     anyhow::bail!("this build cannot attach to an agent session holder")
+}
+
+/// After the candidate passed [`check_holder`]: a holder refresh when the
+/// candidate is another build than the running holder (`running`; `None`
+/// when it does not say) and no agent is busy, waiting up to `wait` for busy
+/// agents to go idle. The standby replaces the holder only if it is still
+/// idle then; a holder that stays busy is kept until a later upgrade. A
+/// candidate that cannot say its build keeps the holder.
+#[cfg(unix)]
+async fn holder_refresh(
+    ctx: &Ctx,
+    candidate: &Path,
+    running: Option<&str>,
+    wait: Duration,
+) -> Option<HolderRefresh> {
+    use paseo_core::agent_api::AgentApi as _;
+    let output = run_candidate(&ctx.config.home, candidate, "holder-build")
+        .await
+        .ok()
+        .filter(|o| o.status.success())?;
+    let to = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .strip_prefix(HOLDER_BUILD)?
+        .to_string();
+    if running == Some(to.as_str()) {
+        return None;
+    }
+    let from = running.unwrap_or("unknown");
+    // The old daemon serves while this waits: turns finish and new ones may
+    // start. Replace the holder only once none is busy.
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut waiting = false;
+    loop {
+        let busy: Vec<String> = match ctx
+            .agent_list(&paseo_core::Caller::Internal, None, Some(false))
+            .await
+        {
+            Ok(agents) => agents
+                .into_iter()
+                .filter(|a| a.busy())
+                .map(|a| a.id)
+                .collect(),
+            Err(e) => {
+                tracing::info!("upgrade: agent holder kept: list agents: {e}");
+                return None;
+            }
+        };
+        if busy.is_empty() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline || ctx.cancel.is_cancelled() {
+            tracing::info!(
+                from,
+                to,
+                busy = busy.join(", "),
+                wait_secs = wait.as_secs(),
+                "upgrade: agent holder kept: another build, but agents stayed busy"
+            );
+            return None;
+        }
+        if !waiting {
+            waiting = true;
+            tracing::info!(
+                from,
+                to,
+                busy = busy.join(", "),
+                wait_secs = wait.as_secs(),
+                "upgrade: agent holder refresh waits for busy agents to go idle"
+            );
+        }
+        tokio::time::sleep(REFRESH_POLL).await;
+    }
+    #[cfg(feature = "holder-fixture")]
+    refresh_gate(&ctx.config.home).await;
+    Some(HolderRefresh {
+        from: running.map(String::from),
+        to,
+    })
+}
+
+/// How often [`holder_refresh`] checks for busy agents.
+#[cfg(unix)]
+const REFRESH_POLL: Duration = Duration::from_secs(1);
+
+/// Test builds: with `upgrade/refresh-gate` present, a refresh decided in
+/// preflight writes `upgrade/refresh-gate.reached` and waits until the gate
+/// is removed, so a test can start a turn between preflight and the standby.
+#[cfg(all(unix, feature = "holder-fixture"))]
+async fn refresh_gate(home: &Path) {
+    let gate = home.join(DIR).join("refresh-gate");
+    if !gate.exists() {
+        return;
+    }
+    let _ = std::fs::write(sibling(&gate, ".reached"), b"");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    while gate.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn holder_refresh(_: &Ctx, _: &Path, _: Option<&str>, _: Duration) -> Option<HolderRefresh> {
+    None
 }
 
 /// After the candidate failed [`check_holder`] (`attach`): the bump when it
@@ -1162,6 +1304,8 @@ async fn holder_bump(_: &Ctx, _: &Path, attach: anyhow::Error) -> anyhow::Result
 
 /// What `paseo daemon holder-probe` prints, followed by the protocol.
 pub const HOLDER_PROBE_OK: &str = "holder-probe protocol ";
+/// What `paseo daemon holder-build` prints, followed by the build.
+pub const HOLDER_BUILD: &str = "holder-build ";
 
 /// Stop starting turns and wait (at most `cap`) for the running ones. A
 /// holder-attached daemon has no turns of its own: the holder keeps running
@@ -1327,6 +1471,7 @@ mod tests {
             trial_ends_at: None,
             db_restored: false,
             holder_bump: None,
+            holder_refresh: None,
             agent_store_restored: false,
             inconclusive: false,
             peers_reachable_before: vec!["hst_online".into()],
