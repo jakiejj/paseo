@@ -17,7 +17,7 @@ vi.mock("expo-router", () => ({
   usePathname: () => activeRoute.pathname,
 }));
 
-import { SidebarModelProvider, useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
@@ -136,7 +136,7 @@ function setHosts(hosts: HostProfile[]) {
 }
 
 function ModelList() {
-  const model = useSidebarModel();
+  const model = useSidebarListModel();
   return (
     <SidebarWorkspaceList
       workspaceGroups={model.workspaceGroups}
@@ -146,7 +146,7 @@ function ModelList() {
       projects={model.projects}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={false}
-      workspaceEntriesByKey={model.workspaceEntriesByKey}
+      entriesStore={model.entriesStore}
       collapsedProjectKeys={model.collapsedProjectKeys}
       onToggleProjectCollapsed={model.toggleProjectCollapsed}
       shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}

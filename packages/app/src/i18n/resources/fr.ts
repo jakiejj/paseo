@@ -107,6 +107,7 @@ export const fr: TranslationResources = {
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
+      clearSearch: "Effacer la recherche",
       noMatches: "Aucun résultat",
       actions: "Actions",
       agent: "Agent",
@@ -1439,8 +1440,6 @@ export const fr: TranslationResources = {
     },
     filterEmpty: {
       title: "Aucun espace de travail ne correspond",
-      description:
-        "Modifiez ou effacez les filtres de la barre latérale pour afficher les espaces de travail.",
       clear: "Effacer les filtres",
     },
     archived: {
@@ -1451,6 +1450,9 @@ export const fr: TranslationResources = {
     },
     pinned: {
       title: "Épinglés",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "Aucun hôte",
@@ -1463,6 +1465,7 @@ export const fr: TranslationResources = {
       hosts: "Hôtes",
       settings: "Paramètres",
       closeSidebar: "Fermer la barre latérale",
+      more: "Plus",
       moreActions: "Plus d’actions",
     },
     footer: {
@@ -1516,7 +1519,8 @@ export const fr: TranslationResources = {
       },
       empty: {
         title: "Aucun projet pour l’instant",
-        description: "Ajoutez un projet pour commencer",
+        addProjectDescription: "Ouvrir un dossier ou dépôt",
+        importSessionDescription: "Reprendre une session d’agent passée",
       },
     },
     workspace: {
@@ -3363,6 +3367,7 @@ export const fr: TranslationResources = {
           midnight: "Minuit",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Noir pur",
           auto: "Système",
         },
@@ -3391,6 +3396,16 @@ export const fr: TranslationResources = {
           title: "Pied de page",
           description:
             "Choisissez les lignes affichées en bas de la barre latérale et leur ordre. « Ajouter un projet » et la rangée d’icônes restent toujours visibles",
+        },
+        listTop: {
+          title: "Haut de la liste",
+          description: "Désactivé, Utilisation passe dans le menu Plus",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menu Plus",
         },
         moveUp: "Monter",
         moveDown: "Descendre",

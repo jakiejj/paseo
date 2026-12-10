@@ -46,12 +46,13 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
-Idle resumable runtimes are collected after one hour without activity, checked once a minute.
-Collection releases the process and preserves the agent record, conversation, relationships, and
-provider session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in
-host config to disable automatic collection. The host setting applies immediately; config-file edits
-apply on reload. Disabling invalidates pending safety checks and close admission. A close already
-started finishes. Re-enabling keeps the existing idle timestamps.
+Settled resumable runtimes (`idle` or `error`) without pending work are collected after one hour
+without activity, checked once a minute. Collection releases the process and preserves the agent's
+persisted record, error attention and details, timeline, relationships, and resumable provider
+session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in host
+config to disable automatic collection. The host setting applies immediately; config-file edits apply
+on reload. Disabling invalidates pending safety checks and close admission. A close already started
+finishes. Re-enabling keeps the existing idle timestamps.
 
 In **Host → Daemon**, enable **Force release idle agents** (`agents.forceIdleRuntimeCleanup`) to
 skip provider safety checks and pending agent deliveries. The one-hour idle period still applies.
@@ -67,7 +68,7 @@ for later.
 Foreground runs, permissions and responses, lifecycle operations, and working managed or native
 descendants prevent collection in both modes. In normal mode, queued deliveries and local or
 remote finish subscriptions also protect their caller through delivery acknowledgment.
-An idle managed child can still own background work.
+A settled managed child can still own background work.
 
 In normal mode, an optional provider `canStopRuntime()` adds a veto: false,
 errors and timeouts retain ownership, while true cannot override daemon blockers. Without a provider

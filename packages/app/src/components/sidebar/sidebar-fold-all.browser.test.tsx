@@ -18,7 +18,7 @@ vi.mock("@/rust-v2/favorite", () => ({
   useWorkspaceFavoriteAction: () => null,
 }));
 
-import { SidebarModelProvider, useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
 import { SidebarWorkspacesFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import { ToastProvider } from "@/contexts/toast-context";
@@ -111,7 +111,7 @@ function setHosts(hosts: HostProfile[]) {
 let projectAliases: ReadonlyMap<string, readonly string[]> = new Map();
 
 function ModelList() {
-  const model = useSidebarModel();
+  const model = useSidebarListModel();
   projectAliases = new Map(model.projects.map((p) => [p.projectName, p.aliases]));
   return (
     <SidebarWorkspaceList
@@ -122,7 +122,7 @@ function ModelList() {
       projects={model.projects}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={false}
-      workspaceEntriesByKey={model.workspaceEntriesByKey}
+      entriesStore={model.entriesStore}
       collapsedProjectKeys={model.collapsedProjectKeys}
       onToggleProjectCollapsed={model.toggleProjectCollapsed}
       shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}

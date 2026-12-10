@@ -173,9 +173,7 @@ function IdleReleaseHookSheet({
 
   return (
     <AdaptiveModalSheet header={header} visible onClose={onClose} desktopMaxWidth={560}>
-      <Text style={settingsStyles.rowHint}>
-        {t("settings.host.agents.idleRuntimeCleanup.hookHelp")}
-      </Text>
+      <Text style={styles.hint}>{t("settings.host.agents.idleRuntimeCleanup.hookHelp")}</Text>
       <FormTextInput
         size={isCompact ? "md" : "sm"}
         accessibilityLabel={title}
@@ -210,6 +208,7 @@ function IdleReleaseHookSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   script: {
     minHeight: 96,
     fontFamily: theme.fontFamily.mono,

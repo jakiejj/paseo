@@ -10,7 +10,6 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { settingsStyles } from "@/styles/settings";
 import { getRustHostClient, type RustHostClient } from "./client";
 import { ConfirmSheet } from "./confirm-sheet";
 import {
@@ -293,8 +292,8 @@ function ConfigGroqKeyRow({ label, error }: { label: string; error: string | und
   const hint = useMemo(
     () => (
       <View>
-        <Text style={settingsStyles.rowHint}>{t("rustHost.daemon.groqKey.status.config")}</Text>
-        <Text style={settingsStyles.rowHint}>{t("rustHost.daemon.groqKey.configHint")}</Text>
+        <Text style={styles.hint}>{t("rustHost.daemon.groqKey.status.config")}</Text>
+        <Text style={styles.hint}>{t("rustHost.daemon.groqKey.configHint")}</Text>
       </View>
     ),
     [t],
@@ -316,7 +315,7 @@ function ValueRow({
 }) {
   const hint = useMemo(
     () => (
-      <Text selectable style={mono ? styles.monoValue : settingsStyles.rowHint}>
+      <Text selectable style={mono ? styles.monoValue : styles.hint}>
         {value ?? "—"}
       </Text>
     ),
@@ -326,6 +325,7 @@ function ValueRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   actions: {
     flexDirection: "row",
     alignItems: "center",

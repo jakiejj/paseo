@@ -107,6 +107,7 @@ export const es: TranslationResources = {
       workspacePlaceholder: "Buscar espacios de trabajo...",
       actionPlaceholder: "Buscar acciones...",
       searchingFiles: "Buscando archivos...",
+      clearSearch: "Borrar búsqueda",
       noMatches: "No hay coincidencias",
       actions: "Comportamiento",
       agent: "Agente",
@@ -1446,7 +1447,6 @@ export const es: TranslationResources = {
     },
     filterEmpty: {
       title: "Ningún espacio de trabajo coincide",
-      description: "Cambia o borra los filtros de la barra lateral para ver espacios de trabajo.",
       clear: "Borrar filtros",
     },
     archived: {
@@ -1457,6 +1457,9 @@ export const es: TranslationResources = {
     },
     pinned: {
       title: "Anclados",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "Sin anfitrión",
@@ -1469,6 +1472,7 @@ export const es: TranslationResources = {
       hosts: "Hosts",
       settings: "Ajustes",
       closeSidebar: "Cerrar barra lateral",
+      more: "Más",
       moreActions: "Más acciones",
     },
     footer: {
@@ -1522,7 +1526,8 @@ export const es: TranslationResources = {
       },
       empty: {
         title: "Aún no hay proyectos",
-        description: "Añade un proyecto para empezar",
+        addProjectDescription: "Abre una carpeta o repositorio",
+        importSessionDescription: "Continúa una sesión de agente anterior",
       },
     },
     workspace: {
@@ -3357,6 +3362,7 @@ export const es: TranslationResources = {
           midnight: "Medianoche",
           claude: "claudio",
           ghostty: "fantasmal",
+          nikus: "Nikus",
           pureBlack: "Negro puro",
           auto: "Sistema",
         },
@@ -3385,6 +3391,16 @@ export const es: TranslationResources = {
           title: "Pie",
           description:
             "Elige qué filas aparecen en la parte inferior de la barra lateral y en qué orden. Añadir proyecto y la fila de iconos siempre se muestran",
+        },
+        listTop: {
+          title: "Arriba de la lista",
+          description: "Desactivado, Uso pasa al menú Más",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menú Más",
         },
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",

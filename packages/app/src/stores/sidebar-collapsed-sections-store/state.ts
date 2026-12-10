@@ -19,6 +19,8 @@ export interface CollapsedProjectsState {
   expandedRecentProjectKeys: Set<string>;
   expandedFromAgentsProjectKeys: Set<string>;
   collapsedWorkspaces: boolean;
+  /** The phone sidebar's Plugins group. */
+  collapsedPlugins: boolean;
   /** The Archived group starts closed, so what is remembered is that it was opened. */
   expandedArchived: boolean;
 }
@@ -56,6 +58,7 @@ export interface PersistedCollapsedProjects {
   foldedFavoriteProjectKeys?: string[];
   foldedRecentProjectKeys?: string[];
   collapsedWorkspaces?: boolean;
+  collapsedPlugins?: boolean;
   expandedArchived?: boolean;
 }
 
@@ -78,6 +81,7 @@ export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProje
   foldedFavoriteProjectKeys: z.array(z.string()).optional(),
   foldedRecentProjectKeys: z.array(z.string()).optional(),
   collapsedWorkspaces: z.boolean().optional(),
+  collapsedPlugins: z.boolean().optional(),
   expandedArchived: z.boolean().optional(),
 });
 
@@ -176,6 +180,10 @@ export function toggleWorkspacesCollapsed(state: CollapsedProjectsState): Collap
   return { ...state, collapsedWorkspaces: !state.collapsedWorkspaces };
 }
 
+export function togglePluginsCollapsed(state: CollapsedProjectsState): CollapsedProjectsState {
+  return { ...state, collapsedPlugins: !state.collapsedPlugins };
+}
+
 export function toggleArchivedExpanded(state: CollapsedProjectsState): CollapsedProjectsState {
   return { ...state, expandedArchived: !state.expandedArchived };
 }
@@ -228,6 +236,7 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
   collapsedFromAgents: boolean;
   showAllProjects: boolean;
   collapsedWorkspaces: boolean;
+  collapsedPlugins: boolean;
   expandedArchived: boolean;
 } {
   return {
@@ -242,6 +251,7 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
     collapsedFromAgents: state.collapsedFromAgents,
     showAllProjects: state.showAllProjects,
     collapsedWorkspaces: state.collapsedWorkspaces,
+    collapsedPlugins: state.collapsedPlugins,
     expandedArchived: state.expandedArchived,
   };
 }
@@ -299,6 +309,7 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
 /** The sections' one-flag states, each restored from the save or kept as it is. */
 const SECTION_FLAGS = [
   "collapsedPinned",
+  "collapsedPlugins",
   "collapsedFavorites",
   "collapsedRecent",
   "collapsedFromAgents",

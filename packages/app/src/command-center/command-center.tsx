@@ -30,11 +30,11 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import MessageSquareText from "lucide-react-native/icons/message-square-text";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { BottomSheetFlatList, type BottomSheetFlatListMethods } from "@gorhom/bottom-sheet";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
   ARCHIVED_WORKSPACES_LIST_LIMIT,
@@ -50,7 +50,6 @@ import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
-import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { useProviderIcon } from "@/components/provider-icons";
 import { ProjectIconView } from "@/components/project-icon-view";
@@ -65,10 +64,9 @@ import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
-import {
-  IsolatedBottomSheetModal,
-  useIsolatedBottomSheetVisibility,
-} from "@/components/ui/isolated-bottom-sheet-modal";
+import { FloatingBarRow } from "@/components/ui/floating-bar";
+import { FloatingButton } from "@/components/ui/floating-action-button";
+import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -105,8 +103,10 @@ import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider"
 import { createWorkspaceRanker } from "./workspace-search";
 import {
   joinSubtitleParts,
+  moveForArrowKey,
   projectCommandCenterRows,
   type CommandCenterFileResult,
+  type CommandCenterListDirection,
   type CommandCenterListRow,
   type CommandCenterResult,
   type CommandCenterTimelineResult,
@@ -123,9 +123,17 @@ import {
   type CommandCenterTab,
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
+import { CommandCenterPhoneResults, type CommandCenterListScroller } from "./phone-results";
+import {
+  CommandCenterRowStateProvider,
+  useCommandCenterPointerHover,
+  useIsActiveCommandCenterRow,
+  useQueryHighlightRanges,
+} from "./row-state";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { timelineSearchAvailable, useTimelineSearch } from "@/timeline-search/use-timeline-search";
 import type { TimelineSearchHit } from "@/timeline-search/model";
+import { CommandCenterFullscreen } from "./fullscreen";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -137,7 +145,6 @@ const ThemedMessageSquareText = withUnistyles(MessageSquareText, (theme) => ({
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-const COMMAND_CENTER_SNAP_POINTS = ["60%", "90%"];
 const KEYBOARD_SHOULD_PERSIST_TAPS = "always" as const;
 
 function createWorkspaceResultAction(serverId: string, workspaceId: string) {
@@ -328,13 +335,11 @@ function useWorkspaceRows(
     });
   }, [active, archivedWorkspaces, hosts, iconDataByProjectViewKey, projects, showHost]);
 
-  return {
-    active,
-    archived,
-    // Opening a workspace route loads that workspace before the rest of the directory, so rows
-    // are no sign that the list is complete.
-    loading: agentsLoading || projectsLoading || workspacesArriving,
-  };
+  // Opening a workspace route loads that workspace before the rest of the directory, so rows
+  // are no sign that the list is complete.
+  const loading = agentsLoading || projectsLoading || workspacesArriving;
+  // A new object would rebuild every section, and every mounted row, on each render.
+  return useMemo(() => ({ active, archived, loading }), [active, archived, loading]);
 }
 
 /**
@@ -362,8 +367,6 @@ interface CommandCenterState {
   selectTab(tab: CommandCenterTab): void;
   query: string;
   setQuery(query: string): void;
-  activeId: string | null;
-  pointerHoverEnabled: boolean;
   rows: readonly CommandCenterListRow[];
   offsets: readonly number[];
   fileSearchLoading: boolean;
@@ -495,6 +498,7 @@ function searchesMessages(
 
 function useCommandCenterState(
   listMetrics: CommandCenterListMetrics,
+  listDirection: CommandCenterListDirection,
   interaction: CommandCenterInteraction,
   getInputHandle: () => EditingTextInputHandle | null,
 ): CommandCenterState {
@@ -508,10 +512,9 @@ function useCommandCenterState(
   const setSublist = useKeyboardShortcutsStore((state) => state.setCommandCenterSublist);
   const snapshot = useCommandCenterContributions();
   const previousOpenRef = useRef(open);
-  const { query, activeId, pointerHoverEnabled } = useSyncExternalStore(
-    interaction.subscribe,
-    interaction.getSnapshot,
-  );
+  // Only the query: rows read the active row and hover themselves (see `./row-state`), so moving
+  // the active row does not re-render the command center.
+  const query = useSyncExternalStore(interaction.subscribe, () => interaction.getSnapshot().query);
   const activeWorkspace = useActiveWorkspaceSelection();
   const hasWorkspace = activeWorkspace !== null;
   const tabs = availableCommandCenterTabs({ hasTimelineSearch: timelineSearchAvailable });
@@ -629,8 +632,8 @@ function useCommandCenterState(
     ],
   );
   const projection = useMemo(
-    () => projectCommandCenterRows(sections, listMetrics),
-    [listMetrics, sections],
+    () => projectCommandCenterRows(sections, listMetrics, listDirection),
+    [listDirection, listMetrics, sections],
   );
   const clearQueryAndFocus = useCallback(() => {
     interaction.setQuery("");
@@ -750,9 +753,21 @@ function useCommandCenterState(
         return interaction.confirm(select);
       }
       if (pressed !== "ArrowDown" && pressed !== "ArrowUp") return false;
-      return interaction.move(pressed === "ArrowDown" ? "next" : "previous");
+      return interaction.move(moveForArrowKey(listDirection, pressed));
     },
-    [activeSublist, exitSublist, open, query, requestClose, tab, tabs, select, setTab, interaction],
+    [
+      activeSublist,
+      exitSublist,
+      open,
+      query,
+      requestClose,
+      tab,
+      tabs,
+      select,
+      setTab,
+      interaction,
+      listDirection,
+    ],
   );
 
   useEffect(() => {
@@ -782,8 +797,6 @@ function useCommandCenterState(
     selectTab,
     query,
     setQuery: interaction.setQuery,
-    activeId,
-    pointerHoverEnabled,
     rows: projection.rows,
     offsets: projection.offsets,
     fileSearchLoading,
@@ -820,21 +833,17 @@ function timelineResult(
 interface ResultRowProps {
   result: CommandCenterResult;
   height: number;
-  query: string;
-  active: boolean;
-  pointerHoverEnabled: boolean;
   onSelect(result: CommandCenterResult): void;
 }
 
 export const CommandCenterResultRow = memo(function ResultRow({
   result,
   height,
-  query,
-  active,
-  pointerHoverEnabled,
   onSelect,
 }: ResultRowProps) {
   recordRenderProfileReasons(`CommandCenterResultRow:${result.id}`, ["render"]);
+  const active = useIsActiveCommandCenterRow(result.id);
+  const pointerHoverEnabled = useCommandCenterPointerHover();
   const press = useCallback(() => onSelect(result), [onSelect, result]);
   const presentation = result.kind === "contribution" ? result.contribution.presentation : null;
   const choice = presentation?.kind === "choice" ? presentation : null;
@@ -880,7 +889,7 @@ export const CommandCenterResultRow = memo(function ResultRow({
         } else if (showHover) {
           backdrop = "surfaceHover";
         }
-        return <ResultContent result={result} query={query} backdrop={backdrop} />;
+        return <ResultContent result={result} backdrop={backdrop} />;
       }}
     </Pressable>
   );
@@ -896,12 +905,8 @@ function resultRowTestId(result: CommandCenterResult): string | undefined {
  * Text with the query's terms marked. Marks use the same matcher options the rows were ranked
  * with, so a mark always points at something that made the row match.
  */
-function QueryHighlightedText({
-  query,
-  text,
-  ...props
-}: { query: string } & Omit<HighlightedTextProps, "ranges">) {
-  const ranges = useMemo(() => findHighlightRanges(query, text), [query, text]);
+function QueryHighlightedText({ text, ...props }: Omit<HighlightedTextProps, "ranges">) {
+  const ranges = useQueryHighlightRanges(text);
   return <HighlightedText text={text} ranges={ranges} {...props} />;
 }
 
@@ -911,12 +916,10 @@ function QueryHighlightedText({
  * time out of what the query matches. It keeps itself current while the command center is open.
  */
 function SubtitleWithTimestamp({
-  query,
   subtitle,
   activityAt,
   testID,
 }: {
-  query: string;
   subtitle: string;
   activityAt: Date | null;
   testID: string;
@@ -925,7 +928,6 @@ function SubtitleWithTimestamp({
   return (
     <View style={styles.subtitleLine}>
       <QueryHighlightedText
-        query={query}
         text={subtitle}
         style={[styles.subtitle, styles.subtitleText]}
         numberOfLines={1}
@@ -952,11 +954,9 @@ function SubtitleWithTimestamp({
 function MatchedAgentLine({
   agent,
   serverId,
-  query,
 }: {
   agent: CommandCenterWorkspaceAgent;
   serverId: string;
-  query: string;
 }) {
   const ProviderIcon = useProviderIcon(agent.provider, serverId);
   const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
@@ -966,7 +966,6 @@ function MatchedAgentLine({
         <Icon size={12} />
       </View>
       <QueryHighlightedText
-        query={query}
         text={agent.title}
         style={[styles.subtitle, styles.subtitleText]}
         numberOfLines={1}
@@ -1011,7 +1010,7 @@ function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceRes
   );
 }
 
-function FileResultContent({ result, query }: { result: CommandCenterFileResult; query: string }) {
+function FileResultContent({ result }: { result: CommandCenterFileResult }) {
   return (
     <View style={styles.rowContent}>
       <View style={[styles.rowMain, styles.rowMainSingleLine]}>
@@ -1020,7 +1019,6 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
         </View>
         <Text style={styles.fileLine} numberOfLines={1} testID="command-center-file-line">
           <QueryHighlightedText
-            query={query}
             text={result.title}
             style={styles.fileName}
             testID="command-center-file-name"
@@ -1028,7 +1026,7 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
           {result.subtitle ? (
             <Text style={styles.filePath} testID="command-center-file-path">
               {" "}
-              <QueryHighlightedText query={query} text={result.subtitle} />
+              <QueryHighlightedText text={result.subtitle} />
             </Text>
           ) : null}
         </Text>
@@ -1039,11 +1037,9 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
 
 function WorkspaceResultContent({
   result,
-  query,
   backdrop,
 }: {
   result: CommandCenterWorkspaceResult;
-  query: string;
   backdrop: SurfaceBackdrop;
 }) {
   const key = result.id.slice("workspace:".length);
@@ -1059,24 +1055,14 @@ function WorkspaceResultContent({
           )}
         </View>
         <View style={styles.textContent}>
-          <QueryHighlightedText
-            query={query}
-            text={result.title}
-            style={styles.title}
-            numberOfLines={1}
-          />
+          <QueryHighlightedText text={result.title} style={styles.title} numberOfLines={1} />
           <SubtitleWithTimestamp
-            query={query}
             subtitle={result.subtitle}
             activityAt={result.activityAt}
             testID="command-center-workspace-subtitle"
           />
           {result.matchedAgent ? (
-            <MatchedAgentLine
-              agent={result.matchedAgent}
-              serverId={result.serverId}
-              query={query}
-            />
+            <MatchedAgentLine agent={result.matchedAgent} serverId={result.serverId} />
           ) : null}
         </View>
       </View>
@@ -1087,10 +1073,8 @@ function WorkspaceResultContent({
 
 function ActionResultContent({
   result,
-  query,
 }: {
   result: Extract<CommandCenterResult, { kind: "contribution" }>;
-  query: string;
 }) {
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const presentation = result.contribution.presentation;
@@ -1115,7 +1099,6 @@ function ActionResultContent({
           {hasSublist ? (
             <View style={styles.titleRow}>
               <QueryHighlightedText
-                query={query}
                 text={presentation.title}
                 style={titleStyle}
                 numberOfLines={1}
@@ -1131,16 +1114,10 @@ function ActionResultContent({
               </View>
             </View>
           ) : (
-            <QueryHighlightedText
-              query={query}
-              text={presentation.title}
-              style={titleStyle}
-              numberOfLines={1}
-            />
+            <QueryHighlightedText text={presentation.title} style={titleStyle} numberOfLines={1} />
           )}
           {presentation.subtitle ? (
             <QueryHighlightedText
-              query={query}
               text={presentation.subtitle}
               style={styles.subtitle}
               numberOfLines={1}
@@ -1166,10 +1143,8 @@ function ActionResultContent({
 
 function ChoiceResultContent({
   result,
-  query,
 }: {
   result: Extract<CommandCenterResult, { kind: "contribution" }>;
-  query: string;
 }) {
   const presentation = result.contribution.presentation;
   if (presentation.kind !== "choice") return null;
@@ -1190,7 +1165,6 @@ function ChoiceResultContent({
             >
               {index > 0 ? <ThemedChevronRight size={13} strokeWidth={2} /> : null}
               <QueryHighlightedText
-                query={query}
                 text={part}
                 style={
                   index === presentation.path.length - 1
@@ -1214,18 +1188,16 @@ function ChoiceResultContent({
 
 function ResultContent({
   result,
-  query,
   backdrop,
 }: {
   result: CommandCenterResult;
-  query: string;
   backdrop: SurfaceBackdrop;
 }) {
   if (result.kind === "file") {
-    return <FileResultContent result={result} query={query} />;
+    return <FileResultContent result={result} />;
   }
   if (result.kind === "workspace") {
-    return <WorkspaceResultContent result={result} query={query} backdrop={backdrop} />;
+    return <WorkspaceResultContent result={result} backdrop={backdrop} />;
   }
   if (result.kind === "timeline") {
     return (
@@ -1243,7 +1215,6 @@ function ResultContent({
               testID="command-center-timeline-snippet"
             />
             <SubtitleWithTimestamp
-              query={query}
               subtitle={result.subtitle}
               activityAt={result.activityAt}
               testID="command-center-timeline-subtitle"
@@ -1254,20 +1225,24 @@ function ResultContent({
     );
   }
   if (result.contribution.presentation.kind === "action") {
-    return <ActionResultContent result={result} query={query} />;
+    return <ActionResultContent result={result} />;
   }
-  return <ChoiceResultContent result={result} query={query} />;
+  return <ChoiceResultContent result={result} />;
 }
 
-function SectionRow({ row }: { row: Extract<CommandCenterListRow, { kind: "section" }> }) {
-  const style = useMemo(() => [styles.section, { height: row.height }], [row.height]);
+const SectionRow = memo(function SectionRow({
+  title,
+  divider,
+  height,
+}: Pick<Extract<CommandCenterListRow, { kind: "section" }>, "title" | "divider" | "height">) {
+  const style = useMemo(() => [styles.section, { height }], [height]);
   return (
     <View style={style}>
-      {row.divider ? <View style={styles.sectionDivider} /> : null}
-      {row.title ? <Text style={styles.sectionLabel}>{row.title}</Text> : null}
+      {divider ? <View style={styles.sectionDivider} /> : null}
+      {title ? <Text style={styles.sectionLabel}>{title}</Text> : null}
     </View>
   );
-}
+});
 
 // Escape arrives without asking; it is registered for `agent.interrupt` anyway.
 // Backspace stays off deliberately — on web it returns a tab to All when the field is empty,
@@ -1286,32 +1261,26 @@ const TAB_PLACEHOLDER_KEYS = {
 export function CommandCenter() {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const listRef = useRef<FlatList<CommandCenterListRow>>(null);
-  const bottomSheetListRef = useRef<BottomSheetFlatListMethods>(null);
+  // The phone's LegendList or the panel's FlatList: both scroll by offset.
+  const listRef = useRef<CommandCenterListScroller | null>(null);
+  const setList = useCallback((list: CommandCenterListScroller | null) => {
+    listRef.current = list;
+  }, []);
   const inputRef = useRef<EditingTextInputHandle>(null);
-  const bottomSheetInputRef = useRef<EditingTextInputHandle>(null);
-  const showBottomSheet = isCompact && usesCompactBottomSheet;
-  const getInputHandle = useCallback(
-    () => (showBottomSheet ? bottomSheetInputRef.current : inputRef.current),
-    [showBottomSheet],
-  );
+  const showFullscreen = isCompact && usesCompactBottomSheet;
+  const getInputHandle = useCallback(() => inputRef.current, []);
   const [interaction] = useState(() =>
     createCommandCenterInteraction((offset) => {
-      const list = listRef.current ?? bottomSheetListRef.current;
-      list?.scrollToOffset({ offset, animated: false });
+      listRef.current?.scrollToOffset({ offset, animated: false });
     }),
   );
   const state = useCommandCenterState(
     isCompact ? COMMAND_CENTER_LIST_METRICS.compact : COMMAND_CENTER_LIST_METRICS.desktop,
+    showFullscreen ? "bottom-up" : "top-down",
     interaction,
     getInputHandle,
   );
   const modalLayer = useGlobalOverlayLayer("modal", state.open);
-  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
-    visible: state.open,
-    isEnabled: showBottomSheet,
-    onClose: state.close,
-  });
 
   const handleListLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -1325,27 +1294,18 @@ export function CommandCenter() {
     },
     [interaction],
   );
-  useEffect(() => {
-    if (!showBottomSheet || !state.open) return;
-    const timer = setTimeout(() => bottomSheetInputRef.current?.focus(), 300);
-    return () => clearTimeout(timer);
-  }, [showBottomSheet, state.open]);
-
-  const renderItem = useCallback(
-    ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
-      item.kind === "section" ? (
-        <SectionRow row={item} />
+  const renderRow = useCallback(
+    (row: CommandCenterListRow) =>
+      row.kind === "section" ? (
+        <SectionRow title={row.title} divider={row.divider} height={row.height} />
       ) : (
-        <CommandCenterResultRow
-          result={item.result}
-          height={item.height}
-          query={state.query}
-          active={item.result.id === state.activeId}
-          pointerHoverEnabled={state.pointerHoverEnabled}
-          onSelect={state.select}
-        />
+        <CommandCenterResultRow result={row.result} height={row.height} onSelect={state.select} />
       ),
-    [state.activeId, state.pointerHoverEnabled, state.query, state.select],
+    [state.select],
+  );
+  const renderItem = useCallback(
+    ({ item }: ListRenderItemInfo<CommandCenterListRow>) => renderRow(item),
+    [renderRow],
   );
   const getItemLayout = useCallback(
     (_data: ArrayLike<CommandCenterListRow> | null | undefined, index: number) => ({
@@ -1444,68 +1404,102 @@ export function CommandCenter() {
       })),
     [state.tabs, t],
   );
-  const scopeBar = state.activeSublist ? (
-    <View style={styles.sublistBar} testID="command-center-sublist-header">
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={ArrowLeft}
-        onPress={state.exitSublist}
-        accessibilityHint={t("common.actions.back")}
-        testID="command-center-sublist-back"
-        style={styles.sublistBackButton}
-        textStyle={styles.sublistTitle}
-      >
-        {state.activeSublist.title}
-      </Button>
-    </View>
-  ) : (
-    <CommandCenterTabPills options={tabOptions} value={state.tab} onValueChange={state.selectTab} />
+  const scopeBar = useMemo(
+    () =>
+      state.activeSublist ? (
+        <View style={styles.sublistBar} testID="command-center-sublist-header">
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={ArrowLeft}
+            onPress={state.exitSublist}
+            accessibilityHint={t("common.actions.back")}
+            testID="command-center-sublist-back"
+            style={styles.sublistBackButton}
+            textStyle={styles.sublistTitle}
+          >
+            {state.activeSublist.title}
+          </Button>
+        </View>
+      ) : (
+        <CommandCenterTabPills
+          options={tabOptions}
+          value={state.tab}
+          onValueChange={state.selectTab}
+          touchLine={showFullscreen}
+        />
+      ),
+    [
+      showFullscreen,
+      state.activeSublist,
+      state.exitSublist,
+      state.selectTab,
+      state.tab,
+      t,
+      tabOptions,
+    ],
+  );
+  const fullscreenField = useMemo(
+    () => (
+      <CommandCenterFullscreenField
+        inputRef={inputRef}
+        query={state.query}
+        onChangeQuery={state.setQuery}
+        onSubmit={submit}
+        onClose={state.close}
+        loading={state.fileSearchLoading || state.timelineSearchLoading}
+      />
+    ),
+    [
+      inputRef,
+      state.close,
+      state.fileSearchLoading,
+      state.timelineSearchLoading,
+      state.query,
+      state.setQuery,
+      submit,
+    ],
   );
   const placeholder = state.activeSublist?.placeholder ?? t(TAB_PLACEHOLDER_KEYS[state.tab]);
   const searchingLabel = state.fileSearchLoading
     ? t("shell.commandCenter.searchingFiles")
     : t("rustV2.timelineSearch.searching");
 
-  if (showBottomSheet) {
+  if (!state.open) return null;
+  if (showFullscreen) {
     return (
-      <IsolatedBottomSheetModal
-        ref={sheetRef}
-        contextBridge={null}
-        snapPoints={COMMAND_CENTER_SNAP_POINTS}
-        index={0}
-        enableDynamicSizing={false}
-        onChange={handleSheetChange}
-        onDismiss={handleSheetDismiss}
-        backdropOpacity={0.45}
-        enablePanDownToClose
-        backgroundStyle={styles.sheetBackground}
-        handleIndicatorStyle={styles.sheetHandle}
-        keyboardBehavior="extend"
-        keyboardBlurBehavior="restore"
-        accessible={false}
-      >
-        <OverlayLayerProvider layer={modalLayer}>
-          <ActionScope activation={overlayHandle.actionScope}>
-            <CommandCenterSearchHeader
-              inputRef={bottomSheetInputRef}
-              variant="bottom-sheet"
-              query={state.query}
-              onChangeQuery={state.setQuery}
-              onSubmit={submit}
-              placeholder={placeholder}
-              loading={state.fileSearchLoading || state.timelineSearchLoading}
-              loadingLabel={searchingLabel}
-            />
-            <View style={styles.tabBar}>{scopeBar}</View>
-            {searchError}
-            <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
-          </ActionScope>
-        </OverlayLayerProvider>
-      </IsolatedBottomSheetModal>
+      <OverlayLayerProvider layer={modalLayer}>
+        <ActionScope activation={overlayHandle.actionScope}>
+          <CommandCenterFullscreen
+            panelRef={overlayHandle.ref}
+            onRequestClose={state.requestClose}
+            scopeBar={scopeBar}
+            fieldRow={fullscreenField}
+            onListScroll={handleListScroll}
+            onListScrollBeginDrag={interaction.beginManualScroll}
+          >
+            {(frame) => (
+              <>
+                {searchError}
+                <CommandCenterRowStateProvider value={interaction}>
+                  <CommandCenterPhoneResults
+                    listRef={setList}
+                    rows={state.rows}
+                    renderRow={renderRow}
+                    empty={empty}
+                    frame={frame}
+                    onViewportLength={interaction.layout}
+                    onTouchStart={interaction.beginManualScroll}
+                    onEndReached={state.loadMore}
+                  />
+                </CommandCenterRowStateProvider>
+              </>
+            )}
+          </CommandCenterFullscreen>
+        </ActionScope>
+      </OverlayLayerProvider>
     );
   }
-  if (!state.open) return null;
   return (
     <OverlayLayerProvider layer={modalLayer}>
       {/* On web, useOverlayRegistration owns Escape on keydown; React Native Web's Modal listens
@@ -1536,7 +1530,9 @@ export function CommandCenter() {
               />
               <View style={styles.tabBar}>{scopeBar}</View>
               {searchError}
-              <FlatList ref={listRef} {...commonListProps} />
+              <CommandCenterRowStateProvider value={interaction}>
+                <FlatList ref={setList} {...commonListProps} />
+              </CommandCenterRowStateProvider>
             </View>
           </View>
         </ActionScope>
@@ -1549,10 +1545,13 @@ function CommandCenterTabPills({
   options,
   value,
   onValueChange,
+  touchLine,
 }: {
   options: SegmentedControlOption<CommandCenterTab>[];
   value: CommandCenterTab;
   onValueChange(tab: CommandCenterTab): void;
+  /** Standing alone on a phone, each tab takes presses across a full touch-target line. */
+  touchLine: boolean;
 }) {
   const scrollRef = useRef<NativeScrollView>(null);
   const viewportWidthRef = useRef(0);
@@ -1624,6 +1623,7 @@ function CommandCenterTabPills({
         options={options}
         value={value}
         onValueChange={onValueChange}
+        touchLine={touchLine}
         onOptionLayout={handlePillLayout}
         style={styles.tabList}
       />
@@ -1633,7 +1633,6 @@ function CommandCenterTabPills({
 
 function CommandCenterSearchHeader({
   inputRef,
-  variant,
   query,
   onChangeQuery,
   onSubmit,
@@ -1642,7 +1641,6 @@ function CommandCenterSearchHeader({
   loadingLabel,
 }: {
   inputRef: React.RefObject<EditingTextInputHandle | null>;
-  variant?: "bottom-sheet";
   query: string;
   onChangeQuery: (query: string) => void;
   onSubmit?: () => void;
@@ -1657,7 +1655,6 @@ function CommandCenterSearchHeader({
           testID="command-center-input"
           ref={inputRef}
           initialValue={query}
-          variant={variant}
           onChangeText={onChangeQuery}
           onSubmitEditing={onSubmit}
           placeholder={placeholder}
@@ -1669,6 +1666,56 @@ function CommandCenterSearchHeader({
         <FileSearchLoadingIndicator loading={loading} label={loadingLabel} />
       </View>
     </View>
+  );
+}
+
+/**
+ * The phone's search field and close button, floating above the keyboard. The tabs or the
+ * sub-list's Back at the top name the scope, so the field only says Search.
+ */
+function CommandCenterFullscreenField({
+  inputRef,
+  query,
+  onChangeQuery,
+  onSubmit,
+  onClose,
+  loading,
+}: {
+  inputRef: React.RefObject<EditingTextInputHandle | null>;
+  query: string;
+  onChangeQuery: (query: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+  loading: boolean;
+}) {
+  const { t } = useTranslation();
+  const loadingLabel = t("shell.commandCenter.searchingFiles");
+  const loadingIndicator = useMemo(
+    () => <FileSearchLoadingIndicator loading={loading} label={loadingLabel} />,
+    [loading, loadingLabel],
+  );
+  return (
+    <FloatingBarRow>
+      <SearchField
+        ref={inputRef}
+        testID="command-center-input"
+        variant="floating"
+        fullWidth
+        value={query}
+        onChangeText={onChangeQuery}
+        onSubmitEditing={onSubmit}
+        placeholder={t("common.placeholders.search")}
+        clearAccessibilityLabel={t("shell.commandCenter.clearSearch")}
+        autoFocus
+        trailing={loadingIndicator}
+      />
+      <FloatingButton
+        icon={X}
+        accessibilityLabel={t("common.actions.close")}
+        onPress={onClose}
+        testID="command-center-close"
+      />
+    </FloatingBarRow>
   );
 }
 
@@ -1902,6 +1949,4 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  sheetBackground: { backgroundColor: theme.colors.surface0 },
-  sheetHandle: { backgroundColor: theme.colors.palette.zinc[600] },
 }));

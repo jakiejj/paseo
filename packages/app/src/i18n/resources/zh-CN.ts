@@ -106,6 +106,7 @@ export const zhCN: TranslationResources = {
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
+      clearSearch: "清除搜索",
       noMatches: "没有匹配项",
       actions: "操作",
       agent: "Agent",
@@ -1402,7 +1403,6 @@ export const zhCN: TranslationResources = {
     },
     filterEmpty: {
       title: "没有匹配的工作区",
-      description: "更改或清除侧边栏筛选以查看工作区。",
       clear: "清除筛选",
     },
     archived: {
@@ -1413,6 +1413,9 @@ export const zhCN: TranslationResources = {
     },
     pinned: {
       title: "已置顶",
+    },
+    plugins: {
+      title: "插件",
     },
     host: {
       noHost: "没有 Host",
@@ -1425,6 +1428,7 @@ export const zhCN: TranslationResources = {
       hosts: "Hosts",
       settings: "设置",
       closeSidebar: "关闭侧边栏",
+      more: "更多",
       moreActions: "更多操作",
     },
     footer: {
@@ -1475,7 +1479,8 @@ export const zhCN: TranslationResources = {
       },
       empty: {
         title: "还没有 projects",
-        description: "添加 project 以开始",
+        addProjectDescription: "打开文件夹或仓库",
+        importSessionDescription: "继续过去的智能体会话",
       },
     },
     workspace: {
@@ -3247,6 +3252,7 @@ export const zhCN: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "纯黑",
           auto: "系统",
         },
@@ -3272,6 +3278,16 @@ export const zhCN: TranslationResources = {
         footer: {
           title: "底部",
           description: "选择侧边栏底部显示的行及其顺序。添加项目和图标行始终显示",
+        },
+        listTop: {
+          title: "列表顶部",
+          description: "关闭后，使用情况移到“更多”菜单",
+        },
+        plugins: {
+          title: "插件",
+        },
+        more: {
+          title: "“更多”菜单",
         },
         moveUp: "上移",
         moveDown: "下移",

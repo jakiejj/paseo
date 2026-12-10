@@ -107,6 +107,7 @@ export const ptBR: TranslationResources = {
       workspacePlaceholder: "Pesquisar espaços de trabalho...",
       actionPlaceholder: "Pesquisar ações...",
       searchingFiles: "Pesquisando arquivos...",
+      clearSearch: "Limpar pesquisa",
       noMatches: "Nenhuma correspondência",
       actions: "Ações",
       agent: "Agente",
@@ -1436,7 +1437,6 @@ export const ptBR: TranslationResources = {
     },
     filterEmpty: {
       title: "Nenhum espaço de trabalho corresponde",
-      description: "Altere ou limpe os filtros da barra lateral para ver espaços de trabalho.",
       clear: "Limpar filtros",
     },
     archived: {
@@ -1447,6 +1447,9 @@ export const ptBR: TranslationResources = {
     },
     pinned: {
       title: "Fixados",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "Nenhum host",
@@ -1459,6 +1462,7 @@ export const ptBR: TranslationResources = {
       hosts: "Hosts",
       settings: "Configurações",
       closeSidebar: "Fechar barra lateral",
+      more: "Mais",
       moreActions: "Mais ações",
     },
     footer: {
@@ -1512,7 +1516,8 @@ export const ptBR: TranslationResources = {
       },
       empty: {
         title: "Nenhum projeto ainda",
-        description: "Adicione um projeto para começar",
+        addProjectDescription: "Abrir uma pasta ou repositório",
+        importSessionDescription: "Continuar uma sessão anterior do agente",
       },
     },
     workspace: {
@@ -3341,6 +3346,7 @@ export const ptBR: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Preto puro",
           auto: "Sistema",
         },
@@ -3368,6 +3374,16 @@ export const ptBR: TranslationResources = {
           title: "Rodapé",
           description:
             "Escolha quais linhas aparecem na parte inferior da barra lateral e em que ordem. Adicionar projeto e a linha de ícones sempre aparecem",
+        },
+        listTop: {
+          title: "Topo da lista",
+          description: "Desativado, Uso vai para o menu Mais",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menu Mais",
         },
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",

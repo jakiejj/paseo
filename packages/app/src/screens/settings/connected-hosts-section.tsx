@@ -19,7 +19,6 @@ import {
 } from "@/hosts/connected-host-actions";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 
 type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
 type Dialog = { kind: "add" } | { kind: "approve" | "revoke" | "remove"; host: HostSummary };
@@ -316,14 +315,14 @@ function ConnectedHostSheet({
                 testID="daemon-connected-host-name"
               />
             </Field>
-            <Text style={settingsStyles.rowHint}>
+            <Text style={styles.hint}>
               {t("settings.connectedHosts.connectFrom", { host: label })}
             </Text>
           </>
         ) : null}
         {dialog.kind === "approve" ? (
           <>
-            <Text style={settingsStyles.rowHint}>
+            <Text style={styles.hint}>
               {t(
                 access === "write"
                   ? "settings.connectedHosts.approveWriteHint"
@@ -351,16 +350,12 @@ function ConnectedHostSheet({
           </>
         ) : null}
         {dialog.kind === "remove" || dialog.kind === "revoke" ? (
-          <Text style={settingsStyles.rowHint}>
+          <Text style={styles.hint}>
             {t(`settings.connectedHosts.${dialog.kind}Hint`, { peer })}
           </Text>
         ) : null}
         {fieldError ? (
-          <Text
-            style={settingsStyles.rowHint}
-            accessibilityRole="alert"
-            testID="daemon-connected-host-error"
-          >
+          <Text style={styles.hint} accessibilityRole="alert" testID="daemon-connected-host-error">
             {fieldError}
           </Text>
         ) : null}
@@ -377,5 +372,6 @@ function ConnectedHostSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   form: { gap: theme.spacing[3] },
 }));

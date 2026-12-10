@@ -1,12 +1,11 @@
 import type { ReactElement } from "react";
-import { Text, View } from "react-native";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { useTranslation } from "react-i18next";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { type RecentWindow } from "@/components/sidebar/sidebar-sections";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { settingsStyles } from "@/styles/settings";
 
 /** Settings > Sidebar: how far back the sidebar's Recent section reaches. */
 export function RecentWindowSection(): ReactElement | null {
@@ -22,21 +21,16 @@ export function RecentWindowSection(): ReactElement | null {
   ];
   return (
     <SettingsSection title={t("rustV2.workspaceList.recentTitle")} testID="sidebar-recent-window">
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowHint}>
-              {t("rustV2.workspaceList.recentDescription")}
-            </Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow hint={t("rustV2.workspaceList.recentDescription")}>
           <SegmentedControl<RecentWindow>
             testID="sidebar-recent-window-options"
             value={recentWindow}
             onValueChange={setRecentWindow}
             options={options}
           />
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }

@@ -6,7 +6,6 @@ import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { settingsStyles } from "@/styles/settings";
 
 interface TextEditRowProps {
   label: string;
@@ -50,7 +49,7 @@ export function TextEditRow({
   const body = useMemo(
     () => (
       <View>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
+        <Text style={styles.hint}>{hint}</Text>
         <View style={styles.editor}>
           <FormTextInput
             ref={inputRef}
@@ -109,6 +108,7 @@ const SECRET_AUTOFILL_PROPS = {
 } as const;
 
 const styles = StyleSheet.create((theme) => ({
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   editor: {
     flexDirection: "row",
     alignItems: "center",

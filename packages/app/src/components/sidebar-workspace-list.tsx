@@ -1,3 +1,7 @@
+import {
+  useSidebarSelectedWorkspace,
+  useSidebarWorkspaceHighlightEnabled,
+} from "@/components/sidebar/sidebar-selected-workspace";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
@@ -32,7 +36,6 @@ import { useTranslation } from "react-i18next";
 import { router, usePathname, type Href } from "expo-router";
 import {
   navigateToWorkspace,
-  useActiveWorkspaceSelection,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -67,11 +70,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { showsSidebarServiceStatus } from "@/constants/presentation";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useProjectIcons } from "@/projects/icons";
-import {
-  buildNewWorkspaceRoute,
-  buildProjectSettingsRoute,
-  parseHostWorkspaceRouteFromPathname,
-} from "@/utils/host-routes";
+import { buildNewWorkspaceRoute, buildProjectSettingsRoute } from "@/utils/host-routes";
 import {
   shouldShowSidebarHostLabels,
   type SidebarProjectEntry,
@@ -108,8 +107,8 @@ import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visua
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
 import {
-  SidebarListExtentProvider,
   SidebarListScroll,
+  useSidebarListBottomInsets,
   useSidebarGroupReveal,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -207,6 +206,7 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import { useSidebarEntriesMap, type SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
 import { bySizing } from "@/components/ui/control-geometry";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
@@ -268,6 +268,8 @@ function selectionForSelectedWorkspace(
 }
 
 interface SidebarWorkspaceListProps {
+  leading?: ReactNode;
+  entriesStore?: SidebarEntriesStore;
   workspaceGroups: SidebarWorkspaceGroup[];
   /** What `useProjectIcons` is asked for, straight from the projection. See `SidebarProjection`. */
   projectIconTargets: SidebarProjectIconTarget[];
@@ -278,7 +280,7 @@ interface SidebarWorkspaceListProps {
   hasProjectsBeforeFilter: boolean;
   /** Whether a project filter is actually being applied — the resolved list, not the stored one. */
   hasActiveProjectFilter: boolean;
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  workspaceEntriesByKey?: ReadonlyMap<string, SidebarWorkspaceEntry>;
   collapsedProjectKeys: ReadonlySet<string>;
   onToggleProjectCollapsed: (aliases: readonly string[]) => void;
   shortcutIndexByWorkspaceKey: Map<string, number>;
@@ -1636,6 +1638,7 @@ function WorkspaceRowWithMenu({
     useWorkspaceReadState({
       serverId: workspace.serverId,
       workspaceId: workspace.workspaceId,
+      statusBucket: workspace.statusBucket,
     });
   const handleMarkAsRead = useCallback(() => {
     void clearAttention().catch((error) => {
@@ -2461,7 +2464,29 @@ function SidebarSectionList({
   );
 }
 
-export function SidebarWorkspaceList({
+const EMPTY_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
+
+export function SidebarWorkspaceList(props: SidebarWorkspaceListProps) {
+  if (props.entriesStore) {
+    return <ConnectedSidebarWorkspaceList {...props} entriesStore={props.entriesStore} />;
+  }
+  return (
+    <SidebarWorkspaceListContent
+      {...props}
+      workspaceEntriesByKey={props.workspaceEntriesByKey ?? EMPTY_ENTRIES}
+    />
+  );
+}
+
+function ConnectedSidebarWorkspaceList(
+  props: SidebarWorkspaceListProps & { entriesStore: SidebarEntriesStore },
+) {
+  const workspaceEntriesByKey = useSidebarEntriesMap(props.entriesStore);
+  return <SidebarWorkspaceListContent {...props} workspaceEntriesByKey={workspaceEntriesByKey} />;
+}
+
+function SidebarWorkspaceListContent({
+  leading,
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
@@ -2481,7 +2506,9 @@ export function SidebarWorkspaceList({
   onImportSession,
   parentGestureRef,
   dragGestureHostActive,
-}: SidebarWorkspaceListProps) {
+}: SidebarWorkspaceListProps & {
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
   const pathname = usePathname();
   const hosts = useHosts();
   // The height the list and Archived share: Archived may take half of it.
@@ -2490,6 +2517,10 @@ export function SidebarWorkspaceList({
     setSpace(event.nativeEvent.layout.height);
   }, []);
   const rowItems = useSidebarRowItems();
+  const isCompact = useIsCompactFormFactor();
+  const { toasts: toastsEnd } = useSidebarListBottomInsets();
+  const toastAreaStyle = useMemo(() => [styles.toastArea, { bottom: toastsEnd }], [toastsEnd]);
+
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
   // "off", `shouldShowSidebarHostLabels` is the automatic "there is only one host so it says
   // nothing", and each host's own `badgeDisplay` decides name vs icon vs hidden. Turning the
@@ -2545,6 +2576,7 @@ export function SidebarWorkspaceList({
   const content =
     groupMode !== "project" ? (
       <SidebarGroupedModeList
+        leading={leading}
         workspaceGroups={workspaceGroups}
         pinnedGroups={pinnedGroups}
         workspaceEntriesByKey={workspaceEntriesByKey}
@@ -2561,6 +2593,7 @@ export function SidebarWorkspaceList({
       />
     ) : (
       <ProjectModeList
+        leading={leading}
         projects={projects}
         pinnedGroups={pinnedGroups}
         sections={sections}
@@ -2589,8 +2622,12 @@ export function SidebarWorkspaceList({
   // toast stage ends on Archived's top edge, so a toast never covers it.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      <SidebarListExtentProvider>
-        <View style={styles.listArea}>{content}</View>
+      <View style={styles.listArea}>{content}</View>
+      {isCompact ? (
+        <View style={toastAreaStyle} pointerEvents="box-none">
+          <SidebarToastStage />
+        </View>
+      ) : (
         <SidebarArchivedGroup
           space={space}
           hostBadgeByServerId={hostBadgeByServerId}
@@ -2598,7 +2635,7 @@ export function SidebarWorkspaceList({
         >
           <SidebarToastStage />
         </SidebarArchivedGroup>
-      </SidebarListExtentProvider>
+      )}
     </View>
   );
 }
@@ -2610,6 +2647,7 @@ export function SidebarWorkspaceList({
  * above it was status-only.
  */
 function SidebarGroupedModeList({
+  leading,
   workspaceGroups,
   pinnedGroups,
   workspaceEntriesByKey,
@@ -2624,6 +2662,7 @@ function SidebarGroupedModeList({
   parentGestureRef,
   dragGestureHostActive,
 }: {
+  leading?: ReactNode;
   workspaceGroups: SidebarWorkspaceGroup[];
   pinnedGroups: PinnedSidebarGroups;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -2650,6 +2689,7 @@ function SidebarGroupedModeList({
 
   return (
     <SidebarStatusWorkspaceList
+      leading={leading}
       groups={workspaceGroups}
       pinnedWorkspaces={pinnedWorkspaces}
       projectIconByProjectViewKey={projectIconByProjectViewKey}
@@ -2668,6 +2708,7 @@ function SidebarGroupedModeList({
 }
 
 function ProjectModeList({
+  leading,
   projects,
   pinnedGroups,
   sections,
@@ -2699,6 +2740,7 @@ function ProjectModeList({
   | "onRefresh"
 > & {
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   sidebarFilterEmpty: boolean;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   pathname: string;
@@ -2786,12 +2828,8 @@ function ProjectModeList({
   const getProjectOrder = useSidebarOrderStore((state) => state.getProjectOrder);
   const setProjectOrder = useSidebarOrderStore((state) => state.setProjectOrder);
 
-  const isWorkspaceRoute = useMemo(
-    () => Boolean(pathname && parseHostWorkspaceRouteFromPathname(pathname)),
-    [pathname],
-  );
-  const selectionEnabled = isWorkspaceRoute;
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
+  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const { pinnedChats } = pinnedGroups;
   const hiddenProjectWorkspaceCount = useMemo(
     () => unpinnedProjects.reduce((count, project) => count + project.workspaces.length, 0),
@@ -3057,19 +3095,6 @@ function ProjectModeList({
       return keys;
     });
   }, []);
-  const nativeScrollGestureProps = useMemo(
-    () =>
-      parentGestureRef
-        ? ({
-            // NestableScrollContainer forwards props to an RNGH FlatList. Keep
-            // vertical scroll and sidebar close pan simultaneous: vertical
-            // intent scrolls immediately, clear horizontal intent can still
-            // activate close from inside the list.
-            simultaneousHandlers: parentGestureRef,
-          } as object)
-        : undefined,
-    [parentGestureRef],
-  );
 
   useEffect(() => {
     const timeouts = creatingWorkspaceTimeoutsRef.current;
@@ -3539,7 +3564,8 @@ function ProjectModeList({
   return (
     <View style={styles.container}>
       <SidebarListScroll
-        nativeScrollProps={nativeScrollGestureProps}
+        leading={leading}
+        parentGestureRef={parentGestureRef}
         testID="sidebar-project-workspace-list-scroll"
       >
         {content}
@@ -3602,6 +3628,7 @@ function renderProjectModeSections({
   workspacesHeaderRuled,
   workspacesCollapsed,
 }: {
+  leading?: ReactNode;
   favorites: ReactNode;
   pinned: ReactNode;
   recent: ReactNode;
@@ -3634,7 +3661,7 @@ function renderProjectModeSections({
   if (headerOnTop) {
     return (
       <>
-        <WorkspacesSectionHeader ruled={false} />
+        <WorkspacesSectionHeader ruled={false} peek={workspacesPeek !== null} />
         {workspacesCollapsed ? (
           workspacesPeek
         ) : (
@@ -3655,13 +3682,19 @@ function renderProjectModeSections({
       {pinned}
       {recent}
       {fromAgents}
-      <WorkspacesSectionHeader ruled={workspacesHeaderRuled} />
+      <WorkspacesSectionHeader ruled={workspacesHeaderRuled} peek={workspacesPeek !== null} />
       {workspacesCollapsed ? workspacesPeek : workspacesBody}
     </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  toastArea: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+  },
   container: {
     flex: 1,
   },

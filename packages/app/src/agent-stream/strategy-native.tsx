@@ -39,10 +39,10 @@ import {
 } from "@/assistant-selection-copy/quote-reply-visibility";
 import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useBottomAnchorController } from "./bottom-anchor-controller";
-import { useScrollKeyboardDismiss } from "./scroll-keyboard-dismiss/use-scroll-keyboard-dismiss";
 import {
   createNativeDisclosureHold,
   disclosureAnchor,
@@ -89,6 +89,9 @@ const NATIVE_STREAM_DRAW_DISTANCE = 2000;
 // Following resumes after a disclosure or a user scroll only from the end, so resuming never moves
 // the rows the user is looking at. Web resumes within the same distance (strategy-web.tsx).
 const AT_END_OFFSET_PX = 1;
+// "handled" lets links, tool calls, and copy buttons act on the first tap while the keyboard is
+// open. A tap that no child claims still closes it.
+const HISTORY_KEYBOARD_PERSIST_TAPS = "handled";
 // A disclosure settles after this many frames without an item size change.
 const DISCLOSURE_QUIET_FRAMES = 2;
 const BOTTOM_ANCHOR_TRANSPORT_BEHAVIOR = Object.freeze({
@@ -215,7 +218,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
   const scrollOffsetYRef = useRef(0);
   const isUserScrollActiveRef = useRef(false);
-  const scrollKeyboardDismiss = useScrollKeyboardDismiss();
+  // Older messages sit at the content start.
+  const scrollKeyboardDismiss = useFlickKeyboardDismiss({ farEnd: "start" });
   const quoteDraft = useAssistantQuoteDraftValue();
   const userScrollEndFrameIdRef = useRef<number | null>(null);
   const isReleasedAtEndRef = useRef(false);
@@ -856,7 +860,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           onMomentumScrollEnd={handleMomentumScrollEnd}
           scrollEventThrottle={16}
           keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
-          keyboardShouldPersistTaps={scrollKeyboardDismiss.keyboardShouldPersistTaps}
+          keyboardShouldPersistTaps={HISTORY_KEYBOARD_PERSIST_TAPS}
           onContentSizeChange={handleContentSizeChange}
           onItemSizeChanged={handleItemSizeChanged}
           onReady={handleListPlaced}

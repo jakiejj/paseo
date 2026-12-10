@@ -711,7 +711,7 @@ function ChangesPullRequestLink({ model }: { model: ChangesPullRequestLinkModel 
           return (
             <>
               <ToolbarLabelTriggerIcon>
-                <PullRequestStateIcon state={model.state} size={14} strokeWidth={1.5} />
+                <PullRequestStateIcon state={model.state} size={14} />
               </ToolbarLabelTriggerIcon>
               <Text style={toolbarLabelTriggerTextStyle(highlighted)}>{label}</Text>
             </>
@@ -747,7 +747,6 @@ function ChangesPullRequestExternalLink({
     >
       <ThemedExternalLink
         size={paneContentToolbarIconSize(compact)}
-        strokeWidth={1.5}
         uniProps={extraMutedIconColorMapping}
       />
     </ToolbarButton>

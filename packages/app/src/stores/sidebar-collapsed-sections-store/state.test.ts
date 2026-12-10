@@ -32,6 +32,7 @@ function emptyState(): CollapsedProjectsState {
     expandedRecentProjectKeys: new Set(),
     expandedFromAgentsProjectKeys: new Set(),
     collapsedWorkspaces: false,
+    collapsedPlugins: false,
     expandedArchived: false,
   };
 }
@@ -107,6 +108,7 @@ describe("persistence", () => {
       expandedFavoriteProjectKeys: new Set(["alpha"]),
       expandedRecentProjectKeys: new Set(),
       collapsedWorkspaces: true,
+      collapsedPlugins: false,
       expandedArchived: true,
     };
     expect(serializeCollapsedProjects(state)).toEqual({
@@ -121,6 +123,7 @@ describe("persistence", () => {
       collapsedFromAgents: false,
       showAllProjects: false,
       collapsedWorkspaces: true,
+      collapsedPlugins: false,
       expandedArchived: true,
     });
   });

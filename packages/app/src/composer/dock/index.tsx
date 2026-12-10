@@ -1,6 +1,7 @@
 export { ComposerDockBackground } from "./internal/background";
 export { ComposerFullscreenBody, ComposerFullscreenFooter } from "./internal/fullscreen";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   createContext,
   useCallback,
@@ -35,7 +36,12 @@ export function ComposerDock({
 }: ComposerDockProps) {
   const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>();
   const surfaceRef = useRef<View>(null);
-  const fullscreenFrame = useFullscreenSlotFrame(fullscreen, surfaceRef, surfaceSize);
+  const panelActive = useRetainedPanelActive();
+  const fullscreenFrame = useFullscreenSlotFrame(
+    fullscreen && panelActive,
+    surfaceRef,
+    surfaceSize,
+  );
   // A hidden composer floats over the conversation, which then reaches the bottom of the dock.
   const isComposerFloating = useIsComposerFloating();
   const constraint = useMemo(

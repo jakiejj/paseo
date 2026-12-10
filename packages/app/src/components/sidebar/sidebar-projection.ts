@@ -30,6 +30,13 @@ import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
 
+const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
+
+export interface SidebarStructuralProjection {
+  pinnedGroups: PinnedSidebarGroups;
+  projectIconTargets: SidebarProjectIconTarget[];
+}
+
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
   workspaceGroups: SidebarWorkspaceGroup[];
@@ -85,12 +92,33 @@ export interface SidebarProjectionInput {
   t: TFunction;
 }
 
-export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+export function buildSidebarStructuralProjection(input: {
+  projects: SidebarProjectEntry[];
+  pinnedKeys: PinnedSidebarKeys;
+  pinnedWorkspaceOrder: string[];
+}): SidebarStructuralProjection {
+  return {
+    pinnedGroups: splitPinnedSidebarGroups({
+      projects: input.projects,
+      keys: input.pinnedKeys,
+      pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+    }),
+    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
+  };
+}
+
+export function buildSidebarWorkspaceGroups(input: {
+  groupMode: SidebarGroupMode;
+  pinnedKeys: PinnedSidebarKeys;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projectNamesByViewKey: Map<string, string>;
+  workspaceSort: SidebarSort;
+  workspaceSortSupported: boolean;
+  t: TFunction;
+}): SidebarWorkspaceGroup[] {
+  if (input.groupMode === "project") {
+    return EMPTY_WORKSPACE_GROUPS;
+  }
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
     (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
@@ -98,7 +126,15 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   // One switch decides both what the list groups by and what the keyboard shortcuts walk, so the
   // two cannot disagree and a new grouping mode is a compile error here rather than a silent
   // fall-through to the project rows.
-  const workspaceGroups = buildWorkspaceGroups(input, unpinnedWorkspaces);
+  return buildWorkspaceGroups(input, unpinnedWorkspaces);
+}
+
+export function buildSidebarProjection(
+  input: SidebarProjectionInput,
+  structural = buildSidebarStructuralProjection(input),
+): SidebarProjection {
+  const { pinnedGroups, projectIconTargets } = structural;
+  const workspaceGroups = buildSidebarWorkspaceGroups(input);
 
   const sections: SidebarSections =
     input.groupMode === "project"
@@ -142,7 +178,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   return {
     pinnedGroups,
     workspaceGroups,
-    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
+    projectIconTargets,
     shortcutModel: buildSidebarShortcutSections({ sections: shortcutSections }),
     sections,
   };
@@ -171,7 +207,10 @@ function workspaceSections(
  * grouping puts every row in one group that has no header.
  */
 function buildWorkspaceGroups(
-  input: SidebarProjectionInput,
+  input: Pick<
+    SidebarProjectionInput,
+    "groupMode" | "projectNamesByViewKey" | "workspaceSort" | "workspaceSortSupported" | "t"
+  >,
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
   switch (input.groupMode) {

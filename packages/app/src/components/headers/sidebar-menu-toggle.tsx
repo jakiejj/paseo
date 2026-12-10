@@ -11,6 +11,7 @@ import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
+import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
 import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
@@ -105,7 +106,6 @@ function SidebarMenuToggleButton({
       ) : (
         <ThemedPanelLeft
           size={iconButtonChromeGlyphSize("large")}
-          strokeWidth={1.5}
           uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
         />
       )}
@@ -155,7 +155,12 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
   const isMobile = useIsCompactFormFactor();
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const leftSidebarPresentation = useLeadingPresentation();
+  const isOverlayOpen = useEffectiveOverlay() === "leading";
+  const resolvedStyle = useMemo(
+    () => [isMobile ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [isMobile, style],
+  );
   const placeholderStyle = useMemo(
     () => [headerIconSlotStyle.slot, resolvedStyle],
     [resolvedStyle],
@@ -169,9 +174,15 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     return <SidebarMenuToggleButton {...props} isMobile resolvedStyle={resolvedStyle} />;
   }
 
-  // Back and Forward sit beside the sidebar toggle on wide layouts. When the window
-  // owns that corner they float there too, so the header only holds their space.
-  if (hasTopLeftWindowControls) {
+  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
+  if (!isMobile && !hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
+    return null;
+  }
+
+  if (
+    !isMobile &&
+    (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen))
+  ) {
     return (
       <View pointerEvents="none" style={styles.desktopRow}>
         <View style={placeholderStyle}>
@@ -192,7 +203,7 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
   const inSettings = isSettingsPathname(usePathname());
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const resolvedStyle = useMemo(() => [styles.leadingToggleWide, style], [style]);
   return (
     // The row sits outside a drag container, so its controls reserve their own no-drag area.
     <View style={styles.desktopRow} dataSet={WINDOW_NO_DRAG_DATASET}>
@@ -217,11 +228,11 @@ export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuTogglePr
 }
 
 const styles = StyleSheet.create((theme) => ({
-  leadingToggle: {
-    marginLeft: {
-      xs: 0,
-      md: -theme.spacing[2],
-    },
+  leadingToggleCompact: {
+    marginLeft: 0,
+  },
+  leadingToggleWide: {
+    marginLeft: -theme.spacing[2],
   },
   desktopRow: {
     flexDirection: "row",
