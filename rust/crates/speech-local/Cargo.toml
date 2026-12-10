@@ -1,0 +1,42 @@
+[package]
+name = "paseo-speech-local"
+description = "Local speech for voice mode: the sherpa-onnx model catalog and downloads, and the speech worker process."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["native"]
+# The sherpa-onnx engines the worker process runs. Without it the worker answers every request
+# with an error, and only the catalog, downloads and client build.
+native = ["dep:sherpa-onnx"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bzip2 = "0.4"
+futures.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar = "0.4"
+tokio.workspace = true
+tracing.workspace = true
+# 1.x: sherpa-onnx 2.0 dropped the espeak-ng frontend that Kokoro, Kitten and Piper voices need.
+sherpa-onnx = { version = "=1.13.8", optional = true }
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "paseo-speech-worker"
+path = "src/bin/worker.rs"
+required-features = ["native"]
+doc = false

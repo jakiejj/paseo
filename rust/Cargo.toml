@@ -22,6 +22,8 @@ paseo-mcp = { path = "crates/mcp" }
 paseo-skills = { path = "crates/skills" }
 paseo-plugin = { path = "crates/plugin" }
 paseo-plugins = { path = "crates/plugins" }
+# `default-features = false`: only the daemon links the sherpa-onnx engines (`native`).
+paseo-speech-local = { path = "crates/speech-local", default-features = false }
 paseo-threads = { path = "crates/threads" }
 paseo-forge = { path = "crates/forge" }
 paseo-jj = { path = "crates/jj" }
