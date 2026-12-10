@@ -20,7 +20,10 @@ use crate::holder_proto::{self as proto, Created, Event, Hello, Op, ReadStart, S
 #[derive(Debug, Clone)]
 pub enum Launch {
     /// Run `<exe> pty-holder --socket <path> --linger-ms <ms>` as its own process.
-    Exe(PathBuf),
+    Exe {
+        running: PathBuf,
+        installed: Option<PathBuf>,
+    },
     /// Serve on a thread of this process (tests; a daemon that is not `paseo`).
     InProcess,
 }
@@ -46,7 +49,10 @@ impl Default for HolderSettings {
             .filter(|e| e.file_stem() == Some(std::ffi::OsStr::new("paseo")));
         Self {
             version: paseo_core::protocol::BUILD_VERSION.to_string(),
-            launch: exe.map_or(Launch::InProcess, Launch::Exe),
+            launch: exe.map_or(Launch::InProcess, |running| Launch::Exe {
+                running,
+                installed: None,
+            }),
             linger: crate::holder::LINGER,
         }
     }
@@ -392,7 +398,13 @@ pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Ar
         return Ok(c);
     }
     match &settings.launch {
-        Launch::Exe(exe) => {
+        Launch::Exe { running, installed } => {
+            // During trial the staged binary matches the candidate. After macOS
+            // moves the bundle into place, future holders start from that install.
+            let exe = installed
+                .as_ref()
+                .filter(|_| !running.exists())
+                .unwrap_or(running);
             let log = paseo_core::fsutil::private_options()
                 .create(true)
                 .append(true)

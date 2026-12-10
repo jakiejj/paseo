@@ -301,6 +301,16 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     // `daemon.update.apply` refuses a marked home; `daemon.upgrade.start`
     // probes its holder before it drains.
     update::init(ctx, &mut reg);
+    if let Some(installed) = &process.exe {
+        let mut settings = paseo_terminals::HolderSettings::default();
+        if let paseo_terminals::Launch::Exe {
+            installed: path, ..
+        } = &mut settings.launch
+        {
+            *path = Some(installed.clone());
+        }
+        ctx.services.put(std::sync::Arc::new(settings));
+    }
     upgrade::init(ctx, &mut reg, process);
     paseo_workspaces::init(ctx, &mut reg).await?;
     paseo_terminals::init(ctx, &mut reg).await?;

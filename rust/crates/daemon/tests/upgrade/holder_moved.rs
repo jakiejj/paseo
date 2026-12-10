@@ -45,6 +45,20 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     // The pass that installed this build moved it away from where it runs.
     std::fs::remove_file(&staged)?;
 
+    let client = local(home).await?;
+    let workspace = super::workspace(&client, &home.join("work")).await?;
+    client
+        .call(
+            "terminal.create",
+            serde_json::json!({
+                "workspace_id": workspace, "command": "/bin/sh", "args": ["-c", "exit 0"]
+            }),
+            None,
+        )
+        .await
+        .context("starting a PTY holder after the staged binary was moved")?;
+    client.shutdown().await;
+
     config(home, port, ENABLED)?;
     let (attempt, passed) = deploy(
         &installed,
