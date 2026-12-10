@@ -55,6 +55,7 @@ export interface NativeReplySelection {
   messageId: string;
   markdown: string;
   occurrence: number | undefined;
+  range: TextSelectionChangeEvent["selection"];
   rect: { x: number; y: number; width: number; height: number };
   /** iOS's edit menu, as `TextSelectionChangeEvent.editMenu` reports it. */
   editMenu?: TextSelectionChangeEvent["editMenu"];
@@ -88,6 +89,7 @@ export function replySelectionFromEvent(
     markdown: text,
     occurrence:
       source === undefined ? undefined : occurrenceAtOffset(source, text, selection.start),
+    range: selection,
     rect,
     ...(editMenu === undefined ? {} : { editMenu }),
   };

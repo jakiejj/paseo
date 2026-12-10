@@ -67,6 +67,7 @@ describe("replySelectionFromEvent", () => {
       messageId: "m1",
       markdown: "some text",
       occurrence: undefined,
+      range: { start: 0, end: 9 },
       rect,
     });
   });

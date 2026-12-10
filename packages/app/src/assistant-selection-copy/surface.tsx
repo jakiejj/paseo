@@ -35,10 +35,18 @@ const SELECTION_SETTLE_MS = 250;
 const BAR_BELOW_GAP = 14;
 const BAR_ABOVE_CLEARANCE = SELECTION_BAR_HEIGHT + BAR_BELOW_GAP;
 
-function sameSelection(a: NativeReplySelection, b: NativeReplySelection): boolean {
+function sameTextRange(a: NativeReplySelection, b: NativeReplySelection): boolean {
   return (
     a.messageId === b.messageId &&
     a.markdown === b.markdown &&
+    a.range.start === b.range.start &&
+    a.range.end === b.range.end
+  );
+}
+
+function sameSelection(a: NativeReplySelection, b: NativeReplySelection): boolean {
+  return (
+    sameTextRange(a, b) &&
     a.rect.x === b.rect.x &&
     a.rect.y === b.rect.y &&
     a.rect.width === b.rect.width &&
@@ -128,6 +136,7 @@ export function AssistantSelectionCopySurface({
   safeAreaRef.current = { top: insets.top, bottom: windowSize.height - insets.bottom };
   // The reply whose selection the bar is for, and that selection, ahead of the settle timer.
   const selectionRef = useRef<NativeReplySelection | null>(null);
+  const reactedSelectionRef = useRef<NativeReplySelection | null>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideBar = useCallback(() => {
     if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
@@ -191,9 +200,15 @@ export function AssistantSelectionCopySurface({
   const reportSelection = useCallback<ReportReplySelection>(
     (messageId, selection) => {
       if (!selection) {
+        if (reactedSelectionRef.current?.messageId === messageId)
+          reactedSelectionRef.current = null;
         if (selectionRef.current?.messageId === messageId) hideBar();
         return;
       }
+      // iOS can report the same text again when dismissing its menu or measuring a new layout.
+      const reacted = reactedSelectionRef.current;
+      if (reacted && sameTextRange(reacted, selection)) return;
+      reactedSelectionRef.current = null;
       // The same selection again: the edit menu showed or hid.
       const current = selectionRef.current;
       if (current && sameSelection(current, selection)) {
@@ -228,9 +243,10 @@ export function AssistantSelectionCopySurface({
   const reactToSelection = useCallback(
     (emoji: string) => {
       if (!bar || !onReact) return;
+      reactedSelectionRef.current = bar.selection;
       const { messageId, markdown, occurrence } = bar.selection;
-      onReact(messageId, emoji, markdown, occurrence);
       hideBar();
+      onReact(messageId, emoji, markdown, occurrence);
     },
     [bar, hideBar, onReact],
   );
