@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startDaemon, stopDaemon, sweepStaleDaemons } from "./daemon-process.js";
-import type { ParityDriver, PermissionDecision, SendBehavior } from "./driver.js";
+import type { ParityDriver, PermissionDecision, SendBehavior, VoiceRefusal } from "./driver.js";
 
 const run = promisify(execFile);
 
@@ -212,6 +212,36 @@ export async function createRsDriver(): Promise<ParityDriver> {
     },
     async deleteSchedule(scheduleId) {
       await call(rsBin, env, listen, token, "schedule.delete", { id: scheduleId });
+    },
+    async voiceModeEnabled() {
+      const read = (await call(rsBin, env, listen, token, "speech.settings.get", {})) as {
+        features: { voiceMode: { enabled: boolean } };
+      };
+      return read.features.voiceMode.enabled === true;
+    },
+    async setVoiceModeEnabled(enabled: boolean) {
+      await call(rsBin, env, listen, token, "speech.settings.patch", {
+        patch: { voiceMode: { enabled } },
+      });
+    },
+    async startVoiceMode(id): Promise<VoiceRefusal | null> {
+      // A voice.start that is accepted lasts until stopped, so check readiness first.
+      const readiness = (await call(rsBin, env, listen, token, "speech.readiness", {})) as {
+        realtimeVoice: { available: boolean; reasonCode: string };
+      };
+      if (readiness.realtimeVoice.available) return null;
+      try {
+        await call(rsBin, env, listen, token, "voice.start", { agent: id });
+      } catch (error) {
+        // The CLI prints "error: <code>: <message>".
+        const stderr = String((error as { stderr?: unknown }).stderr ?? error);
+        const match = /error: [a-z_]+: (.*)/.exec(stderr);
+        return {
+          message: (match?.[1] ?? stderr).trim(),
+          reasonCode: readiness.realtimeVoice.reasonCode,
+        };
+      }
+      throw new Error("voice.start answered while readiness said voice mode cannot start");
     },
     async close() {
       if (agentId) {

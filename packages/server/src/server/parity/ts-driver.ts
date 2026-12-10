@@ -4,7 +4,7 @@ import path from "node:path";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
-import type { ParityDriver, PermissionDecision, SendBehavior } from "./driver.js";
+import type { ParityDriver, PermissionDecision, SendBehavior, VoiceRefusal } from "./driver.js";
 
 interface Turn {
   prompt: string;
@@ -158,6 +158,27 @@ export async function createTsDriver(): Promise<ParityDriver> {
       // The fake's second mode; RS's is "plan" in rs-driver.ts.
       await client.setAgentMode(agentId, "always-ask");
       return "always-ask";
+    },
+    async voiceModeEnabled() {
+      const { config } = await client.getDaemonConfig();
+      return config.features?.voiceMode.enabled === true;
+    },
+    async setVoiceModeEnabled(enabled: boolean) {
+      await client.patchDaemonConfig({ features: { voiceMode: { enabled } } });
+    },
+    async startVoiceMode(agentId: string): Promise<VoiceRefusal | null> {
+      try {
+        await client.setVoiceMode(true, agentId);
+      } catch (error) {
+        // The client throws "<message> (<reasonCode>)".
+        const text = error instanceof Error ? error.message : String(error);
+        const match = /^(.*) \(([a-z_]+)\)$/s.exec(text);
+        return match
+          ? { message: match[1], reasonCode: match[2] }
+          : { message: text, reasonCode: null };
+      }
+      await client.setVoiceMode(false);
+      return null;
     },
     async close() {
       await client.close();

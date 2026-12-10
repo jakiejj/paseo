@@ -242,6 +242,27 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "voice mode stays off until the speech settings turn it on",
+    mirrors:
+      "daemon-config-store.test.ts: keeps voice mode off until it is turned on; voice-session.ts refuses set_voice_mode with the readiness reason",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.setVoiceModeEnabled(false);
+      if (await d.voiceModeEnabled()) throw new Error("voice mode reads on after turning it off");
+      const refusal = await d.startVoiceMode(id);
+      if (!refusal) throw new Error("voice mode started while it was off");
+      if (refusal.reasonCode !== "disabled") {
+        throw new Error(`refused with ${refusal.reasonCode}, not disabled`);
+      }
+      if (refusal.message !== "Voice mode is off. Turn it on in Settings > Voice.") {
+        throw new Error(`refused with "${refusal.message}"`);
+      }
+      await d.setVoiceModeEnabled(true);
+      if (!(await d.voiceModeEnabled()))
+        throw new Error("voice mode reads off after turning it on");
+    },
+  },
+  {
     name: "a mode switch survives a reconnect",
     mirrors: "agent-manager.test.ts: setAgentMode persists the selected mode across session reload",
     run: async (d) => {

@@ -11,6 +11,12 @@ export interface AgentInfo {
   archived: boolean;
 }
 
+/** Why the daemon refused to start voice mode: the app's message and the readiness reason code. */
+export interface VoiceRefusal {
+  message: string;
+  reasonCode: string | null;
+}
+
 export interface ParityDriver {
   readonly daemon: "ts" | "rs";
   /** Creates the one agent a scenario talks to. Its turns are held until `releaseTurn`. */
@@ -52,5 +58,14 @@ export interface ParityDriver {
   rename(agentId: string, title: string): Promise<void>;
   /** Switches the agent to the adapter's second mode and returns that mode's id. */
   switchMode(agentId: string): Promise<string>;
+  /** `features.voiceMode.enabled` as the speech settings report it. */
+  voiceModeEnabled(): Promise<boolean>;
+  /** Turns voice mode on or off in the speech settings. */
+  setVoiceModeEnabled(enabled: boolean): Promise<void>;
+  /**
+   * Tries to start voice mode with the agent. Returns the refusal, or null when voice mode would
+   * start (the driver then leaves it off).
+   */
+  startVoiceMode(agentId: string): Promise<VoiceRefusal | null>;
   close(): Promise<void>;
 }
