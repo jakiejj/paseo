@@ -13,6 +13,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 interface QuoteReplyRowProps {
+  serverId: string;
   onSubmit: SubmitQuoteReply;
   onCancel: () => void;
   /** Marks a touch on the row as inside the draft, so the surface does not close it. */
@@ -24,7 +25,7 @@ interface QuoteReplyRowProps {
  * quotes with the reply (`submitBehavior="submit"` keeps Return from adding a line). A tap outside
  * the row, or the chat list scrolling, cancels (see the surface); losing focus also cancels.
  */
-export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
+export function QuoteReplyRow({ serverId, onSubmit, onCancel, onTouchStart }: QuoteReplyRowProps) {
   const rowRef = useRef<View>(null);
   const requestReveal = useContext(QuoteReplyVisibilityContext);
   const keyboardHeight = useSettledKeyboardHeight();
@@ -42,7 +43,12 @@ export function QuoteReplyRow({ onSubmit, onCancel, onTouchStart }: QuoteReplyRo
 
   return (
     <View ref={rowRef} collapsable={false} style={styles.row} onLayout={measureRow}>
-      <QuoteReplyInput onSubmit={onSubmit} onCancel={onCancel} onTouchStart={onTouchStart} />
+      <QuoteReplyInput
+        serverId={serverId}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onTouchStart={onTouchStart}
+      />
     </View>
   );
 }

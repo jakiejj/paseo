@@ -451,9 +451,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
     const quoteSelection = useCallback(
-      (markdown: string, reply?: string, intent?: "dictate") => {
-        if (intent === "dictate") viewportRef.current?.stopFollowingOutput?.();
-        quoteIntoComposer(agentComposer(resolvedServerId, agentId), markdown, reply, intent);
+      (markdown: string, reply?: string) => {
+        quoteIntoComposer(agentComposer(resolvedServerId, agentId), markdown, reply);
       },
       [agentId, resolvedServerId],
     );
@@ -1398,6 +1397,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           {rustBranching.sheet}
           <QuoteRepliesContext.Provider value={quoteReplies}>
             <AssistantSelectionCopySurface
+              serverId={resolvedServerId}
               style={stylesheet.container}
               onQuote={readOnly ? undefined : quoteSelection}
               onReact={reactToReply ?? undefined}

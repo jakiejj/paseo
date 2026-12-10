@@ -1,11 +1,7 @@
 import type { ComposerFocusOptions } from "@/composer/model";
 
-export type SubmitQuoteReply = (reply: string, intent?: "dictate") => void | Promise<void>;
-export type QuoteSelection = (
-  markdown: string,
-  reply?: string,
-  intent?: "dictate",
-) => void | Promise<void>;
+export type SubmitQuoteReply = (reply: string) => void | Promise<void>;
+export type QuoteSelection = (markdown: string, reply?: string) => void | Promise<void>;
 
 /** The selection's Markdown as a blockquote: `> ` before every line, `>` alone on a blank one. */
 export function formatQuote(markdown: string): string {
@@ -50,24 +46,15 @@ export interface QuoteTarget {
 /**
  * Appends a quote to the composer. A reply from the floating input (`reply` given, even empty)
  * leaves focus where it is, so Enter neither moves the caret nor raises the keyboard. Bare Quote
- * (no `reply`) focuses the composer at the end of the prompt. Dictation places the caret
- * there without raising the keyboard.
+ * (no `reply`) focuses the composer at the end of the prompt.
  */
-export function quoteIntoComposer(
-  composer: QuoteTarget,
-  markdown: string,
-  reply?: string,
-  intent?: "dictate",
-): void {
+export function quoteIntoComposer(composer: QuoteTarget, markdown: string, reply?: string): void {
   const prompt = appendQuoteReply(composer.getState().prompt, markdown, reply ?? "");
   composer.setPrompt(prompt);
-  if (reply !== undefined && intent !== "dictate") return;
+  if (reply !== undefined) return;
   // The composer may be mid-reveal; a quote that lands without focus is still in the draft.
   composer
-    .focus({
-      selection: { start: prompt.length, end: prompt.length },
-      ...(intent === "dictate" ? { startDictation: true } : {}),
-    })
+    .focus({ selection: { start: prompt.length, end: prompt.length } })
     .catch(() => undefined);
 }
 

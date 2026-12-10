@@ -7,6 +7,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
 import Mic from "lucide-react-native/icons/mic";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { baseColors } from "@/styles/theme";
@@ -37,6 +38,11 @@ const DictationMicIcon = withUnistyles(Mic, (theme) => ({
   color: theme.colors.foreground,
 }));
 
+const DictationSendIcon = withUnistyles(ArrowUp, (theme) => ({
+  size: theme.iconSize.md,
+  color: theme.colors.accentForeground,
+}));
+
 const CancelIcon = withUnistyles(X, (theme) => ({
   size: theme.iconSize.lg,
   color: theme.colors.destructiveForeground,
@@ -50,12 +56,18 @@ const InsertIcon = withUnistyles(Pencil, (theme) => ({
   color: baseColors.blue[950],
 }));
 
+/**
+ * The mic that starts dictation. While recording it turns into the send arrow, as the composer's
+ * does: insert the transcription and send.
+ */
 export function DictationMicButton({
   onPress,
   disabled,
+  isDictating = false,
 }: {
   onPress: () => void;
   disabled: boolean;
+  isDictating?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -63,11 +75,17 @@ export function DictationMicButton({
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
-      accessibilityLabel={t("message.dictation.start")}
+      accessibilityLabel={
+        isDictating ? t("message.dictation.insertAndSend") : t("message.dictation.start")
+      }
       focusable={false}
-      style={[styles.micButton, disabled && styles.buttonDisabled]}
+      style={[
+        styles.micButton,
+        isDictating && styles.sendButton,
+        disabled && styles.buttonDisabled,
+      ]}
     >
-      <DictationMicIcon />
+      {isDictating ? <DictationSendIcon strokeWidth={2.5} /> : <DictationMicIcon />}
     </Pressable>
   );
 }
@@ -200,6 +218,10 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface0,
+  },
+  sendButton: {
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accent,
   },
   buttonDisabled: {
     opacity: 0.4,

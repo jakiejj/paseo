@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Text,
   View,
@@ -11,11 +11,11 @@ import { useTranslation } from "react-i18next";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { DictationMicButton } from "@/components/dictation-controls";
+import { DictationControls, DictationMicButton } from "@/components/dictation-controls";
 import { isWeb } from "@/constants/platform";
 import { recordFeatureUse } from "@/feature-usage";
-
 import type { SubmitQuoteReply } from "./quote";
+import { useQuoteReplyDictation } from "./quote-reply-dictation";
 
 const styles = StyleSheet.create((theme) => ({
   container: { width: "100%" },
@@ -25,9 +25,12 @@ const styles = StyleSheet.create((theme) => ({
   errorText: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   submitError: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   pending: { color: theme.colors.foregroundMuted },
+  dictation: { marginTop: theme.spacing[1] },
 }));
 
 interface QuoteReplyInputProps {
+  /** The host the agent runs on, which transcribes dictation. */
+  serverId: string;
   style?: StyleProp<ViewStyle>;
   onSubmit: SubmitQuoteReply;
   onCancel: () => void;
@@ -40,6 +43,7 @@ interface QuoteReplyInputProps {
 }
 
 export function QuoteReplyInput({
+  serverId,
   style,
   onSubmit,
   onCancel,
@@ -47,25 +51,25 @@ export function QuoteReplyInput({
   onKeyPress,
 }: QuoteReplyInputProps) {
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const replyRef = useRef("");
+  const dictationActiveRef = useRef(false);
   const submittingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(false);
   const { t } = useTranslation();
+  // Recording makes the input read-only, which blurs it on a phone: that must not close the draft.
   const handleBlur = useCallback(() => {
-    if (!submittingRef.current && !submitError) onCancel();
+    if (!dictationActiveRef.current && !submittingRef.current && !submitError) onCancel();
   }, [onCancel, submitError]);
   const submit = useCallback(
-    async (text: string, intent?: "dictate") => {
+    async (text: string) => {
       if (submittingRef.current) return;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitError(false);
-      recordFeatureUse(
-        intent === "dictate" ? "composer.quoteReplyDictation" : "composer.quoteReply",
-      );
+      recordFeatureUse("composer.quoteReply");
       try {
-        if (intent) await onSubmit(text, intent);
-        else await onSubmit(text);
+        await onSubmit(text);
       } catch {
         setSubmitError(true);
       } finally {
@@ -75,18 +79,41 @@ export function QuoteReplyInput({
     },
     [onSubmit],
   );
+  const send = useCallback((reply: string) => void submit(reply), [submit]);
+  const dictation = useQuoteReplyDictation({ serverId, inputRef, replyRef, send });
+  dictationActiveRef.current = dictation.active;
+  const { cancelDictation, retryFailedDictation, discardFailedDictation, insert } = dictation;
+  const handleChangeText = useCallback((text: string) => {
+    replyRef.current = text;
+  }, []);
   const submitEditing = useCallback(() => {
-    void submit(inputRef.current?.getText() ?? "");
-  }, [submit]);
-  const dictate = useCallback(() => {
-    void submit(inputRef.current?.getText() ?? "", "dictate");
+    if (!dictationActiveRef.current) void submit(inputRef.current?.getText() ?? replyRef.current);
   }, [submit]);
   const handleKeyPress = useCallback(
     (event: TextInputKeyPressEvent) => {
-      onKeyPress?.(event, inputRef.current?.getText() ?? "", submit);
+      if (dictationActiveRef.current) {
+        // Escape stops the recording first; the draft stays open.
+        if (event.nativeEvent.key === "Escape") {
+          event.preventDefault();
+          void cancelDictation();
+        }
+        return;
+      }
+      onKeyPress?.(event, inputRef.current?.getText() ?? replyRef.current, submit);
     },
-    [onKeyPress, submit],
+    [cancelDictation, onKeyPress, submit],
   );
+  // Back to typing once the recording ends: the input is editable again (unless it just sent).
+  const wasDictatingRef = useRef(false);
+  useEffect(() => {
+    if (wasDictatingRef.current && !dictation.active && !submittingRef.current) {
+      inputRef.current?.focus();
+    }
+    wasDictatingRef.current = dictation.active;
+  }, [dictation.active]);
+  const cancelRecording = useCallback(() => void cancelDictation(), [cancelDictation]);
+  const insertRecording = useCallback(() => void insert(), [insert]);
+  const retryRecording = useCallback(() => void retryFailedDictation(), [retryFailedDictation]);
   return (
     <View style={[styles.container, style]} onTouchStart={onTouchStart}>
       <View style={styles.row}>
@@ -97,8 +124,9 @@ export function QuoteReplyInput({
           numberOfLines={1}
           initialValue=""
           autoFocus
-          editable={!submitting}
+          editable={!submitting && !dictation.active}
           submitBehavior="submit"
+          onChangeText={handleChangeText}
           onSubmitEditing={submitEditing}
           onKeyPress={handleKeyPress}
           onBlur={isWeb ? undefined : handleBlur}
@@ -107,9 +135,34 @@ export function QuoteReplyInput({
           testID="assistant-quote-reply-input"
         />
         <View style={styles.controls}>
-          <DictationMicButton onPress={dictate} disabled={submitting} />
+          <DictationMicButton
+            onPress={dictation.pressMic}
+            disabled={submitting || !dictation.micEnabled}
+            isDictating={dictation.isRecording}
+          />
         </View>
       </View>
+      {dictation.active ? (
+        <View style={styles.dictation}>
+          <DictationControls
+            volume={dictation.volume}
+            duration={dictation.duration}
+            isRecording={dictation.isRecording}
+            isProcessing={dictation.isProcessing}
+            status={dictation.status}
+            errorText={dictation.error ?? undefined}
+            onCancel={cancelRecording}
+            onAccept={insertRecording}
+            onRetry={retryRecording}
+            onDiscard={discardFailedDictation}
+          />
+        </View>
+      ) : null}
+      {dictation.startError ? (
+        <Text accessibilityRole="alert" style={styles.errorText}>
+          {t(`message.dictation.${dictation.startError}`)}
+        </Text>
+      ) : null}
       {submitting ? (
         <Text accessibilityRole="progressbar" style={styles.pending}>
           {t("common.loading")}

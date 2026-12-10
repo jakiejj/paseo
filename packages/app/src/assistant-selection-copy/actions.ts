@@ -25,6 +25,8 @@ export const AssistantSelectionActionsContext = createContext<AssistantSelection
 /** The quote draft state and what its reply input does. Native only; web places its input itself. */
 export interface AssistantQuoteDraftValue {
   draft: QuoteDraft | null;
+  /** The host the agent runs on: the draft's dictation transcribes there. */
+  serverId: string;
   /** Append the quote and `reply` to the composer; an empty reply appends the bare quote. */
   submit: SubmitQuoteReply;
   /** Close the draft without appending. Called on a tap outside the input and on scroll-begin. */

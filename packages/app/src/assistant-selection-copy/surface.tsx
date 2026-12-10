@@ -71,6 +71,8 @@ interface ShownBar {
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
+  /** The host the agent runs on: the quoted-reply input's dictation transcribes there. */
+  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
@@ -98,6 +100,7 @@ interface AssistantSelectionCopySurfaceProps {
  */
 export function AssistantSelectionCopySurface({
   children,
+  serverId,
   style,
   onQuote,
   onReact,
@@ -234,16 +237,16 @@ export function AssistantSelectionCopySurface({
     touchInsideDraftRef.current = true;
   }, []);
   const submit = useCallback<SubmitQuoteReply>(
-    async (reply, intent) => {
+    async (reply) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply, intent);
+      await onQuote(draft.markdown, reply);
       dispatch({ type: "submitted", draft });
     },
     [draft, onQuote],
   );
   const draftValue = useMemo<AssistantQuoteDraftValue>(
-    () => ({ draft, submit, cancel, markInside }),
-    [draft, submit, cancel, markInside],
+    () => ({ draft, serverId, submit, cancel, markInside }),
+    [draft, serverId, submit, cancel, markInside],
   );
 
   const handleTouchStart = useCallback(() => {

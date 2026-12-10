@@ -1252,6 +1252,9 @@ describe("quoted reply dictation in the browser", () => {
     host = null;
   });
 
+  // The quoted reply's dictation reports errors as toasts, as the composer's does.
+  const quoteToast: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
+
   async function openQuoteReply(onQuote = vi.fn()) {
     const mountedHost = document.createElement("div");
     document.body.append(mountedHost);
@@ -1264,9 +1267,10 @@ describe("quoted reply dictation in the browser", () => {
           I18nextProvider,
           { i18n },
           h(
-            "div",
-            null,
+            ToastApiProvider,
+            { api: quoteToast },
             h(AssistantSelectionCopySurface, {
+              serverId: "srv",
               onQuote,
               children: h(
                 "div",
@@ -1287,14 +1291,16 @@ describe("quoted reply dictation in the browser", () => {
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
   }
 
-  it("hands off the selected quote and reply on microphone press", async () => {
+  // Mac: the quoted reply has the composer's mic. This page has no host to transcribe, so the
+  // recording itself is covered in quote-reply-input.test.tsx.
+  it("offers the mic in the quoted reply, ready once the host can transcribe", async () => {
     const onQuote = vi.fn();
     await openQuoteReply(onQuote);
-    const input = page.getByTestId("assistant-quote-reply-input");
-    await input.fill("typed reply");
-    await page.getByRole("button", { name: "Start voice dictation" }).click();
-    expect(onQuote).toHaveBeenCalledExactlyOnceWith("Select these words", "typed reply", "dictate");
-    await expect.element(input).not.toBeInTheDocument();
+    const mic = page.getByRole("button", { name: "Start voice dictation" });
+    await expect.element(mic).toBeVisible();
+    await expect.element(mic).toBeDisabled();
+    await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
+    expect(onQuote).not.toHaveBeenCalled();
   });
 
   it("dismisses the reply on an outside click", async () => {

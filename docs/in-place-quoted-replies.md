@@ -4,7 +4,7 @@
 
 - **Quote Reply** opens an editor beside the selected span on desktop and below the source message on mobile. Mark the quoted span while editing.
 - **Enter** and the visible **Send** button submit typed replies from the quote editor. **Shift+Enter** adds a line. Disable sending an empty reply.
-- The quote editor’s microphone appends the quote and any typed reply to the existing composer draft, focuses the composer and starts dictation there. Insert and Send use the main composer’s controls.
+- The quote editor has the composer's microphone and records in place, with the composer's recorder (`useDictation`) and controls (`DictationControls`). The live transcript shows in the editor; **Insert transcription** adds it to the reply; the mic, now a send arrow, inserts it and sends the reply. While recording, the editor is read-only, Escape stops the recording, and losing focus does not close the draft (on a phone, a read-only field gives up focus).
 - For typed replies sent in place, send the quote and reply as a regular message using the main chat's existing send behavior, including its busy-agent policy. Leave the main composer's draft, attachments, and focus alone. The agent's answer appears in the main timeline.
 - Collapse the editor into a 💬 chip after the send is accepted. While pending, prevent duplicate submissions. If sending fails, keep the draft visible with an inline error and a retry action.
 
@@ -72,9 +72,9 @@ for an emoji chip with no prompt left in the chat (removed from the queue), neve
 ## Implementation checklist
 
 - [x] Give the inline editor an asynchronous send contract, with pending feedback, duplicate protection, and retryable errors.
-- [x] Hand the quote and typed reply to the main composer when the inline microphone starts dictation.
+- [x] Dictate into the quote editor with the composer's recorder and controls.
 - [ ] Add durable quote-reply metadata to the accepted user message and its timeline projection. Keep metadata separate from provider prompt text and gate direct in-place submission on host support.
 - [ ] Route the inline editor through the main chat submit path without changing the main draft, attachments, or focus. Switch Enter to direct send when the host can preserve the reply and its anchor.
 - [x] Render the reply and reaction chips through the same placement and interaction code (derived from history, above).
 - [ ] Link the source chip and a chronological reference to one preview.
-- [ ] Verify reload, history paging, wrapped spans, and typed sends and dictation handoff on desktop and mobile. Verify rollout.
+- [ ] Verify reload, history paging, wrapped spans, and typed and dictated sends on desktop and mobile. Verify rollout.

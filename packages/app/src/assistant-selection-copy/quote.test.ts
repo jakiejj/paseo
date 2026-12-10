@@ -145,7 +145,7 @@ describe("closing a quote draft", () => {
 
 describe("quoteIntoComposer", () => {
   function fakeComposer(prompt = "") {
-    const state = { prompt, focusedAt: [] as number[], dictating: false };
+    const state = { prompt, focusedAt: [] as number[] };
     const composer = {
       getState: () => ({ prompt: state.prompt }),
       setPrompt: (next: string) => {
@@ -153,7 +153,6 @@ describe("quoteIntoComposer", () => {
       },
       focus: async (options: ComposerFocusOptions) => {
         if (options.selection) state.focusedAt.push(options.selection.end);
-        state.dictating = options.startDictation === true;
       },
     };
     return { composer, state };
@@ -178,14 +177,6 @@ describe("quoteIntoComposer", () => {
     quoteIntoComposer(composer, "the cache");
     expect(state.prompt).toBe("hi\n\n> the cache\n\n");
     expect(state.focusedAt).toEqual([state.prompt.length]);
-  });
-
-  it("preserves the existing prompt and starts dictation after focusing the appended reply", () => {
-    const { composer, state } = fakeComposer("earlier draft");
-    quoteIntoComposer(composer, "the cache", "typed reply", "dictate");
-    expect(state.prompt).toBe("earlier draft\n\n> the cache\n\ntyped reply");
-    expect(state.focusedAt).toEqual([state.prompt.length]);
-    expect(state.dictating).toBe(true);
   });
 
   it("stacks replies in the order taken, and none of them moves focus", () => {

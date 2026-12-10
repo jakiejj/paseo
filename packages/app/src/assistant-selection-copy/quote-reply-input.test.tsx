@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("react-native", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-native")>();
@@ -50,6 +50,93 @@ vi.mock("react-native", async (importOriginal) => {
 vi.mock("react-native-unistyles", async () => import("../../test-stubs/react-native-unistyles"));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/feature-usage", () => ({ recordFeatureUse: vi.fn() }));
+
+// The composer's recorder, driven by the tests: they start and stop it and deliver transcripts.
+const fake = vi.hoisted(() => ({
+  ready: true,
+  options: null as null | { onTranscript: (text: string, meta: { requestId: string }) => void },
+  setState: null as null | ((patch: Record<string, unknown>) => void),
+  startDictation: vi.fn(),
+  confirmDictation: vi.fn(),
+  cancelDictation: vi.fn(),
+  toastError: vi.fn(),
+}));
+vi.mock("@/hooks/use-dictation", async () => {
+  const ReactModule = await import("react");
+  return {
+    useDictation: (options: NonNullable<typeof fake.options>) => {
+      fake.options = options;
+      const [state, setState] = ReactModule.useState<Record<string, unknown>>({
+        isRecording: false,
+        isProcessing: false,
+        partialTranscript: "",
+        status: "idle",
+      });
+      fake.setState = (patch) => setState((current) => ({ ...current, ...patch }));
+      return {
+        ...state,
+        volume: 0,
+        duration: 0,
+        error: null,
+        startError: null,
+        clearStartError: () => {},
+        isRecordingActive: () => state.isRecording === true,
+        startDictation: fake.startDictation,
+        confirmDictation: fake.confirmDictation,
+        cancelDictation: fake.cancelDictation,
+        retryFailedDictation: vi.fn(),
+        discardFailedDictation: vi.fn(),
+      };
+    },
+  };
+});
+vi.mock("@/hooks/use-is-dictation-ready", () => ({ useIsDictationReady: () => fake.ready }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => ({ isConnected: true }),
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeAgentDirectoryStatus: () => "ready",
+}));
+vi.mock("@/stores/session-store", () => ({
+  useSessionStore: (select: (state: { sessions: Record<string, unknown> }) => unknown) =>
+    select({ sessions: {} }),
+}));
+vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: fake.toastError }) }));
+vi.mock("@/components/dictation-controls", () => ({
+  DictationMicButton: ({
+    onPress,
+    disabled,
+    isDictating,
+  }: {
+    onPress: () => void;
+    disabled: boolean;
+    isDictating?: boolean;
+  }) =>
+    React.createElement(
+      "button",
+      {
+        type: "button",
+        disabled,
+        onClick: onPress,
+        "aria-label": isDictating ? "message.dictation.insertAndSend" : "message.dictation.start",
+      },
+      "mic",
+    ),
+  DictationControls: ({ onCancel, onAccept }: { onCancel: () => void; onAccept: () => void }) =>
+    React.createElement(
+      "div",
+      { "data-testid": "dictation-recording-controls" },
+      React.createElement(
+        "button",
+        { type: "button", onClick: onCancel, "aria-label": "message.dictation.cancel" },
+        "cancel",
+      ),
+      React.createElement(
+        "button",
+        { type: "button", onClick: onAccept, "aria-label": "message.dictation.insert" },
+        "insert",
+      ),
+    ),
+}));
 vi.mock("lucide-react-native", async () => {
   const ReactModule = await import("react");
   const Icon = () => ReactModule.createElement("span");
@@ -98,6 +185,10 @@ vi.mock("@/components/ui/form-field", async () => {
           onBlur: props.onBlur,
           readOnly: props.editable === false,
           onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+            (props.onKeyPress as ((event: unknown) => void) | undefined)?.({
+              nativeEvent: { key: event.key },
+              preventDefault: () => event.preventDefault(),
+            });
             if (event.key === "Enter") (props.onSubmitEditing as () => void)();
           },
           onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) =>
@@ -111,29 +202,117 @@ import { QuoteReplyInput } from "./quote-reply-input";
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
+  fake.ready = true;
 });
 
-function renderQuoteReplyInput(onSubmit = vi.fn(), onCancel = vi.fn()) {
+beforeEach(() => {
+  fake.startDictation.mockImplementation(async () =>
+    fake.setState?.({ isRecording: true, status: "recording" }),
+  );
+  fake.confirmDictation.mockImplementation(async () =>
+    fake.setState?.({ isRecording: false, isProcessing: true, status: "processing" }),
+  );
+  fake.cancelDictation.mockImplementation(async () =>
+    fake.setState?.({ isRecording: false, partialTranscript: "", status: "idle" }),
+  );
+});
+
+function renderQuoteReplyInput(onSubmit = vi.fn(), onCancel = vi.fn(), onKeyPress = vi.fn()) {
   const view = render(
     React.createElement(QuoteReplyInput, {
+      serverId: "srv",
       onSubmit,
       onCancel,
+      onKeyPress,
     }),
   );
-  return { ...view, onSubmit, onCancel };
+  const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
+  return { ...view, input, onSubmit, onCancel, onKeyPress };
 }
 
-it("hands the typed reply to the composer for dictation from the mic", async () => {
+/** The daemon's final transcript arrives, and the recorder goes idle. */
+async function deliverTranscript(text: string) {
+  await act(async () => {
+    fake.options?.onTranscript(text, { requestId: "r1" });
+    fake.setState?.({ isProcessing: false, partialTranscript: "", status: "idle" });
+  });
+}
+
+it("records into the quoted reply: the live transcript shows there and Insert adds it", async () => {
   const view = renderQuoteReplyInput();
-  const input = view.getByTestId("assistant-quote-reply-input");
-  fireEvent.change(input, { target: { value: "typed reply" } });
-  const mic = view.getByLabelText("message.dictation.start");
-  expect(mic.getAttribute("data-focusable")).toBe("false");
-
+  fireEvent.change(view.input, { target: { value: "typed reply" } });
+  const mic = view.getByRole("button", { name: "message.dictation.start" });
   await act(async () => fireEvent.click(mic));
+  expect(fake.startDictation).toHaveBeenCalledOnce();
 
-  expect(view.onSubmit).toHaveBeenCalledExactlyOnceWith("typed reply", "dictate");
+  await act(async () => fake.setState?.({ partialTranscript: "and more" }));
+  expect(view.input.value).toBe("typed reply and more");
+  expect(view.input.readOnly).toBe(true);
+  expect(view.getByTestId("dictation-recording-controls")).toBeTruthy();
+  // Recording makes the input read-only, which blurs it on a phone: the draft stays open.
+  fireEvent.blur(view.input);
   expect(view.onCancel).not.toHaveBeenCalled();
+
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.insert" })),
+  );
+  expect(fake.confirmDictation).toHaveBeenCalledOnce();
+  await deliverTranscript("and more words");
+  expect(view.input.value).toBe("typed reply and more words");
+  expect(view.input.readOnly).toBe(false);
+  expect(view.queryByTestId("dictation-recording-controls")).toBeNull();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+
+  // The dictated text is part of the reply Enter sends.
+  fireEvent.keyDown(view.input, { key: "Enter" });
+  expect(view.onSubmit).toHaveBeenCalledExactlyOnceWith("typed reply and more words");
+});
+
+it("sends the reply from the mic while recording, as the composer's send arrow does", async () => {
+  const view = renderQuoteReplyInput();
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.start" })),
+  );
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.insertAndSend" })),
+  );
+  expect(fake.confirmDictation).toHaveBeenCalledOnce();
+  await deliverTranscript("ship it");
+  expect(view.onSubmit).toHaveBeenCalledExactlyOnceWith("ship it");
+});
+
+it("stops the recording on cancel or Escape and keeps the draft open", async () => {
+  const view = renderQuoteReplyInput();
+  fireEvent.change(view.input, { target: { value: "draft" } });
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.start" })),
+  );
+  // Enter and Escape belong to the recording while it runs.
+  await act(async () => fireEvent.keyDown(view.input, { key: "Escape" }));
+  expect(fake.cancelDictation).toHaveBeenCalledOnce();
+  expect(view.onKeyPress).not.toHaveBeenCalled();
+  expect(view.input.value).toBe("draft");
+  expect(view.input.readOnly).toBe(false);
+
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.start" })),
+  );
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.cancel" })),
+  );
+  expect(fake.cancelDictation).toHaveBeenCalledTimes(2);
+  expect(view.onCancel).not.toHaveBeenCalled();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+});
+
+it("disables the mic until the host can transcribe", () => {
+  fake.ready = false;
+  const view = renderQuoteReplyInput();
+  expect(view.getByRole("button", { name: "message.dictation.start" })).toHaveProperty(
+    "disabled",
+    true,
+  );
 });
 
 it("keeps a rejected reply editable and prevents duplicate submissions while pending", async () => {
@@ -143,7 +322,7 @@ it("keeps a rejected reply editable and prevents duplicate submissions while pen
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(undefined);
   const view = renderQuoteReplyInput(submit);
-  const input = view.getByTestId("assistant-quote-reply-input") as HTMLTextAreaElement;
+  const input = view.input;
   fireEvent.change(input, { target: { value: "keep this draft" } });
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.keyDown(input, { key: "Enter" });

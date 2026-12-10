@@ -43,6 +43,8 @@ const styles = StyleSheet.create((theme) => ({
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
+  /** The host the agent runs on: the quoted-reply input's dictation transcribes there. */
+  serverId: string;
   style?: StyleProp<ViewStyle>;
   /**
    * Quote the selected reply text; given the selection's Markdown and the reply typed under the
@@ -89,6 +91,7 @@ function draftPlacement(range: Range, host: HTMLElement): Pick<QuoteDraft, "left
 }
 
 interface QuoteReplyInputProps {
+  serverId: string;
   left: number;
   top: number;
   onSubmit: SubmitQuoteReply;
@@ -96,7 +99,13 @@ interface QuoteReplyInputProps {
 }
 
 /** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
-function PositionedQuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReplyInputProps) {
+function PositionedQuoteReplyInput({
+  serverId,
+  left,
+  top,
+  onSubmit,
+  onCancel,
+}: QuoteReplyInputProps) {
   const wrapRef = useRef<View>(null);
 
   useEffect(() => {
@@ -129,7 +138,12 @@ function PositionedQuoteReplyInput({ left, top, onSubmit, onCancel }: QuoteReply
 
   return (
     <View ref={wrapRef} style={[styles.quoteReply, { left, top }]}>
-      <QuoteReplyInput onSubmit={onSubmit} onCancel={onCancel} onKeyPress={handleKeyPress} />
+      <QuoteReplyInput
+        serverId={serverId}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onKeyPress={handleKeyPress}
+      />
     </View>
   );
 }
@@ -143,6 +157,7 @@ function selectedMessageId(range: Range): string | null {
 
 export function AssistantSelectionCopySurface({
   children,
+  serverId,
   style,
   onQuote,
   onReact,
@@ -298,9 +313,9 @@ export function AssistantSelectionCopySurface({
 
   const cancelDraft = useCallback(() => setDraft(null), []);
   const submitDraft = useCallback<SubmitQuoteReply>(
-    async (reply, intent) => {
+    async (reply) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply, intent);
+      await onQuote(draft.markdown, reply);
       setDraft((current) => (current?.range === draft.range ? null : current));
     },
     [draft, onQuote],
@@ -329,6 +344,7 @@ export function AssistantSelectionCopySurface({
           <>
             <style>{`::highlight(${draft.highlight}) { background-color: ${styles.quoteSpan.backgroundColor}; color: ${styles.quoteSpan.color}; }`}</style>
             <PositionedQuoteReplyInput
+              serverId={serverId}
               left={draft.left}
               top={draft.top}
               onSubmit={submitDraft}
