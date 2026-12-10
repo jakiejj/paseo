@@ -1019,11 +1019,6 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
     h.stop().await
 }
 
-/// `paseo daemon upgrade --wait` whose `daemon.upgrade.start` reply is lost
-/// after the attempt started (the fixture answers `unavailable`, as a
-/// connection that a stalled host outlasted): the CLI follows the attempt it
-/// named in this host's history to its outcome instead of failing.
-#[cfg(all(unix, feature = "holder-fixture"))]
 /// The build a holder reports, which a holder refresh compares, is the label
 /// `--version` prints (`0.1.0-<revision>`), not the bare version every build
 /// shares: with that, a refreshed holder would never be refreshed again.
@@ -1051,6 +1046,11 @@ async fn holder_build_is_the_version_label() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `paseo daemon upgrade --wait` whose `daemon.upgrade.start` reply is lost
+/// after the attempt started (the fixture answers `unavailable`, as a
+/// connection that a stalled host outlasted): the CLI follows the attempt it
+/// named in this host's history to its outcome instead of failing.
+#[cfg(all(unix, feature = "holder-fixture"))]
 async fn cli_follows_a_lost_reply() -> anyhow::Result<()> {
     let h = start_env(
         false,
