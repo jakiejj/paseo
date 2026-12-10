@@ -152,6 +152,8 @@ fn activity(kind: &str, content: &str, metadata: Option<Value>) -> Value {
 struct Session {
     id: String,
     agent: String,
+    /// The cluster host the agent runs on, when not this one.
+    agent_host: Option<String>,
     req: Arc<Req>,
     conn: ConnHandle,
     tts: Arc<dyn TextToSpeech>,
@@ -169,6 +171,14 @@ impl Session {
         if !self.stop.is_cancelled() {
             self.req.emit(event, data).await;
         }
+    }
+
+    /// An `agent.*` call for the voice agent, on its host, as the client that started voice mode.
+    async fn call_agent(&self, method: &str, params: Value) -> ApiResult<Value> {
+        self.req
+            .ctx
+            .call(&self.req.caller, self.agent_host.as_deref(), method, params)
+            .await
     }
 
     fn abort_token(&self) -> CancellationToken {
@@ -224,14 +234,7 @@ impl Session {
 
     async fn agent_status(&self) -> ApiResult<String> {
         let a = self
-            .req
-            .ctx
-            .call(
-                &self.req.caller,
-                None,
-                "agent.get",
-                json!({"id": self.agent}),
-            )
+            .call_agent("agent.get", json!({"id": self.agent}))
             .await?;
         Ok(a["status"].as_str().unwrap_or_default().to_string())
     }
@@ -242,14 +245,7 @@ impl Session {
             return Ok(());
         }
         tracing::info!(session = %self.id, agent = %self.agent, "voice barge-in: cancelling the agent's turn");
-        self.req
-            .ctx
-            .call(
-                &self.req.caller,
-                None,
-                "agent.cancel",
-                json!({"id": self.agent}),
-            )
+        self.call_agent("agent.cancel", json!({"id": self.agent}))
             .await?;
         Ok(())
     }
@@ -327,14 +323,7 @@ impl Session {
         let first = !self.prompted.swap(true, Ordering::SeqCst);
         let prompt = spoken_prompt(&text, first);
         if let Err(e) = self
-            .req
-            .ctx
-            .call(
-                &self.req.caller,
-                None,
-                "agent.prompt",
-                json!({"id": self.agent, "text": prompt}),
-            )
+            .call_agent("agent.prompt", json!({"id": self.agent, "text": prompt}))
             .await
         {
             if first {
@@ -528,6 +517,8 @@ pub struct Voice {
     settings: Arc<Settings>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     by_agent: Mutex<HashMap<String, String>>,
+    /// Agents on this host whose voice session runs on another host: agent id to that host.
+    remote: Mutex<HashMap<String, String>>,
 }
 
 /// Removes a session however its call ends, including an abort when the socket closes.
@@ -544,9 +535,27 @@ impl Drop for Registration {
         // Waiting `speak` calls see `stop` and answer "Session closed".
         paseo_core::lock(&s.playbacks).clear();
         paseo_core::lock(&self.voice.sessions).remove(&s.id);
-        let mut by_agent = paseo_core::lock(&self.voice.by_agent);
-        if by_agent.get(&s.agent) == Some(&s.id) {
-            by_agent.remove(&s.agent);
+        let mine = {
+            let mut by_agent = paseo_core::lock(&self.voice.by_agent);
+            let mine = by_agent.get(&s.agent) == Some(&s.id);
+            if mine {
+                by_agent.remove(&s.agent);
+            }
+            mine
+        };
+        // The agent's host relays its `speak` calls here; tell it to stop (best effort).
+        if let (true, Some(host)) = (mine, s.agent_host.clone()) {
+            let (ctx, agent) = (s.req.ctx.clone(), s.agent.clone());
+            let via = ctx.host_id.clone();
+            tokio::spawn(async move {
+                let params = json!({"agent": agent, "via": via});
+                if let Err(e) = ctx
+                    .call(&Caller::Internal, Some(&host), "voice.detach", params)
+                    .await
+                {
+                    tracing::debug!("voice.detach on {host}: {}", e.message);
+                }
+            });
         }
         tracing::info!(session = %s.id, agent = %s.agent, "voice mode ended");
     }
@@ -559,6 +568,23 @@ struct StartParams {
     /// Microphone audio format; defaults to `audio/pcm;rate=16000;bits=16`.
     #[serde(default)]
     mime: Option<String>,
+    /// The cluster host the agent runs on, when it is not this one. Voice mode runs here, on the
+    /// socket's host; agent calls go to `host`, and its `speak` calls come back here.
+    #[serde(default)]
+    host: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AttachParams {
+    agent: String,
+    /// The host running the agent's voice session.
+    via: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RelayParams {
+    agent: String,
+    text: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -628,15 +654,34 @@ impl Voice {
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_MIME.into());
         let rate = pcm_rate(&mime)?;
+        let agent_host = p
+            .host
+            .filter(|h| !h.is_empty() && !req.ctx.is_local_host(Some(h)));
         // The agent exists and the caller may see it.
         req.ctx
-            .call(&req.caller, None, "agent.get", json!({"id": p.agent}))
+            .call(
+                &req.caller,
+                agent_host.as_deref(),
+                "agent.get",
+                json!({"id": p.agent}),
+            )
             .await?;
+        if let Some(host) = &agent_host {
+            req.ctx
+                .call(
+                    &Caller::Internal,
+                    Some(host),
+                    "voice.attach",
+                    json!({"agent": p.agent, "via": req.ctx.host_id}),
+                )
+                .await?;
+        }
         self.stop_overlapping(&conn, &p.agent);
         let (channel, rx) = conn.open_upload();
         let session = Arc::new(Session {
             id: paseo_core::ids::new_id("vce"),
             agent: p.agent.clone(),
+            agent_host,
             req: req.clone(),
             conn,
             tts,
@@ -673,7 +718,7 @@ impl Voice {
         Ok(Done::ok())
     }
 
-    async fn speak(&self, caller: &Caller, text: &str) -> ApiResult<Value> {
+    async fn speak(&self, ctx: &paseo_core::Ctx, caller: &Caller, text: &str) -> ApiResult<Value> {
         let Caller::Agent { agent_id, .. } = caller else {
             return Err(ApiError::bad_request(
                 "speak is only available to agent-scoped tool sessions",
@@ -688,16 +733,37 @@ impl Voice {
                 "text must be 4000 characters or fewer",
             ));
         }
-        let session = {
-            let id = paseo_core::lock(&self.by_agent).get(agent_id).cloned();
-            id.and_then(|id| paseo_core::lock(&self.sessions).get(&id).cloned())
+        let via = paseo_core::lock(&self.remote)
+            .get(agent_id.as_str())
+            .cloned();
+        if self.local_session(agent_id).is_none()
+            && let Some(via) = via
+        {
+            tracing::info!(agent = %agent_id, via = %via, "voice speak relayed");
+            return ctx
+                .call(
+                    &Caller::Internal,
+                    Some(&via),
+                    "voice.relay",
+                    json!({"agent": agent_id, "text": text}),
+                )
+                .await;
         }
-        .ok_or_else(|| {
+        self.speak_local(agent_id, text).await
+    }
+
+    fn local_session(&self, agent: &str) -> Option<Arc<Session>> {
+        let id = paseo_core::lock(&self.by_agent).get(agent).cloned();
+        id.and_then(|id| paseo_core::lock(&self.sessions).get(&id).cloned())
+    }
+
+    async fn speak_local(&self, agent: &str, text: &str) -> ApiResult<Value> {
+        let session = self.local_session(agent).ok_or_else(|| {
             ApiError::failed_precondition(format!(
-                "No speak handler registered for your session '{agent_id}'"
+                "No speak handler registered for your session '{agent}'"
             ))
         })?;
-        tracing::info!(session = %session.id, agent = %agent_id, chars = text.chars().count(), "voice speak");
+        tracing::info!(session = %session.id, agent = %agent, chars = text.chars().count(), "voice speak");
         session.speak(text).await?;
         Ok(json!({"ok": true}))
     }
@@ -714,6 +780,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         settings: deps.settings,
         sessions: Mutex::new(HashMap::new()),
         by_agent: Mutex::new(HashMap::new()),
+        remote: Mutex::new(HashMap::new()),
     });
 
     let v = voice.clone();
@@ -778,7 +845,48 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         .mcp(),
         move |req, p: SpeakParams| {
             let v = v.clone();
-            async move { v.speak(&req.caller, &p.text).await }
+            async move { v.speak(&req.ctx, &req.caller, &p.text).await }
+        },
+    );
+
+    let v = voice.clone();
+    reg.method(
+        "voice.attach",
+        MethodOpts::internal(
+            "An agent on this host is in voice mode on host `via`: relay its speak calls there",
+        ),
+        move |_req, p: AttachParams| {
+            let v = v.clone();
+            async move {
+                paseo_core::lock(&v.remote).insert(p.agent, p.via);
+                Ok(Done::ok())
+            }
+        },
+    );
+
+    let v = voice.clone();
+    reg.method(
+        "voice.detach",
+        MethodOpts::internal("Undo voice.attach, unless another host attached the agent since"),
+        move |_req, p: AttachParams| {
+            let v = v.clone();
+            async move {
+                let mut remote = paseo_core::lock(&v.remote);
+                if remote.get(&p.agent) == Some(&p.via) {
+                    remote.remove(&p.agent);
+                }
+                Ok(Done::ok())
+            }
+        },
+    );
+
+    let v = voice.clone();
+    reg.method(
+        "voice.relay",
+        MethodOpts::internal("speak for an agent on another host whose voice session runs here"),
+        move |_req, p: RelayParams| {
+            let v = v.clone();
+            async move { v.speak_local(&p.agent, &p.text).await }
         },
     );
 

@@ -66,19 +66,48 @@ type Agent = Arc<Mutex<FakeAgent>>;
 
 /// A daemon with the built-in speech plugin's engines and a fake `agent.*` for one agent.
 async fn daemon(agent: Agent) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
+    host(Some(agent), None).await
+}
+
+/// A daemon as [`daemon`]; with `cluster_name`, also a cluster host (`paseo-cluster`) of that
+/// name; without `agent`, no `agent.*` methods.
+async fn host(
+    agent: Option<Agent>,
+    cluster_name: Option<&str>,
+) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     let dir = tempfile::tempdir()?;
     std::fs::write(
         dir.path().join("config.toml"),
         "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n",
     )?;
-    let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+    let mut config = Config::load(dir.path())?;
+    if let Some(name) = cluster_name {
+        config.host_name = Some(name.into());
+        config.server.listen = "127.0.0.1:0".into();
+    }
+    let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
     paseo_core::secrets::use_sqlite(&ctx);
     ctx.services.put(Arc::new(paseo_plugin::SpeechEngines(
         paseo_plugins::builtin::speech::plugin().speech_engines(),
     )));
     let mut reg = ctx.new_registry();
+    if cluster_name.is_some() {
+        paseo_cluster::init(&ctx, &mut reg).await?;
+    }
     paseo_core::agent_api::register_events(&mut reg);
     paseo_extras::init(&ctx, &mut reg).await?;
+    if let Some(agent) = agent {
+        fake_agent(&mut reg, agent);
+    }
+    ctx.install_registry(reg);
+    if cluster_name.is_some() {
+        paseo_cluster::start(&ctx).await?;
+    }
+    paseo_extras::start(&ctx).await?;
+    Ok((dir, ctx))
+}
+
+fn fake_agent(reg: &mut paseo_core::Registry, agent: Agent) {
     let a = agent.clone();
     reg.method(
         "agent.get",
@@ -121,9 +150,26 @@ async fn daemon(agent: Agent) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
             }
         },
     );
-    ctx.install_registry(reg);
-    paseo_extras::start(&ctx).await?;
-    Ok((dir, ctx))
+}
+
+async fn serve(ctx: &Ctx) -> anyhow::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    Ok(url)
+}
+
+async fn enable_voice(client: &Client, base: &str) -> anyhow::Result<()> {
+    client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"enabled": true,
+                "stt": {"provider": "openai", "apiKey": "k", "baseUrl": base},
+                "tts": {"provider": "openai", "apiKey": "k", "baseUrl": base}}}}),
+            None,
+        )
+        .await?;
+    Ok(())
 }
 
 fn tone(ms: u32, amplitude: f64) -> Vec<u8> {
@@ -436,4 +482,117 @@ async fn closing_the_socket_ends_voice_mode() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     anyhow::bail!("the voice session outlived its socket")
+}
+
+/// Voice mode runs on the host the app is connected to; the agent may run on another cluster
+/// host. Its prompts go there, and its `speak` calls there come back to the voice session.
+#[tokio::test]
+async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
+    let (url, _hits) = mock().await?;
+    let agent: Agent = Arc::new(Mutex::new(FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    }));
+    let (_da, a) = host(None, Some("alpha")).await?;
+    let (_db, b) = host(Some(agent.clone()), Some("beta")).await?;
+    let (a_url, b_url) = (serve(&a).await?, serve(&b).await?);
+    let local = Caller::Client { name: "t".into() };
+    a.call(
+        &local,
+        None,
+        "cluster.create",
+        json!({"name": "home", "address": a_url}),
+    )
+    .await?;
+    let code = a.call(&local, None, "cluster.invite", Value::Null).await?["code"].clone();
+    b.call(
+        &local,
+        None,
+        "cluster.join",
+        json!({"code": code, "self_address": b_url}),
+    )
+    .await?;
+    let mut linked = false;
+    for _ in 0..400 {
+        let hosts = a.call(&local, None, "host.list", Value::Null).await?;
+        let hosts = hosts.as_array().cloned().unwrap_or_default();
+        if hosts.len() == 2 && hosts.iter().all(|h| h["reachable"] == json!(true)) {
+            linked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(linked, "cluster never became reachable");
+
+    let (_, token) = a.auth.issue_client("test").await?;
+    let client = Arc::new(Client::connect(&a_url, &token).await?);
+    enable_voice(&client, &format!("{url}/v1")).await?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let c = client.clone();
+    let host_b = b.host_id.clone();
+    tokio::spawn(async move {
+        c.call_with_events(
+            "voice.start",
+            json!({"agent": AGENT, "host": host_b}),
+            None,
+            tx,
+        )
+        .await
+    });
+    let started = next_event(&mut rx, "started").await?;
+    let channel = started["channel"]
+        .as_u64()
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or_else(|| anyhow::anyhow!("no channel"))?;
+
+    let mut audio = tone(500, 0.0005);
+    audio.extend(tone(1500, 0.3));
+    audio.extend(tone(1500, 0.0005));
+    upload(&client, channel, &audio).await?;
+    assert_eq!(
+        next_event(&mut rx, "transcription_result").await?["text"],
+        "hello world"
+    );
+    for _ in 0..100 {
+        if !paseo_core::lock(&agent).prompts.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        paseo_core::lock(&agent).prompts.len(),
+        1,
+        "the prompt reached beta's agent"
+    );
+
+    // The agent speaks on beta; the audio plays on alpha's socket.
+    let b2 = b.clone();
+    let speak = tokio::spawn(async move {
+        let caller = Caller::Agent {
+            name: "voice agent".into(),
+            agent_id: AGENT.into(),
+            workspace_id: "wks_1".into(),
+            host: b2.host_id.clone(),
+        };
+        b2.call(
+            &caller,
+            None,
+            "voice.speak",
+            json!({"text": "Hello from beta."}),
+        )
+        .await
+    });
+    let out = next_event(&mut rx, "audio_output").await?;
+    client
+        .call(
+            "voice.played",
+            json!({"session": started["session"], "id": out["id"]}),
+            None,
+        )
+        .await?;
+    let r = tokio::time::timeout(Duration::from_secs(5), speak).await???;
+    assert_eq!(r, json!({"ok": true}));
+    a.cancel.cancel();
+    b.cancel.cancel();
+    Ok(())
 }

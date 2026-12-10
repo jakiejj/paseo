@@ -3370,6 +3370,11 @@ export interface UsageListParams {
 export interface VoiceStartParams {
   /** The agent voice mode talks to. */
   agent: string;
+  /**
+   * The cluster host the agent runs on, when it is not this one. Voice mode runs here, on the
+   * socket's host; agent calls go to `host`, and its `speak` calls come back here.
+   */
+  host?: string | null;
   /** Microphone audio format; defaults to `audio/pcm;rate=16000;bits=16`. */
   mime?: string | null;
 }
