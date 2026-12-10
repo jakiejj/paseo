@@ -127,12 +127,19 @@ mod engine {
 
     const MISSING: &str = "local speech is not built into this daemon";
 
+    // Not unit structs, so `default()` builds them the same way as the native ones.
     #[derive(Default)]
-    pub struct Engines;
+    pub struct Engines {
+        _none: (),
+    }
     #[derive(Default)]
-    pub struct SttSlot;
+    pub struct SttSlot {
+        _none: (),
+    }
     #[derive(Default)]
-    pub struct TtsSlot;
+    pub struct TtsSlot {
+        _none: (),
+    }
 
     impl Engines {
         pub fn vad(&mut self, _op: Op) -> anyhow::Result<serde_json::Value> {

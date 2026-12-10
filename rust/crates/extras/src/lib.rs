@@ -46,6 +46,10 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             model: dictation_cfg.model.clone(),
             url: dictation_cfg.url.clone(),
         },
+        {
+            let keys = keys.clone();
+            std::sync::Arc::new(move || keys.dictation().map(|k| k.expose().to_string()))
+        },
     )
     .await?;
     voice::register(

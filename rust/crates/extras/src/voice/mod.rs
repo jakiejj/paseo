@@ -26,7 +26,8 @@ use futures::StreamExt;
 use futures::stream::FuturesOrdered;
 use paseo_core::{ApiError, ApiResult, Caller, ConnHandle, Done, Empty, MethodOpts, Registry, Req};
 use paseo_plugin::{
-    ModelState, SpeechPart, SpeechToText, TextToSpeech, Transcript, TurnDetection, TurnEvent,
+    ModelState, RateLimited, SpeechPart, SpeechToText, TextToSpeech, Transcript, TurnDetection,
+    TurnEvent,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -159,6 +160,10 @@ struct Session {
     req: Arc<Req>,
     conn: ConnHandle,
     tts: Arc<dyn TextToSpeech>,
+    /// Speaks when `tts` is rate limited: the default engine, if it is ready.
+    fallback: Option<Arc<dyn TextToSpeech>>,
+    /// The user was told about a fallback this session.
+    fell_back: AtomicBool,
     stop: CancellationToken,
     /// Cancelled on barge-in and abort; replaced when the next utterance has words.
     abort: Mutex<CancellationToken>,
@@ -356,8 +361,23 @@ impl Session {
                         queue: &mut std::vec::IntoIter<String>| {
             while inflight.len() < PREFETCH {
                 let Some(segment) = queue.next() else { break };
-                let tts = self.tts.clone();
-                inflight.push_back(async move { tts.synthesize(&segment).await });
+                let (tts, fallback) = (self.tts.clone(), self.fallback.clone());
+                inflight.push_back(async move {
+                    match tts.synthesize(&segment).await {
+                        Ok(audio) => Ok((audio, None)),
+                        Err(e) => {
+                            let Some(limited) = e.downcast_ref::<RateLimited>().cloned() else {
+                                return Err(e);
+                            };
+                            match fallback {
+                                Some(fb) => {
+                                    fb.synthesize(&segment).await.map(|a| (a, Some(limited)))
+                                }
+                                None => Err(e),
+                            }
+                        }
+                    }
+                });
             }
         };
         schedule(&mut inflight, &mut queue);
@@ -371,12 +391,34 @@ impl Session {
             let Some(result) = next else { break };
             schedule(&mut inflight, &mut queue);
             let audio = match result {
-                Ok(a) => a,
+                Ok((a, limited)) => {
+                    if let Some(limited) = limited
+                        && !self.fell_back.swap(true, Ordering::SeqCst)
+                    {
+                        tracing::warn!(session = %self.id, "{limited}; speaking with the default voice");
+                        self.emit(
+                            "activity_log",
+                            activity(
+                                "system",
+                                &format!("{limited}. Speaking with the default voice instead."),
+                                None,
+                            ),
+                        )
+                        .await;
+                    }
+                    a
+                }
                 Err(e) if abort.is_cancelled() => {
                     tracing::debug!("TTS failed after abort: {e:#}");
                     return Ok(());
                 }
-                Err(e) => return Err(ApiError::unavailable(format!("{e:#}"))),
+                Err(e) => {
+                    if e.downcast_ref::<RateLimited>().is_some() {
+                        self.emit("activity_log", activity("error", &format!("{e:#}"), None))
+                            .await;
+                    }
+                    return Err(ApiError::unavailable(format!("{e:#}")));
+                }
             };
             if audio.bytes.is_empty() {
                 continue;
@@ -721,6 +763,7 @@ impl Voice {
         })?;
         self.stop_overlapping(&conn, &p.agent);
         let (channel, rx) = conn.open_upload();
+        let fallback = self.settings.fallback_tts(tts.id()).await;
         let session = Arc::new(Session {
             id: paseo_core::ids::new_id("vce"),
             agent: p.agent.clone(),
@@ -728,6 +771,8 @@ impl Voice {
             req: req.clone(),
             conn,
             tts,
+            fallback,
+            fell_back: AtomicBool::new(false),
             stop: CancellationToken::new(),
             abort: Mutex::new(CancellationToken::new()),
             playbacks: Mutex::new(HashMap::new()),
@@ -820,6 +865,10 @@ pub struct Deps {
 
 pub fn register(reg: &mut Registry, deps: Deps) {
     reg.capability("speech");
+    // `speech.<engine>` per engine, so clients offer only the engines this host has.
+    for id in deps.settings.engine_ids() {
+        reg.capability(&format!("speech.{id}"));
+    }
     let voice = Arc::new(Voice {
         settings: deps.settings,
         sessions: Mutex::new(HashMap::new()),

@@ -969,3 +969,212 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     assert_eq!(speak.await??, json!({"ok": true}));
     Ok(())
 }
+
+/// A fake Groq `/audio/speech`: WAV of `n` samples per character while `limited` is off, a 429
+/// with `retry-after: 30` while it is on.
+async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::AtomicBool>)> {
+    let hits: Hits = Arc::default();
+    let limited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (h, l) = (hits.clone(), limited.clone());
+    let app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+        let (h, l) = (h.clone(), l.clone());
+        async move {
+            paseo_core::lock(&h).push(Hit {
+                path: uri.path().to_string(),
+                headers,
+                body: body.clone(),
+            });
+            if l.load(std::sync::atomic::Ordering::SeqCst) {
+                return axum::response::Response::builder()
+                    .status(429)
+                    .header("retry-after", "30")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        r#"{"error":{"message":"Rate limit reached for model canopylabs/orpheus-v1-english","type":"tokens"}}"#,
+                    ))
+                    .unwrap_or_default();
+            }
+            let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let chars = req["input"].as_str().map_or(0, |t| t.chars().count());
+            let pcm: Vec<u8> = (0..chars).flat_map(|_| [7u8, 0]).collect();
+            axum::response::Response::builder()
+                .header("content-type", "audio/wav")
+                .body(axum::body::Body::from(
+                    paseo_plugins::builtin::speech::openai::wav(&pcm, 24_000),
+                ))
+                .unwrap_or_default()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((format!("http://{addr}/openai/v1"), hits, limited))
+}
+
+#[tokio::test]
+async fn groq_text_to_speech_with_the_host_groq_key() -> anyhow::Result<()> {
+    let (openai, _) = mock().await?;
+    let (groq, groq_hits, limited) = groq_mock().await?;
+    let mut engines = test_engines();
+    engines.push(Arc::new(
+        paseo_plugins::builtin::speech::groq::GroqEngine::new(reqwest::Client::new()),
+    ));
+    let agent: Agent = Arc::new(Mutex::new(FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    }));
+    let (_dir, ctx) = host_with(Some(agent), None, engines).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let client = Arc::new(Client::connect(&format!("ws://{addr}/ws"), &token).await?);
+    assert!(
+        client
+            .welcome
+            .capabilities
+            .iter()
+            .any(|c| c == "speech.groq"),
+        "{:?}",
+        client.welcome.capabilities
+    );
+
+    let base = format!("{openai}/v1");
+    let s = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"enabled": true,
+                "stt": {"provider": "openai", "apiKey": "k", "baseUrl": base},
+                "tts": {"provider": "groq", "baseUrl": groq, "voice": "hannah"}}}}),
+            None,
+        )
+        .await?;
+    assert_eq!(s["features"]["voiceMode"]["tts"]["provider"], "groq");
+    assert_eq!(s["features"]["voiceMode"]["tts"]["hasApiKey"], false);
+    // Without the host's Groq key, text-to-speech is not ready.
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "tts_unavailable", "{r}");
+    // A groq site has no key of its own.
+    let e = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"tts": {"apiKey": "gsk-site"}}}}),
+            None,
+        )
+        .await
+        .err()
+        .map(|e| e.code);
+    assert_eq!(e.as_deref(), Some("bad_request"));
+
+    client
+        .call("groq.key.set", json!({"key": "gsk-host"}), None)
+        .await?;
+    let s = client.call("speech.settings.get", json!({}), None).await?;
+    assert_eq!(s["features"]["voiceMode"]["tts"]["hasApiKey"], true);
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "ready", "{r}");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let c = client.clone();
+    tokio::spawn(async move {
+        c.call_with_events("voice.start", json!({"agent": AGENT}), None, tx)
+            .await
+    });
+    let started = next_event(&mut rx, "started").await?;
+    let session = started["session"].clone();
+
+    // One segment longer than Orpheus takes goes out in several requests, played as one.
+    let long = format!("{} end", "word ".repeat(50));
+    let c = ctx.clone();
+    let text = long.clone();
+    let speak = tokio::spawn(async move {
+        c.call(&agent_caller(), None, "voice.speak", json!({"text": text}))
+            .await
+    });
+    let out = next_event(&mut rx, "audio_output").await?;
+    assert_eq!(out["format"], "pcm;rate=24000");
+    let audio = base64::engine::general_purpose::STANDARD
+        .decode(out["audio"].as_str().unwrap_or_default())?;
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": out["id"]}),
+            None,
+        )
+        .await?;
+    assert_eq!(speak.await??, json!({"ok": true}));
+    let sent: Vec<(Hit, Value)> = paseo_core::lock(&groq_hits)
+        .iter()
+        .map(|h| {
+            (
+                h.clone(),
+                serde_json::from_slice(&h.body).unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let sent_chars: usize = sent
+        .iter()
+        .map(|(_, b)| b["input"].as_str().map_or(0, |t| t.chars().count()))
+        .sum();
+    assert_eq!(audio.len(), 2 * sent_chars, "the pieces' audio, joined");
+    for (hit, body) in &sent {
+        assert_eq!(hit.path, "/openai/v1/audio/speech");
+        assert_eq!(
+            hit.headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer gsk-host")
+        );
+        assert_eq!(body["model"], "canopylabs/orpheus-v1-english");
+        assert_eq!(body["voice"], "hannah");
+        assert_eq!(body["response_format"], "wav");
+        assert!(
+            body["input"]
+                .as_str()
+                .is_some_and(|t| t.chars().count() <= 200)
+        );
+    }
+
+    // Rate limited: the user hears the default (local) voice and is told why.
+    limited.store(true, std::sync::atomic::Ordering::SeqCst);
+    let c = ctx.clone();
+    let speak = tokio::spawn(async move {
+        c.call(
+            &agent_caller(),
+            None,
+            "voice.speak",
+            json!({"text": "Still here."}),
+        )
+        .await
+    });
+    let note = loop {
+        let log = next_event(&mut rx, "activity_log").await?;
+        if log["type"] == "system" {
+            break log;
+        }
+    };
+    assert!(
+        note["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("rate limited")
+                && c.contains("try again in 30s")
+                && c.contains("default voice")),
+        "{note}"
+    );
+    let out = next_event(&mut rx, "audio_output").await?;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(out["audio"].as_str().unwrap_or_default())?,
+        energy_vad::LOCAL_AUDIO
+    );
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": out["id"]}),
+            None,
+        )
+        .await?;
+    assert_eq!(speak.await??, json!({"ok": true}));
+    Ok(())
+}

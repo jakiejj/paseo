@@ -5,6 +5,7 @@
 //!   (`$PASEO_LOCAL_MODELS_DIR`, else `<home>/models/local-speech`). No key, nothing paid.
 //! - `openai`: speech-to-text and text-to-speech over the OpenAI audio API, or any service that
 //!   speaks it (`baseUrl`), like the TS `OpenAISTT` / `OpenAITTS`.
+//! - `groq`: text-to-speech with Groq's Orpheus voices and the host's Groq key (not in TS).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use paseo_plugin::{Plugin, PluginInfo, SpeechEngine};
 use paseo_speech_local::{LocalSpeech, ModelLibrary, WorkerCommand};
 
+pub mod groq;
 pub mod local;
 pub mod openai;
 
@@ -57,7 +59,10 @@ pub fn plugin(models_dir: PathBuf, worker: Option<WorkerCommand>) -> Arc<dyn Plu
         .connect_timeout(Duration::from_secs(30))
         .build()
         .unwrap_or_default();
-    let mut engines: Vec<Arc<dyn SpeechEngine>> = vec![Arc::new(openai::OpenAiEngine::new(http))];
+    let mut engines: Vec<Arc<dyn SpeechEngine>> = vec![
+        Arc::new(openai::OpenAiEngine::new(http.clone())),
+        Arc::new(groq::GroqEngine::new(http)),
+    ];
     match worker.or_else(WorkerCommand::from_env) {
         Some(worker) => {
             let library = ModelLibrary::new(models_dir, downloads);

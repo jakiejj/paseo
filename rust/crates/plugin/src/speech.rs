@@ -152,6 +152,24 @@ pub trait SpeechToText: Send + Sync {
     ) -> anyhow::Result<Transcript>;
 }
 
+/// A cloud engine turned a request away for its rate limit. Return it (inside `anyhow`) so voice
+/// mode can tell the user and speak with its default engine instead.
+#[derive(Debug, Clone)]
+pub struct RateLimited {
+    /// What to tell the user.
+    pub message: String,
+    /// How long the service asked to wait, when it said.
+    pub retry_after: Option<std::time::Duration>,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 /// Synthesized speech for one segment of text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeechAudio {

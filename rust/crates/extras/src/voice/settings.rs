@@ -221,12 +221,21 @@ pub struct Services {
     pub enabled: bool,
 }
 
+/// Reads the host's Groq key.
+pub type GroqKey = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// `groq` sites use the host's Groq key, not one of their own.
+const GROQ_KEY_ERROR: &str =
+    "Groq text-to-speech uses this host's Groq key; set it where the dictation key is set";
+
 pub struct Settings {
     db: paseo_core::db::Db,
     secrets: Arc<dyn SecretStore>,
     engines: Vec<Arc<dyn SpeechEngine>>,
     env: HashMap<String, String>,
     dictation: DictationInfo,
+    /// The host's Groq key (config.toml or `groq.key.set`), read when an engine is built.
+    groq_key: GroqKey,
     /// The stored `features` tree, without API keys.
     stored: Mutex<Value>,
     /// Stored API keys by [`Kind::secret`].
@@ -253,6 +262,7 @@ impl Settings {
         engines: Vec<Arc<dyn SpeechEngine>>,
         env: HashMap<String, String>,
         dictation: DictationInfo,
+        groq_key: GroqKey,
     ) -> anyhow::Result<Self> {
         let stored = db
             .kv_get(SETTINGS_KEY)
@@ -275,6 +285,7 @@ impl Settings {
             engines,
             env,
             dictation,
+            groq_key,
             stored: Mutex::new(stored),
             keys: Mutex::new(keys),
             download: Mutex::new(Download::default()),
@@ -347,6 +358,21 @@ impl Settings {
     /// The site an engine is built from: stored fields with the TS environment precedence.
     pub fn site(&self, kind: Kind) -> (String, SpeechSite) {
         let provider = self.provider(kind);
+        let site = self.site_for(kind, &provider);
+        (provider, site)
+    }
+
+    /// The Groq endpoint: the one dictation uses, or Groq's.
+    fn groq_base_url(&self) -> String {
+        self.dictation
+            .url
+            .strip_suffix("/audio/transcriptions")
+            .map_or_else(|| "https://api.groq.com/openai/v1".into(), str::to_string)
+    }
+
+    /// The site for `provider` with the stored fields, when it is the stored provider.
+    fn site_for(&self, kind: Kind, provider: &str) -> SpeechSite {
+        let provider = provider.to_string();
         let mut fields = self.stored_site(kind, &provider);
         let mut api_key = None;
         if provider == "openai" {
@@ -409,8 +435,14 @@ impl Settings {
                 }
             }
         }
+        if provider == "groq" {
+            api_key = (self.groq_key)();
+            if fields.get("baseUrl").and_then(Value::as_str).is_none() {
+                fields.insert("baseUrl".into(), self.groq_base_url().into());
+            }
+        }
         fields.remove("apiKey");
-        (provider, SpeechSite { fields, api_key })
+        SpeechSite { fields, api_key }
     }
 
     pub fn language(&self) -> String {
@@ -522,6 +554,30 @@ impl Settings {
             .map(|(_, id)| id)
             .collect();
         (sources, in_use)
+    }
+
+    /// Every engine's id.
+    pub fn engine_ids(&self) -> Vec<String> {
+        self.engines.iter().map(|e| e.id().to_string()).collect()
+    }
+
+    /// The default text-to-speech engine, for when `current` is rate limited: only when it is
+    /// another engine and has its models.
+    pub async fn fallback_tts(&self, current: &str) -> Option<Arc<dyn TextToSpeech>> {
+        let provider = Kind::Tts.default_provider();
+        if provider == current {
+            return None;
+        }
+        let engine = self.engine(provider)?;
+        let site = self.site_for(Kind::Tts, provider);
+        if let (Some(models), Some(id)) = (
+            engine.models(),
+            engine.model_for(SpeechPart::TextToSpeech, &site),
+        ) && !models.missing(&[id]).await.is_empty()
+        {
+            return None;
+        }
+        log_err(engine.text_to_speech(&site), "fallback text-to-speech")
     }
 
     /// Build the voice engines from the settings now.
@@ -660,12 +716,15 @@ impl Settings {
             let mut site = self.stored_site(kind, &provider);
             site.remove("apiKey");
             let model_env = match (provider.as_str(), kind) {
-                ("openai", Kind::Stt) => "STT_MODEL",
-                ("openai", Kind::Tts) => "TTS_MODEL",
-                (_, Kind::Stt) => "PASEO_VOICE_LOCAL_STT_MODEL",
-                (_, Kind::Tts) => "PASEO_VOICE_LOCAL_TTS_MODEL",
+                ("openai", Kind::Stt) => Some("STT_MODEL"),
+                ("openai", Kind::Tts) => Some("TTS_MODEL"),
+                ("local", Kind::Stt) => Some("PASEO_VOICE_LOCAL_STT_MODEL"),
+                ("local", Kind::Tts) => Some("PASEO_VOICE_LOCAL_TTS_MODEL"),
+                _ => None,
             };
-            record(format!("{path}.model"), &[model_env], false);
+            if let Some(env) = model_env {
+                record(format!("{path}.model"), &[env], false);
+            }
             if kind == Kind::Stt {
                 record(
                     format!("{path}.language"),
@@ -695,7 +754,9 @@ impl Settings {
                     Kind::Tts => record(format!("{path}.voice"), &["TTS_VOICE"], false),
                 }
                 site.insert("hasApiKey".into(), has_key.into());
-            } else if kind == Kind::Tts {
+            } else if provider == "groq" {
+                site.insert("hasApiKey".into(), (self.groq_key)().is_some().into());
+            } else if provider == "local" && kind == Kind::Tts {
                 record(
                     format!("{path}.speakerId"),
                     &["PASEO_VOICE_LOCAL_TTS_SPEAKER_ID"],
@@ -764,6 +825,11 @@ impl Settings {
                         ApiError::bad_request(format!("{field} must be an object"))
                     })?;
                     let (site, key) = merge_site(obj(vm.get(field.as_str())), p, kind)?;
+                    if site.get("provider").and_then(Value::as_str) == Some("groq")
+                        && p.get("apiKey").is_some_and(|k| !k.is_null())
+                    {
+                        return Err(ApiError::bad_request(GROQ_KEY_ERROR));
+                    }
                     if let Some(k) = key {
                         key_changes.push((kind, k));
                     }

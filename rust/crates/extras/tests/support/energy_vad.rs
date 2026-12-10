@@ -17,7 +17,8 @@ const NOISE_RATIO: f64 = 3.0;
 const NOISE_FALL: f64 = 0.2;
 const NOISE_RISE: f64 = 0.01;
 
-/// Only turn detection; speech-to-text and text-to-speech come from `openai` in these tests.
+/// Turn detection, and a fake local voice for the rate-limit fallback; speech-to-text comes from
+/// `openai` in these tests.
 pub struct LocalEngine;
 
 impl SpeechEngine for LocalEngine {
@@ -27,6 +28,32 @@ impl SpeechEngine for LocalEngine {
 
     fn turn_detector(&self, _site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TurnDetector>>> {
         Ok(Some(Arc::new(EnergyVad)))
+    }
+
+    fn text_to_speech(
+        &self,
+        _site: &SpeechSite,
+    ) -> anyhow::Result<Option<Arc<dyn paseo_plugin::TextToSpeech>>> {
+        Ok(Some(Arc::new(FakeLocalVoice)))
+    }
+}
+
+/// Speaks [`LOCAL_AUDIO`], so tests can tell the local voice from a cloud one.
+struct FakeLocalVoice;
+
+pub const LOCAL_AUDIO: &[u8] = b"LO";
+
+#[async_trait::async_trait]
+impl paseo_plugin::TextToSpeech for FakeLocalVoice {
+    fn id(&self) -> &str {
+        "local"
+    }
+
+    async fn synthesize(&self, _text: &str) -> anyhow::Result<paseo_plugin::SpeechAudio> {
+        Ok(paseo_plugin::SpeechAudio {
+            bytes: LOCAL_AUDIO.to_vec(),
+            format: "pcm;rate=16000".into(),
+        })
     }
 }
 
