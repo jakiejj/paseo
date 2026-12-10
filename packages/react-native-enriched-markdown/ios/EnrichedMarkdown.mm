@@ -144,6 +144,10 @@ static char kENRMSegmentFadeAnimatorKey;
   BOOL _customSelectionActions;
   // The text view whose selection was reported last; only it reports the selection gone.
   __weak ENRMPlatformTextView *_selectionReporter;
+  // The system edit menu for the selection: whether it shows, and its frame in window coordinates
+  // (CGRectNull when it shows but cannot be found).
+  BOOL _editMenuShown;
+  CGRect _editMenuFrame;
   ENRMSelectionMenuConfig _selectionMenuConfig;
   ENRMAccessibilityLabels *_accessibilityLabels;
   ENRMSelectionMenuLabels _selectionMenuLabels;
@@ -1398,6 +1402,8 @@ static char kENRMSegmentFadeAnimatorKey;
   _contextMenuItemIcons = nil;
   _customSelectionActions = NO;
   _selectionReporter = nil;
+  _editMenuShown = NO;
+  _editMenuFrame = CGRectNull;
   _fontScaleObserver.allowFontScaling = resetProps->allowFontScaling;
   _accessibilityLabels = nil;
   _spoilerOverlay =
@@ -1571,6 +1577,12 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
 #if !TARGET_OS_OSX
 - (void)textViewDidChangeSelection:(UITextView *)textView
 {
+  [self emitSelectionOf:textView];
+}
+
+// The selection of `textView` and the edit menu's state, for the app's selection bar.
+- (void)emitSelectionOf:(UITextView *)textView
+{
   if (!_customSelectionActions)
     return;
   auto emitter = std::static_pointer_cast<EnrichedMarkdownEventEmitter const>(_eventEmitter);
@@ -1583,6 +1595,7 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
   if (!selected && _selectionReporter != textView)
     return;
   _selectionReporter = selected ? textView : nil;
+  BOOL menuKnown = _editMenuShown && !CGRectIsNull(_editMenuFrame);
   emitter->onTextSelectionChange({
       .selectedText = std::string(text.UTF8String ?: ""),
       .selectionStart = selected ? (int)range.location : 0,
@@ -1591,7 +1604,42 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
       .y = box.origin.y,
       .width = box.size.width,
       .height = box.size.height,
+      .editMenuShown = static_cast<bool>(_editMenuShown),
+      .editMenuX = menuKnown ? _editMenuFrame.origin.x : 0,
+      .editMenuY = menuKnown ? _editMenuFrame.origin.y : 0,
+      .editMenuWidth = menuKnown ? _editMenuFrame.size.width : 0,
+      .editMenuHeight = menuKnown ? _editMenuFrame.size.height : 0,
   });
+}
+
+// The app keeps its selection bar clear of the edit menu, so it hears when the menu shows, once
+// it is on screen and can be measured, and when it hides.
+- (void)textView:(UITextView *)textView
+    willPresentEditMenuWithAnimator:(id<UIEditMenuInteractionAnimating>)animator API_AVAILABLE(ios(16.0))
+{
+  if (!_customSelectionActions)
+    return;
+  __weak EnrichedMarkdown *weakSelf = self;
+  __weak UITextView *weakTextView = textView;
+  [animator addCompletion:^{
+    EnrichedMarkdown *strongSelf = weakSelf;
+    UITextView *view = weakTextView;
+    if (!strongSelf || !view)
+      return;
+    strongSelf->_editMenuShown = YES;
+    strongSelf->_editMenuFrame = ENRMEditMenuFrameInWindow(view);
+    [strongSelf emitSelectionOf:view];
+  }];
+}
+
+- (void)textView:(UITextView *)textView
+    willDismissEditMenuWithAnimator:(id<UIEditMenuInteractionAnimating>)animator API_AVAILABLE(ios(16.0))
+{
+  if (!_customSelectionActions || !_editMenuShown)
+    return;
+  _editMenuShown = NO;
+  _editMenuFrame = CGRectNull;
+  [self emitSelectionOf:textView];
 }
 #endif
 

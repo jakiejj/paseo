@@ -16,7 +16,9 @@ The native library classifies an image from the text preceding it. A raster imag
 
 ## Selection bar
 
-Selecting reply text shows one bar on every platform: Quote, then the quick emojis (`assistant-selection-copy/selection-bar.tsx`). Web reads the DOM selection and puts the bar above it. iOS keeps its system edit menu (Copy, Look Up, Translate) above the selection, so the native surface puts the bar below and only goes above, clear of that menu, when there is no room below. Both use `placeSelectionBar`.
+Selecting reply text shows one bar on every platform: Quote, then the quick emojis (`assistant-selection-copy/selection-bar.tsx`). Web reads the DOM selection and puts the bar above it. iOS keeps its system edit menu (Copy, Look Up, Share) next to the selection, so the native bar goes below the selection, or on whichever side keeps it clear of that menu, past the menu if neither side fits. Both use `placeSelectionBar`.
+
+iOS puts the menu above the selection, but below it when there is no room above, and inside a selection that fills the screen, so no fixed side stays clear of it. The text view hears the menu show and hide (`textView:willPresentEditMenuWithAnimator:`, iOS 16) and sends the selection again with `editMenuShown` and the menu's frame. UIKit has no API for that frame: `ENRMEditMenuFrameInWindow` looks for the menu's views by class name (`_UIEditMenu…`). When it finds none, or the binary predates the fields, the app predicts the menu from that above-or-below rule (`predictEditMenu`). A shown bar moves only when a reported menu covers it, never back when the menu hides: tapping the bar dismisses the menu, and a bar that moved then would slip from under the tap.
 
 Native learns the selection from the library's `onTextSelectionChange` event: the selected text and its box in window coordinates. Passing the handler sets the native `customSelectionActions` prop, which also takes Quote and the emojis out of the edit menu. A binary built before the event ignores the prop and never fires the event, so a JavaScript update on an old binary keeps those items in the edit menu. Android has no event and always uses the menu items.
 

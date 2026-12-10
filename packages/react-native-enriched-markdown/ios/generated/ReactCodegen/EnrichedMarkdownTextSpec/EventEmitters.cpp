@@ -127,6 +127,11 @@ payload.setProperty(runtime, "x", event.x);
 payload.setProperty(runtime, "y", event.y);
 payload.setProperty(runtime, "width", event.width);
 payload.setProperty(runtime, "height", event.height);
+payload.setProperty(runtime, "editMenuShown", event.editMenuShown);
+payload.setProperty(runtime, "editMenuX", event.editMenuX);
+payload.setProperty(runtime, "editMenuY", event.editMenuY);
+payload.setProperty(runtime, "editMenuWidth", event.editMenuWidth);
+payload.setProperty(runtime, "editMenuHeight", event.editMenuHeight);
     return payload;
   });
 }
@@ -498,6 +503,11 @@ payload.setProperty(runtime, "x", event.x);
 payload.setProperty(runtime, "y", event.y);
 payload.setProperty(runtime, "width", event.width);
 payload.setProperty(runtime, "height", event.height);
+payload.setProperty(runtime, "editMenuShown", event.editMenuShown);
+payload.setProperty(runtime, "editMenuX", event.editMenuX);
+payload.setProperty(runtime, "editMenuY", event.editMenuY);
+payload.setProperty(runtime, "editMenuWidth", event.editMenuWidth);
+payload.setProperty(runtime, "editMenuHeight", event.editMenuHeight);
     return payload;
   });
 }

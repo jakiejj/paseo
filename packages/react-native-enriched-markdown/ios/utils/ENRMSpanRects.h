@@ -21,6 +21,13 @@ NSArray<NSArray<NSNumber *> *> *ENRMQuoteLineRects(NSArray<RCTUIView *> *segment
 /// line boxes in window coordinates. Empty text and `CGRectZero` when nothing with glyphs is selected.
 NSString *ENRMSelectionInWindow(ENRMPlatformTextView *textView, RCTUIView *coordinateView, CGRect *windowRect);
 
+#if !TARGET_OS_OSX
+/// The frame of the system edit menu (Copy, Look Up, Share) on screen, in `anchor`'s window coordinates, or
+/// `CGRectNull` when none is found. UIKit has no API for the menu's frame, so this looks for its views by class name
+/// (`_UIEditMenu…`, iOS 16+) in the windows of `anchor`'s scene; callers predict the menu's place when it is null.
+CGRect ENRMEditMenuFrameInWindow(UIView *anchor);
+#endif
+
 /// JSON for the `lines` field of `onRequestSpanRectsResult`: an array of [x, y, width, height, lineRight].
 NSString *ENRMSpanRectsJSON(NSArray<NSArray<NSNumber *> *> *rects);
 

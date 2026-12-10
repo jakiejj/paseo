@@ -352,6 +352,8 @@ export interface SelectionMenuConfig {
 /**
  * The text selection after it changed (iOS, with `customSelectionActions`). Empty `selectedText`
  * means nothing is selected. The box bounds the selected line boxes, in window coordinates.
+ * It is sent again when the system edit menu shows or hides: `editMenuShown`, and the menu's frame
+ * in window coordinates when the view can find it (zero size when it cannot).
  */
 export interface OnTextSelectionChangeEvent {
   selectedText: string;
@@ -361,6 +363,11 @@ export interface OnTextSelectionChangeEvent {
   y: CodegenTypes.Double;
   width: CodegenTypes.Double;
   height: CodegenTypes.Double;
+  editMenuShown: boolean;
+  editMenuX: CodegenTypes.Double;
+  editMenuY: CodegenTypes.Double;
+  editMenuWidth: CodegenTypes.Double;
+  editMenuHeight: CodegenTypes.Double;
 }
 
 export interface OnContextMenuItemPressEvent {

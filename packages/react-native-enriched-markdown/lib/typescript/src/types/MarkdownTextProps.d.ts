@@ -48,6 +48,19 @@ export interface TextSelectionChangeEvent {
         width: number;
         height: number;
     };
+    /**
+     * iOS's edit menu (Copy, Look Up, Share) for the selection, sent again as it shows and hides:
+     * null while it is hidden; while it shows, its frame in window coordinates, or null when the view
+     * cannot find it. Absent from a binary that does not report the menu.
+     */
+    editMenu?: {
+        rect: {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+        } | null;
+    } | null;
 }
 /**
  * Public context menu item. Each item includes a JS-side `onPress` callback

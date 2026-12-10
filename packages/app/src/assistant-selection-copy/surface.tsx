@@ -7,7 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { useWindowDimensions, View, type StyleProp, type ViewStyle } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import {
   AssistantQuoteDraftContext,
@@ -24,14 +25,34 @@ import {
   SELECTION_BAR_HEIGHT,
   SelectionActionBar,
 } from "./selection-bar";
-import { placeSelectionBar } from "./selection-bar-placement";
+import { editMenuToAvoid, placeSelectionBar, type SelectionBox } from "./selection-bar-placement";
 
 // The bar shows once the selection stops changing, as web reads it on pointer-up.
 const SELECTION_SETTLE_MS = 250;
-// Below the selection the bar clears the end grabber. iOS puts its edit menu (Copy, Look Up)
-// above the selection, so a bar that has to go above clears that menu too.
+// Room for the selection's grabbers: the end one below the selection, the start one above it. The
+// bar keeps clear of iOS's edit menu (Copy, Look Up, Share) separately, wherever the menu goes.
 const BAR_BELOW_GAP = 14;
-const BAR_ABOVE_CLEARANCE = SELECTION_BAR_HEIGHT + 60;
+const BAR_ABOVE_CLEARANCE = SELECTION_BAR_HEIGHT + BAR_BELOW_GAP;
+
+function sameSelection(a: NativeReplySelection, b: NativeReplySelection): boolean {
+  return (
+    a.messageId === b.messageId &&
+    a.markdown === b.markdown &&
+    a.rect.x === b.rect.x &&
+    a.rect.y === b.rect.y &&
+    a.rect.width === b.rect.width &&
+    a.rect.height === b.rect.height
+  );
+}
+
+function covers(menu: SelectionBox, bar: ShownBar): boolean {
+  return (
+    menu.left < bar.left + bar.width &&
+    bar.left < menu.right &&
+    menu.top < bar.top + SELECTION_BAR_HEIGHT &&
+    bar.top < menu.bottom
+  );
+}
 
 const styles = StyleSheet.create({
   barSlot: {
@@ -63,8 +84,9 @@ interface AssistantSelectionCopySurfaceProps {
 /**
  * Selecting text in a reply shows the selection bar (Quote and the quick emojis) next to the
  * selection, as on web. The text view reports its selection (`AssistantSelectionReportContext`);
- * the bar sits below it, since iOS keeps its own edit menu above. A binary whose text view does
- * not report selections keeps Quote and the emojis in that edit menu instead.
+ * the bar sits below it, or on whichever side keeps it clear of iOS's own edit menu, which the
+ * text view also reports. A binary whose text view does not report selections keeps Quote and the
+ * emojis in that edit menu instead.
  *
  * Native Quote opens a reply input below the message containing the selection.
  * One draft is open at a time; opening another replaces it.
@@ -93,6 +115,13 @@ export function AssistantSelectionCopySurface({
 
   const hostRef = useRef<View>(null);
   const [bar, setBar] = useState<ShownBar | null>(null);
+  const barRef = useRef<ShownBar | null>(null);
+  barRef.current = bar;
+  // The window's safe area bounds where iOS can put its edit menu.
+  const insets = useSafeAreaInsets();
+  const windowSize = useWindowDimensions();
+  const safeAreaRef = useRef({ top: 0, bottom: 0 });
+  safeAreaRef.current = { top: insets.top, bottom: windowSize.height - insets.bottom };
   // The reply whose selection the bar is for, and that selection, ahead of the settle timer.
   const selectionRef = useRef<NativeReplySelection | null>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,24 +134,42 @@ export function AssistantSelectionCopySurface({
   useEffect(() => hideBar, [hideBar]);
 
   const halfWidth = onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH;
+  // Places the bar clear of the edit menu. `onlyIfCovered` keeps a shown bar where it is unless the
+  // menu now covers it: a bar that moves back as the menu hides could slip from under a tap.
   const showBar = useCallback(
-    (selection: NativeReplySelection) => {
+    (selection: NativeReplySelection, onlyIfCovered = false) => {
       hostRef.current?.measureInWindow((x, y, width, height) => {
         if (selectionRef.current !== selection) return;
         const { rect } = selection;
+        const box = {
+          top: rect.y - y,
+          bottom: rect.y + rect.height - y,
+          left: rect.x - x,
+          right: rect.x + rect.width - x,
+        };
+        const host = { width, height };
+        const safeArea = safeAreaRef.current;
+        const avoid = editMenuToAvoid({
+          selection: box,
+          host,
+          bounds: { top: safeArea.top - y, bottom: safeArea.bottom - y },
+          origin: { x, y },
+          reported: selection.editMenu,
+        });
+        const shown = barRef.current;
+        if (onlyIfCovered && shown && !covers(avoid, shown)) {
+          setBar({ ...shown, selection });
+          return;
+        }
         const placement = placeSelectionBar({
-          selection: {
-            top: rect.y - y,
-            bottom: rect.y + rect.height - y,
-            left: rect.x - x,
-            right: rect.x + rect.width - x,
-          },
-          host: { width, height },
+          selection: box,
+          host,
           halfWidth,
           barHeight: SELECTION_BAR_HEIGHT,
           above: BAR_ABOVE_CLEARANCE,
           below: BAR_BELOW_GAP,
           prefer: "below",
+          avoid,
         });
         setBar({
           selection,
@@ -141,12 +188,21 @@ export function AssistantSelectionCopySurface({
         if (selectionRef.current?.messageId === messageId) hideBar();
         return;
       }
+      // The same selection again: the edit menu showed or hid.
+      const current = selectionRef.current;
+      if (current && sameSelection(current, selection)) {
+        selectionRef.current = selection;
+        // Only a menu the view found moves a shown bar; a hidden one leaves it in place.
+        if (barRef.current && selection.editMenu?.rect) showBar(selection, true);
+        return;
+      }
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
       selectionRef.current = selection;
       setBar(null);
       settleTimerRef.current = setTimeout(() => {
         settleTimerRef.current = null;
-        showBar(selection);
+        const settled = selectionRef.current;
+        if (settled) showBar(settled);
       }, SELECTION_SETTLE_MS);
     },
     [hideBar, showBar],

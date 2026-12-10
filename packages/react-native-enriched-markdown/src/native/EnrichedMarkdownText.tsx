@@ -48,6 +48,7 @@ import type {
   ContextMenuItem,
   SelectionMenuConfig,
   SelectionMenuPluralLabels,
+  TextSelectionChangeEvent,
 } from '../types/MarkdownTextProps';
 import type {
   LinkPressEvent,
@@ -288,10 +289,12 @@ const EnrichedMarkdownTextView = forwardRef<
     (event: NativeSyntheticEvent<OnTextSelectionChangeEvent>) => {
       const { selectedText, selectionStart, selectionEnd, x, y, width, height } =
         event.nativeEvent;
+      const editMenu = editMenuOf(event.nativeEvent);
       onTextSelectionChangeRef.current?.({
         text: selectedText,
         selection: { start: selectionStart, end: selectionEnd },
         rect: { x, y, width, height },
+        ...(editMenu === undefined ? {} : { editMenu }),
       });
     },
     []
@@ -580,6 +583,29 @@ const EnrichedMarkdownTextView = forwardRef<
     />
   );
 });
+
+
+/** The edit menu fields of a selection event; undefined from a binary built before them. */
+function editMenuOf(
+  event: Partial<OnTextSelectionChangeEvent>
+): TextSelectionChangeEvent['editMenu'] {
+  const { editMenuShown, editMenuX, editMenuY, editMenuWidth, editMenuHeight } =
+    event;
+  if (editMenuShown === undefined) return undefined;
+  if (!editMenuShown) return null;
+  const known =
+    editMenuX !== undefined &&
+    editMenuY !== undefined &&
+    editMenuWidth !== undefined &&
+    editMenuHeight !== undefined &&
+    editMenuWidth > 0 &&
+    editMenuHeight > 0;
+  return {
+    rect: known
+      ? { x: editMenuX, y: editMenuY, width: editMenuWidth, height: editMenuHeight }
+      : null,
+  };
+}
 
 export const EnrichedMarkdownText = EnrichedMarkdownTextView;
 

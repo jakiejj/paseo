@@ -133,3 +133,48 @@ NSString *ENRMSpanRectsJSON(NSArray<NSArray<NSNumber *> *> *rects)
   NSData *data = [NSJSONSerialization dataWithJSONObject:rects options:0 error:NULL];
   return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[]";
 }
+
+#if !TARGET_OS_OSX
+// The outermost visible edit menu view under `view`, skipping containers that span the window (the menu's
+// full-screen host, which only passes touches through).
+static UIView *_Nullable ENRMFindEditMenuView(UIView *view, CGSize windowSize)
+{
+  if (view.hidden || view.alpha < 0.01)
+    return nil;
+  NSString *name = NSStringFromClass(view.class);
+  if ([name rangeOfString:@"EditMenu"].location != NSNotFound) {
+    CGSize size = view.bounds.size;
+    BOOL spansWindow = size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.5;
+    if (!spansWindow && size.width > 0 && size.height > 0)
+      return view;
+  }
+  // The menu is added last, so look at the newest subviews first.
+  for (UIView *subview in view.subviews.reverseObjectEnumerator) {
+    UIView *found = ENRMFindEditMenuView(subview, windowSize);
+    if (found)
+      return found;
+  }
+  return nil;
+}
+
+CGRect ENRMEditMenuFrameInWindow(UIView *anchor)
+{
+  UIWindow *window = anchor.window;
+  if (!window)
+    return CGRectNull;
+  NSArray<UIWindow *> *windows = window.windowScene ? window.windowScene.windows : @[ window ];
+  for (UIWindow *candidate in windows.reverseObjectEnumerator) {
+    if (candidate.hidden)
+      continue;
+    UIView *menu = ENRMFindEditMenuView(candidate, candidate.bounds.size);
+    if (!menu)
+      continue;
+    CGRect frame = [menu convertRect:menu.bounds toCoordinateSpace:window];
+    // A menu is one short row; anything else is not the menu.
+    if (frame.size.height > 160)
+      return CGRectNull;
+    return frame;
+  }
+  return CGRectNull;
+}
+#endif

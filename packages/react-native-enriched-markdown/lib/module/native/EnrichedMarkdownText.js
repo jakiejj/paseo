@@ -171,6 +171,7 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
       width,
       height
     } = event.nativeEvent;
+    const editMenu = editMenuOf(event.nativeEvent);
     onTextSelectionChangeRef.current?.({
       text: selectedText,
       selection: {
@@ -182,7 +183,10 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
         y,
         width,
         height
-      }
+      },
+      ...(editMenu === undefined ? {} : {
+        editMenu
+      })
     });
   }, []);
   const linkContextMenuItemsRef = useRef(linkContextMenuItems);
@@ -432,5 +436,27 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
     ref: textRef
   });
 });
+
+/** The edit menu fields of a selection event; undefined from a binary built before them. */
+function editMenuOf(event) {
+  const {
+    editMenuShown,
+    editMenuX,
+    editMenuY,
+    editMenuWidth,
+    editMenuHeight
+  } = event;
+  if (editMenuShown === undefined) return undefined;
+  if (!editMenuShown) return null;
+  const known = editMenuX !== undefined && editMenuY !== undefined && editMenuWidth !== undefined && editMenuHeight !== undefined && editMenuWidth > 0 && editMenuHeight > 0;
+  return {
+    rect: known ? {
+      x: editMenuX,
+      y: editMenuY,
+      width: editMenuWidth,
+      height: editMenuHeight
+    } : null
+  };
+}
 export const EnrichedMarkdownText = EnrichedMarkdownTextView;
 export default EnrichedMarkdownText;

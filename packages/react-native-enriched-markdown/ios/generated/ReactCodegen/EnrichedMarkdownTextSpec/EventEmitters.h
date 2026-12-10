@@ -79,6 +79,11 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
     double y;
     double width;
     double height;
+    bool editMenuShown;
+    double editMenuX;
+    double editMenuY;
+    double editMenuWidth;
+    double editMenuHeight;
     };
   void onLinkPress(OnLinkPress value) const;
 
@@ -378,6 +383,11 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
     double y;
     double width;
     double height;
+    bool editMenuShown;
+    double editMenuX;
+    double editMenuY;
+    double editMenuWidth;
+    double editMenuHeight;
     };
   void onLinkPress(OnLinkPress value) const;
 
