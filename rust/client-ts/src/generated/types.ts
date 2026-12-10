@@ -92,6 +92,8 @@ export type AgentChange =
   };
 
 export interface AgentCreateParams {
+  /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
+  images?: Image[];
   mode?: string | null;
   model?: string | null;
   /**

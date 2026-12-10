@@ -501,6 +501,28 @@ describe("calls", () => {
     expect(calls("agent.cancel")[0].params).toEqual({ id: "a9" });
   });
 
+  it("sends a new chat's attached images with its first prompt", async () => {
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
+    const c = client();
+    await c.connect();
+    await c.createAgent({
+      cwd: "/repo/",
+      provider: "claude",
+      initialPrompt: "what is this?",
+      images: [{ data: "aGk=", mimeType: "image/png" }],
+    });
+    await c.createAgent({ cwd: "/repo/", provider: "claude", initialPrompt: "no photo" });
+    expect(calls("agent.create").map((call) => call.params)).toEqual([
+      {
+        workspace_id: "w1",
+        provider: "claude",
+        prompt: "what is this?",
+        images: [{ mime: "image/png", base64: "aGk=" }],
+      },
+      { workspace_id: "w1", provider: "claude", prompt: "no photo" },
+    ]);
+  });
+
   it("passes daemon errors through with their code", async () => {
     daemon.methods.set("agent.cancel", () => {
       throw new FakeError("not_found", "no agent");

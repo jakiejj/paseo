@@ -1533,6 +1533,9 @@ class AdapterDaemonClient {
     const params: Record<string, unknown> = { workspace_id: workspaceId, provider };
     const prompt = options.initialPrompt;
     if (prompt) params.prompt = prompt;
+    // A photo attached to a new chat's first message goes with that prompt.
+    const images = (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data }));
+    if (images.length > 0) params.images = images;
     Object.assign(params, await this.agentCreationParams(provider, options));
     // The daemon reads the idempotency key from the params, not the envelope.
     if (options.idempotencyKey) params.op = options.idempotencyKey;

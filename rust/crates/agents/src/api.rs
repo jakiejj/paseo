@@ -65,6 +65,9 @@ pub(crate) struct CreateParams {
     /// Sent as the first prompt right away.
     #[serde(default)]
     prompt: Option<String>,
+    /// Images sent with the first prompt; with no `prompt` text they make the first prompt alone.
+    #[serde(default)]
+    images: Vec<Image>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -451,16 +454,18 @@ pub(crate) async fn create_as(
             }
         }),
     };
-    let first_prompt = match p.prompt.filter(|t| !t.trim().is_empty()) {
-        Some(text) => Some(Prompt {
-            text,
-            images: vec![],
+    let text = p.prompt.filter(|t| !t.trim().is_empty());
+    let first_prompt = if text.is_some() || !p.images.is_empty() {
+        Some(Prompt {
+            text: text.unwrap_or_default(),
+            images: p.images,
             sender: caller.name().to_string(),
             source: source(ctx, agents, caller).await,
             switch: None,
             origin: paseo_core::origin::current(),
-        }),
-        None => None,
+        })
+    } else {
+        None
     };
     let seed = async {
         match p.seed {

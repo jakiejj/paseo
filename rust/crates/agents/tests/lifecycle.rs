@@ -2293,6 +2293,55 @@ async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn create_sends_images_with_the_first_prompt() -> anyhow::Result<()> {
+    let e = env().await?;
+    let image = json!([{"mime": "image/png", "base64": RED_PNG}]);
+    let image_blocks = |log: &[Value], nth: usize| -> Vec<Value> {
+        log.iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .nth(nth)
+            .and_then(|m| m["params"]["prompt"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| b["type"] == "image")
+            .collect()
+    };
+
+    // A new chat's first message with a photo attached.
+    let with_text: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "prompt": "what is this?", "images": image}),
+        )
+        .await?,
+    )?;
+    e.wait(&with_text.id).await?;
+    let blocks = image_blocks(&e.log(), 0);
+    assert_eq!(blocks.len(), 1, "{:#?}", e.log());
+    assert_eq!(blocks[0]["mimeType"], "image/png");
+    assert_eq!(blocks[0]["data"], RED_PNG);
+    let items = e.items(&with_text.id).await?;
+    let user = items
+        .iter()
+        .find(|i| i.kind == TimelineKind::UserMessage)
+        .ok_or_else(|| anyhow::anyhow!("no user message"))?;
+    assert_eq!(user.data["text"], "what is this?");
+    assert_eq!(user.data["images"], 1);
+
+    // A photo with no text still makes the first prompt.
+    let image_only: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "images": image}),
+        )
+        .await?,
+    )?;
+    e.wait(&image_only.id).await?;
+    assert_eq!(image_blocks(&e.log(), 1).len(), 1, "{:#?}", e.log());
+    Ok(())
+}
+
+#[tokio::test]
 async fn prompt_with_op_is_idempotent() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     write_config(dir.path())?;
