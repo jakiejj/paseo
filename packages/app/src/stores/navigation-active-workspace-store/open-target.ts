@@ -1,8 +1,5 @@
-// A workspace click without an explicit target returns to the tab the user left focused. Only a
-// workspace with no remembered tab (never opened on this device) opens the tab that drives its
-// sidebar dot. Restores, history and explicit targets keep their own target
-// (navigation.ts).
-
+// A workspace pick opens the tab responsible for its Needs input dot. Otherwise it restores the
+// last focused tab, falling back to the workspace's activity only on a first visit.
 import { useSessionStore } from "@/stores/session-store";
 import {
   selectRememberedFocusedTabId,
@@ -34,19 +31,24 @@ export function openTargetFor(serverId: string, workspaceId: string): WorkspaceT
     workspaces: session.workspaces,
     workspaceId,
   });
-  // Before the layout hydrates the remembered tab is unknown, and a target now would be deferred
-  // and override it once hydration lands.
+  const key = workspaceKey ?? workspaceId;
+  const descriptor = session.workspaces.get(key);
+  const latestTab = descriptor?.latestTab;
+  const activity = session.workspaceAgentActivity.get(key);
+  if (latestTab?.status === "needs_input") return tabTarget(latestTab);
+  if (latestTab === undefined && activity?.status === "needs_input") {
+    return drivingAgentTarget(activity);
+  }
+
+  // A first-visit fallback must not replace a remembered tab while layout hydration is pending.
   if (!useWorkspaceLayoutStore.persist.hasHydrated()) return null;
   const layoutKey = buildWorkspaceTabPersistenceKey({
     serverId,
-    workspaceId: workspaceKey ?? workspaceId,
+    workspaceId: key,
   });
   if (layoutKey && selectRememberedFocusedTabId(useWorkspaceLayoutStore.getState(), layoutKey)) {
     return null;
   }
-  const descriptor = session.workspaces.get(workspaceKey ?? workspaceId);
-  if (descriptor && descriptor.latestTab !== undefined) {
-    return descriptor.latestTab ? tabTarget(descriptor.latestTab) : null;
-  }
-  return drivingAgentTarget(session.workspaceAgentActivity.get(workspaceKey ?? workspaceId));
+  if (latestTab !== undefined) return latestTab ? tabTarget(latestTab) : null;
+  return drivingAgentTarget(activity);
 }

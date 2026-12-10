@@ -24,8 +24,8 @@ export interface NavigateToWorkspaceInput {
   workspaceId: string;
   target?: WorkspaceTabTarget;
   /**
-   * The sidebar or command center picked it: with no `target` and no remembered focused tab,
-   * land on the dot's tab. A remembered tab always wins (`openTargetFor`).
+   * A direct workspace pick opens the tab needing input, then prefers remembered focus.
+   * On a first visit, fall back to the tab driving the workspace dot.
    */
   openOnDrivingTab?: boolean;
   surface?: "sidebar";

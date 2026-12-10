@@ -210,8 +210,7 @@ export function toWorkspaceDescriptor(
     pinnedAt: null,
     labels: [],
     status: workspaceStatus(landingTab, ctx.attention),
-    // The tab the status came from; a click lands on it when the workspace remembers no focused
-    // tab (see `openTargetFor`).
+    // A workspace pick opens this tab when it needs input or the workspace has no remembered focus.
     latestTab: landingTab,
     // The sidebar's Recent section reads this as the last agent activity: the newest turn, or null
     // when none has happened.

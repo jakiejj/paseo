@@ -117,6 +117,32 @@ describe("returning to a workspace keeps the tab the user left focused", () => {
     expect(openTargetFor("host", "wks_1")).toBeNull();
   });
 
+  it.each([
+    [
+      { kind: "agent", id: "agt_waiting", status: "needs_input", activityAt: 9 },
+      { kind: "agent", agentId: "agt_waiting" },
+    ],
+    [
+      { kind: "terminal", id: "term_waiting", status: "needs_input", activityAt: 9 },
+      { kind: "terminal", terminalId: "term_waiting" },
+    ],
+  ] as const)("opens the waiting tab over the remembered tab (%o)", (tab, target) => {
+    openAgentTab("agt_left");
+    seed(descriptor(tab, "needs_input"));
+
+    expect(openTargetFor("host", "wks_1")).toEqual(target);
+
+    seed(descriptor(latest, "running"));
+    expect(openTargetFor("host", "wks_1")).toBeNull();
+  });
+
+  it("opens a waiting agent on hosts without a latest-tab descriptor", () => {
+    openAgentTab("agt_left");
+    seed(descriptor(undefined, "done"), { agentId: "agt_waiting", status: "needs_input" });
+
+    expect(openTargetFor("host", "wks_1")).toEqual({ kind: "agent", agentId: "agt_waiting" });
+  });
+
   it("a remembered terminal is kept over a newer agent", () => {
     useWorkspaceLayoutStore.getState().openTab({
       workspaceKey: LAYOUT_KEY,

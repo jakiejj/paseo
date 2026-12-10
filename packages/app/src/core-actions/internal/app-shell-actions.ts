@@ -57,7 +57,7 @@ export function useAppShellActions({
     selectedWorkspace: () => jumpedWorkspaceRef.current ?? activeWorkspaceSelection,
     navigateToWorkspace: (target) => {
       jumpedWorkspaceRef.current = target;
-      navigateToWorkspace(target);
+      navigateToWorkspace({ ...target, openOnDrivingTab: true });
     },
     navigateToLastWorkspace,
     cycleWorkspaceSwitcher: (delta) => {
