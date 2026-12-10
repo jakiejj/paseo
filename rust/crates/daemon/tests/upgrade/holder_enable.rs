@@ -104,6 +104,28 @@ pub(super) fn config_upgrade(
     Ok(())
 }
 
+/// A stopped, idle agent row as a legacy daemon leaves it. Here, not in
+/// `holder_cutover`: this module builds without `holder-fixture`.
+pub(super) fn insert_stopped(
+    home: &Path,
+    workspace: &str,
+    id: &str,
+    provider: &str,
+) -> anyhow::Result<()> {
+    let conn = rusqlite::Connection::open(home.join("paseo.db"))?;
+    let agent = json!({
+        "id": id, "workspace_id": workspace, "provider": provider,
+        "session_id": format!("sess_{provider}"), "mode": "default", "archived": false,
+        "status": "idle", "title": format!("Stopped {provider}"), "created_at": 1, "updated_at": 2
+    });
+    conn.execute(
+        "INSERT INTO agents (id, workspace_id, archived, status, json, created_at)
+         VALUES (?1, ?2, 0, 'idle', ?3, 1)",
+        rusqlite::params![id, workspace, agent.to_string()],
+    )?;
+    Ok(())
+}
+
 pub(super) fn cli(bin: &Path, home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(bin);
     command.args(args);
@@ -239,7 +261,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let before = idle(&client, &id).await?;
     let session = before.session_id.clone().context("no provider session")?;
     // A live agent of a provider the config no longer declares.
-    super::holder_cutover::insert_stopped(home, workspace, "agt_opencode", "opencode")?;
+    insert_stopped(home, workspace, "agt_opencode", "opencode")?;
     ensure!(!marked(home) && !home.join("agent-runtime").exists());
 
     // The switch. The running daemon reads it at its next upgrade; nothing

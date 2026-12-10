@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::process::Child;
 
 use super::holder_boot::{FAKE_CODEX, TIMEOUT, provider_requests, unix_client};
+use super::holder_enable::insert_stopped;
 use super::holder_prompt::count;
 use super::holder_start::{
     CLIENT, ENDPOINT, alive, command, get, holder_pid, owned, signal, stop, until,
@@ -85,27 +86,6 @@ async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::R
         conn.execute("DELETE FROM agents WHERE id='agt_opencode'", [])?,
         1
     );
-    Ok(())
-}
-
-/// A stopped, idle agent row as a legacy daemon leaves it.
-pub(super) fn insert_stopped(
-    home: &Path,
-    workspace: &str,
-    id: &str,
-    provider: &str,
-) -> anyhow::Result<()> {
-    let conn = rusqlite::Connection::open(home.join("paseo.db"))?;
-    let agent = json!({
-        "id": id, "workspace_id": workspace, "provider": provider,
-        "session_id": format!("sess_{provider}"), "mode": "default", "archived": false,
-        "status": "idle", "title": format!("Stopped {provider}"), "created_at": 1, "updated_at": 2
-    });
-    conn.execute(
-        "INSERT INTO agents (id, workspace_id, archived, status, json, created_at)
-         VALUES (?1, ?2, 0, 'idle', ?3, 1)",
-        rusqlite::params![id, workspace, agent.to_string()],
-    )?;
     Ok(())
 }
 
