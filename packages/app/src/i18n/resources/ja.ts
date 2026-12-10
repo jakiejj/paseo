@@ -828,6 +828,8 @@ export const ja: TranslationResources = {
         preparingTerminalTooltip: "ターミナルを準備中...",
         newBrowser: "新しいブラウザ",
         maximizePane: "ペインを最大化",
+        fillTabRow: "タブ行を埋める",
+        capTabWidth: "タブ幅を上限に戻す",
         restorePane: "ペインを元に戻す",
         closePane: "ペインを閉じる",
         exitFocusMode: "フォーカスモードを終了",

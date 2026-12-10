@@ -829,6 +829,8 @@ export const fr: TranslationResources = {
         preparingTerminalTooltip: "Préparation du terminal…",
         newBrowser: "Nouveau navigateur",
         maximizePane: "Agrandir le panneau",
+        fillTabRow: "Remplir la rangée d'onglets",
+        capTabWidth: "Limiter la largeur des onglets",
         restorePane: "Restaurer le panneau",
         closePane: "Fermer le panneau",
         exitFocusMode: "Quitter le mode concentration",

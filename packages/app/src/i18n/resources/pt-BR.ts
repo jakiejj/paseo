@@ -826,6 +826,8 @@ export const ptBR: TranslationResources = {
         preparingTerminalTooltip: "Preparando terminal...",
         newBrowser: "Novo navegador",
         maximizePane: "Maximizar painel",
+        fillTabRow: "Preencher a linha de abas",
+        capTabWidth: "Limitar a largura das abas",
         restorePane: "Restaurar painel",
         closePane: "Fechar painel",
         exitFocusMode: "Sair do modo de foco",

@@ -822,6 +822,8 @@ export const zhCN: TranslationResources = {
         preparingTerminalTooltip: "正在准备 Terminal...",
         newBrowser: "新建浏览器",
         maximizePane: "最大化窗格",
+        fillTabRow: "填满标签栏",
+        capTabWidth: "限制标签宽度",
         restorePane: "还原窗格",
         closePane: "关闭窗格",
         exitFocusMode: "退出专注模式",

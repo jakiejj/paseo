@@ -19,6 +19,13 @@ export interface WorkspaceTabLayoutMetrics {
   closeButtonWidth: number;
 }
 
+/**
+ * `capped`: each tab keeps its content width, up to `maxTabWidth`.
+ * `fill`: the tabs share the row evenly, with no upper cap. Only pointer layouts fill; a compact
+ * layout ignores this and keeps natural widths.
+ */
+export type WorkspaceTabWidthMode = "capped" | "fill";
+
 export interface WorkspaceTabLayoutInput {
   viewportWidth: number;
   tabLabelWidths: number[];
@@ -29,6 +36,7 @@ export interface WorkspaceTabLayoutInput {
    * narrow X beside the label is easy to hit by accident and the tab's long-press menu closes it.
    */
   compact: boolean;
+  widthMode?: WorkspaceTabWidthMode;
 }
 
 export interface WorkspaceTabLayoutItem {
@@ -99,6 +107,23 @@ export function computeWorkspaceTabLayout(
     ? naturalTotalWidth > availableTabsWidth
     : availableTabsWidth < minimumTotalWidth;
 
+  const toResult = (widths: number[]): WorkspaceTabLayoutResult => ({
+    items: widths.map((width) => ({
+      width,
+      showLabel: width > tabChromeWidth,
+    })),
+    closeButtonPolicy,
+    requiresHorizontalScrollFallback,
+  });
+
+  // Fill shares the row evenly and skips the max cap. When even the clickable minimum does not
+  // fit, the fallback above already scrolls at natural widths, so this branch only runs when every
+  // tab clears its minimum.
+  if (input.widthMode === "fill" && !input.compact && !requiresHorizontalScrollFallback) {
+    const evenWidth = Math.floor(availableTabsWidth / tabCount);
+    return toResult(input.tabLabelWidths.map(() => evenWidth));
+  }
+
   let resolvedWidths = naturalWidths;
   if (
     !requiresHorizontalScrollFallback &&
@@ -113,18 +138,11 @@ export function computeWorkspaceTabLayout(
     );
   }
 
-  const roundedWidths = resolvedWidths.map((width) =>
-    Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
+  return toResult(
+    resolvedWidths.map((width) =>
+      Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
+    ),
   );
-
-  return {
-    items: roundedWidths.map((width) => ({
-      width,
-      showLabel: width > tabChromeWidth,
-    })),
-    closeButtonPolicy,
-    requiresHorizontalScrollFallback,
-  };
 }
 
 export function selectWorkspaceChrome<Compact, Full>(input: {

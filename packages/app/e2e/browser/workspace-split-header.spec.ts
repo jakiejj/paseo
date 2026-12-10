@@ -1,7 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
+import {
+  clickNewChat,
+  gotoWorkspace,
+  pressDirectNewTabShortcut,
+} from "../support/helpers/launcher";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
@@ -115,4 +119,74 @@ test.describe("Workspace header with split panes", () => {
       await workspace.cleanup();
     }
   });
+});
+
+function tabRowWithWidthToggle(page: Page): Locator {
+  return page
+    .getByTestId("workspace-tabs-row")
+    .filter({ has: page.getByTestId("workspace-tab-width-toggle") })
+    .filter({ visible: true })
+    .first();
+}
+
+function tabChips(page: Page): Locator {
+  return tabRowWithWidthToggle(page).locator(
+    '[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-switcher"]):not([data-testid^="workspace-tab-width"]):not([data-testid*="-modified-"]):not([data-testid*="-tooltip-"]):not([data-testid*="-context"]):not([data-testid*="-close"])',
+  );
+}
+
+async function spreadOf(widths: Promise<number[]>): Promise<number> {
+  const values = await widths;
+  return values.length === 0 ? Number.POSITIVE_INFINITY : Math.max(...values) - Math.min(...values);
+}
+
+async function tabWidths(tabs: Locator): Promise<number[]> {
+  const count = await tabs.count();
+  const widths: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const box = await tabs.nth(index).boundingBox();
+    widths.push(Math.round(box?.width ?? 0));
+  }
+  return widths;
+}
+
+test("the tab width toggle fills the desktop tab row and keeps the choice across reloads", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const workspace = await seedWorkspace({ repoPrefix: "tab-width-toggle-" });
+  try {
+    await gotoWorkspace(page, workspace.workspaceId);
+    await waitForWorkspaceTabsVisible(page);
+    await clickNewChat(page);
+    await pressDirectNewTabShortcut(page, "t");
+    await pressDirectNewTabShortcut(page, "t");
+
+    const tabs = tabChips(page);
+    await expect.poll(() => tabs.count()).toBeGreaterThanOrEqual(2);
+    const toggle = visible(page, "workspace-tab-width-toggle");
+    const capped = await tabWidths(tabs);
+
+    await toggle.click();
+    await expect.poll(() => tabWidths(tabs)).not.toEqual(capped);
+    const filled = await tabWidths(tabs);
+    expect(Math.max(...filled) - Math.min(...filled)).toBeLessThanOrEqual(1);
+    expect(Math.min(...filled)).toBeGreaterThanOrEqual(64);
+    expect(filled[0]).toBeGreaterThan(capped[0]);
+
+    // Labels can change while the test runs, so the capped widths are not compared exactly. Capped
+    // tabs stop sharing one width and no tab exceeds the 260px cap.
+    await toggle.click();
+    await expect.poll(() => tabWidths(tabs)).not.toEqual(filled);
+    const cappedAgain = await tabWidths(tabs);
+    expect(Math.max(...cappedAgain)).toBeLessThanOrEqual(260);
+
+    await toggle.click();
+    await expect.poll(() => spreadOf(tabWidths(tabs))).toBeLessThanOrEqual(1);
+    await page.reload();
+    await waitForWorkspaceTabsVisible(page);
+    await expect.poll(() => spreadOf(tabWidths(tabChips(page)))).toBeLessThanOrEqual(1);
+  } finally {
+    await workspace.cleanup();
+  }
 });

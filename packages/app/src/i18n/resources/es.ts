@@ -828,6 +828,8 @@ export const es: TranslationResources = {
         preparingTerminalTooltip: "Preparando terminal...",
         newBrowser: "Nuevo navegador",
         maximizePane: "Maximizar panel",
+        fillTabRow: "Llenar la fila de pestañas",
+        capTabWidth: "Limitar el ancho de pestañas",
         restorePane: "Restaurar panel",
         closePane: "Cerrar panel",
         exitFocusMode: "Salir del modo de concentración",

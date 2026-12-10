@@ -822,6 +822,8 @@ export const ar: TranslationResources = {
         preparingTerminalTooltip: "جارٍ تحضير المحطة...",
         newBrowser: "متصفح جديد",
         maximizePane: "تكبير الجزء",
+        fillTabRow: "ملء صف علامات التبويب",
+        capTabWidth: "تحديد عرض علامات التبويب",
         restorePane: "استعادة الجزء",
         closePane: "إغلاق الجزء",
         exitFocusMode: "إنهاء وضع التركيز",

@@ -16,6 +16,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
+import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
 import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
@@ -95,6 +96,8 @@ import {
 } from "@/components/ui/horizontal-scroll-boundary";
 import { useSessionStore } from "@/stores/session-store";
 import { usePostUnarchiveRevealHold } from "@/screens/workspace/post-unarchive-reveal-holds";
+import { useSettings } from "@/hooks/use-settings";
+import type { WorkspaceTabWidthMode } from "@/screens/workspace/workspace-tab-layout";
 
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
@@ -106,6 +109,7 @@ const PANE_SPLIT_ACTIONS_RESERVED_WIDTH =
   PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING * 2 +
   PANE_SPLIT_ACTIONS_OUTER_MARGIN;
 const PANE_MAXIMIZE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + 1;
+const TAB_WIDTH_TOGGLE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + 1;
 // Chip geometry. `layoutMetrics` measures tabs from these same numbers, so a chip that changes
 // shape without changing them mis-measures and drops the row into the overflow-scroll fallback at
 // the wrong width. Keep them together.
@@ -141,6 +145,7 @@ const ThemedRows2 = withUnistyles(Rows2);
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const ThemedMaximize = withUnistyles(Maximize);
 const ThemedMinimize = withUnistyles(Minimize);
+const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const extraMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
@@ -283,6 +288,9 @@ function WorkspacePaneToolbarActions({
   onSplitRight,
   onSplitDown,
   onTogglePaneMaximized,
+  showTabWidthToggle,
+  tabWidthFill,
+  onToggleTabWidth,
 }: {
   panePanelKinds: PanePanelKinds;
   host: PaneHost;
@@ -297,6 +305,9 @@ function WorkspacePaneToolbarActions({
   onSplitRight?: () => void;
   onSplitDown?: () => void;
   onTogglePaneMaximized?: () => void;
+  showTabWidthToggle: boolean;
+  tabWidthFill: boolean;
+  onToggleTabWidth: () => void;
 }) {
   const { t } = useTranslation();
   const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
@@ -319,7 +330,8 @@ function WorkspacePaneToolbarActions({
     [splitDownKeys],
   );
   const maximizeActionVisible = showMaximizeAction && Boolean(onTogglePaneMaximized);
-  if (!showNewTabButton && !splitActionsVisible && !maximizeActionVisible) return null;
+  if (!showNewTabButton && !splitActionsVisible && !maximizeActionVisible && !showTabWidthToggle)
+    return null;
 
   return (
     <ToolbarControls style={styles.paneSplitActions}>
@@ -333,6 +345,20 @@ function WorkspacePaneToolbarActions({
           paneId={paneId}
           shortcutKeys={newTabShortcutKeys}
         />
+      ) : null}
+      {showTabWidthToggle ? (
+        <ToolbarButton
+          label={t(
+            tabWidthFill
+              ? "workspace.tabs.actions.capTabWidth"
+              : "workspace.tabs.actions.fillTabRow",
+          )}
+          selected={tabWidthFill}
+          testID="workspace-tab-width-toggle"
+          onPress={onToggleTabWidth}
+        >
+          <ThemedArrowLeftRight size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />
+        </ToolbarButton>
       ) : null}
       {maximizeActionVisible && onTogglePaneMaximized ? (
         <ToolbarButton
@@ -1028,6 +1054,22 @@ export function useWorkspaceNewTabKeyboardAction({
   useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
 }
 
+/**
+ * The fill toggle is a desktop pane control. Compact layouts never fill, and the explorer sidebar's
+ * rail stays capped so it does not compete with the pane rails for width.
+ */
+function useWorkspaceTabWidthToggle(input: { compact: boolean; host: PaneHost }) {
+  const savedWidthMode = useSettings((settings) => settings.workspaceTabWidth);
+  const { updateSettings } = useSettings();
+  const visible = !input.compact && input.host !== "explorer";
+  const fill = visible && savedWidthMode === "fill";
+  const widthMode: WorkspaceTabWidthMode = fill ? "fill" : "capped";
+  const toggle = useCallback(() => {
+    void updateSettings({ workspaceTabWidth: fill ? "capped" : "fill" });
+  }, [fill, updateSettings]);
+  return { visible, fill, widthMode, toggle };
+}
+
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
@@ -1125,6 +1167,12 @@ function ResolvedWorkspaceDesktopTabsRow({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
+  const {
+    visible: tabWidthToggleVisible,
+    fill: tabWidthFill,
+    widthMode: tabWidthMode,
+    toggle: handleToggleTabWidth,
+  } = useWorkspaceTabWidthToggle({ compact: isCompact, host });
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
@@ -1153,7 +1201,8 @@ function ResolvedWorkspaceDesktopTabsRow({
         DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH +
           (focusModeEnabled ? exitFocusModeWidth : 0) +
           (showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
-          (showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0),
+          (showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0) +
+          (tabWidthToggleVisible ? TAB_WIDTH_TOGGLE_ACTION_RESERVED_WIDTH : 0),
       ),
       rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
       tabGap: TAB_CHIP_GAP,
@@ -1164,7 +1213,13 @@ function ResolvedWorkspaceDesktopTabsRow({
       tabHorizontalPadding: TAB_CHIP_HORIZONTAL_PADDING,
       closeButtonWidth: TAB_CLOSE_BUTTON_RESERVED_WIDTH,
     }),
-    [exitFocusModeWidth, focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions],
+    [
+      exitFocusModeWidth,
+      focusModeEnabled,
+      showPaneMaximizeAction,
+      showPaneSplitActions,
+      tabWidthToggleVisible,
+    ],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1292,6 +1347,7 @@ function ResolvedWorkspaceDesktopTabsRow({
     viewportWidthOverride: tabsContainerWidth > 0 ? tabsContainerWidth : null,
     metrics: layoutMetrics,
     compact: isCompact,
+    widthMode: tabWidthMode,
   });
   const activeTabKey = useMemo(() => {
     const activeTab = displayedTabs.find((item) => item.isActive);
@@ -1503,6 +1559,9 @@ function ResolvedWorkspaceDesktopTabsRow({
         onSplitRight={onSplitRight}
         onSplitDown={onSplitDown}
         onTogglePaneMaximized={onTogglePaneMaximized}
+        showTabWidthToggle={tabWidthToggleVisible}
+        tabWidthFill={tabWidthFill}
+        onToggleTabWidth={handleToggleTabWidth}
       />
     </View>
   );

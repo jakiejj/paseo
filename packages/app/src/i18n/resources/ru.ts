@@ -828,6 +828,8 @@ export const ru: TranslationResources = {
         preparingTerminalTooltip: "Подготовка терминала...",
         newBrowser: "Новый браузер",
         maximizePane: "Развернуть панель",
+        fillTabRow: "Растянуть строку вкладок",
+        capTabWidth: "Ограничить ширину вкладок",
         restorePane: "Восстановить панель",
         closePane: "Закрыть панель",
         exitFocusMode: "Выйти из режима фокусировки",

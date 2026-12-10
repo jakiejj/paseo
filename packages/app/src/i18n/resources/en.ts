@@ -821,6 +821,8 @@ export const en = {
         preparingTerminalTooltip: "Preparing terminal...",
         newBrowser: "New browser",
         maximizePane: "Maximize pane",
+        fillTabRow: "Fill tab row",
+        capTabWidth: "Cap tab width",
         restorePane: "Restore pane",
         closePane: "Close pane",
         exitFocusMode: "Exit focus mode",

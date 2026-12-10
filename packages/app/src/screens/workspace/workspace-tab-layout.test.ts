@@ -175,6 +175,87 @@ describe("computeWorkspaceTabLayout", () => {
   });
 });
 
+describe("computeWorkspaceTabLayout width modes", () => {
+  it("caps tabs at their content width in capped mode", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabLabelWidths: [280, 280, 280],
+      metrics,
+      compact: false,
+      widthMode: "capped",
+    });
+
+    expect(result.items.map((item) => item.width)).toEqual([160, 160, 160]);
+  });
+
+  it("splits the row evenly in fill mode and ignores the max cap", () => {
+    // 1200 - 120 reserved - 24 row padding = 1056 for the tabs, so 3 tabs get 352 each.
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabLabelWidths: [56, 70, 280],
+      metrics,
+      compact: false,
+      widthMode: "fill",
+    });
+
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+    expect(result.items.map((item) => item.width)).toEqual([352, 352, 352]);
+    expect(result.items.every((item) => item.showLabel)).toBe(true);
+  });
+
+  it("fills a single tab to the whole row", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabLabelWidths: [105],
+      metrics,
+      compact: false,
+      widthMode: "fill",
+    });
+
+    expect(result.items.map((item) => item.width)).toEqual([1064]);
+  });
+
+  it("holds the 64px minimum in fill mode at the exact fit boundary", () => {
+    // 404 - 120 reserved - 16 row padding - 12 gaps = 256, exactly four tabs at 64px. This is the
+    // boundary where the minimum still fits.
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 404,
+      tabLabelWidths: [98, 98, 98, 98],
+      metrics,
+      compact: false,
+      widthMode: "fill",
+    });
+
+    expect(result.requiresHorizontalScrollFallback).toBe(false);
+    expect(result.items.map((item) => item.width)).toEqual([64, 64, 64, 64]);
+  });
+
+  it("scrolls at natural widths in fill mode when even the minimum does not fit", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 403,
+      tabLabelWidths: [98, 98, 98, 98],
+      metrics,
+      compact: false,
+      widthMode: "fill",
+    });
+
+    expect(result.requiresHorizontalScrollFallback).toBe(true);
+    expect(result.items.map((item) => item.width)).toEqual([132, 132, 132, 132]);
+  });
+
+  it("keeps natural widths on compact layouts even when fill is requested", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 600,
+      tabLabelWidths: [56, 70, 49],
+      metrics,
+      compact: true,
+      widthMode: "fill",
+    });
+
+    expect(result.items.map((item) => item.width)).toEqual([90, 104, 83]);
+  });
+});
+
 describe("retainWorkspaceTabMeasuredWidth", () => {
   it("retains the last usable width while a retained panel is hidden", () => {
     expect(retainWorkspaceTabMeasuredWidth(720, 0)).toBe(720);

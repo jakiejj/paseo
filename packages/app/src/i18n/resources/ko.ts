@@ -824,6 +824,8 @@ export const ko: TranslationResources = {
         preparingTerminalTooltip: "터미널 준비 중...",
         newBrowser: "새 브라우저",
         maximizePane: "창 최대화",
+        fillTabRow: "탭 행 채우기",
+        capTabWidth: "탭 너비 제한",
         restorePane: "창 복원",
         closePane: "창 닫기",
         exitFocusMode: "집중 모드 종료",
