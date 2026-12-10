@@ -2965,6 +2965,7 @@ export const zhCN: TranslationResources = {
       providers: {
         local: "本地",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "音色",
       save: "保存",
@@ -2999,6 +3000,12 @@ export const zhCN: TranslationResources = {
         missingKey: "缺少 API 密钥",
         baseUrl: "基础 URL",
         baseUrlHint: "用于兼容 OpenAI 的服务器。留空则使用 OpenAI。",
+      },
+      groq: {
+        apiKey: "API 密钥",
+        keySet: "使用此主机的 Groq API 密钥",
+        keyNotSet: "此主机没有 Groq API 密钥。请在此主机的守护进程设置中设置。",
+        missingKey: "缺少 API 密钥",
       },
       models: {
         loading: "正在加载模型...",

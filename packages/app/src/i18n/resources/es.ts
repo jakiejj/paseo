@@ -3062,6 +3062,7 @@ export const es: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "Voz",
       save: "Guardar",
@@ -3096,6 +3097,13 @@ export const es: TranslationResources = {
         missingKey: "Falta la clave de API",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatibles con OpenAI. Déjala vacía para usar OpenAI.",
+      },
+      groq: {
+        apiKey: "Clave de API",
+        keySet: "Usa la clave de API de Groq de este host",
+        keyNotSet:
+          "Este host no tiene clave de API de Groq. Configúrala en los ajustes de Daemon de este host.",
+        missingKey: "Falta la clave de API",
       },
       models: {
         loading: "Cargando modelos...",

@@ -3038,6 +3038,7 @@ export const ar: TranslationResources = {
       providers: {
         local: "محلي",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "الصوت",
       save: "حفظ",
@@ -3072,6 +3073,12 @@ export const ar: TranslationResources = {
         missingKey: "مفتاح API مفقود",
         baseUrl: "عنوان URL الأساسي",
         baseUrlHint: "للخوادم المتوافقة مع OpenAI. اتركه فارغًا لاستخدام OpenAI.",
+      },
+      groq: {
+        apiKey: "مفتاح API",
+        keySet: "يستخدم مفتاح Groq API الخاص بهذا المضيف",
+        keyNotSet: "لا يوجد مفتاح Groq API على هذا المضيف. اضبطه في إعدادات الخدمة لهذا المضيف.",
+        missingKey: "مفتاح API مفقود",
       },
       models: {
         loading: "جارٍ تحميل النماذج...",

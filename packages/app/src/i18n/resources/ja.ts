@@ -3031,6 +3031,7 @@ export const ja: TranslationResources = {
       providers: {
         local: "ローカル",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "ボイス",
       save: "保存",
@@ -3065,6 +3066,13 @@ export const ja: TranslationResources = {
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",
+      },
+      groq: {
+        apiKey: "API キー",
+        keySet: "このホストの Groq API キーを使います",
+        keyNotSet:
+          "このホストには Groq API キーがありません。このホストのデーモン設定で設定してください。",
+        missingKey: "API キーがありません",
       },
       models: {
         loading: "モデルを読み込み中...",

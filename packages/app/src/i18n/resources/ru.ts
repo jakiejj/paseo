@@ -3049,6 +3049,7 @@ export const ru: TranslationResources = {
       providers: {
         local: "Локально",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "Голос",
       save: "Сохранить",
@@ -3084,6 +3085,13 @@ export const ru: TranslationResources = {
         baseUrl: "Базовый URL",
         baseUrlHint:
           "Для серверов, совместимых с OpenAI. Оставьте пустым, чтобы использовать OpenAI.",
+      },
+      groq: {
+        apiKey: "API-ключ",
+        keySet: "Использует API-ключ Groq этого хоста",
+        keyNotSet:
+          "На этом хосте нет API-ключа Groq. Задайте его в настройках «Демон» этого хоста.",
+        missingKey: "Нет API-ключа",
       },
       models: {
         loading: "Загрузка моделей...",

@@ -7,10 +7,8 @@ import type {
 // What the Voice page needs to know about speech providers and models, kept free of React
 // so the option lists and model states are testable on their own.
 
-export type SpeechProvider = "local" | "openai";
+export type SpeechProvider = "local" | "openai" | "groq";
 export type SpeechModelKind = "stt" | "tts";
-
-export const SPEECH_PROVIDERS: readonly SpeechProvider[] = ["local", "openai"];
 
 // The three places that use speech. Each carries its own provider settings in config.json
 // under `features.<site>`.
@@ -21,6 +19,24 @@ export const SPEECH_SITE_KIND: Record<SpeechSiteId, SpeechModelKind> = {
   "voiceMode.stt": "stt",
   "voiceMode.tts": "tts",
 };
+
+/** What the host offers beyond local and OpenAI, from its server info `features`. */
+export interface SpeechHostFeatures {
+  /** Groq for voice mode text-to-speech, on the host's own Groq key. Only Rust hosts set it. */
+  groqTextToSpeech: boolean;
+}
+
+// Groq is only a text-to-speech engine for voice mode.
+function siteOffersGroq(siteId: SpeechSiteId, host: SpeechHostFeatures): boolean {
+  return host.groqTextToSpeech && siteId === "voiceMode.tts";
+}
+
+export function getSpeechProviders(
+  siteId: SpeechSiteId,
+  host: SpeechHostFeatures,
+): readonly SpeechProvider[] {
+  return siteOffersGroq(siteId, host) ? ["local", "openai", "groq"] : ["local", "openai"];
+}
 
 /** The config path the daemon names in `envOverrides` for a field of a site. */
 export function speechSiteFieldPath(siteId: SpeechSiteId, field: string): string {
@@ -38,22 +54,30 @@ export type SpeechSite =
       language?: string;
       voice?: string;
     }
+  // The key is the host's Groq key, set outside these settings; `hasApiKey` says whether it is set.
+  | { provider: "groq"; hasApiKey: boolean; model?: string; voice?: string }
   | { provider: "unknown"; id: string };
 
 type SpeechSiteSettings = SpeechSettings["dictation"]["stt"] | SpeechSettings["voiceMode"]["tts"];
 
-export function getSpeechSite(features: SpeechSettings, siteId: SpeechSiteId): SpeechSite {
+export function getSpeechSite(
+  features: SpeechSettings,
+  siteId: SpeechSiteId,
+  host: SpeechHostFeatures,
+): SpeechSite {
+  const groq = siteOffersGroq(siteId, host);
   switch (siteId) {
     case "dictation.stt":
-      return toSpeechSite(features.dictation.stt);
+      return toSpeechSite(features.dictation.stt, groq);
     case "voiceMode.stt":
-      return toSpeechSite(features.voiceMode.stt);
+      return toSpeechSite(features.voiceMode.stt, groq);
     case "voiceMode.tts":
-      return toSpeechSite(features.voiceMode.tts);
+      return toSpeechSite(features.voiceMode.tts, groq);
   }
 }
 
-function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
+// A Groq site on a host or site that does not offer Groq stays an unknown provider.
+function toSpeechSite(settings: SpeechSiteSettings, groq: boolean): SpeechSite {
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
   if (settings.provider === "local")
     return { provider: "local", model: text(settings.model), language: text(settings.language) };
@@ -64,6 +88,14 @@ function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
       baseUrl: text(settings.baseUrl),
       model: text(settings.model),
       language: text(settings.language),
+      voice: text(settings.voice),
+    };
+  }
+  if (settings.provider === "groq" && groq) {
+    return {
+      provider: "groq",
+      hasApiKey: settings.hasApiKey === true,
+      model: text(settings.model),
       voice: text(settings.voice),
     };
   }
@@ -142,6 +174,55 @@ export function buildOpenAiVoiceOptions(selected: string): SpeechModelOption[] {
   );
 }
 
+// Groq's voices depend on the model. A saved id outside these lists is still shown as an option.
+const GROQ_MODELS: readonly { id: string; voices: readonly string[]; defaultVoice: string }[] = [
+  {
+    id: "canopylabs/orpheus-v1-english",
+    voices: ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
+    defaultVoice: "troy",
+  },
+  {
+    id: "canopylabs/orpheus-arabic-saudi",
+    voices: ["abdullah", "fahad", "sultan", "lulwa", "noura", "aisha"],
+    defaultVoice: "abdullah",
+  },
+];
+const DEFAULT_GROQ_MODEL = "canopylabs/orpheus-v1-english";
+
+function groqModel(model: string) {
+  return GROQ_MODELS.find((entry) => entry.id === model);
+}
+
+export function resolveGroqModel(model: string | undefined): string {
+  return model ?? DEFAULT_GROQ_MODEL;
+}
+
+export function buildGroqModelOptions(selected: string): SpeechModelOption[] {
+  return withSelected(
+    GROQ_MODELS.map((entry) => ({ value: entry.id, label: entry.id })),
+    selected,
+  );
+}
+
+/** The saved voice, or the model's default; empty for a model this list does not know. */
+export function resolveGroqVoice(model: string, voice: string | undefined): string {
+  return voice ?? groqModel(model)?.defaultVoice ?? "";
+}
+
+/** The voice to keep when the model changes: the current one if the new model has it. */
+export function groqVoiceForModel(model: string, voice: string): string {
+  const entry = groqModel(model);
+  if (!entry || entry.voices.includes(voice)) return voice;
+  return entry.defaultVoice;
+}
+
+export function buildGroqVoiceOptions(model: string, selected: string): SpeechModelOption[] {
+  return withSelected(
+    (groqModel(model)?.voices ?? []).map((voice) => ({ value: voice, label: voice })),
+    selected,
+  );
+}
+
 function withSelected(options: SpeechModelOption[], selected: string): SpeechModelOption[] {
   if (!selected || options.some((option) => option.value === selected)) return options;
   return [...options, { value: selected, label: selected }];
@@ -151,6 +232,7 @@ function withSelected(options: SpeechModelOption[], selected: string): SpeechMod
 export type SpeechSiteSummary =
   | { kind: "local"; model: string | null }
   | { kind: "openai"; model: string; missingKey: boolean }
+  | { kind: "groq"; model: string; missingKey: boolean }
   | { kind: "unknown"; provider: string };
 
 export function summarizeSpeechSite(input: {
@@ -172,6 +254,8 @@ export function summarizeSpeechSite(input: {
         model: resolveOpenAiModel(kind, site.model),
         missingKey: !site.hasApiKey && !input.envOverrides[speechSiteFieldPath(siteId, "apiKey")],
       };
+    case "groq":
+      return { kind: "groq", model: resolveGroqModel(site.model), missingKey: !site.hasApiKey };
     case "unknown":
       return { kind: "unknown", provider: site.id };
   }

@@ -171,4 +171,72 @@ describe("speech provider form", () => {
       voiceMode: { tts: { provider: "openai", apiKey: "sk-test", voice: "nova" } },
     });
   });
+
+  it("switches voice mode speaking to Groq with a model and voice", async () => {
+    const form = open({ siteId: "voiceMode.tts" });
+    form.setProvider("groq");
+    expect(form.getState()).toMatchObject({
+      hasGroqKey: false,
+      groqModel: "canopylabs/orpheus-v1-english",
+      groqVoice: "troy",
+      canSave: true,
+    });
+    expect(await savedPatch(form)).toEqual({ voiceMode: { tts: { provider: "groq" } } });
+
+    const picked = open({ siteId: "voiceMode.tts" });
+    picked.setProvider("groq");
+    picked.setGroqModel("canopylabs/orpheus-arabic-saudi");
+    expect(picked.getState().groqVoice).toBe("abdullah");
+    picked.setGroqVoice("noura");
+    expect(await savedPatch(picked)).toEqual({
+      voiceMode: {
+        tts: { provider: "groq", model: "canopylabs/orpheus-arabic-saudi", voice: "noura" },
+      },
+    });
+  });
+
+  it("re-saves a Groq site with only the changed fields", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "groq", hasApiKey: true, voice: "diana" },
+    });
+    expect(form.getState()).toMatchObject({
+      hasGroqKey: true,
+      groqModel: "canopylabs/orpheus-v1-english",
+      groqVoice: "diana",
+      canSave: false,
+    });
+    form.setGroqModel("canopylabs/orpheus-v1-english");
+    expect(form.getState().canSave).toBe(false);
+
+    form.setGroqVoice("autumn");
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "groq", voice: "autumn" } },
+    });
+  });
+
+  it("keeps an env-controlled Groq voice when the model changes", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "groq", hasApiKey: true },
+      envOverrides: { "features.voiceMode.tts.voice": "PASEO_VOICE_TTS_VOICE" },
+    });
+    form.setGroqModel("canopylabs/orpheus-arabic-saudi");
+    expect(form.getState().groqVoice).toBe("troy");
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "groq", model: "canopylabs/orpheus-arabic-saudi" } },
+    });
+  });
+
+  it("switches a Groq site back to OpenAI without Groq fields", async () => {
+    const form = open({
+      siteId: "voiceMode.tts",
+      site: { provider: "groq", hasApiKey: true, model: "canopylabs/orpheus-arabic-saudi" },
+    });
+    form.setProvider("openai");
+    form.setApiKey("sk-test");
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { tts: { provider: "openai", apiKey: "sk-test" } },
+    });
+  });
 });

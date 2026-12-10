@@ -1247,6 +1247,26 @@ describe("terminals and uploads", () => {
       reason: "Voice mode is not supported by this host",
     });
     expect(info.features?.speechSettings).toBeUndefined();
+    expect((info.features as Record<string, unknown>)?.groqTextToSpeech).toBeUndefined();
+  });
+
+  it("offers Groq text-to-speech only when the host lists speech.groq", async () => {
+    daemon.capabilities = ["speech", "speech.groq"];
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["speech", "speech.groq"],
+    }));
+    daemon.methods.set("speech.readiness", () => ({
+      realtimeVoice: { enabled: false, available: false, reasonCode: "disabled", message: "off" },
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.speechSettings === true);
+    const features = c.getLastServerInfoMessage()!.features as Record<string, unknown>;
+    expect(features.groqTextToSpeech).toBe(true);
   });
 
   it("reads and patches speech settings through the daemon config", async () => {

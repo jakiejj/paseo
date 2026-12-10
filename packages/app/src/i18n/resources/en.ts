@@ -3155,6 +3155,7 @@ export const en = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "Voice",
       save: "Save",
@@ -3189,6 +3190,12 @@ export const en = {
         missingKey: "API key missing",
         baseUrl: "Base URL",
         baseUrlHint: "For OpenAI-compatible servers. Leave empty to use OpenAI.",
+      },
+      groq: {
+        apiKey: "API key",
+        keySet: "Uses this host's Groq API key",
+        keyNotSet: "This host has no Groq API key. Set it in this host's Daemon settings.",
+        missingKey: "API key missing",
       },
       models: {
         loading: "Loading models...",

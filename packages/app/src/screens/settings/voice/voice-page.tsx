@@ -17,11 +17,14 @@ import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useRustHostFeature } from "@/rust-host/client";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
+  getSpeechProviders,
   getSpeechSite,
   summarizeSpeechSite,
+  type SpeechHostFeatures,
   type SpeechSiteId,
   type SpeechSiteSummary,
 } from "./voice-settings";
@@ -45,6 +48,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
+  const groqTextToSpeech = useRustHostFeature(serverId, "groqTextToSpeech");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
@@ -101,20 +105,21 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
     );
   }
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
+  const host: SpeechHostFeatures = { groqTextToSpeech };
   const siteRow = (siteId: SpeechSiteId, label: string) => (
     <SpeechSiteRow
       siteId={siteId}
       label={label}
       summary={summarizeSpeechSite({
         siteId,
-        site: getSpeechSite(features, siteId),
+        site: getSpeechSite(features, siteId, host),
         envOverrides,
         localModels: localModels.models,
       })}
       onOpen={openSheet}
     />
   );
-  const sheetSite = sheet ? getSpeechSite(features, sheet.siteId) : null;
+  const sheetSite = sheet ? getSpeechSite(features, sheet.siteId, host) : null;
 
   return (
     <View testID="voice-settings">
@@ -151,6 +156,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         <SpeechProviderSheet
           key={sheet.openCount}
           title={siteLabel(t, sheet.siteId)}
+          providers={getSpeechProviders(sheet.siteId, host)}
           siteId={sheet.siteId}
           site={sheetSite}
           envOverrides={envOverrides}
@@ -235,6 +241,10 @@ function summaryLabel(t: TFunction, summary: SpeechSiteSummary): string {
     case "openai":
       return `${t("settings.voice.providers.openai")} · ${
         summary.missingKey ? t("settings.voice.openai.missingKey") : summary.model
+      }`;
+    case "groq":
+      return `${t("settings.voice.providers.groq")} · ${
+        summary.missingKey ? t("settings.voice.groq.missingKey") : summary.model
       }`;
     case "unknown":
       return t("settings.voice.unknownProvider", { provider: summary.provider });

@@ -2,6 +2,9 @@ import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas"
 import {
   SPEECH_SITE_KIND,
   buildSpeechSitePatch,
+  groqVoiceForModel,
+  resolveGroqModel,
+  resolveGroqVoice,
   resolveOpenAiModel,
   resolveOpenAiVoice,
   speechSiteFieldPath,
@@ -51,6 +54,10 @@ export interface SpeechProviderFormState {
   openAiModel: string;
   language: string;
   voice: string;
+  /** Whether the host's Groq key is set; Groq has no key of its own in these settings. */
+  hasGroqKey: boolean;
+  groqModel: string;
+  groqVoice: string;
   fields: Record<SpeechProviderField, SpeechProviderFieldSource>;
   saving: boolean;
   canSave: boolean;
@@ -72,6 +79,9 @@ export interface SpeechProviderFormModel {
   setOpenAiModel: (value: string) => void;
   setLanguage: (value: string) => void;
   setVoice: (value: string) => void;
+  /** Also moves the voice to the new model's default when the model does not have it. */
+  setGroqModel: (value: string) => void;
+  setGroqVoice: (value: string) => void;
   /** Sends the changed fields through `save`; the inputs survive a failed save. */
   save: (
     save: (patch: SpeechSettingsPatch) => Promise<unknown>,
@@ -82,6 +92,11 @@ interface OpenAiValues {
   baseUrl: string;
   openAiModel: string;
   voice: string;
+}
+
+interface GroqValues {
+  groqModel: string;
+  groqVoice: string;
 }
 
 export function openSpeechProviderForm(
@@ -95,7 +110,13 @@ export function openSpeechProviderForm(
     openAiModel: resolveOpenAiModel(kind, savedOpenAi?.model),
     voice: resolveOpenAiVoice(savedOpenAi?.voice),
   };
-  const initialLanguage = site.language ?? "";
+  const savedGroq = site.provider === "groq" ? site : undefined;
+  const initialGroqModel = resolveGroqModel(savedGroq?.model);
+  const initialGroq: GroqValues = {
+    groqModel: initialGroqModel,
+    groqVoice: resolveGroqVoice(initialGroqModel, savedGroq?.voice),
+  };
+  const initialLanguage = site.provider === "groq" ? "" : (site.language ?? "");
   // The daemon reports env vars for the provider that is in effect, so they only describe the
   // provider-specific fields while that provider is selected. Language applies to either STT provider.
   const savedFields = buildFieldSources(siteId, envOverrides);
@@ -116,6 +137,8 @@ export function openSpeechProviderForm(
     hasSavedApiKey: savedOpenAi?.hasApiKey ?? false,
     ...initialOpenAi,
     language: initialLanguage,
+    hasGroqKey: savedGroq?.hasApiKey ?? false,
+    ...initialGroq,
     fields: savedFields,
     saving: false,
     canSave: false,
@@ -135,6 +158,7 @@ export function openSpeechProviderForm(
     if (next.provider === "local") {
       return next.localModel !== null && next.localModel !== next.savedLocalModel;
     }
+    if (next.provider === "groq") return changedGroqFields(next).length > 0;
     return next.apiKey.trim().length > 0 || changedOpenAiFields(next).length > 0;
   }
 
@@ -142,6 +166,11 @@ export function openSpeechProviderForm(
     const keys: (keyof OpenAiValues)[] =
       kind === "stt" ? ["baseUrl", "openAiModel"] : ["baseUrl", "openAiModel", "voice"];
     return keys.filter((key) => next[key].trim() !== initialOpenAi[key]);
+  }
+
+  function changedGroqFields(next: SpeechProviderFormState): (keyof GroqValues)[] {
+    const keys: (keyof GroqValues)[] = ["groqModel", "groqVoice"];
+    return keys.filter((key) => next[key].trim() !== initialGroq[key]);
   }
 
   function buildSitePatch(next: SpeechProviderFormState): SpeechSitePatch {
@@ -160,6 +189,15 @@ export function openSpeechProviderForm(
           ? { model: next.localModel }
           : {}),
       };
+    }
+    if (next.provider === "groq") {
+      const patch: Record<string, string | null> = { provider: "groq" };
+      for (const key of changedGroqFields(next)) {
+        const field = key === "groqModel" ? "model" : "voice";
+        if (next.fields[field].readOnly) continue;
+        patch[field] = next[key].trim() || null;
+      }
+      return patch as SpeechSitePatch;
     }
     const patch: Record<string, string | null> = { provider: "openai", ...languagePatch };
     const apiKey = next.apiKey.trim();
@@ -206,6 +244,16 @@ export function openSpeechProviderForm(
     setOpenAiModel: (openAiModel) => edit({ openAiModel }),
     setLanguage: (language) => edit({ language }),
     setVoice: (voice) => edit({ voice }),
+    setGroqModel: (groqModel) => {
+      if (state.fields.model.readOnly) return;
+      const groqVoice = state.fields.voice.readOnly
+        ? state.groqVoice
+        : groqVoiceForModel(groqModel, state.groqVoice);
+      edit({ groqModel, groqVoice });
+    },
+    setGroqVoice: (groqVoice) => {
+      if (!state.fields.voice.readOnly) edit({ groqVoice });
+    },
     async save(save) {
       if (!state.canSave) return { status: "skipped" };
       const patch = buildSpeechSitePatch(siteId, buildSitePatch(state));

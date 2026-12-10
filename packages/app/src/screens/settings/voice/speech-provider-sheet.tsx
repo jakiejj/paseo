@@ -44,7 +44,8 @@ import {
   type SpeechProviderFormState,
 } from "./speech-provider-form";
 import {
-  SPEECH_PROVIDERS,
+  buildGroqModelOptions,
+  buildGroqVoiceOptions,
   buildOpenAiModelOptions,
   buildOpenAiVoiceOptions,
   formatLanguages,
@@ -59,6 +60,8 @@ const ThemedCheck = withUnistyles(Check);
 
 export interface SpeechProviderSheetProps extends SpeechProviderFormSnapshot {
   title: string;
+  /** The providers this site can switch to on this host; see `getSpeechProviders`. */
+  providers: readonly SpeechProvider[];
   localModels: LocalSpeechModels;
   visible: boolean;
   onClose: () => void;
@@ -80,6 +83,7 @@ function useSpeechProviderForm(snapshot: SpeechProviderFormSnapshot): SpeechProv
 /** One speech site's provider and that provider's settings. Mount it fresh for each open. */
 export function SpeechProviderSheet({
   title,
+  providers,
   siteId,
   site,
   envOverrides,
@@ -141,9 +145,21 @@ export function SpeechProviderSheet({
       testID="voice-provider-sheet"
     >
       <SettingsCard>
-        <ProviderRow state={state} model={model} />
+        <ProviderRow state={state} model={model} providers={providers} />
       </SettingsCard>
-      {state.provider === "local" ? (
+      <ProviderFields state={state} model={model} localModels={localModels} />
+    </AdaptiveModalSheet>
+  );
+}
+
+function ProviderFields({
+  state,
+  model,
+  localModels,
+}: FormProps & { localModels: LocalSpeechModels }) {
+  switch (state.provider) {
+    case "local":
+      return (
         <>
           {state.kind === "stt" ? (
             <SettingsCard>
@@ -152,11 +168,12 @@ export function SpeechProviderSheet({
           ) : null}
           <LocalModelList state={state} model={model} localModels={localModels} />
         </>
-      ) : (
-        <OpenAiFields state={state} model={model} />
-      )}
-    </AdaptiveModalSheet>
-  );
+      );
+    case "openai":
+      return <OpenAiFields state={state} model={model} />;
+    case "groq":
+      return <GroqFields state={state} model={model} />;
+  }
 }
 
 interface FormProps {
@@ -168,17 +185,21 @@ function setByHint(t: TFunction, source: SpeechProviderFieldSource): string | un
   return source.envVar ? t("settings.voice.setBy", { name: source.envVar }) : undefined;
 }
 
-function ProviderRow({ state, model }: FormProps) {
+function ProviderRow({
+  state,
+  model,
+  providers,
+}: FormProps & { providers: readonly SpeechProvider[] }) {
   const { t } = useTranslation();
   const source = state.fields.provider;
   const options = useMemo(
     () =>
-      SPEECH_PROVIDERS.map((provider) => ({
+      providers.map((provider) => ({
         value: provider,
         label: t(`settings.voice.providers.${provider}`),
         disabled: source.readOnly,
       })),
-    [source.readOnly, t],
+    [providers, source.readOnly, t],
   );
   return (
     <SettingsRow label={t("settings.voice.provider")} hint={setByHint(t, source)}>
@@ -279,6 +300,45 @@ function OpenAiFields({ state, model }: FormProps) {
           disabled={state.fields.voice.readOnly}
         />
       )}
+    </SettingsCard>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Groq: text-to-speech only, on the host's Groq key
+// ---------------------------------------------------------------------------
+
+function GroqFields({ state, model }: FormProps) {
+  const { t } = useTranslation();
+  const modelOptions = useMemo(() => buildGroqModelOptions(state.groqModel), [state.groqModel]);
+  const voiceOptions = useMemo(
+    () => buildGroqVoiceOptions(state.groqModel, state.groqVoice),
+    [state.groqModel, state.groqVoice],
+  );
+
+  return (
+    <SettingsCard>
+      <SettingsRow
+        label={t("settings.voice.groq.apiKey")}
+        hint={state.hasGroqKey ? t("settings.voice.groq.keySet") : undefined}
+        error={state.hasGroqKey ? null : t("settings.voice.groq.keyNotSet")}
+      />
+      <SettingsSelect
+        label={t("settings.voice.model")}
+        hint={setByHint(t, state.fields.model)}
+        value={state.groqModel}
+        options={modelOptions}
+        onValueChange={model.setGroqModel}
+        disabled={state.fields.model.readOnly}
+      />
+      <SettingsSelect
+        label={t("settings.voice.voice")}
+        hint={setByHint(t, state.fields.voice)}
+        value={state.groqVoice}
+        options={voiceOptions}
+        onValueChange={model.setGroqVoice}
+        disabled={state.fields.voice.readOnly}
+      />
     </SettingsCard>
   );
 }

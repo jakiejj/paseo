@@ -3077,6 +3077,7 @@ export const ko: TranslationResources = {
       providers: {
         local: "로컬",
         openai: "OpenAI",
+        groq: "Groq",
       },
       voice: "목소리",
       save: "저장",
@@ -3111,6 +3112,12 @@ export const ko: TranslationResources = {
         missingKey: "API 키 없음",
         baseUrl: "기본 URL",
         baseUrlHint: "OpenAI 호환 서버용입니다. OpenAI를 사용하려면 비워 두세요.",
+      },
+      groq: {
+        apiKey: "API 키",
+        keySet: "이 호스트의 Groq API 키를 사용합니다",
+        keyNotSet: "이 호스트에 Groq API 키가 없습니다. 이 호스트의 데몬 설정에서 설정하세요.",
+        missingKey: "API 키 없음",
       },
       models: {
         loading: "모델을 불러오는 중...",
