@@ -43,7 +43,9 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
     safeAreaBottom: insets.bottom,
     contentSpacing: SPACING[4],
   }).restingPadding;
-  const placement = useMemo(() => ({ bottom }), [bottom]);
+  // Held sideways, a phone's rounded corner or notch can sit at the right edge.
+  const right = SPACING[4] + insets.right;
+  const placement = useMemo(() => ({ bottom, right }), [bottom, right]);
   // The dependencies let web builds without the worklets plugin subscribe to the shared values.
   const fade = useAnimatedStyle(
     () => ({
@@ -138,7 +140,7 @@ function PillFill({
 // Plain React Native styles: Reanimated animates these nodes, which must not carry theme-driven
 // Unistyles (docs/unistyles.md).
 const pillLayout = RNStyleSheet.create({
-  frame: { position: "absolute", right: SPACING[4] },
+  frame: { position: "absolute" },
   fill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
 });
 

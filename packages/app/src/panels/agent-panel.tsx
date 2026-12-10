@@ -119,6 +119,7 @@ import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { ComposerAutoHideProvider, ComposerAutoHideTrackLayer } from "@/composer/auto-hide";
 import { ComposerAutoHidePill } from "@/composer/auto-hide/pill";
+import { useIsComposerAutoHideSurface } from "@/composer/auto-hide/surface";
 import { useActionHandler } from "@/actions";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
@@ -1584,6 +1585,7 @@ function ChatSurface({
   reservesTrack: boolean;
 }) {
   const isCompact = useIsCompactFormFactor();
+  const isPhone = useIsComposerAutoHideSurface();
   const isAutoHideOn = useSettings((settings) => settings.composerAutoHide);
   const pillTransparency = useSettings((settings) => settings.composerPillTransparency);
   const isWaitingForUserInput = useSessionStore((state) =>
@@ -1593,7 +1595,7 @@ function ChatSurface({
   // closes everything the chat opened.
   return (
     <ComposerAutoHideProvider
-      enabled={isCompact && isAutoHideOn && canAutoHideComposer}
+      enabled={isPhone && isAutoHideOn && canAutoHideComposer}
       needsInput={isWaitingForUserInput}
       trackClearance={reservesTrack ? resolveComposerTrackControlClearance(isCompact) : 0}
       pillTransparency={pillTransparency}

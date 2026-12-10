@@ -11,6 +11,14 @@ import {
 } from "../support/helpers/timeline-pagination";
 
 const PHONE = { width: 390, height: 844 };
+const PHONE_SIDEWAYS = { width: 844, height: 390 };
+const TABLET_SIDEWAYS = { width: 1180, height: 820 };
+
+function viewportHeight(page: Page): number {
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("the page has no viewport");
+  return viewport.height;
+}
 
 function composerSlot(page: Page) {
   return page.getByTestId("composer-auto-hide-slot").filter({ visible: true }).first();
@@ -30,7 +38,7 @@ async function readOpacity(page: Page, testId: string): Promise<number> {
 }
 
 async function expectComposerHidden(page: Page) {
-  await expect.poll(() => readComposerTop(page)).toBeGreaterThanOrEqual(PHONE.height);
+  await expect.poll(() => readComposerTop(page)).toBeGreaterThanOrEqual(viewportHeight(page));
   // Solid glyphs and label over fills that are 75% transparent.
   await expect.poll(() => readOpacity(page, "composer-auto-hide-pill")).toBe(1);
   await expect.poll(() => readOpacity(page, "composer-auto-hide-pill-fill")).toBeCloseTo(0.25, 2);
@@ -48,7 +56,7 @@ async function readComposerPaintedOpacity(page: Page): Promise<number> {
 }
 
 async function expectComposerShown(page: Page) {
-  await expect.poll(() => readComposerTop(page)).toBeLessThan(PHONE.height - 60);
+  await expect.poll(() => readComposerTop(page)).toBeLessThan(viewportHeight(page) - 60);
   // The pill's transparency never reaches the expanded composer.
   expect(await readComposerPaintedOpacity(page)).toBe(1);
   await expect.poll(() => readOpacity(page, "composer-auto-hide-pill")).toBe(0);
@@ -131,4 +139,70 @@ test("a phone chat slides its composer away while reading back and returns it fr
   } finally {
     await chat.cleanup();
   }
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("a phone held sideways hides its composer and returns to the latest from the pill", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(240_000);
+    const chat = await seedLongMockAgentTimeline({ turns: 16 });
+
+    try {
+      await page.setViewportSize(PHONE_SIDEWAYS);
+      await openAgentTimeline(page, chat);
+      await expectTimelinePromptVisible(page, chat.newestPrompt);
+      await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
+      await expectComposerShown(page);
+
+      await scrollChatAwayFromBottom(page, { deltaY: -1400, minDistanceFromBottom: 1000 });
+      await expectComposerHidden(page);
+      await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
+      const pill = await page.getByTestId("composer-auto-hide-pill").boundingBox();
+      expect(pill).not.toBeNull();
+      expect(pill!.x + pill!.width).toBeLessThanOrEqual(PHONE_SIDEWAYS.width);
+      expect(pill!.y + pill!.height).toBeLessThanOrEqual(PHONE_SIDEWAYS.height);
+      await page.screenshot({ path: testInfo.outputPath("sideways-collapsed.png") });
+
+      // Message brings the composer back without scrolling.
+      const beforeMessage = await readScrollMetrics(page);
+      await page.getByTestId("composer-auto-hide-message").click();
+      await expectComposerShown(page);
+      expect((await readScrollMetrics(page)).offsetY).toBe(beforeMessage.offsetY);
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+
+      // Latest brings it back and returns to the newest message.
+      await scrollChatAwayFromBottom(page, { deltaY: -1400, minDistanceFromBottom: 1000 });
+      await expectComposerHidden(page);
+      await page.getByTestId("composer-auto-hide-latest").click();
+      await expectComposerShown(page);
+      await expect.poll(async () => (await readScrollMetrics(page)).distanceFromBottom).toBe(0);
+      await page.screenshot({ path: testInfo.outputPath("sideways-expanded.png") });
+    } finally {
+      await chat.cleanup();
+    }
+  });
+
+  test("a tablet keeps its composer and the scroll-to-bottom arrow", async ({ page }) => {
+    test.setTimeout(240_000);
+    const chat = await seedLongMockAgentTimeline({ turns: 16 });
+
+    try {
+      await page.setViewportSize(TABLET_SIDEWAYS);
+      await openAgentTimeline(page, chat);
+      await expectTimelinePromptVisible(page, chat.newestPrompt);
+      const composerTop = await readComposerTop(page);
+
+      await scrollChatAwayFromBottom(page, { deltaY: -2400, minDistanceFromBottom: 1500 });
+      await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
+      expect(await readComposerTop(page)).toBe(composerTop);
+      await expect(page.getByTestId("composer-auto-hide-pill")).toHaveCount(0);
+    } finally {
+      await chat.cleanup();
+    }
+  });
 });
