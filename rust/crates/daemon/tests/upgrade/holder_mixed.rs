@@ -298,7 +298,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     )?;
     refused(
         &cutover(&copy, &[]).await?,
-        "provider other than native Codex or Claude Code",
+        "provider other than native Codex, Claude Code or Antigravity",
     )?;
     ensure!(
         !copy.join(MARKER).exists(),

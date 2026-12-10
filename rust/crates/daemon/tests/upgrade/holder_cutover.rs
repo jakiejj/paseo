@@ -75,7 +75,7 @@ async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::R
     let before = legacy_rows(home)?;
     refused(
         &cutover(home, &[]).await?,
-        "1 live agent(s) use a provider other than native Codex or Claude Code",
+        "1 live agent(s) use a provider other than native Codex, Claude Code or Antigravity",
     )?;
     assert_eq!(legacy_rows(home)?, before);
     ensure!(!home.join(MARKER).exists());

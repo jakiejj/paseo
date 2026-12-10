@@ -127,7 +127,7 @@ async fn cut_over(home: &Path) -> anyhow::Result<Home> {
 }
 
 /// This build's holder protocol.
-async fn base_protocol(home: &Path) -> anyhow::Result<u32> {
+pub(super) async fn base_protocol(home: &Path) -> anyhow::Result<u32> {
     let said = cli(
         Path::new(env!("CARGO_BIN_EXE_paseo")),
         home,
@@ -146,7 +146,7 @@ async fn base_protocol(home: &Path) -> anyhow::Result<u32> {
 
 /// This build, speaking holder protocol `protocol` and reporting the holder
 /// build `build`.
-fn built(home: &Path, protocol: u32, build: &str) -> anyhow::Result<PathBuf> {
+pub(super) fn built(home: &Path, protocol: u32, build: &str) -> anyhow::Result<PathBuf> {
     let real = home.join("bin/paseo-real");
     let script = home.join(format!("bin/paseo-{build}"));
     std::fs::write(
@@ -161,7 +161,7 @@ fn built(home: &Path, protocol: u32, build: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// This build, speaking holder protocol `protocol`.
-fn candidate(home: &Path, protocol: u32) -> anyhow::Result<PathBuf> {
+pub(super) fn candidate(home: &Path, protocol: u32) -> anyhow::Result<PathBuf> {
     let real = home.join("bin/paseo-real");
     std::fs::create_dir_all(home.join("bin"))?;
     if !real.exists() {
@@ -188,7 +188,7 @@ fn endpoint_protocol(home: &Path) -> anyhow::Result<u32> {
     )?)
 }
 
-fn outcome(home: &Path, attempt: &str) -> Vec<paseo_daemon::upgrade::UpgradeRecord> {
+pub(super) fn outcome(home: &Path, attempt: &str) -> Vec<paseo_daemon::upgrade::UpgradeRecord> {
     history(home)
         .into_iter()
         .filter(|r| r.attempt == attempt)
@@ -196,7 +196,7 @@ fn outcome(home: &Path, attempt: &str) -> Vec<paseo_daemon::upgrade::UpgradeReco
 }
 
 /// The trial record's note on the holder replacement.
-fn bump_note(home: &Path, attempt: &str) -> anyhow::Result<String> {
+pub(super) fn bump_note(home: &Path, attempt: &str) -> anyhow::Result<String> {
     outcome(home, attempt)
         .into_iter()
         .find(|r| r.outcome == UpgradeOutcome::Trial)
@@ -223,7 +223,12 @@ fn mcp_urls_are_the_fronts(calls: &[Value], port: u16) -> anyhow::Result<usize> 
     Ok(launches.len())
 }
 
-async fn prompt(client: &Client, id: &str, text: &str, op: &str) -> anyhow::Result<Value> {
+pub(super) async fn prompt(
+    client: &Client,
+    id: &str,
+    text: &str,
+    op: &str,
+) -> anyhow::Result<Value> {
     Ok(client
         .call(
             "agent.prompt",
@@ -502,7 +507,7 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
 const WAITS: &str = "refresh waits for busy agents to go idle";
 
 /// Prompt `id` with a turn that waits on its approval, and wait until it does.
-async fn blocked(client: &Client, id: &str, op: &str) -> anyhow::Result<()> {
+pub(super) async fn blocked(client: &Client, id: &str, op: &str) -> anyhow::Result<()> {
     prompt(client, id, BLOCKED, op).await?;
     tokio::time::timeout(TIMEOUT, async {
         while get(client, id).await?.status != AgentStatus::Blocked {

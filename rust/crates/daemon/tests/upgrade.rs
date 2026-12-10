@@ -60,6 +60,9 @@ mod holder_profiles;
 #[path = "upgrade/holder_prompt.rs"]
 mod holder_prompt;
 #[cfg(all(unix, feature = "holder-fixture"))]
+#[path = "upgrade/holder_providers.rs"]
+mod holder_providers;
+#[cfg(all(unix, feature = "holder-fixture"))]
 #[path = "upgrade/holder_reconnect.rs"]
 mod holder_reconnect;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -178,6 +181,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_refreshes_an_idle_holder", 31),
         #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_qualifies_antigravity", 32),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_front_serves_the_daemon_methods", 25),
@@ -246,6 +251,8 @@ fn main() -> ExitCode {
                 20 => holder_bump::hands_back().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 31 => holder_bump::refreshes().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                32 => holder_providers::qualifies("antigravity").await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

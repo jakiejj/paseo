@@ -9,7 +9,7 @@
 //!    owns or published anything for the home.
 //! 2. Fence what the holder cannot carry yet ([`fence`]): the front keeps
 //!    the cluster, schedules, heartbeats, threads and provider profiles, not
-//!    providers other than native Codex and Claude Code.
+//!    live agents of a provider route not yet qualified ([`QUALIFIED`]).
 //! 3. Keep the legacy data: the host database keeps its agent rows, and a
 //!    private snapshot of it goes to `agent-runtime/legacy-<ms>.db`.
 //! 4. Stage the store next to its final path, pinned to the host id, copy
@@ -183,6 +183,26 @@ fn run_with(
     })
 }
 
+/// The providers whose route passed holder qualification
+/// (docs/agent-session-holder.md), with their names for the refusal. The
+/// holder runs every provider through the same agent interface; this only
+/// fences the cutover of a home with live agents of a route not yet
+/// qualified. Upgrade test `holder_qualifies_<provider>` qualifies a route.
+const QUALIFIED: &[(&str, &str)] = &[
+    ("codex", "native Codex"),
+    ("claude", "Claude Code"),
+    ("antigravity", "Antigravity"),
+];
+
+/// "A, B or C" of [`QUALIFIED`].
+fn qualified_names() -> String {
+    let names: Vec<&str> = QUALIFIED.iter().map(|(_, name)| *name).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
+}
+
 /// Refuse homes whose agents depend on what the holder does not carry yet,
 /// and, with `live`, homes where a legacy provider process still runs.
 fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
@@ -202,14 +222,18 @@ fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
             })?,
         )
     };
-    // Qualification covers native Codex and Claude Code (docs/agent-session-holder.md).
+    let ids: Vec<String> = QUALIFIED.iter().map(|(id, _)| format!("'{id}'")).collect();
     let others = rows(
         "agents",
-        "WHERE archived=0 AND json_extract(json, '$.provider') NOT IN ('codex', 'claude')",
+        &format!(
+            "WHERE archived=0 AND json_extract(json, '$.provider') NOT IN ({})",
+            ids.join(", ")
+        ),
     )?;
     ensure!(
         others == 0,
-        "{others} live agent(s) use a provider other than native Codex or Claude Code"
+        "{others} live agent(s) use a provider other than {}",
+        qualified_names()
     );
     // Provider profiles stay in the host database: the front serves them,
     // and the holder reads them there when it creates an agent.
