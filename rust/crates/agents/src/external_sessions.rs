@@ -690,6 +690,8 @@ mod tests {
                 auto_archive_on_merge: false,
                 favorite: false,
                 last_opened_at: None,
+                archived_at: None,
+                origin: None,
             })
         }
         async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {

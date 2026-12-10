@@ -116,6 +116,8 @@ async fn add_workspace(
         auto_archive_on_merge: false,
         favorite: false,
         last_opened_at: None,
+        archived_at: None,
+        origin: None,
     };
     store::insert_workspace(&e.ctx, &w, store::Insert::default()).await?;
     Ok(w.id)

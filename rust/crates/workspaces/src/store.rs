@@ -3,6 +3,7 @@
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
+use paseo_protocol::MessageOrigin;
 use paseo_protocol::types::{
     Populate, Project, ProjectJj, Workspace, WorkspaceJjInfo, WorkspaceKind,
 };
@@ -28,6 +29,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         jj,
         // 5: when a client last opened the workspace (`workspace.open`).
         add_last_opened_at,
+        // 6: what an archive took down, so unarchive can bring it back; who created it.
+        add_archive_record,
     ],
 };
 
@@ -54,6 +57,26 @@ fn add_last_opened_at(c: &Connection) -> anyhow::Result<()> {
         .exists([])?;
     if !has {
         c.execute_batch("ALTER TABLE workspaces ADD COLUMN last_opened_at INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// Step 6. `archived_at`: unix ms of the last archive. `archived_change`: the jj change a
+/// daemon-made workspace is recreated on. `archived_agents`: JSON array of the agent ids the
+/// archive took down. `origin`: JSON `MessageOrigin` of whoever created the workspace.
+fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
+    for (name, ty) in [
+        ("archived_at", "INTEGER"),
+        ("archived_change", "TEXT"),
+        ("archived_agents", "TEXT"),
+        ("origin", "TEXT"),
+    ] {
+        let has: bool = c
+            .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = ?1")?
+            .exists([name])?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {name} {ty};"))?;
+        }
     }
     Ok(())
 }
@@ -135,7 +158,7 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
 }
 
 const PROJECT_COLS: &str = "id, path, name, jj_colocated, created_at, remote";
-const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -187,7 +210,17 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         auto_archive_on_merge: r.get(12)?,
         favorite: r.get(13)?,
         last_opened_at: r.get(14)?,
+        archived_at: r.get(15)?,
+        origin: origin(r.get(16)?, r.get(17)?),
     })
+}
+
+/// The stored origin; a workspace an agent created before origins were recorded still names
+/// that agent through `created_by`.
+fn origin(stored: Option<String>, created_by: Option<String>) -> Option<MessageOrigin> {
+    stored
+        .and_then(|o| serde_json::from_str(&o).ok())
+        .or_else(|| created_by.map(|agent| MessageOrigin::source("agent", agent)))
 }
 
 fn kind_str(k: WorkspaceKind) -> &'static str {
@@ -316,6 +349,8 @@ pub async fn insert_project(
         auto_archive_on_merge: false,
         favorite: false,
         last_opened_at: None,
+        archived_at: None,
+        origin: paseo_core::origin::current(),
     };
     let (pp, ww) = (p.clone(), w.clone());
     ctx.changes
@@ -390,8 +425,8 @@ pub struct Insert {
 
 fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto, origin)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
         params![
             w.id,
             w.project_id,
@@ -408,7 +443,8 @@ fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlit
             w.populate.map(|p| json!(p).to_string()),
             x.create_op,
             x.auto_bookmark,
-            x.title_auto
+            x.title_auto,
+            w.origin.as_ref().map(|o| json!(o).to_string())
         ],
     )
 }
@@ -438,7 +474,14 @@ pub enum WsField {
         old: String,
     },
     Bookmark(String),
-    Archived(bool),
+    /// Archived at `at` (unix ms), taking down agents `agents`. Only an active workspace
+    /// changes: archiving again keeps the first archive's record.
+    Archive {
+        at: i64,
+        agents: Vec<String>,
+    },
+    /// Active again; the archive record is cleared.
+    Unarchived,
     /// A client opened the workspace at this time (unix ms).
     LastOpened(i64),
     /// The jj workspace behind it (its name changes on autoname, and a Main
@@ -492,9 +535,15 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                      AND (last_opened_at IS NULL OR last_opened_at <= ?2 - 60000)",
                     params![id, at],
                 )?,
-                WsField::Archived(a) => tx.execute(
-                    "UPDATE workspaces SET archived=?2 WHERE id=?1 AND archived<>?2",
-                    params![id, a],
+                WsField::Archive { at, agents } => tx.execute(
+                    "UPDATE workspaces SET archived=1, archived_at=?2, archived_agents=?3, archived_change=NULL
+                     WHERE id=?1 AND archived=0",
+                    params![id, at, json!(agents).to_string()],
+                )?,
+                WsField::Unarchived => tx.execute(
+                    "UPDATE workspaces SET archived=0, archived_at=NULL, archived_change=NULL, archived_agents=NULL
+                     WHERE id=?1 AND archived<>0",
+                    [&id],
                 )?,
             };
             let q = format!("SELECT {WS_COLS} FROM workspaces WHERE id=?1");
@@ -507,6 +556,54 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
         .await
         .map_err(internal)?;
     found.ok_or_else(|| ApiError::not_found("no such workspace"))
+}
+
+/// What an archive took down, kept until the workspace is active again.
+#[derive(Debug, Default)]
+pub struct ArchiveRecord {
+    /// The jj change a daemon-made workspace is recreated on.
+    pub change: Option<String>,
+    /// The agents the archive archived.
+    pub agents: Vec<String>,
+}
+
+pub async fn archive_record(ctx: &Ctx, id: &str) -> ApiResult<ArchiveRecord> {
+    let id = id.to_string();
+    let row: Option<(Option<String>, Option<String>)> = ctx
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT archived_change, archived_agents FROM workspaces WHERE id=?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
+        .await
+        .map_err(internal)?;
+    let (change, agents) = row.ok_or_else(|| ApiError::not_found("no such workspace"))?;
+    Ok(ArchiveRecord {
+        change,
+        agents: agents
+            .and_then(|a| serde_json::from_str(&a).ok())
+            .unwrap_or_default(),
+    })
+}
+
+/// Record the change an archived workspace is recreated on. Clients never see it, so
+/// nothing is published.
+pub async fn set_archived_change(ctx: &Ctx, id: &str, change: &str) -> ApiResult<()> {
+    let (id, change) = (id.to_string(), change.to_string());
+    ctx.db
+        .call(move |c| {
+            c.execute(
+                "UPDATE workspaces SET archived_change=?2 WHERE id=?1 AND archived=1",
+                [&id, &change],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
 }
 
 /// The workspace an earlier `workspace.create` with this `op` made.
@@ -658,6 +755,8 @@ mod migration_tests {
         assert!(columns(&c)?.contains(&"favorite".to_string()));
         jj(&c)?;
         add_last_opened_at(&c)?;
+        add_archive_record(&c)?;
+        add_archive_record(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())
     }
@@ -692,6 +791,7 @@ mod tests {
         add_favorite(&c)?;
         jj(&c)?;
         add_last_opened_at(&c)?;
+        add_archive_record(&c)?;
         let p = c.query_row(
             &format!("SELECT {PROJECT_COLS} FROM projects"),
             [],

@@ -142,16 +142,45 @@ pub(crate) async fn remote_list(jj: &Jj, root: &Path) -> Vec<(String, String)> {
 /// `@`. For a colocated workspace jj removes the git worktree too. A
 /// workspace jj doesn't know is not an error.
 pub(crate) async fn forget(jj: &Jj, main: &Path, root: &Path, name: &str) -> ApiResult<()> {
-    if root.join(".jj").is_dir() {
-        // Edits nobody snapshotted yet would go with the directory.
-        if let Err(e) = jj.write(root).run(&["util", "snapshot"]).await {
-            tracing::warn!(path = %root.display(), "snapshot before forget failed: {}", e.message);
-        }
-    }
+    snapshot(jj, root).await;
     jj.write(main)
         .run(&["workspace", "forget", "--", name])
         .await
         .map(drop)
+}
+
+/// Record the files in workspace `root` into its `@`: edits nobody snapshotted yet would go
+/// with the directory. Nothing to do once its `.jj` is gone.
+pub(crate) async fn snapshot(jj: &Jj, root: &Path) {
+    if root.join(".jj").is_dir()
+        && let Err(e) = jj.write(root).run(&["util", "snapshot"]).await
+    {
+        tracing::warn!(path = %root.display(), "snapshot before forget failed: {}", e.message);
+    }
+}
+
+/// The change workspace `name` can be recreated on once [`forget`] has run: its `@`, or `@`'s
+/// parent when `@` is empty and undescribed, because forget abandons such an `@` and its change
+/// id then names nothing (an empty merge keeps its commit id, which jj still resolves). `None`
+/// when jj no longer knows the workspace.
+pub(crate) async fn restore_point(jj: &Jj, main: &Path, name: &str) -> Option<String> {
+    let template = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ if(empty && description == "", "discard", "keep") ++ "\t" ++ parents.map(|c| c.change_id()).join(" ")"#;
+    let revset = format!("\"{name}\"@");
+    let out = jj
+        .read(main)
+        .run(&["log", "--no-graph", "-r", &revset, "-T", template])
+        .await
+        .inspect_err(|e| tracing::warn!(name, "working copy of jj workspace: {}", e.message))
+        .ok()?;
+    let mut f = out.trim().split('\t');
+    let (change, commit, fate, parents) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    let parents: Vec<&str> = parents.split_whitespace().collect();
+    let point = match (fate, parents.as_slice()) {
+        ("keep", _) => change,
+        (_, [parent]) => parent,
+        _ => commit,
+    };
+    (!point.is_empty()).then(|| point.to_string())
 }
 
 /// `jj workspace rename`, run in the workspace itself.

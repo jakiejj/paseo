@@ -429,7 +429,7 @@ async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Resu
 }
 
 #[tokio::test]
-async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
+async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, main_id) = e.open().await?;
     assert!(
@@ -493,7 +493,8 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
     assert_eq!(missing_metadata["message"], error.message);
     std::fs::rename(moved_jj_dir, jj_dir)?;
 
-    // Archive removes a daemon-made workspace: unarchive points at its changes.
+    // A daemon-made workspace archived before archives recorded a change cannot be recreated:
+    // unarchive points at its changes.
     let w = e
         .call(
             "workspace.create",
@@ -502,6 +503,7 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
         .await?;
     let wid = w["id"].clone();
     e.call("workspace.archive", json!({"id": wid})).await?;
+    forget_archive_change(&e, wid.as_str().unwrap_or_default()).await?;
     let err = e
         .call("workspace.unarchive", json!({"id": wid}))
         .await
@@ -534,6 +536,380 @@ async fn unarchive_needs_the_directory() -> anyhow::Result<()> {
             .await,
         paseo_protocol::code::NOT_FOUND
     );
+    Ok(())
+}
+
+/// Drop the change an archive recorded, as for a workspace archived before archives recorded one.
+async fn forget_archive_change(e: &Env, id: &str) -> anyhow::Result<()> {
+    let id = id.to_string();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE workspaces SET archived_change=NULL WHERE id=?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
+/// Agents as `agent.list`, `agent.archive_workspace` and `agent.unarchive` see them.
+type FakeAgents = Arc<std::sync::Mutex<Vec<Value>>>;
+
+fn fake_agent(
+    id: &str,
+    workspace_id: &Value,
+    title: &str,
+    created_at: i64,
+    last: Option<i64>,
+) -> Value {
+    json!({
+        "id": id, "workspace_id": workspace_id, "title": title, "provider": "claude",
+        "status": "idle", "archived": false, "created_at": created_at,
+        "last_user_message_at": last,
+    })
+}
+
+fn add_agent(agents: &FakeAgents, agent: Value) {
+    paseo_core::lock(agents).push(agent);
+}
+
+fn agent_archived(agents: &FakeAgents, id: &str) -> Option<bool> {
+    paseo_core::lock(agents)
+        .iter()
+        .find(|a| a["id"] == id)
+        .and_then(|a| a["archived"].as_bool())
+}
+
+/// An env whose agent methods are test doubles over `agents`.
+async fn env_with_agents(agents: FakeAgents) -> anyhow::Result<Env> {
+    Setup {
+        name: "myrepo",
+        files: &[("a.txt", "one\n"), (".gitignore", "ignored/\n")],
+        origin: true,
+        ..Setup::default()
+    }
+    .build_with(move |reg| {
+        let a = agents.clone();
+        reg.method(
+            "agent.list",
+            MethodOpts::internal("test double"),
+            move |_req, p: Value| {
+                let a = a.clone();
+                async move {
+                    let list: Vec<Value> = paseo_core::lock(&a)
+                        .iter()
+                        .filter(|x| {
+                            p["workspace_id"].is_null() || x["workspace_id"] == p["workspace_id"]
+                        })
+                        .filter(|x| p["archived"].is_null() || x["archived"] == p["archived"])
+                        .cloned()
+                        .collect();
+                    ApiResult::Ok(json!(list))
+                }
+            },
+        );
+        let a = agents.clone();
+        reg.method(
+            "agent.archive_workspace",
+            MethodOpts::internal("test double"),
+            move |_req, p: Value| {
+                let a = a.clone();
+                async move {
+                    let mut n = 0;
+                    for x in paseo_core::lock(&a).iter_mut() {
+                        if x["workspace_id"] == p["workspace_id"] && x["archived"] == false {
+                            x["archived"] = json!(true);
+                            n += 1;
+                        }
+                    }
+                    ApiResult::Ok(json!({"archived": n}))
+                }
+            },
+        );
+        let a = agents;
+        reg.method(
+            "agent.unarchive",
+            MethodOpts::internal("test double"),
+            move |_req, p: Value| {
+                let a = a.clone();
+                async move {
+                    let mut all = paseo_core::lock(&a);
+                    let x = all
+                        .iter_mut()
+                        .find(|x| x["id"] == p["id"])
+                        .ok_or_else(|| ApiError::not_found("no such agent"))?;
+                    x["archived"] = json!(false);
+                    ApiResult::Ok(x.clone())
+                }
+            },
+        );
+    })
+    .await
+}
+
+/// `workspace.archive.list`: latest archive first, cut at `limit`, filtered by workspace and
+/// query, each row with the agent used last plus the agents whose title matched.
+#[tokio::test]
+async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    assert!(
+        e.ctx
+            .capabilities()
+            .await
+            .contains(&"workspace_archive_list".into())
+    );
+    let (pid, _) = e.open().await?;
+    let mut ids = Vec::new();
+    for (title, bookmark) in [
+        ("Alpha login", "alpha"),
+        ("Beta", "beta"),
+        ("Gamma", "gamma"),
+    ] {
+        let w = e
+            .call(
+                "workspace.create",
+                json!({"project_id": pid, "title": title, "bookmark": bookmark}),
+            )
+            .await?;
+        ids.push(w["id"].clone());
+    }
+    let (alpha, beta, gamma) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    add_agent(
+        &agents,
+        fake_agent("agt_a1", &alpha, "Fix the parser", 1, Some(50)),
+    );
+    add_agent(
+        &agents,
+        fake_agent("agt_a2", &alpha, "Write docs", 100, None),
+    );
+    add_agent(&agents, fake_agent("agt_a3", &alpha, "", 10, None));
+    add_agent(
+        &agents,
+        fake_agent("agt_b1", &beta, "Refactor billing", 5, None),
+    );
+    for id in &ids {
+        e.call("workspace.archive", json!({"id": id})).await?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(agent_archived(&agents, "agt_a1"), Some(true));
+    let got = e.call("workspace.get", json!({"id": alpha})).await?;
+    assert!(got["archived_at"].is_i64(), "{got}");
+
+    let list = |params: Value| {
+        let e = &e;
+        async move { e.call("workspace.archive.list", params).await }
+    };
+    let ids_of = |v: &Value| -> Vec<Value> {
+        v["workspaces"]
+            .as_array()
+            .map(|a| a.iter().map(|w| w["workspace_id"].clone()).collect())
+            .unwrap_or_default()
+    };
+    let all = list(json!({"limit": 10})).await?;
+    assert_eq!(
+        ids_of(&all),
+        vec![gamma.clone(), beta.clone(), alpha.clone()],
+        "{all}"
+    );
+    assert_eq!(all["has_more"], json!(false));
+    let row = &all["workspaces"][2];
+    assert_eq!(row["project_id"], json!(pid));
+    assert_eq!(row["project_name"], json!("myrepo"));
+    assert_eq!(row["name"], json!("Alpha login"));
+    assert_eq!(row["bookmark"], json!("alpha"));
+    assert_eq!(row["archived_at"], got["archived_at"]);
+    // The agent used last only: its creation is later than agt_a1's last prompt.
+    assert_eq!(
+        row["agents"],
+        json!([{"id": "agt_a2", "title": "Write docs", "provider": "claude"}])
+    );
+    assert_eq!(all["workspaces"][0]["agents"], json!([]));
+
+    let cut = list(json!({"limit": 2})).await?;
+    assert_eq!(ids_of(&cut), vec![gamma.clone(), beta.clone()]);
+    assert_eq!(cut["has_more"], json!(true));
+    let one = list(json!({"limit": 5, "workspace_id": alpha})).await?;
+    assert_eq!(ids_of(&one), vec![alpha.clone()]);
+
+    // A query matching only an agent title brings that agent along with the latest.
+    let parser = list(json!({"limit": 5, "query": "PARSER fix"})).await?;
+    assert_eq!(ids_of(&parser), vec![alpha.clone()]);
+    let agent_ids: Vec<Value> = parser["workspaces"][0]["agents"]
+        .as_array()
+        .map(|a| a.iter().map(|x| x["id"].clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(agent_ids, vec![json!("agt_a2"), json!("agt_a1")]);
+    // Words may come from the workspace and one agent together.
+    let mixed = list(json!({"limit": 5, "query": "beta billing"})).await?;
+    assert_eq!(ids_of(&mixed), vec![beta.clone()]);
+    assert_eq!(
+        mixed["workspaces"][0]["agents"],
+        json!([{"id": "agt_b1", "title": "Refactor billing", "provider": "claude"}])
+    );
+    let by_name = list(json!({"limit": 5, "query": "alpha"})).await?;
+    assert_eq!(ids_of(&by_name), vec![alpha.clone()]);
+    let by_project = list(json!({"limit": 2, "query": "myrepo"})).await?;
+    assert_eq!(ids_of(&by_project), vec![gamma.clone(), beta.clone()]);
+    assert_eq!(by_project["has_more"], json!(true));
+    let none = list(json!({"limit": 5, "query": "nothing like it"})).await?;
+    assert_eq!(none, json!({"workspaces": [], "has_more": false}));
+
+    // An archive from before archive times were recorded comes last.
+    let legacy = beta.as_str().unwrap_or_default().to_string();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE workspaces SET archived_at=NULL WHERE id=?1",
+                [&legacy],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let all = list(json!({"limit": 10})).await?;
+    assert_eq!(
+        ids_of(&all),
+        vec![gamma.clone(), alpha.clone(), beta.clone()],
+        "{all}"
+    );
+
+    for bad in [0, 201] {
+        assert_eq!(
+            e.code("workspace.archive.list", json!({"limit": bad}))
+                .await,
+            paseo_protocol::code::BAD_REQUEST
+        );
+    }
+    Ok(())
+}
+
+/// Archive records the change a daemon-made workspace's work is on; unarchive recreates the
+/// workspace there, with its files, and brings back the agents the archive took down.
+#[tokio::test]
+async fn unarchive_recreates_a_daemon_made_workspace_and_its_agents() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (pid, _) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "feat/back"}),
+        )
+        .await?;
+    let wid = w["id"].clone();
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    std::fs::write(dir.join("work.txt"), "kept\n")?;
+    std::fs::write(dir.join("a.txt"), "two\n")?;
+    add_agent(&agents, fake_agent("agt_live", &wid, "Live", 1, None));
+    let mut done = fake_agent("agt_done", &wid, "Done before", 1, None);
+    done["archived"] = json!(true);
+    add_agent(&agents, done);
+
+    let archived = e.call("workspace.archive", json!({"id": wid})).await?;
+    assert!(archived["archived_at"].is_i64(), "{archived}");
+    assert!(!dir.exists());
+    assert_eq!(agent_archived(&agents, "agt_live"), Some(true));
+    assert_eq!(
+        e.call("workspace.recovery.inspect", json!({"id": wid}))
+            .await?,
+        json!({"kind": "unarchive", "workspace_name": "feat/back"})
+    );
+
+    let back = e.call("workspace.unarchive", json!({"id": wid})).await?;
+    assert_eq!(back["archived"], json!(false));
+    assert!(back.get("archived_at").is_none(), "{back}");
+    assert_eq!(std::fs::read_to_string(dir.join("work.txt"))?, "kept\n");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "two\n");
+    assert!(jj_workspaces(&e.repo).contains(&"paseo-feat-back".to_string()));
+    assert_eq!(agent_archived(&agents, "agt_live"), Some(false));
+    assert_eq!(
+        agent_archived(&agents, "agt_done"),
+        Some(true),
+        "not taken down by the archive"
+    );
+
+    // The recreated `@` is empty: archive again records its parent, which keeps the work.
+    e.call("workspace.archive", json!({"id": wid})).await?;
+    assert!(!dir.exists());
+    // Something else at the path now: refused until it moves away.
+    std::fs::write(&dir, "not a workspace\n")?;
+    let err = e
+        .call("workspace.unarchive", json!({"id": wid}))
+        .await
+        .err()
+        .map(|e| (e.code, e.message))
+        .unwrap_or_default();
+    assert_eq!(err.0, paseo_protocol::code::CONFLICT, "{}", err.1);
+    assert!(err.1.contains("taken"), "{}", err.1);
+    std::fs::remove_file(&dir)?;
+    e.call("workspace.unarchive", json!({"id": wid})).await?;
+    assert_eq!(std::fs::read_to_string(dir.join("work.txt"))?, "kept\n");
+    Ok(())
+}
+
+/// A workspace remembers who created it: the agent, or the device of the client's connection.
+#[tokio::test]
+async fn origin_names_who_created_the_workspace() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, main_id) = e.open().await?;
+    let by_agent = e
+        .call_as(
+            common::agent(&e, "agt_1", &main_id),
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "by-agent"}),
+        )
+        .await?;
+    let agent_origin = json!({"kind": "agent", "source_id": format!("{}/agt_1", e.ctx.host_id)});
+    assert_eq!(by_agent["origin"], agent_origin);
+    let stored = e
+        .call("workspace.get", json!({"id": by_agent["id"]}))
+        .await?;
+    assert_eq!(stored["origin"], agent_origin);
+
+    let device = MessageOrigin {
+        kind: "device".into(),
+        client_id: Some("cid_1".into()),
+        ..Default::default()
+    };
+    let by_device = paseo_core::origin::scope(
+        Some(device),
+        e.call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "by-device"}),
+        ),
+    )
+    .await?;
+    let device_origin = json!({"kind": "device", "client_id": "cid_1"});
+    assert_eq!(by_device["origin"], device_origin);
+    let stored = e
+        .call("workspace.get", json!({"id": by_device["id"]}))
+        .await?;
+    assert_eq!(stored["origin"], device_origin);
+
+    let unknown = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "by-nobody"}),
+        )
+        .await?;
+    assert!(unknown.get("origin").is_none(), "{unknown}");
+
+    // A workspace an agent created before origins were recorded: `created_by` names it.
+    let id = by_agent["id"].as_str().unwrap_or_default().to_string();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute("UPDATE workspaces SET origin=NULL WHERE id=?1", [&id])?;
+            Ok(())
+        })
+        .await?;
+    let old = e
+        .call("workspace.get", json!({"id": by_agent["id"]}))
+        .await?;
+    assert_eq!(old["origin"], agent_origin);
     Ok(())
 }
 

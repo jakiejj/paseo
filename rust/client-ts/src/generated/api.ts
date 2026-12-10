@@ -880,10 +880,15 @@ export interface Methods {
     params: T.UsageListParams;
     result: T.UsageList;
   };
-  /** Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed */
+  /** Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed */
   "workspace.archive": {
     params: T.IdParams;
     result: T.Workspace;
+  };
+  /** Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query` */
+  "workspace.archive.list": {
+    params: T.ArchiveListParams;
+    result: T.ArchivedWorkspaceList;
   };
   /** The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from */
   "workspace.cache_rules": {
@@ -915,7 +920,7 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
-  /** Check whether an archived workspace can be reopened in its existing directory */
+  /** Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded */
   "workspace.recovery.inspect": {
     params: T.IdParams;
     result: T.WorkspaceRecoveryInspection;
@@ -935,7 +940,7 @@ export interface Methods {
     params: T.JjBookmarksParams;
     result: T.WorkspaceSetup;
   };
-  /** Undo an archive while the workspace directory still exists; its agents stay archived */
+  /** Undo an archive: reopen the workspace in its directory, or recreate a daemon-made one on the change its archive recorded; then unarchive the agents the archive took down */
   "workspace.unarchive": {
     params: T.IdParams;
     result: T.Workspace;
@@ -1269,18 +1274,19 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "usage.features.record": { perm: "client", mcp: false, doc: "Count UI feature uses reported by a client" },
   "usage.features.report": { perm: "client", mcp: false, doc: "Feature and RPC use counts, all-time or for the last N days" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
-  "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed" },
+  "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed" },
+  "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
-  "workspace.recovery.inspect": { perm: "client", mcp: false, doc: "Check whether an archived workspace can be reopened in its existing directory" },
+  "workspace.recovery.inspect": { perm: "client", mcp: false, doc: "Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
   "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },
-  "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive while the workspace directory still exists; its agents stay archived" },
+  "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive: reopen the workspace in its directory, or recreate a daemon-made one on the change its archive recorded; then unarchive the agents the archive took down" },
   "workspace.update": { perm: "agent", mcp: true, doc: "Change workspace settings (auto_archive_on_merge, favorite)" },
 };
 

@@ -28,7 +28,8 @@ use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Registry, ScopeProvider, internal,
     project_config,
 };
-use paseo_protocol::types::{Project, Workspace, WorkspaceJjInfo, WorkspaceKind};
+use paseo_protocol::MessageOrigin;
+use paseo_protocol::types::{Project, Timestamp, Workspace, WorkspaceJjInfo, WorkspaceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -318,7 +319,7 @@ async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
         // first open.
         let project = refresh(ctx, &project, main_jj, remote, republish).await?;
         let main = store::main_workspace(ctx, &project.id).await?;
-        let workspace = store::set_field(ctx, &main.id, store::WsField::Archived(false)).await?;
+        let workspace = reactivate(ctx, &main.id).await?;
         tracing::info!(project_id = %project.id, path = %key, "project reopened");
         return Ok(Opened { project, workspace });
     }
@@ -354,7 +355,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         && w.project_id == project.id
     {
         store::set_field(ctx, &w.id, store::WsField::Jj(Some(jj))).await?;
-        let workspace = store::set_field(ctx, &w.id, store::WsField::Archived(false)).await?;
+        let workspace = reactivate(ctx, &w.id).await?;
         return Ok(Opened { project, workspace });
     }
     let w = Workspace {
@@ -373,6 +374,8 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         auto_archive_on_merge: false,
         favorite: false,
         last_opened_at: None,
+        archived_at: None,
+        origin: paseo_core::origin::current(),
     };
     store::insert_workspace(ctx, &w, store::Insert::default()).await?;
     tracing::info!(project_id = %project.id, workspace_id = %w.id, path = %key, "jj workspace opened into its project");
@@ -605,7 +608,13 @@ async fn create_workspace(
     // connection) must not cancel it between `workspace add` and the store row: that leaves a jj
     // workspace the store does not know, and a retry then makes a duplicate of it. The task keeps
     // the naming lock until the row exists, and rolls back on its own failure.
+    // Task-local: read it before the create moves to its own task.
+    let origin = match caller.agent_ref() {
+        Some(agent) => Some(MessageOrigin::source("agent", agent)),
+        None => paseo_core::origin::current(),
+    };
     let work = CreateWork {
+        origin,
         ctx: ctx.clone(),
         cfg: cfg.clone(),
         caller: caller.clone(),
@@ -627,6 +636,8 @@ async fn create_workspace(
 
 /// What a create needs once its name is held, owned so the create can finish without its caller.
 struct CreateWork {
+    /// Who asked for the workspace.
+    origin: Option<MessageOrigin>,
     ctx: Ctx,
     cfg: WorkspacesConfig,
     caller: Caller,
@@ -644,6 +655,7 @@ struct CreateWork {
 
 async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
     let CreateWork {
+        origin,
         ctx,
         cfg,
         caller,
@@ -756,6 +768,8 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         auto_archive_on_merge: false,
         favorite: false,
         last_opened_at: None,
+        archived_at: None,
+        origin,
     };
     let insert = store::Insert {
         created_by: caller.agent_ref(),
@@ -878,10 +892,12 @@ pub(crate) async fn unique_bookmark(
 }
 
 /// Archived first, so the terminals and agents crates refuse new work in it;
-/// then everything running there stops before the directory goes. Archiving
-/// an archived workspace is a no-op, unless its daemon-made directory is
-/// still on disk (an earlier archive failed to remove it): then the cleanup
-/// runs again.
+/// then everything running there stops before the directory goes. The archive
+/// records its time, the agents it takes down and, for a daemon-made jj
+/// workspace, the change to recreate it on, so `workspace.unarchive` can undo
+/// it. Archiving an archived workspace is a no-op, unless its daemon-made
+/// directory is still on disk (an earlier archive failed to remove it): then
+/// the cleanup runs again.
 async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
     let leftover = before.kind == WorkspaceKind::Added
@@ -890,7 +906,16 @@ async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     if before.archived && !leftover {
         return Ok(before);
     }
-    let w = store::set_field(ctx, id, store::WsField::Archived(true)).await?;
+    let w = if before.archived {
+        before
+    } else {
+        let agents = live_agents(ctx, id).await;
+        let archive = store::WsField::Archive {
+            at: now_ms(),
+            agents,
+        };
+        store::set_field(ctx, id, archive).await?
+    };
     tracing::info!(workspace_id = %id, kind = ?w.kind, bookmark = ?w.bookmark, path = %w.path, "workspace archive started");
     setup::forget(ctx, id).await;
     for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
@@ -922,7 +947,7 @@ async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
         if dir.exists() {
             run_teardown(ctx, &project, &w.id, &dir).await;
         }
-        remove_added(&project, &w, &dir).await?;
+        remove_added(ctx, &project, &w, &dir).await?;
     }
     tracing::info!(workspace_id = %id, "workspace archived");
     // Lifecycle hooks (`workspace_archived`) listen for this.
@@ -931,10 +956,28 @@ async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     Ok(w)
 }
 
+/// The ids of the workspace's live agents, wherever this host's agents run.
+async fn live_agents(ctx: &Ctx, id: &str) -> Vec<String> {
+    use paseo_core::agent_api::AgentApi;
+    match ctx
+        .agent_list(&Caller::Internal, Some(id), Some(false))
+        .await
+    {
+        Ok(agents) => agents.into_iter().map(|a| a.id).collect(),
+        // Stripped builds and tests run without the agents crate.
+        Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => Vec::new(),
+        Err(e) => {
+            tracing::warn!(workspace_id = %id, "archive: listing its agents failed: {}", e.message);
+            Vec::new()
+        }
+    }
+}
+
 /// Remove a daemon-made workspace's directory. A jj workspace is forgotten
-/// first: its changes stay in the repo. A git worktree from before jj goes
-/// with `git worktree remove`; its branch stays.
-async fn remove_added(project: &Project, w: &Workspace, dir: &Path) -> ApiResult<()> {
+/// first: its changes stay in the repo, and the change it can be recreated on
+/// is recorded. A git worktree from before jj goes with `git worktree
+/// remove`; its branch stays.
+async fn remove_added(ctx: &Ctx, project: &Project, w: &Workspace, dir: &Path) -> ApiResult<()> {
     let main = Path::new(&project.path);
     let fail = |what: &str, e: ApiError| {
         tracing::warn!(workspace_id = %w.id, path = %w.path, "{what} failed: {}", e.message);
@@ -943,6 +986,11 @@ async fn remove_added(project: &Project, w: &Workspace, dir: &Path) -> ApiResult
     match &w.jj {
         Some(j) => {
             let jj = vcs::host_jj().await?;
+            repo::snapshot(&jj, dir).await;
+            // A retried cleanup finds the workspace forgotten already: keep what the first found.
+            if let Some(change) = repo::restore_point(&jj, main, &j.name).await {
+                store::set_archived_change(ctx, &w.id, &change).await?;
+            }
             repo::forget(&jj, main, dir, &j.name)
                 .await
                 .map_err(|e| fail("jj workspace forget", e))?;
@@ -977,27 +1025,56 @@ enum WorkspaceRecoveryInspection {
     },
 }
 
-fn unarchive_blocker(w: &Workspace) -> Option<(&'static str, String)> {
+/// How an archived workspace comes back.
+enum Recovery {
+    /// Its directory is still there.
+    InPlace,
+    /// Its daemon-made directory is gone: recreate the jj workspace on `change`.
+    Recreate { change: String, project: Project },
+    Blocked {
+        reason: &'static str,
+        message: String,
+    },
+}
+
+async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> ApiResult<Recovery> {
     let dir = Path::new(&w.path);
     if !dir.is_dir() {
+        let daemon_jj = w.kind == WorkspaceKind::Added && w.created_by_daemon && w.jj.is_some();
+        if let (true, Some(change)) = (daemon_jj, &record.change) {
+            match store::project(ctx, &w.project_id).await {
+                Ok(project) if project.jj.is_some() && Path::new(&project.path).is_dir() => {
+                    return Ok(Recovery::Recreate {
+                        change: change.clone(),
+                        project,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) if e.code == paseo_protocol::code::NOT_FOUND => {}
+                Err(e) => return Err(e),
+            }
+        }
         let mut message = format!("The workspace directory is gone: {}", w.path);
         if w.kind == WorkspaceKind::Added {
             message
                 .push_str(". Its changes stay in the repository. Open a new workspace from them.");
         }
-        return Some(("directory_missing", message));
+        return Ok(Recovery::Blocked {
+            reason: "directory_missing",
+            message,
+        });
     }
     // jj would find the enclosing repository, or none, when this metadata is gone.
     if w.jj.is_some() && !dir.join(".jj").is_dir() {
-        return Some((
-            "jj_metadata_missing",
-            format!(
+        return Ok(Recovery::Blocked {
+            reason: "jj_metadata_missing",
+            message: format!(
                 "The directory {} is missing its .jj workspace metadata.",
                 w.path
             ),
-        ));
+        });
     }
-    None
+    Ok(Recovery::InPlace)
 }
 
 async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceRecoveryInspection> {
@@ -1019,7 +1096,8 @@ async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceR
             message: "This workspace is already active.".into(),
         });
     }
-    if let Some((reason, message)) = unarchive_blocker(&w) {
+    let record = store::archive_record(ctx, id).await?;
+    if let Recovery::Blocked { reason, message } = recovery(ctx, &w, &record).await? {
         return Ok(Unavailable { reason, message });
     }
     Ok(Unarchive {
@@ -1027,19 +1105,131 @@ async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceR
     })
 }
 
-/// Unarchive while the workspace directory is still usable, including Main
-/// and secondary workspaces whose directories remain after archiving.
-async fn unarchive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
+/// Undo an archive: in place while the directory is still there, else recreate a daemon-made
+/// jj workspace at its path and jj name on the change its archive recorded. Then the agents the
+/// archive took down come back.
+async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> ApiResult<Workspace> {
     let w = store::workspace(ctx, id).await?;
     if !w.archived {
         return Ok(w);
     }
-    if let Some((_, message)) = unarchive_blocker(&w) {
-        return Err(ApiError::conflict(message));
+    let record = store::archive_record(ctx, id).await?;
+    let recreated = match recovery(ctx, &w, &record).await? {
+        Recovery::Blocked { message, .. } => return Err(ApiError::conflict(message)),
+        Recovery::InPlace => None,
+        Recovery::Recreate { change, project } => {
+            recreate(ctx, cfg, &w, &project, &change).await?;
+            Some(project)
+        }
+    };
+    let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
+    tracing::info!(workspace_id = %id, path = %w.path, recreated = recreated.is_some(), "workspace unarchived");
+    if let Some(project) = recreated {
+        setup::run_for_new(ctx, &project.path, &w).await;
     }
-    let w = store::set_field(ctx, id, store::WsField::Archived(false)).await?;
-    tracing::info!(workspace_id = %id, path = %w.path, "workspace unarchived");
+    restore_agents(ctx, id, &record.agents).await;
     Ok(w)
+}
+
+/// Make an archived workspace whose directory is there active again (reopening its folder),
+/// with the agents its archive took down.
+async fn reactivate(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
+    let record = store::archive_record(ctx, id).await?;
+    let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
+    restore_agents(ctx, id, &record.agents).await;
+    Ok(w)
+}
+
+/// Unarchive each agent; one that fails stays archived and is logged.
+async fn restore_agents(ctx: &Ctx, workspace_id: &str, agents: &[String]) {
+    for agent in agents {
+        let done = ctx
+            .call(
+                &Caller::Internal,
+                None,
+                "agent.unarchive",
+                json!({ "id": agent }),
+            )
+            .await;
+        match done {
+            Ok(_) => {}
+            Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => return,
+            Err(e) => {
+                tracing::warn!(workspace_id, agent_id = %agent, "unarchive: restoring the agent failed: {}", e.message);
+            }
+        }
+    }
+}
+
+/// Recreate archived daemon-made workspace `w` at its path and jj name, starting on `change`.
+async fn recreate(
+    ctx: &Ctx,
+    cfg: &WorkspacesConfig,
+    w: &Workspace,
+    project: &Project,
+    change: &str,
+) -> ApiResult<()> {
+    let Some(wjj) = &w.jj else {
+        return Err(ApiError::conflict(
+            "the workspace has no jj workspace to recreate",
+        ));
+    };
+    let jj = vcs::host_jj().await?;
+    let main = PathBuf::from(&project.path);
+    let dest = PathBuf::from(&w.path);
+    // The create lock: the path and jj name must stay free until `workspace add` takes them.
+    let _naming = create_lock(&project.id).lock_owned().await;
+    if tokio::fs::symlink_metadata(&dest).await.is_ok() {
+        return Err(ApiError::conflict(format!(
+            "{} is taken by something else now; move it away to restore the workspace",
+            w.path
+        )));
+    }
+    if repo::workspaces(&jj, &main)
+        .await?
+        .iter()
+        .any(|(n, _)| n == &wjj.name)
+    {
+        return Err(ApiError::conflict(format!(
+            "jj already has a workspace named {}; forget or rename it to restore this one",
+            wjj.name
+        )));
+    }
+    let commit = repo::resolve(&jj, &main, change).await.map_err(|e| {
+        ApiError::conflict(format!(
+            "The change this workspace was archived on is gone ({change}): {}",
+            e.message
+        ))
+    })?;
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| ApiError::from_io(&e))?;
+    }
+    let colocate = wjj.colocated && vcs::tools().await.colocated_workspaces();
+    tracing::info!(workspace_id = %w.id, name = %wjj.name, change, path = %w.path, "workspace restore started");
+    let added = populate::add_workspace(
+        &jj,
+        &populate::AddWorkspace {
+            source: &main,
+            dest: &dest,
+            name: &wjj.name,
+            on: &commit,
+            colocate,
+            sparse: None,
+            exclude: &cfg.populate_exclude,
+            clean: true,
+        },
+    )
+    .await;
+    if let Err(e) = added {
+        tracing::warn!(workspace_id = %w.id, path = %w.path, "workspace restore failed: {}", e.message);
+        let _ = repo::forget(&jj, &main, &dest, &wjj.name).await;
+        let _ = tokio::fs::remove_dir_all(&dest).await;
+        return Err(e);
+    }
+    clone_caches(ctx, &main, &dest).await;
+    Ok(())
 }
 
 async fn run_teardown(ctx: &Ctx, project: &Project, ws_id: &str, dir: &Path) {
@@ -1214,6 +1404,192 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
         return warn(e);
     }
     tracing::info!(workspace_id = %w.id, old = %wjj.name, new = %name, "autoname renamed jj workspace");
+}
+
+// ---------------------------------------------------------------- archive list
+
+/// Agents matched by title sent along with the one used last, so one busy workspace cannot
+/// swell a reply.
+const MATCHED_AGENT_LIMIT: usize = 4;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ArchiveListParams {
+    /// At most this many workspaces, 1 to 200.
+    pub limit: u32,
+    /// Words that must all appear in the workspace's title, project name or bookmark, or in
+    /// those together with one agent's title. Case-insensitive.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only this workspace.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Include background workspaces and agents. RS has none, so this changes nothing yet.
+    #[serde(default)]
+    pub include_background: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ArchivedWorkspaceAgent {
+    pub id: String,
+    pub title: Option<String>,
+    pub provider: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ArchivedWorkspace {
+    pub workspace_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    /// The workspace's title.
+    pub name: String,
+    pub bookmark: Option<String>,
+    /// When it was archived, unix ms. A workspace archived before the daemon recorded the time
+    /// reports when it was created.
+    pub archived_at: Timestamp,
+    /// The agent used last, then up to four whose title matched `query`.
+    pub agents: Vec<ArchivedWorkspaceAgent>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ArchivedWorkspaceList {
+    pub workspaces: Vec<ArchivedWorkspace>,
+    /// The list was cut at `limit`.
+    pub has_more: bool,
+}
+
+/// Every word of `words` appears in one of `fields`.
+fn matches_all(words: &[String], fields: &[&str]) -> bool {
+    let fields: Vec<String> = fields.iter().map(|f| f.to_lowercase()).collect();
+    words
+        .iter()
+        .all(|w| fields.iter().any(|f| f.contains(w.as_str())))
+}
+
+/// A workspace's agents, the one used last first: its last prompt, else its creation.
+async fn workspace_agents(ctx: &Ctx, id: &str) -> Vec<paseo_core::agent_api::AgentView> {
+    use paseo_core::agent_api::AgentApi;
+    let mut agents = match ctx.agent_list(&Caller::Internal, Some(id), None).await {
+        Ok(agents) => agents,
+        Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => Vec::new(),
+        Err(e) => {
+            tracing::warn!(workspace_id = %id, "archive list: listing its agents failed: {}", e.message);
+            Vec::new()
+        }
+    };
+    agents.sort_by_key(|a| std::cmp::Reverse(a.last_user_message_at.unwrap_or(a.created_at)));
+    agents
+}
+
+/// `workspace.archive.list`. A workspace whose project was removed is left out: it can no longer
+/// be restored.
+async fn archive_list(
+    ctx: &Ctx,
+    caller: &Caller,
+    p: ArchiveListParams,
+) -> ApiResult<ArchivedWorkspaceList> {
+    if !(1..=200).contains(&p.limit) {
+        return Err(ApiError::bad_request("limit must be 1 to 200"));
+    }
+    let limit = p.limit as usize;
+    let projects: std::collections::HashMap<String, String> = store::projects(ctx)
+        .await?
+        .into_iter()
+        .map(|p| (p.id, p.name))
+        .collect();
+    let mut candidates: Vec<Workspace> = store::workspaces(ctx, None, Some(true))
+        .await?
+        .into_iter()
+        .filter(|w| projects.contains_key(&w.project_id))
+        .filter(|w| p.workspace_id.as_ref().is_none_or(|id| id == &w.id))
+        .collect();
+    ctx.retain_in_scope(caller, &mut candidates, |w| &w.id)
+        .await;
+    // Latest archive first; archives from before the time was recorded last, newest first.
+    candidates.sort_by(|a, b| {
+        let at = |w: &Workspace| {
+            (
+                w.archived_at.is_some(),
+                w.archived_at.unwrap_or(w.created_at),
+            )
+        };
+        at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id))
+    });
+    let words: Option<Vec<String>> = p
+        .query
+        .as_deref()
+        .map(|q| {
+            q.split_whitespace()
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .filter(|w| !w.is_empty());
+
+    let mut out = Vec::new();
+    for w in candidates {
+        // Agents are read only for rows that can be returned, or to match a query.
+        if words.is_none() && out.len() == limit {
+            return Ok(ArchivedWorkspaceList {
+                workspaces: out,
+                has_more: true,
+            });
+        }
+        let project_name = projects.get(&w.project_id).cloned().unwrap_or_default();
+        let agents = workspace_agents(ctx, &w.id).await;
+        let names = [
+            w.title.as_str(),
+            project_name.as_str(),
+            w.bookmark.as_deref().unwrap_or(""),
+        ];
+        let matched: Vec<&paseo_core::agent_api::AgentView> = match &words {
+            Some(words) if !matches_all(words, &names) => {
+                let found: Vec<_> = agents
+                    .iter()
+                    .filter(|a| {
+                        let [t, p, b] = names;
+                        matches_all(words, &[t, p, b, a.title.as_str()])
+                    })
+                    .collect();
+                if found.is_empty() {
+                    continue;
+                }
+                found
+            }
+            _ => Vec::new(),
+        };
+        if out.len() == limit {
+            return Ok(ArchivedWorkspaceList {
+                workspaces: out,
+                has_more: true,
+            });
+        }
+        let latest = agents.first();
+        let shown = latest.into_iter().chain(
+            matched
+                .into_iter()
+                .filter(|a| latest.is_none_or(|l| l.id != a.id))
+                .take(MATCHED_AGENT_LIMIT),
+        );
+        let agents = shown
+            .map(|a| ArchivedWorkspaceAgent {
+                id: a.id.clone(),
+                title: Some(a.title.clone()).filter(|t| !t.trim().is_empty()),
+                provider: a.provider.clone(),
+            })
+            .collect();
+        out.push(ArchivedWorkspace {
+            archived_at: w.archived_at.unwrap_or(w.created_at),
+            workspace_id: w.id,
+            project_id: w.project_id,
+            project_name,
+            name: w.title,
+            bookmark: w.bookmark,
+            agents,
+        });
+    }
+    Ok(ArchivedWorkspaceList {
+        workspaces: out,
+        has_more: false,
+    })
 }
 
 // ---------------------------------------------------------------- service
@@ -1400,24 +1776,36 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.method(
         "workspace.archive",
         MethodOpts::client(
-            "Archive a workspace: runs teardown; a daemon-made one is forgotten by jj (its changes stay) and its directory removed",
+            "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed",
         ),
         |req, p: IdParams| async move { archive_workspace(&req.ctx, &p.id).await },
+    );
+    reg.capability("workspace_archive_list");
+    reg.method(
+        "workspace.archive.list",
+        MethodOpts::client(
+            "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`",
+        ),
+        |req, p: ArchiveListParams| async move { archive_list(&req.ctx, &req.caller, p).await },
     );
     reg.capability("workspace_recovery");
     reg.method(
         "workspace.recovery.inspect",
         MethodOpts::client(
-            "Check whether an archived workspace can be reopened in its existing directory",
+            "Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded",
         ),
         |req, p: IdParams| async move { inspect_workspace_recovery(&req.ctx, &p.id).await },
     );
+    let c = cfg.clone();
     reg.method(
         "workspace.unarchive",
         MethodOpts::client(
-            "Undo an archive while the workspace directory still exists; its agents stay archived",
+            "Undo an archive: reopen the workspace in its directory, or recreate a daemon-made one on the change its archive recorded; then unarchive the agents the archive took down",
         ),
-        |req, p: IdParams| async move { unarchive_workspace(&req.ctx, &p.id).await },
+        move |req, p: IdParams| {
+            let c = c.clone();
+            async move { unarchive_workspace(&req.ctx, &c, &p.id).await }
+        },
     );
     reg.method(
         "workspace.rename",

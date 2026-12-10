@@ -84,6 +84,10 @@ pub struct AgentView {
     pub archived: bool,
     pub provider: String,
     pub model: Option<String>,
+    /// Unix ms.
+    pub created_at: i64,
+    /// When the user last sent a prompt, unix ms.
+    pub last_user_message_at: Option<i64>,
 }
 
 impl AgentView {

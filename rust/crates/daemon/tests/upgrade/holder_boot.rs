@@ -54,6 +54,8 @@ impl WorkspaceService for FixtureWorkspace {
             auto_archive_on_merge: false,
             favorite: false,
             last_opened_at: None,
+            archived_at: None,
+            origin: None,
         })
     }
 

@@ -177,6 +177,48 @@ export interface ApplyResult {
   to: string;
 }
 
+export interface ArchiveListParams {
+  /** Include background workspaces and agents. RS has none, so this changes nothing yet. */
+  include_background?: boolean | null;
+  /** At most this many workspaces, 1 to 200. */
+  limit: number;
+  /**
+   * Words that must all appear in the workspace's title, project name or bookmark, or in
+   * those together with one agent's title. Case-insensitive.
+   */
+  query?: string | null;
+  /** Only this workspace. */
+  workspace_id?: string | null;
+}
+
+export interface ArchivedWorkspace {
+  /** The agent used last, then up to four whose title matched `query`. */
+  agents: ArchivedWorkspaceAgent[];
+  /**
+   * When it was archived, unix ms. A workspace archived before the daemon recorded the time
+   * reports when it was created.
+   */
+  archived_at: number;
+  bookmark: string | null;
+  /** The workspace's title. */
+  name: string;
+  project_id: string;
+  project_name: string;
+  workspace_id: string;
+}
+
+export interface ArchivedWorkspaceAgent {
+  id: string;
+  provider: string;
+  title: string | null;
+}
+
+export interface ArchivedWorkspaceList {
+  /** The list was cut at `limit`. */
+  has_more: boolean;
+  workspaces: ArchivedWorkspace[];
+}
+
 /** "Something wants you" (D5). One table feeds the app badge, notifications and the CLI. */
 export interface Attention {
   created_at: number;
@@ -1078,6 +1120,14 @@ export interface HolderBump {
   to: number;
 }
 
+/** The builds of a holder refresh. */
+export interface HolderRefresh {
+  /** The running holder's; `None` from a holder that does not say. */
+  from: string | null;
+  /** The candidate's. */
+  to: string;
+}
+
 /** A connected pty-holder, for `paseo daemon status`. */
 export interface HolderStatus {
   pid: number;
@@ -1449,6 +1499,23 @@ export interface MergeParams {
 }
 
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
+
+/** Who sent a user message, kept on its timeline item and never shown to the provider. */
+export interface MessageOrigin {
+  /** The client's install id from its hello. */
+  client_id?: string;
+  /** The sending device; `None` for a client that did not describe itself. */
+  device?: OriginDevice;
+  /**
+   * `device` (a person on a client), `schedule` (schedules and heartbeats), `agent` or
+   * `thread`. Readers treat an unknown kind as an unknown sender.
+   */
+  kind: string;
+  /** The schedule, agent (`<host>/<agent id>`) or thread that sent it. */
+  source_id?: string;
+  /** The cluster host the message entered through, when another host forwarded it here. */
+  via_host?: string;
+}
 
 export interface MethodInfo {
   doc: string;
@@ -3211,6 +3278,12 @@ export interface UpgradeRecord {
    */
   holder_bump?: HolderBump;
   /**
+   * The candidate attaches to the running holder but is another build,
+   * and no agent was busy: the standby replaces the holder if it is still
+   * idle (`holder_bump`, a holder refresh). Cleared when it was not.
+   */
+  holder_refresh?: HolderRefresh;
+  /**
    * A fail that says nothing about the build: the trial's canary found
    * no provider that could run a turn (no quota, signed out, rate
    * limited). Its sha256 is not skipped, and CI does not count it.
@@ -3289,6 +3362,11 @@ export interface WebCodeResult {
 export interface Workspace {
   archived: boolean;
   /**
+   * When the workspace was last archived, unix ms. Absent while it is active, and for
+   * workspaces archived before the daemon recorded the time.
+   */
+  archived_at?: number;
+  /**
    * Archive this workspace (and its daemon-made directory) when its pull
    * request merges (V7 change-request watch). Set with `workspace.update`.
    */
@@ -3320,6 +3398,12 @@ export interface Workspace {
    * `workspace.open` (at most once a minute per workspace); omitted until the first open.
    */
   last_opened_at?: number;
+  /**
+   * Who created the workspace: the client device (`kind: device`) or the agent
+   * (`kind: agent`, `source_id: <host>/<agent id>`). Absent when nobody is known, such as
+   * a project opened before origins were recorded.
+   */
+  origin?: MessageOrigin;
   path: string;
   /** Set on workspaces `workspace.create` made. */
   populate?: Populate;

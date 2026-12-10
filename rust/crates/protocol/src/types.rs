@@ -118,6 +118,15 @@ pub struct Workspace {
     /// `workspace.open` (at most once a minute per workspace); omitted until the first open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_at: Option<Timestamp>,
+    /// When the workspace was last archived, unix ms. Absent while it is active, and for
+    /// workspaces archived before the daemon recorded the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
+    /// Who created the workspace: the client device (`kind: device`) or the agent
+    /// (`kind: agent`, `source_id: <host>/<agent id>`). Absent when nobody is known, such as
+    /// a project opened before origins were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::MessageOrigin>,
 }
 
 /// How a new workspace got its files (docs/jj.md, "Methods, best first").
