@@ -300,6 +300,11 @@ pub async fn boots_and_reattaches() -> anyhow::Result<()> {
         ws.call("agent.permissions", id.clone(), None).await?,
         permissions
     );
+    // The app reads every agent's pending permissions with no id.
+    assert_eq!(
+        ws.call("agent.permissions", json!({}), None).await?,
+        permissions
+    );
     assert_eq!(ws.call("agent.queue", id.clone(), None).await?, queue);
     let request = &permissions[0];
     let answer = json!({

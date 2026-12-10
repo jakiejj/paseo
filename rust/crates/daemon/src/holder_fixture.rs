@@ -40,6 +40,12 @@ struct IdParams {
     id: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct OptIdParams {
+    #[serde(default)]
+    id: Option<String>,
+}
+
 /// `agent.prompt`'s parameters, as the in-process daemon takes them.
 #[derive(Deserialize, JsonSchema)]
 struct PromptParams {
@@ -397,17 +403,31 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.permissions",
-            MethodOpts::agent("Read an agent's pending permissions from the holder"),
-            move |req, p: IdParams| {
+            MethodOpts::agent(
+                "Permission requests waiting for an answer, oldest first: of one agent, or of all",
+            ),
+            move |req, p: OptIdParams| {
                 let holder = holder.clone();
                 async move {
-                    holder.scoped_get(&req, &p.id).await?;
-                    holder
+                    let Some(id) = p.id else {
+                        // Every agent's (the app's call): the holder's own
+                        // handler keeps only the caller's scope.
+                        return holder
+                            .forward(
+                                "agent.permissions".into(),
+                                serde_json::json!({}),
+                                req.caller,
+                            )
+                            .await;
+                    };
+                    holder.scoped_get(&req, &id).await?;
+                    let pending = holder
                         .controller()
                         .await?
-                        .permissions(&p.id)
+                        .permissions(&id)
                         .await
-                        .map_err(holder_error)
+                        .map_err(holder_error)?;
+                    serde_json::to_value(pending).map_err(paseo_core::internal)
                 }
             },
         );

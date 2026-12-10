@@ -39,7 +39,12 @@ impl Front {
         }
     }
 
-    async fn forward(&self, method: String, params: Value, caller: Caller) -> ApiResult<Value> {
+    pub(super) async fn forward(
+        &self,
+        method: String,
+        params: Value,
+        caller: Caller,
+    ) -> ApiResult<Value> {
         self.with_client(|client| {
             let (method, params, caller) = (method.clone(), params.clone(), caller.clone());
             async move { client.call(&method, params, &caller).await }
