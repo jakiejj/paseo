@@ -77,6 +77,10 @@ impl Front {
                 reg.methods.insert(remote.name.clone(), method);
             }
         }
+        // Advertise the forwarded switch RPC as the in-process runtime does.
+        if reg.methods.contains_key("agent.provider.switch") {
+            reg.capability("provider_switching");
+        }
     }
 
     fn forwarded_method(self: &Arc<Self>, remote: &RemoteMethod) -> Method {
