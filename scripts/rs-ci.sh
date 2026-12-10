@@ -134,6 +134,16 @@ ntfy() { # one message per verdict; the topic comes from the cluster record
 # that can neither attach to nor replace the running holder fails here, not after the live drain.
 # Its own clone and target under RS_CI_TEST_DIR; the live home is never touched. Prints the
 # test's last lines on a failure.
+# `timeout SECS CMD...` where macOS has no coreutils: Homebrew's gtimeout, else perl, whose alarm
+# outlives the exec and kills CMD with SIGALRM after SECS.
+run_timeout() { # secs cmd...
+  local secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$secs" "$@"
+  else perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@"
+  fi
+}
+
 holder_upgrade_test() { # commit
   local c=$1 dir=${RS_CI_TEST_DIR:-$STATE/holder-test} live=${PASEO_RS_HOME:-$HOME/.paseo-rs} bin out
   [ -L "$live/agent-store.owner" ] || return 0
@@ -152,7 +162,7 @@ for line in sys.stdin:
   [ -n "$bin" ] || { echo "the upgrade tests did not build"; return 1; }
   # A commit from before the test has nothing to run.
   grep -qa holder_upgrades_from_the_previous_build "$bin" || return 0
-  out=$(cd "$dir/src/rust/crates/daemon" && PASEO_UPGRADE_FROM="$PASEO" timeout 1800 \
+  out=$(cd "$dir/src/rust/crates/daemon" && run_timeout 1800 env PASEO_UPGRADE_FROM="$PASEO" \
     "$bin" holder_upgrades_from_the_previous_build 2>&1)
   grep -q '^test holder_upgrades_from_the_previous_build \.\.\. ok$' <<<"$out" && return 0
   tail -5 <<<"$out" | tr '\n' ' ' | cut -c1-300
