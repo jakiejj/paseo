@@ -493,8 +493,8 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
     assert_eq!(missing_metadata["message"], error.message);
     std::fs::rename(moved_jj_dir, jj_dir)?;
 
-    // A daemon-made workspace archived before archives recorded a change cannot be recreated:
-    // unarchive points at its changes.
+    // A directory the daemon did not make is never recreated: once it is gone, unarchive points
+    // at its changes.
     let w = e
         .call(
             "workspace.create",
@@ -503,7 +503,17 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
         .await?;
     let wid = w["id"].clone();
     e.call("workspace.archive", json!({"id": wid})).await?;
-    forget_archive_change(&e, wid.as_str().unwrap_or_default()).await?;
+    let id = wid.as_str().unwrap_or_default().to_string();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE workspaces SET created_by_daemon=0 WHERE id=?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .await?;
     let err = e
         .call("workspace.unarchive", json!({"id": wid}))
         .await
@@ -539,14 +549,16 @@ async fn unarchive_needs_the_directory_or_a_recorded_change() -> anyhow::Result<
     Ok(())
 }
 
-/// Drop the change an archive recorded, as for a workspace archived before archives recorded one.
-async fn forget_archive_change(e: &Env, id: &str) -> anyhow::Result<()> {
-    let id = id.to_string();
+/// Make an archive look like one from before archives recorded anything: no time, no change to
+/// recreate on, no agents.
+async fn make_old_style_archive(e: &Env, id: &Value) -> anyhow::Result<()> {
+    let id = id.as_str().unwrap_or_default().to_string();
     e.ctx
         .db
         .call(move |c| {
             c.execute(
-                "UPDATE workspaces SET archived_change=NULL WHERE id=?1",
+                "UPDATE workspaces SET archived_at=NULL, archived_change=NULL, archived_agents=NULL
+                 WHERE id=?1",
                 [&id],
             )?;
             Ok(())
@@ -567,8 +579,15 @@ fn fake_agent(
     json!({
         "id": id, "workspace_id": workspace_id, "title": title, "provider": "claude",
         "status": "idle", "archived": false, "created_at": created_at,
-        "last_user_message_at": last,
+        "last_user_message_at": last, "updated_at": created_at,
     })
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
 }
 
 fn add_agent(agents: &FakeAgents, agent: Value) {
@@ -621,6 +640,7 @@ async fn env_with_agents(agents: FakeAgents) -> anyhow::Result<Env> {
                     for x in paseo_core::lock(&a).iter_mut() {
                         if x["workspace_id"] == p["workspace_id"] && x["archived"] == false {
                             x["archived"] = json!(true);
+                            x["updated_at"] = json!(now_ms());
                             n += 1;
                         }
                     }
@@ -847,6 +867,66 @@ async fn unarchive_recreates_a_daemon_made_workspace_and_its_agents() -> anyhow:
     std::fs::remove_file(&dir)?;
     e.call("workspace.unarchive", json!({"id": wid})).await?;
     assert_eq!(std::fs::read_to_string(dir.join("work.txt"))?, "kept\n");
+    Ok(())
+}
+
+/// An archive made before archives recorded a change or agents (the row has none of
+/// `archived_at`, `archived_change`, `archived_agents`): unarchive finds the workspace's last `@`
+/// in the op log, recreates it there, and brings back the agents archived together with it.
+#[tokio::test]
+async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (pid, _) = e.open().await?;
+
+    // Work in `@`: the op log's last `@` carries it.
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "old/work"}),
+        )
+        .await?;
+    let wid = w["id"].clone();
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    std::fs::write(dir.join("work.txt"), "kept\n")?;
+    add_agent(&agents, fake_agent("agt_live", &wid, "Live", 1, None));
+    // Archived on its own long before the workspace: it stays archived.
+    let mut alone = fake_agent("agt_alone", &wid, "Archived alone", 1, None);
+    alone["archived"] = json!(true);
+    add_agent(&agents, alone);
+    e.call("workspace.archive", json!({"id": wid})).await?;
+    assert!(!dir.exists());
+    make_old_style_archive(&e, &wid).await?;
+    let old = e.call("workspace.get", json!({"id": wid})).await?;
+    assert!(old.get("archived_at").is_none(), "{old}");
+    assert_eq!(
+        e.call("workspace.recovery.inspect", json!({"id": wid}))
+            .await?,
+        json!({"kind": "unarchive", "workspace_name": "old/work"})
+    );
+    let back = e.call("workspace.unarchive", json!({"id": wid})).await?;
+    assert_eq!(back["archived"], json!(false));
+    assert_eq!(std::fs::read_to_string(dir.join("work.txt"))?, "kept\n");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "one\n");
+    assert!(jj_workspaces(&e.repo).contains(&"paseo-old-work".to_string()));
+    assert_eq!(agent_archived(&agents, "agt_live"), Some(false));
+    assert_eq!(agent_archived(&agents, "agt_alone"), Some(true));
+
+    // An empty `@` (as for a workspace nobody edited): jj abandoned it on forget, so the
+    // workspace comes back on its parent.
+    let empty = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "old/empty"}),
+        )
+        .await?;
+    let eid = empty["id"].clone();
+    let edir = PathBuf::from(empty["path"].as_str().unwrap_or_default());
+    e.call("workspace.archive", json!({"id": eid})).await?;
+    make_old_style_archive(&e, &eid).await?;
+    e.call("workspace.unarchive", json!({"id": eid})).await?;
+    assert_eq!(std::fs::read_to_string(edir.join("a.txt"))?, "one\n");
+    assert!(!edir.join("work.txt").exists());
     Ok(())
 }
 

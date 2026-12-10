@@ -1040,14 +1040,22 @@ enum Recovery {
 async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> ApiResult<Recovery> {
     let dir = Path::new(&w.path);
     if !dir.is_dir() {
-        let daemon_jj = w.kind == WorkspaceKind::Added && w.created_by_daemon && w.jj.is_some();
-        if let (true, Some(change)) = (daemon_jj, &record.change) {
+        if let (WorkspaceKind::Added, true, Some(wjj)) = (w.kind, w.created_by_daemon, &w.jj) {
             match store::project(ctx, &w.project_id).await {
                 Ok(project) if project.jj.is_some() && Path::new(&project.path).is_dir() => {
-                    return Ok(Recovery::Recreate {
-                        change: change.clone(),
-                        project,
-                    });
+                    let change = match &record.change {
+                        Some(change) => change.clone(),
+                        // An archive from before the change was recorded: the workspace's last
+                        // `@` in the op log, else trunk.
+                        None => {
+                            let jj = vcs::host_jj().await?;
+                            let main = Path::new(&project.path);
+                            repo::forgotten_restore_point(&jj, main, &wjj.name)
+                                .await
+                                .unwrap_or_else(|| "trunk()".into())
+                        }
+                    };
+                    return Ok(Recovery::Recreate { change, project });
                 }
                 Ok(_) => {}
                 Err(e) if e.code == paseo_protocol::code::NOT_FOUND => {}
@@ -1106,8 +1114,9 @@ async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceR
 }
 
 /// Undo an archive: in place while the directory is still there, else recreate a daemon-made
-/// jj workspace at its path and jj name on the change its archive recorded. Then the agents the
-/// archive took down come back.
+/// jj workspace at its path and jj name on the change its archive recorded (for an older
+/// archive, its last `@` in the op log, else trunk). Then the agents the archive took down come
+/// back.
 async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> ApiResult<Workspace> {
     let w = store::workspace(ctx, id).await?;
     if !w.archived {
@@ -1122,22 +1131,67 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
             Some(project)
         }
     };
+    let agents = archived_with(ctx, &w, &record).await;
     let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
-    tracing::info!(workspace_id = %id, path = %w.path, recreated = recreated.is_some(), "workspace unarchived");
+    tracing::info!(workspace_id = %id, path = %w.path, recreated = recreated.is_some(), agents = agents.len(), "workspace unarchived");
     if let Some(project) = recreated {
         setup::run_for_new(ctx, &project.path, &w).await;
     }
-    restore_agents(ctx, id, &record.agents).await;
+    restore_agents(ctx, id, &agents).await;
     Ok(w)
 }
 
 /// Make an archived workspace whose directory is there active again (reopening its folder),
 /// with the agents its archive took down.
 async fn reactivate(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
+    let before = store::workspace(ctx, id).await?;
     let record = store::archive_record(ctx, id).await?;
+    let agents = archived_with(ctx, &before, &record).await;
     let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
-    restore_agents(ctx, id, &record.agents).await;
+    restore_agents(ctx, id, &agents).await;
     Ok(w)
+}
+
+/// How close to the newest one an agent's archive must be to count as the same archive.
+const ARCHIVED_TOGETHER_MS: i64 = 60_000;
+
+/// The agents archive `record` took down. An archive from before they were recorded (archived,
+/// with no time) took the workspace's agents that were archived together with it: the archived
+/// ones whose last update is within a minute of the newest. An agent archived on its own long
+/// before stays archived.
+async fn archived_with(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Vec<String> {
+    if let Some(agents) = &record.agents {
+        return agents.clone();
+    }
+    if !w.archived || w.archived_at.is_some() {
+        return Vec::new();
+    }
+    use paseo_core::agent_api::AgentApi;
+    let archived = match ctx
+        .agent_list(&Caller::Internal, Some(&w.id), Some(true))
+        .await
+    {
+        Ok(agents) => agents,
+        Err(e) => {
+            if e.code != paseo_protocol::code::UNKNOWN_METHOD {
+                tracing::warn!(workspace_id = %w.id, "unarchive: listing its archived agents failed: {}", e.message);
+            }
+            return Vec::new();
+        }
+    };
+    archived_together(&archived)
+}
+
+/// Of `archived` agents, those archived within [`ARCHIVED_TOGETHER_MS`] of the newest.
+fn archived_together(archived: &[paseo_core::agent_api::AgentView]) -> Vec<String> {
+    let Some(newest) = archived.iter().map(|a| a.updated_at).max() else {
+        return Vec::new();
+    };
+    archived
+        .iter()
+        .filter(|a| a.archived && newest - a.updated_at <= ARCHIVED_TOGETHER_MS)
+        .map(|a| a.id.clone())
+        .collect()
 }
 
 /// Unarchive each agent; one that fails stays archived and is logged.

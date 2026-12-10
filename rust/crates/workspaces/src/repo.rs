@@ -164,11 +164,71 @@ pub(crate) async fn snapshot(jj: &Jj, root: &Path) {
 /// id then names nothing (an empty merge keeps its commit id, which jj still resolves). `None`
 /// when jj no longer knows the workspace.
 pub(crate) async fn restore_point(jj: &Jj, main: &Path, name: &str) -> Option<String> {
+    restore_point_at(jj, main, name, None).await
+}
+
+/// [`restore_point`] for a workspace jj has already forgotten, read at the operation just
+/// before the newest `forget workspace` that named it. For archives made before the daemon
+/// recorded the change. `None` when the op log has no such forget, or the change it names is
+/// gone now.
+pub(crate) async fn forgotten_restore_point(jj: &Jj, main: &Path, name: &str) -> Option<String> {
+    let ops = jj
+        .read(main)
+        .run(&[
+            "op",
+            "log",
+            "--no-graph",
+            "-T",
+            r#"id ++ "\t" ++ description ++ "\n""#,
+        ])
+        .await
+        .inspect_err(|e| tracing::warn!(name, "op log: {}", e.message))
+        .ok()?;
+    let op = ops.lines().find_map(|line| {
+        let (id, description) = line.split_once('\t')?;
+        forgets(description, name).then_some(id)
+    })?;
+    let point = restore_point_at(jj, main, name, Some(&format!("{op}-"))).await?;
+    // Still there now: a change abandoned since then names nothing.
+    resolve(jj, main, &point).await.ok().map(|_| point)
+}
+
+/// Whether op description `description` is jj forgetting workspace `name`: `forget workspace
+/// <name>`, or `forget workspaces <a>, <b>` for several (jj 0.48).
+fn forgets(description: &str, name: &str) -> bool {
+    let names = description
+        .strip_prefix("forget workspaces ")
+        .or_else(|| description.strip_prefix("forget workspace "));
+    names.is_some_and(|names| names.split(", ").any(|n| n == name))
+}
+
+#[cfg(test)]
+mod forget_tests {
+    use super::forgets;
+
+    #[test]
+    fn a_forget_op_names_the_workspace() {
+        assert!(forgets(
+            "forget workspace paseo-sleepy-owl",
+            "paseo-sleepy-owl"
+        ));
+        assert!(forgets("forget workspaces paseo-a, paseo-b", "paseo-b"));
+        assert!(!forgets("forget workspace paseo-a2", "paseo-a"));
+        assert!(!forgets("add workspace 'paseo-a'", "paseo-a"));
+        assert!(!forgets("snapshot working copy", "paseo-a"));
+    }
+}
+
+async fn restore_point_at(jj: &Jj, main: &Path, name: &str, op: Option<&str>) -> Option<String> {
     let template = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ if(empty && description == "", "discard", "keep") ++ "\t" ++ parents.map(|c| c.change_id()).join(" ")"#;
     let revset = format!("\"{name}\"@");
+    let mut args = vec!["log", "--no-graph", "-r", &revset, "-T", template];
+    if let Some(op) = op {
+        args.extend(["--at-op", op]);
+    }
     let out = jj
         .read(main)
-        .run(&["log", "--no-graph", "-r", &revset, "-T", template])
+        .run(&args)
         .await
         .inspect_err(|e| tracing::warn!(name, "working copy of jj workspace: {}", e.message))
         .ok()?;

@@ -563,8 +563,9 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
 pub struct ArchiveRecord {
     /// The jj change a daemon-made workspace is recreated on.
     pub change: Option<String>,
-    /// The agents the archive archived.
-    pub agents: Vec<String>,
+    /// The agents the archive archived; `None` when nothing was recorded: the workspace is
+    /// active, or an archive from before the daemon recorded them.
+    pub agents: Option<Vec<String>>,
 }
 
 pub async fn archive_record(ctx: &Ctx, id: &str) -> ApiResult<ArchiveRecord> {
@@ -584,9 +585,7 @@ pub async fn archive_record(ctx: &Ctx, id: &str) -> ApiResult<ArchiveRecord> {
     let (change, agents) = row.ok_or_else(|| ApiError::not_found("no such workspace"))?;
     Ok(ArchiveRecord {
         change,
-        agents: agents
-            .and_then(|a| serde_json::from_str(&a).ok())
-            .unwrap_or_default(),
+        agents: agents.map(|a| serde_json::from_str(&a).unwrap_or_default()),
     })
 }
 
