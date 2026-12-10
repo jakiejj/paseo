@@ -67,7 +67,7 @@ pub fn check(home: &Path) -> anyhow::Result<()> {
         home.display()
     );
     let (legacy, _) = sources(&home)?;
-    fence(&legacy, false)
+    fence(&home, &legacy, false)
 }
 
 /// The home is free for a holder, and its host database and host id.
@@ -117,7 +117,7 @@ fn run_with(
     }
     paseo_core::fsutil::private_dir(&home.join("agent-runtime"))?;
     let (legacy, host) = sources(&home)?;
-    fence(&legacy, true)?;
+    fence(&home, &legacy, true)?;
 
     // The legacy rows stay in the host database; this copy is for recovery
     // even if the host database moves on.
@@ -183,29 +183,45 @@ fn run_with(
     })
 }
 
-/// The providers whose route passed holder qualification
+/// The built-in providers whose routes passed holder qualification
 /// (docs/agent-session-holder.md), with their names for the refusal. The
 /// holder runs every provider through the same agent interface; this only
 /// fences the cutover of a home with live agents of a route not yet
-/// qualified. Upgrade test `holder_qualifies_<provider>` qualifies a route.
+/// qualified. Upgrade tests `holder_qualifies_<route>` qualify a route:
+/// Codex on both its adapters, Antigravity, and the plain ACP adapter that
+/// runs every provider only the config declares ([`custom_acp`]).
 const QUALIFIED: &[(&str, &str)] = &[
-    ("codex", "native Codex"),
+    ("codex", "Codex"),
     ("claude", "Claude Code"),
     ("antigravity", "Antigravity"),
 ];
 
-/// "A, B or C" of [`QUALIFIED`].
+/// What the refusal names: "A, B, C or a custom ACP provider".
 fn qualified_names() -> String {
     let names: Vec<&str> = QUALIFIED.iter().map(|(_, name)| *name).collect();
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-        _ => names.join(""),
-    }
+    format!("{} or a custom ACP provider", names.join(", "))
+}
+
+/// The providers the home's config declares on the ACP adapter that are not
+/// built in: they run on the plain ACP adapter, with no provider code of
+/// their own.
+fn custom_acp(home: &Path) -> anyhow::Result<Vec<String>> {
+    let config = paseo_core::config::Config::load(home)?;
+    let agents: paseo_agents::AgentsConfig = config.section("agents")?;
+    Ok(agents
+        .providers
+        .into_iter()
+        .filter(|(id, p)| {
+            !QUALIFIED.iter().any(|(q, _)| q == id)
+                && p.adapter.as_deref().unwrap_or("acp") == "acp"
+        })
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Refuse homes whose agents depend on what the holder does not carry yet,
 /// and, with `live`, homes where a legacy provider process still runs.
-fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
+fn fence(home: &Path, legacy: &Path, live: bool) -> anyhow::Result<()> {
     let c = paseo_core::db::connect(legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let rows = |table: &str, filter: &str| -> anyhow::Result<i64> {
         let exists: bool = c.query_row(
@@ -222,14 +238,23 @@ fn fence(legacy: &Path, live: bool) -> anyhow::Result<()> {
             })?,
         )
     };
-    let ids: Vec<String> = QUALIFIED.iter().map(|(id, _)| format!("'{id}'")).collect();
-    let others = rows(
-        "agents",
-        &format!(
-            "WHERE archived=0 AND json_extract(json, '$.provider') NOT IN ({})",
-            ids.join(", ")
-        ),
-    )?;
+    let custom = custom_acp(home)?;
+    let others = if rows("agents", "")? == 0 {
+        0
+    } else {
+        let mut q =
+            c.prepare("SELECT json_extract(json, '$.provider') FROM agents WHERE archived=0")?;
+        let providers = q
+            .query_map([], |r| r.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        providers
+            .into_iter()
+            .filter(|p| {
+                let p = p.as_deref().unwrap_or_default();
+                !QUALIFIED.iter().any(|(id, _)| *id == p) && !custom.iter().any(|c| c == p)
+            })
+            .count()
+    };
     ensure!(
         others == 0,
         "{others} live agent(s) use a provider other than {}",

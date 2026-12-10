@@ -75,7 +75,7 @@ async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::R
     let before = legacy_rows(home)?;
     refused(
         &cutover(home, &[]).await?,
-        "1 live agent(s) use a provider other than native Codex, Claude Code or Antigravity",
+        "1 live agent(s) use a provider other than Codex, Claude Code, Antigravity or a custom ACP provider",
     )?;
     assert_eq!(legacy_rows(home)?, before);
     ensure!(!home.join(MARKER).exists());
@@ -89,7 +89,12 @@ async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::R
 }
 
 /// A stopped, idle agent row as a legacy daemon leaves it.
-fn insert_stopped(home: &Path, workspace: &str, id: &str, provider: &str) -> anyhow::Result<()> {
+pub(super) fn insert_stopped(
+    home: &Path,
+    workspace: &str,
+    id: &str,
+    provider: &str,
+) -> anyhow::Result<()> {
     let conn = rusqlite::Connection::open(home.join("paseo.db"))?;
     let agent = json!({
         "id": id, "workspace_id": workspace, "provider": provider,

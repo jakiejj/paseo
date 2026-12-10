@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use super::holder_boot::{STORE, TIMEOUT, provider_pid};
 use super::holder_bump::{base_protocol, built, candidate, outcome, prompt};
-use super::holder_enable::{ENABLED, cli, config, deploy, idle, isolated};
+use super::holder_enable::{ENABLED, cli, deploy, idle, isolated};
 use super::holder_start::{alive, get, holder_pid, signal};
 use super::holder_upgrade::{local, owner};
 
@@ -41,26 +41,46 @@ const KILLED: &str = "needs permission when the front dies";
 const REFRESHED: &str = "after the holder refresh";
 const RESTARTED: &str = "after the restart";
 
-/// Qualify `provider`, one of the routes [`routes`] configures.
+/// Qualify `provider`, one of the routes [`config`] configures.
 pub async fn qualifies(provider: &'static str) -> anyhow::Result<()> {
     isolated(move |home| Box::pin(async move { run(&home, provider).await })).await
 }
 
-/// The routes under qualification, each with its own fake agent log
-/// (`acp-<provider>.log`): the Antigravity plugin (`agy acp`, which replays a
-/// loaded session after its reply, as agy does) and a custom ACP provider.
-fn routes(home: &Path) -> anyhow::Result<String> {
+/// The home's config: every route under qualification runs the scripted
+/// ACP agent with its own log (`acp-<provider>.log`), through the provider's
+/// own code. `antigravity`: the Antigravity plugin (`agy acp`, which replays
+/// a loaded session after its reply, as agy does). `codex`: the built-in
+/// Codex provider on its default ACP adapter (`codex-acp`). `custom`: a
+/// provider only the config declares, on the plain ACP adapter. `extra` is
+/// appended (`[holder]`).
+fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    let log = |p: &str| home.join(format!("acp-{p}.log"));
-    Ok(format!(
-        "\n[agents.providers.antigravity]\ncommand = {exe:?}\nargs = [\"acp\"]\n\
-         env = {{ {fake} = \"1\", FAKE_ACP_LOG = {agy:?}, FAKE_ACP_REPLAY_AFTER_LOAD = \"1\" }}\n\n\
-         [agents.providers.custom]\ncommand = {exe:?}\nname = \"Custom ACP\"\n\
-         env = {{ {fake} = \"1\", FAKE_ACP_LOG = {custom:?} }}\n",
-        fake = super::FAKE_ENV,
-        agy = log("antigravity"),
-        custom = log("custom"),
-    ))
+    let route = |id: &str, more: &str| {
+        let log = home.join(format!("acp-{id}.log"));
+        format!(
+            "\n[agents.providers.{id}]\ncommand = {exe:?}\n{more}\
+             env = {{ {fake} = \"1\", FAKE_ACP_LOG = {log:?}{env} }}\n",
+            fake = super::FAKE_ENV,
+            env = if id == "antigravity" {
+                ", FAKE_ACP_REPLAY_AFTER_LOAD = \"1\""
+            } else {
+                ""
+            },
+        )
+    };
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
+             [terminals]\nagent_hooks = false\n\n\
+             [agents]\nprobe = false\n{}{}{}\n\
+             [upgrade]\ntrial_secs = 2\ndrain_secs = 5\nhealth_every_secs = 1\ncanary = false\n{extra}",
+            route("antigravity", "args = [\"acp\"]\n"),
+            route("codex", ""),
+            route("custom", "name = \"Custom ACP\"\n"),
+        ),
+    )?;
+    Ok(())
 }
 
 /// What the fake agent received, in order.
@@ -161,8 +181,7 @@ async fn start_front(bin: &Path, home: &Path, name: &str) -> anyhow::Result<Clie
 async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     let port = super::free_port()?;
     std::fs::create_dir(home.join("work"))?;
-    let routes = routes(home)?;
-    config(home, port, &routes)?;
+    config(home, port, "")?;
     let protocol = base_protocol(home).await?;
     let build = candidate(home, protocol)?;
     let bin = home.join("bin/paseo");
@@ -197,7 +216,7 @@ async fn run(home: &Path, provider: &str) -> anyhow::Result<()> {
     client.shutdown().await;
 
     // 2. The cutover deploy carries the agent to the holder.
-    config(home, port, &format!("{routes}{ENABLED}"))?;
+    config(home, port, ENABLED)?;
     let (attempt, passed) = deploy(&bin, home, &build, "cutover", &["--skip-preflight"]).await?;
     ensure!(
         passed,

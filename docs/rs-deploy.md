@@ -157,14 +157,14 @@ The holder outlives the service: the systemd unit `paseo daemon install` writes 
 
 The check and the cutover refuse with the first fence the home fails. Fix it, run `paseo daemon holder-cutover --check` again, and deploy once it passes.
 
-| Refusal                                                                              | Fix                                                                                                                                                |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `N live agent(s) use a provider other than native Codex, Claude Code or Antigravity` | Archive them, or wait for a build that qualifies their provider. Archived agents do not count.                                                     |
-| `N … row(s) need a build with <feature>`                                             | Deploy a build with that feature. Default builds have them all.                                                                                    |
-| `an agent holder owns or published an endpoint for this home`                        | Run `paseo daemon holder-status`.                                                                                                                  |
-| `… is already cut over`                                                              | Nothing to do: upgrades attach to the running holder.                                                                                              |
-| `the candidate cannot run this home with the agent session holder`                   | The candidate lacks holder support, reads `enabled` as off, or speaks another holder protocol than the running build. Deploy a build that matches. |
-| `provider processes [...] from the legacy daemon still run`                          | The cutover found them after the drain, and the attempt failed. Stop those processes and deploy again (`--force` for the same build).              |
+| Refusal                                                                                              | Fix                                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `N live agent(s) use a provider other than Codex, Claude Code, Antigravity or a custom ACP provider` | Their provider is no longer in the config. Archive them. Archived agents do not count.                                                             |
+| `N … row(s) need a build with <feature>`                                                             | Deploy a build with that feature. Default builds have them all.                                                                                    |
+| `an agent holder owns or published an endpoint for this home`                                        | Run `paseo daemon holder-status`.                                                                                                                  |
+| `… is already cut over`                                                                              | Nothing to do: upgrades attach to the running holder.                                                                                              |
+| `the candidate cannot run this home with the agent session holder`                                   | The candidate lacks holder support, reads `enabled` as off, or speaks another holder protocol than the running build. Deploy a build that matches. |
+| `provider processes [...] from the legacy daemon still run`                                          | The cutover found them after the drain, and the attempt failed. Stop those processes and deploy again (`--force` for the same build).              |
 
 ## Config
 

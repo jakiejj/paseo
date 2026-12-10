@@ -238,15 +238,8 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let id = created.id.clone();
     let before = idle(&client, &id).await?;
     let session = before.session_id.clone().context("no provider session")?;
-    let other: Agent = serde_json::from_value(
-        client
-            .call(
-                "agent.create",
-                json!({"workspace_id": workspace, "provider": "other"}),
-                None,
-            )
-            .await?,
-    )?;
+    // A live agent of a provider the config no longer declares.
+    super::holder_cutover::insert_stopped(home, workspace, "agt_opencode", "opencode")?;
     ensure!(!marked(home) && !home.join("agent-runtime").exists());
 
     // The switch. The running daemon reads it at its next upgrade; nothing
@@ -262,19 +255,20 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .await?;
     ensure!(
         !checked.status.success()
-            && String::from_utf8_lossy(&checked.stderr).contains("other than native Codex"),
+            && String::from_utf8_lossy(&checked.stderr).contains("other than Codex"),
         "{checked:?}"
     );
     let (attempt, passed) = deploy(&bin, home, &bin, "fenced", &["--skip-preflight"]).await?;
     ensure!(!passed, "the fenced attempt passed");
     let reason = refused_before_drain(home, &attempt, first)?;
     ensure!(
-        reason.contains("agent holder cutover") && reason.contains("other than native Codex"),
+        reason.contains("agent holder cutover") && reason.contains("other than Codex"),
         "{reason}"
     );
-    client
-        .call("agent.archive", json!({"id": other.id}), None)
-        .await?;
+    let db = rusqlite::Connection::open(home.join("paseo.db"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    ensure!(db.execute("DELETE FROM agents WHERE id='agt_opencode'", [])? == 1);
+    drop(db);
     let checked = cli(&bin, home, &["daemon", "holder-cutover", "--check"])
         .output()
         .await?;
@@ -344,9 +338,9 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         home.join("paseo.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    // The legacy rows stay where they were, inert behind the marker.
+    // The legacy row stays where it was, inert behind the marker.
     let rows: i64 = host.query_row("SELECT count(*) FROM agents", [], |r| r.get(0))?;
-    ensure!(rows == 2, "legacy agent rows: {rows}");
+    ensure!(rows == 1, "legacy agent rows: {rows}");
     drop(host);
 
     // An active turn in the holder: blocked on its approval, a prompt queued.

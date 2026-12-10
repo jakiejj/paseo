@@ -183,6 +183,10 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_qualifies_antigravity", 32),
         #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_qualifies_custom_acp", 33),
+        #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_qualifies_codex_acp", 34),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_front_serves_the_daemon_methods", 25),
@@ -253,6 +257,10 @@ fn main() -> ExitCode {
                 31 => holder_bump::refreshes().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 32 => holder_providers::qualifies("antigravity").await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                33 => holder_providers::qualifies("custom").await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                34 => holder_providers::qualifies("codex").await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
