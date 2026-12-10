@@ -24,11 +24,15 @@ export const SPEECH_SITE_KIND: Record<SpeechSiteId, SpeechModelKind> = {
 export interface SpeechHostFeatures {
   /** Groq for voice mode text-to-speech, on the host's own Groq key. Only Rust hosts set it. */
   groqTextToSpeech: boolean;
+  /** Groq for voice mode speech-to-text, on the host's own Groq key. Only Rust hosts set it. */
+  groqSpeechToText: boolean;
 }
 
-// Groq is only a text-to-speech engine for voice mode.
+// Groq serves voice mode only; dictation's Groq path is set in the host's config.
 function siteOffersGroq(siteId: SpeechSiteId, host: SpeechHostFeatures): boolean {
-  return host.groqTextToSpeech && siteId === "voiceMode.tts";
+  if (siteId === "voiceMode.tts") return host.groqTextToSpeech;
+  if (siteId === "voiceMode.stt") return host.groqSpeechToText;
+  return false;
 }
 
 export function getSpeechProviders(
@@ -55,7 +59,7 @@ export type SpeechSite =
       voice?: string;
     }
   // The key is the host's Groq key, set outside these settings; `hasApiKey` says whether it is set.
-  | { provider: "groq"; hasApiKey: boolean; model?: string; voice?: string }
+  | { provider: "groq"; hasApiKey: boolean; model?: string; language?: string; voice?: string }
   | { provider: "unknown"; id: string };
 
 type SpeechSiteSettings = SpeechSettings["dictation"]["stt"] | SpeechSettings["voiceMode"]["tts"];
@@ -96,6 +100,7 @@ function toSpeechSite(settings: SpeechSiteSettings, groq: boolean): SpeechSite {
       provider: "groq",
       hasApiKey: settings.hasApiKey === true,
       model: text(settings.model),
+      language: text(settings.language),
       voice: text(settings.voice),
     };
   }
@@ -175,31 +180,41 @@ export function buildOpenAiVoiceOptions(selected: string): SpeechModelOption[] {
 }
 
 // Groq's voices depend on the model. A saved id outside these lists is still shown as an option.
-const GROQ_MODELS: readonly { id: string; voices: readonly string[]; defaultVoice: string }[] = [
-  {
-    id: "canopylabs/orpheus-v1-english",
-    voices: ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
-    defaultVoice: "troy",
+const GROQ_TTS_MODELS: readonly { id: string; voices: readonly string[]; defaultVoice: string }[] =
+  [
+    {
+      id: "canopylabs/orpheus-v1-english",
+      voices: ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
+      defaultVoice: "troy",
+    },
+    {
+      id: "canopylabs/orpheus-arabic-saudi",
+      voices: ["abdullah", "fahad", "sultan", "lulwa", "noura", "aisha"],
+      defaultVoice: "abdullah",
+    },
+  ];
+const GROQ_MODELS: Record<SpeechModelKind, { ids: readonly string[]; defaultId: string }> = {
+  stt: { ids: ["whisper-large-v3-turbo", "whisper-large-v3"], defaultId: "whisper-large-v3-turbo" },
+  tts: {
+    ids: GROQ_TTS_MODELS.map((entry) => entry.id),
+    defaultId: "canopylabs/orpheus-v1-english",
   },
-  {
-    id: "canopylabs/orpheus-arabic-saudi",
-    voices: ["abdullah", "fahad", "sultan", "lulwa", "noura", "aisha"],
-    defaultVoice: "abdullah",
-  },
-];
-const DEFAULT_GROQ_MODEL = "canopylabs/orpheus-v1-english";
+};
 
 function groqModel(model: string) {
-  return GROQ_MODELS.find((entry) => entry.id === model);
+  return GROQ_TTS_MODELS.find((entry) => entry.id === model);
 }
 
-export function resolveGroqModel(model: string | undefined): string {
-  return model ?? DEFAULT_GROQ_MODEL;
+export function resolveGroqModel(kind: SpeechModelKind, model: string | undefined): string {
+  return model ?? GROQ_MODELS[kind].defaultId;
 }
 
-export function buildGroqModelOptions(selected: string): SpeechModelOption[] {
+export function buildGroqModelOptions(
+  kind: SpeechModelKind,
+  selected: string,
+): SpeechModelOption[] {
   return withSelected(
-    GROQ_MODELS.map((entry) => ({ value: entry.id, label: entry.id })),
+    GROQ_MODELS[kind].ids.map((id) => ({ value: id, label: id })),
     selected,
   );
 }
@@ -255,7 +270,11 @@ export function summarizeSpeechSite(input: {
         missingKey: !site.hasApiKey && !input.envOverrides[speechSiteFieldPath(siteId, "apiKey")],
       };
     case "groq":
-      return { kind: "groq", model: resolveGroqModel(site.model), missingKey: !site.hasApiKey };
+      return {
+        kind: "groq",
+        model: resolveGroqModel(kind, site.model),
+        missingKey: !site.hasApiKey,
+      };
     case "unknown":
       return { kind: "unknown", provider: site.id };
   }

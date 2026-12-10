@@ -41,8 +41,8 @@ const catalog = [
   model({ id: "kokoro-en-v0_19", kind: "tts", label: "Kokoro", inUse: false }),
 ];
 
-const noGroq = { groqTextToSpeech: false };
-const withGroq = { groqTextToSpeech: true };
+const noGroq = { groqTextToSpeech: false, groqSpeechToText: false };
+const withGroq = { groqTextToSpeech: true, groqSpeechToText: true };
 
 describe("voice settings", () => {
   it("keeps local STT language from the wire when opening a provider sheet", () => {
@@ -102,10 +102,14 @@ describe("voice settings", () => {
     });
   });
 
-  it("offers Groq only for voice mode speaking, on a host that has it", () => {
+  it("offers Groq only for voice mode, on a host that has it", () => {
     expect(getSpeechProviders("voiceMode.tts", withGroq)).toEqual(["local", "openai", "groq"]);
     expect(getSpeechProviders("voiceMode.tts", noGroq)).toEqual(["local", "openai"]);
-    expect(getSpeechProviders("voiceMode.stt", withGroq)).toEqual(["local", "openai"]);
+    expect(getSpeechProviders("voiceMode.stt", withGroq)).toEqual(["local", "openai", "groq"]);
+    expect(getSpeechProviders("voiceMode.stt", noGroq)).toEqual(["local", "openai"]);
+    expect(
+      getSpeechProviders("voiceMode.stt", { groqTextToSpeech: true, groqSpeechToText: false }),
+    ).toEqual(["local", "openai"]);
     expect(getSpeechProviders("dictation.stt", withGroq)).toEqual(["local", "openai"]);
   });
 
@@ -126,9 +130,29 @@ describe("voice settings", () => {
       id: "groq",
     });
     expect(getSpeechSite(features, "voiceMode.stt", withGroq)).toEqual({
+      provider: "groq",
+      hasApiKey: true,
+      model: "canopylabs/orpheus-arabic-saudi",
+    });
+    expect(getSpeechSite(features, "dictation.stt", withGroq)).toEqual({
       provider: "unknown",
       id: "groq",
     });
+  });
+
+  it("summarizes a Groq listening site by its Whisper model", () => {
+    expect(
+      summarizeSpeechSite({
+        siteId: "voiceMode.stt",
+        site: { provider: "groq", hasApiKey: true },
+        envOverrides: {},
+        localModels: catalog,
+      }),
+    ).toEqual({ kind: "groq", model: "whisper-large-v3-turbo", missingKey: false });
+    expect(buildGroqModelOptions("stt", "whisper-large-v3-turbo").map((o) => o.value)).toEqual([
+      "whisper-large-v3-turbo",
+      "whisper-large-v3",
+    ]);
   });
 
   it("summarizes a Groq site by its model, or the missing host key", () => {
@@ -152,11 +176,10 @@ describe("voice settings", () => {
   });
 
   it("lists the Groq voices of the selected model", () => {
-    expect(buildGroqModelOptions("canopylabs/orpheus-v1-english").map((o) => o.value)).toEqual([
-      "canopylabs/orpheus-v1-english",
-      "canopylabs/orpheus-arabic-saudi",
-    ]);
-    expect(buildGroqModelOptions("my-model").at(-1)).toEqual({
+    expect(
+      buildGroqModelOptions("tts", "canopylabs/orpheus-v1-english").map((o) => o.value),
+    ).toEqual(["canopylabs/orpheus-v1-english", "canopylabs/orpheus-arabic-saudi"]);
+    expect(buildGroqModelOptions("tts", "my-model").at(-1)).toEqual({
       value: "my-model",
       label: "my-model",
     });

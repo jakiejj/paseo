@@ -970,8 +970,9 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A fake Groq `/audio/speech`: WAV of `n` samples per character while `limited` is off, a 429
-/// with `retry-after: 30` while it is on.
+/// A fake Groq: `/audio/speech` answers WAV of `n` samples per character and
+/// `/audio/transcriptions` "hello groq" while `limited` is off, a 429 with `retry-after: 30` while
+/// it is on.
 async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::AtomicBool>)> {
     let hits: Hits = Arc::default();
     let limited = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -992,6 +993,12 @@ async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::Ato
                     .body(axum::body::Body::from(
                         r#"{"error":{"message":"Rate limit reached for model canopylabs/orpheus-v1-english","type":"tokens"}}"#,
                     ))
+                    .unwrap_or_default();
+            }
+            if uri.path().ends_with("/audio/transcriptions") {
+                return axum::response::Response::builder()
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"text":" hello groq "}"#))
                     .unwrap_or_default();
             }
             let req: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1176,5 +1183,169 @@ async fn groq_text_to_speech_with_the_host_groq_key() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(speak.await??, json!({"ok": true}));
+    Ok(())
+}
+
+/// One quiet-speech-silence utterance, long enough to end the turn.
+fn utterance() -> Vec<u8> {
+    let mut audio = tone(500, 0.0005);
+    audio.extend(tone(1500, 0.3));
+    audio.extend(tone(1500, 0.0005));
+    audio
+}
+
+struct GroqSttHost {
+    _dir: tempfile::TempDir,
+    _client: Arc<Client>,
+    rx: mpsc::UnboundedReceiver<CallEvent>,
+    channel: u16,
+    hits: Hits,
+    limited: Arc<std::sync::atomic::AtomicBool>,
+    upload: Arc<Client>,
+}
+
+/// A host listening with Groq on the host's Groq key, its `local` engine `local`, in a started
+/// voice session.
+async fn groq_stt_host(local: Arc<dyn SpeechEngine>) -> anyhow::Result<GroqSttHost> {
+    let (openai, _) = mock().await?;
+    let (groq, hits, limited) = groq_mock().await?;
+    let engines: Vec<Arc<dyn SpeechEngine>> = vec![
+        Arc::new(paseo_plugins::builtin::speech::openai::OpenAiEngine::new(
+            reqwest::Client::new(),
+        )),
+        local,
+        Arc::new(paseo_plugins::builtin::speech::groq::GroqEngine::new(
+            reqwest::Client::new(),
+        )),
+    ];
+    let agent: Agent = Arc::new(Mutex::new(FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    }));
+    let (dir, ctx) = host_with(Some(agent), None, engines).await?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    let client = Arc::new(Client::connect(&serve(&ctx).await?, &token).await?);
+
+    let base = format!("{openai}/v1");
+    let s = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"enabled": true,
+                "stt": {"provider": "groq", "baseUrl": groq},
+                "tts": {"provider": "openai", "apiKey": "k", "baseUrl": base}}}}),
+            None,
+        )
+        .await?;
+    assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "groq");
+    assert_eq!(s["features"]["voiceMode"]["stt"]["hasApiKey"], false);
+    // Without the host's Groq key, speech-to-text is not ready.
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "stt_unavailable", "{r}");
+    // A groq site has no key of its own.
+    let e = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"stt": {"apiKey": "gsk-site"}}}}),
+            None,
+        )
+        .await
+        .err()
+        .map(|e| e.code);
+    assert_eq!(e.as_deref(), Some("bad_request"));
+
+    client
+        .call("groq.key.set", json!({"key": "gsk-host"}), None)
+        .await?;
+    let s = client.call("speech.settings.get", json!({}), None).await?;
+    assert_eq!(s["features"]["voiceMode"]["stt"]["hasApiKey"], true);
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "ready", "{r}");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let c = client.clone();
+    tokio::spawn(async move {
+        c.call_with_events("voice.start", json!({"agent": AGENT}), None, tx)
+            .await
+    });
+    let started = next_event(&mut rx, "started").await?;
+    let channel = started["channel"]
+        .as_u64()
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or_else(|| anyhow::anyhow!("no channel"))?;
+    Ok(GroqSttHost {
+        _dir: dir,
+        upload: client.clone(),
+        _client: client,
+        rx,
+        channel,
+        hits,
+        limited,
+    })
+}
+
+#[tokio::test]
+async fn groq_speech_to_text_with_the_host_groq_key() -> anyhow::Result<()> {
+    let mut h = groq_stt_host(Arc::new(energy_vad::LocalEngineWithStt)).await?;
+
+    // Each finished turn goes out as one request.
+    upload(&h.upload, h.channel, &utterance()).await?;
+    let t = next_event(&mut h.rx, "transcription_result").await?;
+    assert_eq!(t["text"], "hello groq");
+    let sent: Vec<Hit> = paseo_core::lock(&h.hits)
+        .iter()
+        .filter(|h| h.path.ends_with("/audio/transcriptions"))
+        .cloned()
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, "/openai/v1/audio/transcriptions");
+    assert_eq!(
+        sent[0]
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer gsk-host")
+    );
+    let body = String::from_utf8_lossy(&sent[0].body);
+    assert!(body.contains("whisper-large-v3-turbo"), "{body}");
+    assert!(body.contains("RIFF"), "the turn's audio as WAV");
+
+    // Rate limited: the turn is transcribed locally and the user is told why.
+    h.limited.store(true, std::sync::atomic::Ordering::SeqCst);
+    upload(&h.upload, h.channel, &utterance()).await?;
+    let note = loop {
+        let log = next_event(&mut h.rx, "activity_log").await?;
+        if log["type"] == "system" && log["content"] != "Transcribing audio..." {
+            break log;
+        }
+    };
+    assert!(
+        note["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Groq speech-to-text is rate limited")
+                && c.contains("try again in 30s")
+                && c.contains("local model")),
+        "{note}"
+    );
+    let t = next_event(&mut h.rx, "transcription_result").await?;
+    assert_eq!(t["text"], energy_vad::LOCAL_TRANSCRIPT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn groq_speech_to_text_rate_limited_without_a_local_model() -> anyhow::Result<()> {
+    let mut h = groq_stt_host(Arc::new(energy_vad::LocalEngine)).await?;
+    h.limited.store(true, std::sync::atomic::Ordering::SeqCst);
+    upload(&h.upload, h.channel, &utterance()).await?;
+    let err = loop {
+        let log = next_event(&mut h.rx, "activity_log").await?;
+        if log["type"] == "error" {
+            break log;
+        }
+    };
+    assert_eq!(
+        err["content"],
+        "Transcription error: Groq speech-to-text is rate limited; try again in 30s \
+         (Rate limit reached for model canopylabs/orpheus-v1-english)"
+    );
     Ok(())
 }

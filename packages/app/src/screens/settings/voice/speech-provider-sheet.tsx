@@ -305,12 +305,15 @@ function OpenAiFields({ state, model }: FormProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Groq: text-to-speech only, on the host's Groq key
+// Groq: voice mode listening and speaking, on the host's Groq key
 // ---------------------------------------------------------------------------
 
 function GroqFields({ state, model }: FormProps) {
   const { t } = useTranslation();
-  const modelOptions = useMemo(() => buildGroqModelOptions(state.groqModel), [state.groqModel]);
+  const modelOptions = useMemo(
+    () => buildGroqModelOptions(state.kind, state.groqModel),
+    [state.kind, state.groqModel],
+  );
   const voiceOptions = useMemo(
     () => buildGroqVoiceOptions(state.groqModel, state.groqVoice),
     [state.groqModel, state.groqVoice],
@@ -331,14 +334,18 @@ function GroqFields({ state, model }: FormProps) {
         onValueChange={model.setGroqModel}
         disabled={state.fields.model.readOnly}
       />
-      <SettingsSelect
-        label={t("settings.voice.voice")}
-        hint={setByHint(t, state.fields.voice)}
-        value={state.groqVoice}
-        options={voiceOptions}
-        onValueChange={model.setGroqVoice}
-        disabled={state.fields.voice.readOnly}
-      />
+      {state.kind === "stt" ? (
+        <LanguageField state={state} model={model} />
+      ) : (
+        <SettingsSelect
+          label={t("settings.voice.voice")}
+          hint={setByHint(t, state.fields.voice)}
+          value={state.groqVoice}
+          options={voiceOptions}
+          onValueChange={model.setGroqVoice}
+          disabled={state.fields.voice.readOnly}
+        />
+      )}
     </SettingsCard>
   );
 }

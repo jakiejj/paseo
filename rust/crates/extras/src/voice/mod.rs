@@ -164,6 +164,8 @@ struct Session {
     fallback: Option<Arc<dyn TextToSpeech>>,
     /// The user was told about a fallback this session.
     fell_back: AtomicBool,
+    /// The user was told about a speech-to-text fallback this session.
+    stt_fell_back: AtomicBool,
     stop: CancellationToken,
     /// Cancelled on barge-in and abort; replaced when the next utterance has words.
     abort: Mutex<CancellationToken>,
@@ -275,9 +277,29 @@ impl Session {
         .await;
     }
 
-    async fn on_transcript(&self, result: anyhow::Result<(Transcript, Duration)>) {
+    async fn on_transcript(&self, result: anyhow::Result<Heard>) {
         let (t, took) = match result {
-            Ok(r) => r,
+            Ok(Heard {
+                transcript,
+                took,
+                limited,
+            }) => {
+                if let Some(limited) = limited
+                    && !self.stt_fell_back.swap(true, Ordering::SeqCst)
+                {
+                    tracing::warn!(session = %self.id, "{limited}; transcribing locally");
+                    self.emit(
+                        "activity_log",
+                        activity(
+                            "system",
+                            &format!("{limited}. Transcribing with the local model instead."),
+                            None,
+                        ),
+                    )
+                    .await;
+                }
+                (transcript, took)
+            }
             Err(e) => {
                 self.speech_in_progress.store(false, Ordering::SeqCst);
                 tracing::warn!(session = %self.id, "voice transcription failed: {e:#}");
@@ -466,30 +488,61 @@ struct Engines {
     detector: Box<dyn TurnDetection>,
     detector_rate: u32,
     stt: Arc<dyn SpeechToText>,
+    /// Transcribes when `stt` is rate limited: the default engine, if it is ready.
+    fallback_stt: Option<Arc<dyn SpeechToText>>,
     language: String,
 }
 
+/// One finished turn's transcript.
+struct Heard {
+    transcript: Transcript,
+    took: Duration,
+    /// Set when `stt` was rate limited and the fallback transcribed.
+    limited: Option<RateLimited>,
+}
+
+/// Transcribe one finished turn in one request; on a rate limit, with `fallback` when there is one.
 async fn transcribe(
     stt: Arc<dyn SpeechToText>,
+    fallback: Option<Arc<dyn SpeechToText>>,
     audio: Vec<i16>,
     rate: u32,
     language: String,
-) -> anyhow::Result<(Transcript, Duration)> {
+) -> anyhow::Result<Heard> {
     let started = Instant::now();
-    let pcm = to_bytes(&resample(&audio, rate, stt.sample_rate()));
-    match tokio::time::timeout(
-        TRANSCRIPT_TIMEOUT,
-        stt.transcribe(pcm, Some(&language), None),
-    )
-    .await
-    {
-        Ok(r) => r.map(|t| (t, started.elapsed())),
+    let once = |stt: Arc<dyn SpeechToText>| {
+        let pcm = to_bytes(&resample(&audio, rate, stt.sample_rate()));
+        let language = language.clone();
+        async move { stt.transcribe(pcm, Some(&language), None).await }
+    };
+    let heard = async {
+        match once(stt).await {
+            Ok(t) => Ok((t, None)),
+            Err(e) => {
+                let (Some(limited), Some(fb)) = (e.downcast_ref::<RateLimited>(), fallback) else {
+                    return Err(e);
+                };
+                let limited = limited.clone();
+                once(fb).await.map(|t| (t, Some(limited)))
+            }
+        }
+    };
+    match tokio::time::timeout(TRANSCRIPT_TIMEOUT, heard).await {
+        Ok(r) => r.map(|(transcript, limited)| Heard {
+            transcript,
+            took: started.elapsed(),
+            limited,
+        }),
         Err(_) => {
             tracing::warn!(
                 "voice_turn.final_transcript_timeout after {}s",
                 TRANSCRIPT_TIMEOUT.as_secs()
             );
-            Ok((Transcript::default(), started.elapsed()))
+            Ok(Heard {
+                transcript: Transcript::default(),
+                took: started.elapsed(),
+                limited: None,
+            })
         }
     }
 }
@@ -557,6 +610,7 @@ async fn run(
                             s.on_speech_stopped().await;
                             pending.push_back(transcribe(
                                 engines.stt.clone(),
+                                engines.fallback_stt.clone(),
                                 utterance,
                                 rate,
                                 engines.language.clone(),
@@ -764,6 +818,7 @@ impl Voice {
         self.stop_overlapping(&conn, &p.agent);
         let (channel, rx) = conn.open_upload();
         let fallback = self.settings.fallback_tts(tts.id()).await;
+        let fallback_stt = self.settings.fallback_stt(stt.id()).await;
         let session = Arc::new(Session {
             id: paseo_core::ids::new_id("vce"),
             agent: p.agent.clone(),
@@ -773,6 +828,7 @@ impl Voice {
             tts,
             fallback,
             fell_back: AtomicBool::new(false),
+            stt_fell_back: AtomicBool::new(false),
             stop: CancellationToken::new(),
             abort: Mutex::new(CancellationToken::new()),
             playbacks: Mutex::new(HashMap::new()),
@@ -797,6 +853,7 @@ impl Voice {
             detector,
             detector_rate: turn.sample_rate(),
             stt,
+            fallback_stt,
             language: services.language,
         };
         let cancel = req.ctx.cancel.clone();

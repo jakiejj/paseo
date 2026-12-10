@@ -1248,9 +1248,10 @@ describe("terminals and uploads", () => {
     });
     expect(info.features?.speechSettings).toBeUndefined();
     expect((info.features as Record<string, unknown>)?.groqTextToSpeech).toBeUndefined();
+    expect((info.features as Record<string, unknown>)?.groqSpeechToText).toBeUndefined();
   });
 
-  it("offers Groq text-to-speech only when the host lists speech.groq", async () => {
+  it("offers Groq speaking and listening only when the host lists speech.groq", async () => {
     daemon.capabilities = ["speech", "speech.groq"];
     daemon.methods.set("host.info", () => ({
       id: "host-a",
@@ -1267,6 +1268,7 @@ describe("terminals and uploads", () => {
     await until(() => c.getLastServerInfoMessage()?.features?.speechSettings === true);
     const features = c.getLastServerInfoMessage()!.features as Record<string, unknown>;
     expect(features.groqTextToSpeech).toBe(true);
+    expect(features.groqSpeechToText).toBe(true);
   });
 
   it("reads and patches speech settings through the daemon config", async () => {

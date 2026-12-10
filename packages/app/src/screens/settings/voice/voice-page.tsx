@@ -49,6 +49,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
   const groqTextToSpeech = useRustHostFeature(serverId, "groqTextToSpeech");
+  const groqSpeechToText = useRustHostFeature(serverId, "groqSpeechToText");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
@@ -105,7 +106,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
     );
   }
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
-  const host: SpeechHostFeatures = { groqTextToSpeech };
+  const host: SpeechHostFeatures = { groqTextToSpeech, groqSpeechToText };
   const siteRow = (siteId: SpeechSiteId, label: string) => (
     <SpeechSiteRow
       siteId={siteId}

@@ -38,6 +38,61 @@ impl SpeechEngine for LocalEngine {
     }
 }
 
+/// [`LocalEngine`] that also transcribes, as [`LOCAL_TRANSCRIPT`], for the speech-to-text
+/// rate-limit fallback.
+pub struct LocalEngineWithStt;
+
+pub const LOCAL_TRANSCRIPT: &str = "heard locally";
+
+impl SpeechEngine for LocalEngineWithStt {
+    fn id(&self) -> &str {
+        "local"
+    }
+
+    fn turn_detector(&self, site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TurnDetector>>> {
+        LocalEngine.turn_detector(site)
+    }
+
+    fn text_to_speech(
+        &self,
+        site: &SpeechSite,
+    ) -> anyhow::Result<Option<Arc<dyn paseo_plugin::TextToSpeech>>> {
+        LocalEngine.text_to_speech(site)
+    }
+
+    fn speech_to_text(
+        &self,
+        _site: &SpeechSite,
+    ) -> anyhow::Result<Option<Arc<dyn paseo_plugin::SpeechToText>>> {
+        Ok(Some(Arc::new(FakeLocalEars)))
+    }
+}
+
+struct FakeLocalEars;
+
+#[async_trait::async_trait]
+impl paseo_plugin::SpeechToText for FakeLocalEars {
+    fn id(&self) -> &str {
+        "local"
+    }
+
+    fn sample_rate(&self) -> u32 {
+        SAMPLE_RATE
+    }
+
+    async fn transcribe(
+        &self,
+        _pcm16le: Vec<u8>,
+        _language: Option<&str>,
+        _prompt: Option<&str>,
+    ) -> anyhow::Result<paseo_plugin::Transcript> {
+        Ok(paseo_plugin::Transcript {
+            text: LOCAL_TRANSCRIPT.into(),
+            ..paseo_plugin::Transcript::default()
+        })
+    }
+}
+
 /// Speaks [`LOCAL_AUDIO`], so tests can tell the local voice from a cloud one.
 struct FakeLocalVoice;
 

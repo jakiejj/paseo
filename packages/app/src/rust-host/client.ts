@@ -9,7 +9,11 @@ import { useSessionStore } from "@/stores/session-store";
 
 export { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 
-export type RustHostFeature = "ntfyNotifications" | "projectTrust" | "groqTextToSpeech";
+export type RustHostFeature =
+  | "ntfyNotifications"
+  | "projectTrust"
+  | "groqTextToSpeech"
+  | "groqSpeechToText";
 
 export function hostHasRustFeature(
   serverInfo: DaemonServerInfo | null | undefined,

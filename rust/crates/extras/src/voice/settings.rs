@@ -226,7 +226,7 @@ pub type GroqKey = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// `groq` sites use the host's Groq key, not one of their own.
 const GROQ_KEY_ERROR: &str =
-    "Groq text-to-speech uses this host's Groq key; set it where the dictation key is set";
+    "Groq speech uses this host's Groq key; set it where the dictation key is set";
 
 pub struct Settings {
     db: paseo_core::db::Db,
@@ -561,23 +561,37 @@ impl Settings {
         self.engines.iter().map(|e| e.id().to_string()).collect()
     }
 
-    /// The default text-to-speech engine, for when `current` is rate limited: only when it is
-    /// another engine and has its models.
-    pub async fn fallback_tts(&self, current: &str) -> Option<Arc<dyn TextToSpeech>> {
-        let provider = Kind::Tts.default_provider();
+    /// The default engine for `kind`, built from its site, for when `current` is rate limited:
+    /// only when it is another engine and has its models.
+    async fn fallback_engine(
+        &self,
+        kind: Kind,
+        current: &str,
+    ) -> Option<(&Arc<dyn SpeechEngine>, SpeechSite)> {
+        let provider = kind.default_provider();
         if provider == current {
             return None;
         }
         let engine = self.engine(provider)?;
-        let site = self.site_for(Kind::Tts, provider);
-        if let (Some(models), Some(id)) = (
-            engine.models(),
-            engine.model_for(SpeechPart::TextToSpeech, &site),
-        ) && !models.missing(&[id]).await.is_empty()
+        let site = self.site_for(kind, provider);
+        if let (Some(models), Some(id)) = (engine.models(), engine.model_for(kind.part(), &site))
+            && !models.missing(&[id]).await.is_empty()
         {
             return None;
         }
+        Some((engine, site))
+    }
+
+    /// The default text-to-speech engine, for when `current` is rate limited.
+    pub async fn fallback_tts(&self, current: &str) -> Option<Arc<dyn TextToSpeech>> {
+        let (engine, site) = self.fallback_engine(Kind::Tts, current).await?;
         log_err(engine.text_to_speech(&site), "fallback text-to-speech")
+    }
+
+    /// The default speech-to-text engine, for when `current` is rate limited.
+    pub async fn fallback_stt(&self, current: &str) -> Option<Arc<dyn SpeechToText>> {
+        let (engine, site) = self.fallback_engine(Kind::Stt, current).await?;
+        log_err(engine.speech_to_text(&site), "fallback speech-to-text")
     }
 
     /// Build the voice engines from the settings now.

@@ -5,7 +5,8 @@
 //!   (`$PASEO_LOCAL_MODELS_DIR`, else `<home>/models/local-speech`). No key, nothing paid.
 //! - `openai`: speech-to-text and text-to-speech over the OpenAI audio API, or any service that
 //!   speaks it (`baseUrl`), like the TS `OpenAISTT` / `OpenAITTS`.
-//! - `groq`: text-to-speech with Groq's Orpheus voices and the host's Groq key (not in TS).
+//! - `groq`: speech-to-text with Whisper and text-to-speech with the Orpheus voices, on the
+//!   host's Groq key (not in TS).
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -111,12 +111,12 @@ export function openSpeechProviderForm(
     voice: resolveOpenAiVoice(savedOpenAi?.voice),
   };
   const savedGroq = site.provider === "groq" ? site : undefined;
-  const initialGroqModel = resolveGroqModel(savedGroq?.model);
+  const initialGroqModel = resolveGroqModel(kind, savedGroq?.model);
   const initialGroq: GroqValues = {
     groqModel: initialGroqModel,
     groqVoice: resolveGroqVoice(initialGroqModel, savedGroq?.voice),
   };
-  const initialLanguage = site.provider === "groq" ? "" : (site.language ?? "");
+  const initialLanguage = site.language ?? "";
   // The daemon reports env vars for the provider that is in effect, so they only describe the
   // provider-specific fields while that provider is selected. Language applies to either STT provider.
   const savedFields = buildFieldSources(siteId, envOverrides);
@@ -169,7 +169,7 @@ export function openSpeechProviderForm(
   }
 
   function changedGroqFields(next: SpeechProviderFormState): (keyof GroqValues)[] {
-    const keys: (keyof GroqValues)[] = ["groqModel", "groqVoice"];
+    const keys: (keyof GroqValues)[] = kind === "stt" ? ["groqModel"] : ["groqModel", "groqVoice"];
     return keys.filter((key) => next[key].trim() !== initialGroq[key]);
   }
 
@@ -191,7 +191,7 @@ export function openSpeechProviderForm(
       };
     }
     if (next.provider === "groq") {
-      const patch: Record<string, string | null> = { provider: "groq" };
+      const patch: Record<string, string | null> = { provider: "groq", ...languagePatch };
       for (const key of changedGroqFields(next)) {
         const field = key === "groqModel" ? "model" : "voice";
         if (next.fields[field].readOnly) continue;
@@ -246,9 +246,10 @@ export function openSpeechProviderForm(
     setVoice: (voice) => edit({ voice }),
     setGroqModel: (groqModel) => {
       if (state.fields.model.readOnly) return;
-      const groqVoice = state.fields.voice.readOnly
-        ? state.groqVoice
-        : groqVoiceForModel(groqModel, state.groqVoice);
+      const groqVoice =
+        kind === "stt" || state.fields.voice.readOnly
+          ? state.groqVoice
+          : groqVoiceForModel(groqModel, state.groqVoice);
       edit({ groqModel, groqVoice });
     },
     setGroqVoice: (groqVoice) => {

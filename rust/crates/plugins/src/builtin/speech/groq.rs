@@ -1,21 +1,25 @@
-//! The `groq` engine: text-to-speech over Groq's OpenAI-style `/audio/speech` with the Orpheus
-//! models, using the host's Groq key. It has no speech-to-text part (voice mode transcribes
-//! with `local` or `openai`; dictation already uses Groq).
+//! The `groq` engine, with the host's Groq key: speech-to-text over Groq's OpenAI-style
+//! `/audio/transcriptions` (Whisper, one request per finished turn, as dictation sends), and
+//! text-to-speech over `/audio/speech` with the Orpheus models.
 //!
 //! Groq's API as of 2026-12 (console.groq.com/docs/text-to-speech): models
 //! `canopylabs/orpheus-v1-english` and `canopylabs/orpheus-arabic-saudi` (PlayAI was shut down
 //! 2025-12-31), WAV output only, at most 200 characters per request. A 429 carries
 //! `retry-after`; a short wait is retried once, a longer one answers [`RateLimited`] so voice mode
-//! can speak with its default engine instead.
+//! can fall back to its default engine.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use paseo_plugin::{RateLimited, SpeechAudio, SpeechEngine, SpeechSite, TextToSpeech};
+use paseo_plugin::{
+    RateLimited, SpeechAudio, SpeechEngine, SpeechSite, SpeechToText, TextToSpeech, Transcript,
+};
 use serde_json::json;
 
 const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
 pub const DEFAULT_MODEL: &str = "canopylabs/orpheus-v1-english";
+pub const DEFAULT_STT_MODEL: &str = "whisper-large-v3-turbo";
+const STT_SAMPLE_RATE: u32 = 16_000;
 const ARABIC_MODEL: &str = "canopylabs/orpheus-arabic-saudi";
 const DEFAULT_ENGLISH_VOICE: &str = "troy";
 const DEFAULT_ARABIC_VOICE: &str = "abdullah";
@@ -34,9 +38,27 @@ impl GroqEngine {
     }
 }
 
+fn base_url(site: &SpeechSite) -> &str {
+    site.str("baseUrl")
+        .unwrap_or(DEFAULT_BASE_URL)
+        .trim_end_matches('/')
+}
+
 impl SpeechEngine for GroqEngine {
     fn id(&self) -> &str {
         "groq"
+    }
+
+    fn speech_to_text(&self, site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn SpeechToText>>> {
+        let Some(key) = site.api_key.clone().filter(|k| !k.trim().is_empty()) else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(GroqStt {
+            http: self.http.clone(),
+            url: format!("{}/audio/transcriptions", base_url(site)),
+            key,
+            model: site.str("model").unwrap_or(DEFAULT_STT_MODEL).to_string(),
+        })))
     }
 
     fn text_to_speech(&self, site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TextToSpeech>>> {
@@ -51,12 +73,7 @@ impl SpeechEngine for GroqEngine {
         };
         Ok(Some(Arc::new(GroqTts {
             http: self.http.clone(),
-            url: format!(
-                "{}/audio/speech",
-                site.str("baseUrl")
-                    .unwrap_or(DEFAULT_BASE_URL)
-                    .trim_end_matches('/')
-            ),
+            url: format!("{}/audio/speech", base_url(site)),
             key,
             voice: site.str("voice").unwrap_or(default_voice).to_string(),
             model,
@@ -166,11 +183,57 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
+/// Send the request `build` makes; a 429 asking for a short wait is retried once, a longer one
+/// is [`RateLimited`]. `what` names the service in errors ("text-to-speech").
+async fn send(
+    what: &str,
+    build: impl Fn() -> anyhow::Result<reqwest::RequestBuilder>,
+) -> anyhow::Result<Vec<u8>> {
+    let mut waited = false;
+    loop {
+        let resp = build()?
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Groq {what} failed: {e}"))?;
+        let status = resp.status();
+        let wait = retry_after(resp.headers());
+        let bytes = resp.bytes().await?;
+        if status.as_u16() == 429 {
+            if !waited && let Some(w) = wait.filter(|w| *w <= MAX_RETRY_WAIT) {
+                waited = true;
+                tracing::info!(
+                    wait_ms = w.as_millis() as u64,
+                    "Groq {what} rate limited; retrying"
+                );
+                tokio::time::sleep(w).await;
+                continue;
+            }
+            let detail = error_message(&String::from_utf8_lossy(&bytes));
+            let message = match wait {
+                Some(w) => format!(
+                    "Groq {what} is rate limited; try again in {}s ({detail})",
+                    w.as_secs().max(1)
+                ),
+                None => format!("Groq {what} is rate limited ({detail})"),
+            };
+            return Err(RateLimited {
+                message,
+                retry_after: wait,
+            }
+            .into());
+        }
+        if !status.is_success() {
+            let detail = error_message(&String::from_utf8_lossy(&bytes));
+            anyhow::bail!("Groq {what} failed: {status}: {detail}");
+        }
+        return Ok(bytes.to_vec());
+    }
+}
+
 impl GroqTts {
     async fn request(&self, text: &str) -> anyhow::Result<(Vec<u8>, u32)> {
-        let mut waited = false;
-        loop {
-            let resp = self
+        let bytes = send("text-to-speech", || {
+            Ok(self
                 .http
                 .post(&self.url)
                 .bearer_auth(&self.key)
@@ -179,43 +242,78 @@ impl GroqTts {
                     "voice": self.voice,
                     "input": text,
                     "response_format": "wav",
-                }))
-                .send()
-                .await
-                .map_err(|e| anyhow::anyhow!("Groq text-to-speech failed: {e}"))?;
-            let status = resp.status();
-            let wait = retry_after(resp.headers());
-            let bytes = resp.bytes().await?;
-            if status.as_u16() == 429 {
-                if !waited && let Some(w) = wait.filter(|w| *w <= MAX_RETRY_WAIT) {
-                    waited = true;
-                    tracing::info!(
-                        wait_ms = w.as_millis() as u64,
-                        "Groq text-to-speech rate limited; retrying"
-                    );
-                    tokio::time::sleep(w).await;
-                    continue;
-                }
-                let detail = error_message(&String::from_utf8_lossy(&bytes));
-                let message = match wait {
-                    Some(w) => format!(
-                        "Groq text-to-speech is rate limited; try again in {}s ({detail})",
-                        w.as_secs().max(1)
-                    ),
-                    None => format!("Groq text-to-speech is rate limited ({detail})"),
-                };
-                return Err(RateLimited {
-                    message,
-                    retry_after: wait,
-                }
-                .into());
-            }
-            if !status.is_success() {
-                let detail = error_message(&String::from_utf8_lossy(&bytes));
-                anyhow::bail!("Groq text-to-speech failed: {status}: {detail}");
-            }
-            return parse_wav(&bytes);
+                })))
+        })
+        .await?;
+        parse_wav(&bytes)
+    }
+}
+
+struct GroqStt {
+    http: reqwest::Client,
+    url: String,
+    key: String,
+    model: String,
+}
+
+#[async_trait::async_trait]
+impl SpeechToText for GroqStt {
+    fn id(&self) -> &str {
+        "groq"
+    }
+
+    fn sample_rate(&self) -> u32 {
+        STT_SAMPLE_RATE
+    }
+
+    async fn transcribe(
+        &self,
+        pcm16le: Vec<u8>,
+        language: Option<&str>,
+        prompt: Option<&str>,
+    ) -> anyhow::Result<Transcript> {
+        if pcm16le.is_empty() {
+            return Ok(Transcript {
+                low_confidence: true,
+                language: language.map(str::to_string),
+                ..Transcript::default()
+            });
         }
+        let audio = super::openai::wav(&pcm16le, STT_SAMPLE_RATE);
+        let bytes = send("speech-to-text", || {
+            let part = reqwest::multipart::Part::bytes(audio.clone())
+                .file_name("audio.wav")
+                .mime_str("audio/wav")?;
+            let mut form = reqwest::multipart::Form::new()
+                .part("file", part)
+                .text("model", self.model.clone())
+                .text("response_format", "json");
+            if let Some(l) = language {
+                form = form.text("language", l.to_string());
+            }
+            if let Some(p) = prompt {
+                form = form.text("prompt", p.to_string());
+            }
+            Ok(self
+                .http
+                .post(&self.url)
+                .bearer_auth(&self.key)
+                .multipart(form))
+        })
+        .await?;
+        let r: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| anyhow::anyhow!("Groq speech-to-text failed: bad response: {e}"))?;
+        let text = r["text"].as_str().ok_or_else(|| {
+            anyhow::anyhow!("Groq speech-to-text failed: no text in the response")
+        })?;
+        Ok(Transcript {
+            text: text.to_string(),
+            language: r["language"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| language.map(str::to_string)),
+            ..Transcript::default()
+        })
     }
 }
 
@@ -276,13 +374,14 @@ mod tests {
         Ok(())
     }
 
-    /// A fake Groq answering 429s from `limits` (each a `retry-after`), then WAV.
+    /// A fake Groq answering 429s from `limits` (each a `retry-after`), then WAV, or a
+    /// transcription for `/audio/transcriptions`.
     async fn fake_groq(
         limits: Vec<&'static str>,
     ) -> anyhow::Result<(String, Arc<std::sync::Mutex<usize>>)> {
         let calls = Arc::new(std::sync::Mutex::new(0usize));
         let c = calls.clone();
-        let app = axum::Router::new().fallback(move || {
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
             let (c, limits) = (c.clone(), limits.clone());
             async move {
                 let n = {
@@ -295,6 +394,9 @@ mod tests {
                     Some(wait) => {
                         b = b.status(429).header("retry-after", *wait);
                         axum::body::Body::from(r#"{"error":{"message":"Rate limit reached"}}"#)
+                    }
+                    None if uri.path().ends_with("/audio/transcriptions") => {
+                        axum::body::Body::from(r#"{"text":" hi there "}"#)
                     }
                     None => axum::body::Body::from(super::super::openai::wav(&[9, 0], 24_000)),
                 };
@@ -354,6 +456,54 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             2
+        );
+        Ok(())
+    }
+
+    fn stt(base: &str) -> anyhow::Result<Arc<dyn SpeechToText>> {
+        let mut site = SpeechSite {
+            api_key: Some("gsk".into()),
+            ..SpeechSite::default()
+        };
+        site.fields.insert("baseUrl".into(), base.into());
+        GroqEngine::new(reqwest::Client::new())
+            .speech_to_text(&site)?
+            .ok_or_else(|| anyhow::anyhow!("no stt"))
+    }
+
+    #[tokio::test]
+    async fn transcribes_a_turn_in_one_request() -> anyhow::Result<()> {
+        let (base, calls) = fake_groq(vec!["0"]).await?;
+        let stt = stt(&base)?;
+        assert_eq!(stt.sample_rate(), 16_000);
+        let t = stt.transcribe(vec![1, 0, 2, 0], Some("en"), None).await?;
+        assert_eq!(t.text, " hi there ");
+        assert_eq!(t.language.as_deref(), Some("en"));
+        assert!(!t.low_confidence);
+        // One 429 waited out, then the turn.
+        assert_eq!(
+            *calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            2
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_long_stt_rate_limit_says_when_to_try_again() -> anyhow::Result<()> {
+        let (base, _) = fake_groq(vec!["60"]).await?;
+        let e = stt(&base)?
+            .transcribe(vec![1, 0], None, None)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("transcribed"))?;
+        let limited = e
+            .downcast_ref::<RateLimited>()
+            .ok_or_else(|| anyhow::anyhow!("not RateLimited: {e:#}"))?;
+        assert_eq!(
+            limited.message,
+            "Groq speech-to-text is rate limited; try again in 60s (Rate limit reached)"
         );
         Ok(())
     }

@@ -195,6 +195,28 @@ describe("speech provider form", () => {
     });
   });
 
+  it("switches voice mode listening to Groq with a Whisper model and language", async () => {
+    const form = open({ site: { provider: "local", language: "de" } });
+    form.setProvider("groq");
+    expect(form.getState()).toMatchObject({
+      hasGroqKey: false,
+      groqModel: "whisper-large-v3-turbo",
+      language: "de",
+      canSave: true,
+    });
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { stt: { provider: "groq", language: "de" } },
+    });
+
+    const picked = open({ site: { provider: "groq", hasApiKey: true } });
+    expect(picked.getState().canSave).toBe(false);
+    picked.setGroqModel("whisper-large-v3");
+    picked.setLanguage("fr");
+    expect(await savedPatch(picked)).toEqual({
+      voiceMode: { stt: { provider: "groq", language: "fr", model: "whisper-large-v3" } },
+    });
+  });
+
   it("re-saves a Groq site with only the changed fields", async () => {
     const form = open({
       siteId: "voiceMode.tts",

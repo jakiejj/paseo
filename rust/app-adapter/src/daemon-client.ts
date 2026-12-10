@@ -964,9 +964,11 @@ class AdapterDaemonClient {
         connectedClients: true,
         // speech.settings.* through get/patchDaemonConfig `features`; see voiceCapability.
         ...(info.capabilities.includes("speech") ? { speechSettings: true } : {}),
-        // Rust-only: the Voice page offers Groq for voice mode text-to-speech, using the host's
-        // Groq key (`groq.key.*`). The protocol's feature schema does not list it.
-        ...(info.capabilities.includes("speech.groq") ? { groqTextToSpeech: true } : {}),
+        // Rust-only: the Voice page offers Groq for voice mode speaking and listening, using the
+        // host's Groq key (`groq.key.*`).
+        ...(info.capabilities.includes("speech.groq")
+          ? { groqTextToSpeech: true, groqSpeechToText: true }
+          : {}),
         // usage.list; see listUsageReports.
         ...(this.hostHasUsage() ? { usageSources: true } : {}),
         // usage.features.record; the app counts UI feature uses only when this is set (src/feature-usage).
