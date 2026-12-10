@@ -45,6 +45,8 @@ keyring = { version = "3.6", features = ["windows-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

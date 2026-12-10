@@ -52,6 +52,8 @@ use crate::auth::TokenInfo;
 use crate::registry::{Caller, ConnHandle, Empty, MethodInfo, MethodOpts, Registry, SubEvent};
 use crate::{ApiResult, Ctx, internal};
 
+pub(crate) mod diagnostics;
+
 pub const TOKEN_COOKIE: &str = "paseo_token";
 /// The cookie's name when it is `Secure` (`[server] https`).
 pub const SECURE_TOKEN_COOKIE: &str = "__Host-paseo_token";
@@ -937,6 +939,8 @@ struct Lease {
 
 #[derive(Default)]
 struct ConnState {
+    /// Identity for diagnostics, independent of the caller and request IDs.
+    diagnostic_connection: Arc<()>,
     calls: HashMap<u64, AbortHandle>,
     subs: HashMap<u64, (AbortHandle, Option<Lease>)>,
     next_channel: u16,
@@ -1497,6 +1501,8 @@ fn handle(
                 (st.ordered_tail.replace(next), done)
             });
         let origin = st.origin.clone();
+        let diagnostic_connection = st.diagnostic_connection.clone();
+        let queued_at = tokio::time::Instant::now();
         let task = calls.spawn(crate::origin::scope(origin, async move {
             let _done = match order {
                 Some((prev, done)) => {
@@ -1508,6 +1514,7 @@ fn handle(
                 }
                 None => None,
             };
+            let diagnostic = ctx2.ws_calls.start(diagnostic_connection, queued_at);
             let started = Instant::now();
             let local = ctx2.is_local_host(m.host.as_deref());
             let res = if local {
@@ -1517,12 +1524,15 @@ fn handle(
                 ctx2.call(&caller2, m.host.as_deref(), &method, m.params)
                     .await
             };
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let error = res.as_ref().err().map(|e| e.code.as_str());
+            diagnostic.finish(&method, id, caller2.name(), error);
             tracing::debug!(
                 method = %method,
                 id,
                 caller = caller2.name(),
-                duration_ms = started.elapsed().as_millis() as u64,
-                err = res.as_ref().err().map(|e| e.code.as_str()),
+                duration_ms,
+                err = error,
                 "call"
             );
             // Whoever removes the entry replies: a cancel that got here
@@ -2108,6 +2118,140 @@ mod tests {
         let b = st.open_channel(2);
         assert_eq!(a.channel, b.channel);
         assert_ne!(a.generation, b.generation);
+    }
+
+    #[derive(Clone, Default)]
+    struct DiagnosticLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for DiagnosticLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            crate::lock(&self.0).extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl DiagnosticLog {
+        fn slow_calls(&self) -> Vec<String> {
+            String::from_utf8_lossy(&crate::lock(&self.0))
+                .lines()
+                .filter(|line| line.contains("ws_slow_request"))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_calls_separate_queue_wait_and_execution_and_report_concurrency()
+    -> anyhow::Result<()> {
+        let log = DiagnosticLog::default();
+        let writer = log.clone();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let ctx = ctx(Config::default())?;
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let gated = move |_req, _: Empty| {
+            let started_tx = started_tx.clone();
+            async move {
+                let (release, wait) = tokio::sync::oneshot::channel::<()>();
+                started_tx.send(release).expect("test receives call starts");
+                wait.await.expect("test releases the call");
+                Ok(PingResult { now: 0 })
+            }
+        };
+        let mut reg = ctx.new_registry();
+        let mut ordered = MethodOpts::agent("gated ordered call");
+        ordered.ordered = true;
+        reg.method("test.ordered", ordered, gated.clone());
+        reg.method("test.parallel", MethodOpts::agent("gated call"), gated);
+        ctx.install_registry(reg);
+
+        let caller = Caller::Client { name: "c".into() };
+        let conn = ConnHandle::default();
+        let other_conn = ConnHandle::default();
+        let state = Arc::new(Mutex::new(ConnState::default()));
+        let other_state = Arc::new(Mutex::new(ConnState::default()));
+        let calls = TaskTracker::new();
+        let (out, mut replies) = mpsc::channel(8);
+        let call = |connection, state, id, method| {
+            assert!(
+                handle(
+                    &ctx,
+                    &caller,
+                    connection,
+                    state,
+                    &calls,
+                    &out,
+                    ClientMsg::call(id, method, Value::Null),
+                )
+                .is_none()
+            );
+        };
+
+        call(&conn, &state, 1, "test.ordered");
+        let first = started_rx.recv().await.expect("call enters execution");
+        tokio::time::advance(Duration::from_millis(100)).await;
+
+        call(&conn, &state, 2, "test.ordered");
+        call(&conn, &state, 3, "test.parallel");
+        let parallel = started_rx.recv().await.expect("call enters execution");
+        call(&other_conn, &other_state, 4, "test.parallel");
+        let other = started_rx.recv().await.expect("call enters execution");
+        assert!(
+            started_rx.try_recv().is_err(),
+            "the ordered call stays queued"
+        );
+
+        tokio::time::advance(Duration::from_millis(550)).await;
+        for (release, id) in [(other, 4), (parallel, 3), (first, 1)] {
+            assert!(release.send(()).is_ok());
+            assert!(matches!(replies.recv().await, Some(Out::Msg(reply)) if reply.id == Some(id)));
+        }
+        let second = started_rx.recv().await.expect("call enters execution");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        assert!(second.send(()).is_ok());
+        assert!(matches!(replies.recv().await, Some(Out::Msg(reply)) if reply.id == Some(2)));
+        calls.close();
+        calls.wait().await;
+
+        let lines = log.slow_calls();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        // (id, queue wait, execution, connection start/peak, daemon start/peak)
+        for (id, wait, execution, conn_start, conn_peak, daemon_start, daemon_peak) in [
+            (1, 0, 650, 1, 2, 1, 3),
+            (2, 550, 20, 1, 1, 1, 1),
+            (3, 0, 550, 2, 2, 2, 3),
+            (4, 0, 550, 1, 1, 3, 3),
+        ] {
+            let line = lines
+                .iter()
+                .find(|line| line.contains(&format!("request_id={id} ")))
+                .expect("slow call logged its request id");
+            for (field, expected) in [
+                ("queue_wait_ms", wait),
+                ("execution_ms", execution),
+                ("duration_ms", wait + execution),
+                ("connection_inflight_at_start", conn_start),
+                ("connection_inflight_peak", conn_peak),
+                ("daemon_inflight_at_start", daemon_start),
+                ("daemon_inflight_peak", daemon_peak),
+            ] {
+                assert!(
+                    line.split_whitespace()
+                        .any(|part| part == format!("{field}={expected}")),
+                    "{line}"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// A cancel that removes the call after its method returned, but before
