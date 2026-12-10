@@ -1,15 +1,18 @@
 import { createElement as h, useRef, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import type { View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
+import { PortalProvider } from "@gorhom/portal";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { AnchoredReaction } from "./anchored-reaction";
 import { locateQuoteRange } from "@/assistant-selection-copy/reaction-anchor.web";
 import type { ToastApi } from "@/components/toast-host";
+import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import type { ReplyReaction } from "@/types/stream";
 import { useAnchoredReactions } from "./assistant-reaction-anchors.web";
@@ -62,19 +65,25 @@ function Reply({ reactions }: { reactions: ReplyReaction[] }) {
 
 const toast: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
 let host: HTMLElement | null = null;
-let root: ReturnType<typeof createRoot> | null = null;
+let root: Root | null = null;
 
 function renderReply(reactions: ReplyReaction[]): HTMLElement {
   host = document.createElement("div");
   document.body.append(host);
-  root = createRoot(host);
+  // The chips open a hover card: it registers with the app's action registries and portals out.
+  root = createRegistriesRoot(host);
   const mounted = root;
   flushSync(() =>
     mounted.render(
       h(
         I18nextProvider,
         { i18n },
-        h(ToastApiProvider, { api: toast, children: h(Reply, { reactions }) }),
+        h(
+          PortalProvider,
+          null,
+          h(ToastApiProvider, { api: toast, children: h(Reply, { reactions }) }),
+          h(FloatingPanelPortalHost),
+        ),
       ),
     ),
   );

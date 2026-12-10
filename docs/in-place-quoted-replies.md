@@ -11,7 +11,7 @@
 ### Shared quote chip
 
 - Use one quote-chip component for reactions and replies. It owns placement, the shared dotted underline, span highlighting, and mouse, keyboard, and touch interaction. Use the same positioning and fallback rules for both. When a span cannot be located reliably, place its chip below the source message.
-- A **reaction chip** highlights the source span on hover, focus, or activation. A **reply chip** uses 💬 and also opens a preview of the original quote and the submitted reply. Both kinds highlight the source when it is visible. Distinguish them by stored type so 💬 can still be an ordinary reaction.
+- Every chip on a span, emoji or 💬, highlights the source span on hover, focus, or activation, and opens the same card: the quote, then each reply and each reaction sent on it. The **reply chip** uses 💬. Distinguish them by stored type so 💬 can still be an ordinary reaction.
 - The reply chip is labeled **View quoted reply** for assistive technology. Hover or focus previews the text. Click, keyboard activation, or tap pins the popover open so the text can be selected. Escape, outside click, or **Close** dismisses it. Use a sheet on a narrow screen.
 - The source chip and a compact 💬 reference at the send position point to the same outgoing message. The chronological reference preserves turn order and opens the same preview.
 
@@ -38,13 +38,16 @@ Until the metadata below exists, the chat reads replies back from its own histor
 whether it was sent from the quote reply input or the composer, so this covers both. Each block
 quote and the text after it is a reply, filed under the newest earlier agent reply whose rendered
 text has the quote, on its first occurrence. A reply that is a quick emoji, or matches a stored
-reaction on the same quote, is a reaction and gets no 💬.
+reaction on the same quote, is a reaction and gets no 💬. The scan keeps those too, since
+`agent.reaction.add` sends every emoji as a prompt: they give the card when each emoji was sent and
+where the agent answered it.
 
-Replies to a span join its reaction group, so one chip row and one underline serve both. The chip
-shows 💬, with the count when there is more than one reply. It opens your replies to that span,
-newest first: two lines each, when it was sent, and "Jump to answer", which goes to the agent's
-first message after it in the same turn. A mouse-like pointer opens the list on hover; a
-press or tap opens it in an `AdaptiveModalSheet`. The card and the sheet render through portals,
+Replies to a span join its reaction group, so one chip row and one underline serve both. The 💬 chip
+shows the count when there is more than one reply. Any chip in the group opens one card for the
+span, newest first: each reply (two lines), each time an emoji was sent (the emoji and who sent it,
+from the daemon's `by` on the chip; your own show as "You"), and for every row when it was sent and
+"Jump to answer", which goes to the agent's first message after it in the same turn. A mouse-like
+pointer opens the card on hover; a press or tap opens it in an `AdaptiveModalSheet`. The card and the sheet render through portals,
 which React context does not cross, so their callers read the jump action and pass it in.
 
 ### Hidden from the chat
@@ -61,9 +64,10 @@ hidden set is unchanged, so the history window and list state survive live updat
 hidden row to the next shown one so the reading anchor and outline do not land on a row that is not
 there. The scan runs over the loaded stream before presentation and is reused by identity.
 
-A reply is pending while its prompt is unsent, its turn is running, or the Rust daemon still queues
-it (`agent.queue`). The 💬 chip is then dashed and dimmed, and its row in the list says it is
-waiting and does not jump.
+A reply or reaction is pending while its prompt is unsent, its turn is running, or the Rust daemon
+still queues it (`agent.queue`). A pending 💬 chip is dashed and dimmed. A row jumps only when the
+agent answered; otherwise it says why: waiting, no answer (the turn ended without a message), or,
+for an emoji chip with no prompt left in the chat (removed from the queue), never sent.
 
 ## Implementation checklist
 

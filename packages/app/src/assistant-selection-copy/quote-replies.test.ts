@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem, UserMessageImageAttachment } from "@/types/stream";
+import type { ReplyReaction, StreamItem, UserMessageImageAttachment } from "@/types/stream";
 import { appendQuoteReply, formatReactionReply } from "./quote";
 import {
   deriveQuoteReplies,
   hasPendingReply,
-  newestFirst,
+  quoteCardEntries,
   quoteReplyChipLabel,
   parseQuoteReplies,
   reuseIdSet,
@@ -89,9 +89,9 @@ describe("deriveQuoteReplies", () => {
     ]);
     expect(replies.get("m1")?.map((reply) => reply.text)).toEqual(["How small?", "By whom?"]);
     // The list shows them newest first.
-    expect(newestFirst(replies.get("m1") ?? []).map((reply) => reply.promptId)).toEqual([
-      "u2",
-      "u1",
+    expect(quoteCardEntries(replies.get("m1") ?? [], [], []).map((row) => row.id)).toEqual([
+      "u2:0",
+      "u1:0",
     ]);
   });
 
@@ -167,6 +167,36 @@ describe("scanQuoteReplies hiding", () => {
     ]);
     expect([...scan.hiddenPromptIds]).toEqual(["u1"]);
     expect(scan.replies.size).toBe(0);
+  });
+
+  it("records when each emoji was sent on a quote, and the agent's answer to it", () => {
+    const scan = scanQuoteReplies(
+      [
+        inTurn(source, "t0"),
+        inTurn(user("u1", formatReactionReply("the cache is shared", "👍")), "t1"),
+        { ...assistant("m2", "Glad it helps."), turnId: "t1" },
+        inTurn(user("u2", formatReactionReply("the cache is shared", "❓")), "t2"),
+      ],
+      {
+        activeTurnId: "t2",
+        queued: [
+          { id: "q1", text: formatReactionReply("the cache is shared", "👍"), created_at: 9 },
+        ],
+      },
+    );
+    expect(scan.replies.size).toBe(0);
+    expect(
+      scan.reactions.get("m1")?.map(({ id, emoji, responseId, pending }) => ({
+        id,
+        emoji,
+        responseId,
+        pending,
+      })),
+    ).toEqual([
+      { id: "u1:0", emoji: "👍", responseId: "a-m2", pending: undefined },
+      { id: "u2:0", emoji: "❓", responseId: undefined, pending: true },
+      { id: "queued:q1:0", emoji: "👍", responseId: undefined, pending: true },
+    ]);
   });
 
   it("keeps a prompt in the chat when any of it would have nowhere to show", () => {
@@ -278,5 +308,114 @@ describe("quoteReplyChipLabel", () => {
     ]).get("m1")!;
     expect(quoteReplyChipLabel(one)).toBe("💬");
     expect(quoteReplyChipLabel([...one, ...one])).toBe("💬 2");
+  });
+});
+
+describe("quoteCardEntries", () => {
+  const quote = "the cache is shared";
+  const chip = (emoji: string, extra: Partial<ReplyReaction> = {}): ReplyReaction => ({
+    emoji,
+    anchor: { quote, occurrence: 0 },
+    ...extra,
+  });
+  const minute = (n: number) => new Date(2026, 11, 9, 10, n);
+
+  it("lists replies and every sent emoji newest first, with where each stands", () => {
+    const rows = quoteCardEntries(
+      [
+        {
+          id: "u1:0",
+          promptId: "u1",
+          quote,
+          occurrence: 0,
+          text: "Why?",
+          sentAt: minute(1),
+          responseId: "a1",
+        },
+      ],
+      [chip("👍", { by: "laptop", at: minute(2) }), chip("❓", { at: minute(4) })],
+      [
+        { id: "u2:0", promptId: "u2", quote, emoji: "👍", sentAt: minute(2), responseId: "a2" },
+        // Sent again later: the chip stays one, the card shows both.
+        { id: "u3:0", promptId: "u3", quote, emoji: "👍", sentAt: minute(3) },
+        { id: "u4:0", promptId: "u4", quote, emoji: "❓", sentAt: minute(4), pending: true },
+        // Another quote's emoji is not this card's.
+        { id: "u5:0", promptId: "u5", quote: "other", emoji: "👍", sentAt: minute(5) },
+      ],
+    );
+    expect(
+      rows.map(({ id, kind, text, by, state, responseId }) => ({
+        id,
+        kind,
+        text,
+        by,
+        state,
+        responseId,
+      })),
+    ).toEqual([
+      {
+        id: "u4:0",
+        kind: "reaction",
+        text: "❓",
+        by: undefined,
+        state: "pending",
+        responseId: undefined,
+      },
+      {
+        id: "u3:0",
+        kind: "reaction",
+        text: "👍",
+        by: "laptop",
+        state: "unanswered",
+        responseId: undefined,
+      },
+      {
+        id: "u2:0",
+        kind: "reaction",
+        text: "👍",
+        by: "laptop",
+        state: "answered",
+        responseId: "a2",
+      },
+      {
+        id: "u1:0",
+        kind: "reply",
+        text: "Why?",
+        by: undefined,
+        state: "answered",
+        responseId: "a1",
+      },
+    ]);
+  });
+
+  it("explains a chip whose emoji never reached the agent, and one still being added", () => {
+    const rows = quoteCardEntries(
+      [],
+      [chip("👍", { at: minute(1) }), chip("🎉", { pending: true })],
+      [],
+    );
+    expect(rows.map(({ text, state, sentAt }) => ({ text, state, sentAt }))).toEqual([
+      // Not stored yet: no time, so it counts as newest.
+      { text: "🎉", state: "pending", sentAt: undefined },
+      { text: "👍", state: "unsent", sentAt: minute(1) },
+    ]);
+    expect(rows.every((row) => row.responseId === undefined)).toBe(true);
+  });
+
+  it("matches a sent emoji to its chip whatever the quote's line breaks", () => {
+    const rows = quoteCardEntries(
+      [],
+      [{ emoji: "👍", anchor: { quote: "the cache\nis shared", occurrence: 0 } }],
+      [
+        {
+          id: "u1:0",
+          promptId: "u1",
+          quote: "the cache is  shared",
+          emoji: "👍",
+          responseId: "a1",
+        },
+      ],
+    );
+    expect(rows).toMatchObject([{ id: "u1:0", state: "answered", responseId: "a1" }]);
   });
 });

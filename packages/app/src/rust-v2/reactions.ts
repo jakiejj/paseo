@@ -33,8 +33,8 @@ export function useReactToReply(input: {
       if (!source) return;
       const quote = normalizeQuoteText(markdown);
       const reaction: ReplyReaction = quote
-        ? { emoji, anchor: { quote: markdown.trim(), occurrence: occurrence ?? 0 } }
-        : { emoji };
+        ? { emoji, anchor: { quote: markdown.trim(), occurrence: occurrence ?? 0 }, pending: true }
+        : { emoji, pending: true };
       addPendingReaction(serverId, agentId, messageId, reaction);
       callRust(
         source,

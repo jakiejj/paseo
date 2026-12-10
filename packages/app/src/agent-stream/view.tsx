@@ -4,6 +4,8 @@ import {
   reuseIdSet,
   reuseQuoteReplies,
   scanQuoteReplies,
+  type QuoteJumpTarget,
+  type QuoteReaction,
   type QuoteReply,
 } from "@/assistant-selection-copy/quote-replies";
 import { useQueuedPrompts } from "@/rust-v2/queue-track";
@@ -603,6 +605,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const queuedPrompts = useQueuedPrompts(resolvedServerId, agentId);
     const quoteReplyScanRef = useRef<{
       replies: ReadonlyMap<string, QuoteReply[]>;
+      reactions: ReadonlyMap<string, QuoteReaction[]>;
       hidden: ReadonlySet<string>;
     } | null>(null);
     const quoteReplyScan = useMemo(() => {
@@ -616,6 +619,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       const previous = quoteReplyScanRef.current;
       const next = {
         replies: reuseQuoteReplies(previous?.replies ?? null, scan.replies),
+        reactions: reuseQuoteReplies(previous?.reactions ?? null, scan.reactions),
         hidden: reuseIdSet(previous?.hidden ?? null, scan.hiddenPromptIds),
       };
       quoteReplyScanRef.current = next;
@@ -1354,8 +1358,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // A reply's message may sit in a folded turn or outside the mounted history window: reveal it
     // first, then scroll once it is mounted.
     const [pendingReplyJump, setPendingReplyJump] = useState<string | null>(null);
-    const jumpToReply = useStableEvent((reply: QuoteReply) => {
-      const target = reply.responseId;
+    const jumpToReply = useStableEvent((answered: QuoteJumpTarget) => {
+      const target = answered.responseId;
       if (!target) return;
       if (revealLoadedMessage(target)) {
         setPendingReplyJump(target);
@@ -1372,8 +1376,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return () => cancelAnimationFrame(frame);
     }, [mountedMessageIds, pendingReplyJump, viewportRef]);
     const quoteReplies = useMemo(
-      () => ({ replies: quoteReplyScan.replies, jumpToReply }),
-      [quoteReplyScan.replies, jumpToReply],
+      () => ({
+        replies: quoteReplyScan.replies,
+        reactions: quoteReplyScan.reactions,
+        jumpToReply,
+      }),
+      [quoteReplyScan.replies, quoteReplyScan.reactions, jumpToReply],
     );
     return (
       <ChatFind

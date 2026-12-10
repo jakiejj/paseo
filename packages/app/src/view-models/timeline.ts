@@ -54,16 +54,31 @@ function anchorOf(raw: unknown): ReactionAnchor | undefined {
   return { quote: anchor.quote, occurrence };
 }
 
-/** The reply's `data.reactions`, in the order they came; a reaction without an emoji is dropped. */
-function reactionsOf(item: WireTimelineItem): { reactions?: ReplyReaction[] } {
+/**
+ * The reply's `data.reactions`, in the order they came; a reaction without an emoji is dropped.
+ * `by` is the reacting client's name: kept only when it is not this client (`callerName`), so a
+ * reaction without one is yours. Without a caller name (before a welcome) every reaction is yours.
+ */
+function reactionsOf(
+  item: WireTimelineItem,
+  callerName: string | null | undefined,
+): { reactions?: ReplyReaction[] } {
   const raw = item.data.reactions;
   if (!Array.isArray(raw)) return {};
   const reactions: ReplyReaction[] = [];
   for (const reaction of raw) {
-    const emoji = (reaction as { emoji?: unknown } | null)?.emoji;
-    if (typeof emoji !== "string" || !emoji) continue;
+    const fields = (reaction ?? {}) as { emoji?: unknown; by?: unknown; at?: unknown };
+    const emoji = str(fields.emoji);
+    if (!emoji) continue;
     const anchor = anchorOf(reaction);
-    reactions.push(anchor ? { emoji, anchor } : { emoji });
+    const by = str(fields.by);
+    const at = num(fields.at);
+    reactions.push({
+      emoji,
+      ...(anchor ? { anchor } : {}),
+      ...(by && callerName && by !== callerName ? { by } : {}),
+      ...(at !== undefined ? { at: new Date(at) } : {}),
+    });
   }
   return reactions.length > 0 ? { reactions } : {};
 }
@@ -442,7 +457,7 @@ export function toStreamItems(
         timelineCursor,
         text: textOf(item),
         timestamp,
-        ...reactionsOf(item),
+        ...reactionsOf(item, options.callerName),
         ...revOf(item),
       };
       return [row];

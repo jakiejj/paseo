@@ -5,7 +5,7 @@
 // (docs/in-place-quoted-replies.md).
 
 import { createContext, useContext } from "react";
-import type { StreamItem } from "@/types/stream";
+import type { ReplyReaction, StreamItem } from "@/types/stream";
 import { findQuoteSpans, nativeReplyText, normalizeQuoteText, QUICK_EMOJIS } from "./quote";
 
 /** The chip a span with replies shows. Kept apart from reactions, so 💬 can also be a reaction. */
@@ -24,6 +24,22 @@ export interface QuoteReply {
   /** When the prompt was sent, or queued. */
   sentAt?: Date;
   /** The agent's first message answering it, where the list jumps to. Unset until it answers. */
+  responseId?: string;
+  /** Queued, not yet echoed, or its turn is still running. */
+  pending?: boolean;
+}
+
+/**
+ * An emoji you sent on a quote (`agent.reaction.add` sends the quote and the emoji as a prompt).
+ * The reply's chip says which emoji; this says when it was sent and where the agent answered it.
+ */
+export interface QuoteReaction {
+  id: string;
+  promptId: string;
+  quote: string;
+  emoji: string;
+  sentAt?: Date;
+  /** The agent's first message answering it. Unset until it answers, or when it never did. */
   responseId?: string;
   /** Queued, not yet echoed, or its turn is still running. */
   pending?: boolean;
@@ -100,6 +116,8 @@ const QUOTE_LINE = /^\s{0,3}>/m;
 export interface QuoteRepliesScan {
   /** Your replies, keyed by the agent reply they quote, in the order they were sent. */
   replies: ReadonlyMap<string, QuoteReply[]>;
+  /** The emoji you sent on quotes, keyed the same way, in the order they were sent. */
+  reactions: ReadonlyMap<string, QuoteReaction[]>;
   /** User messages the chat leaves out: they live in the chips on the quotes they answer. */
   hiddenPromptIds: ReadonlySet<string>;
 }
@@ -111,7 +129,11 @@ export interface QuoteRepliesScanInput {
   queued?: readonly { id: string; text: string; created_at?: number }[];
 }
 
-const EMPTY_SCAN: QuoteRepliesScan = { replies: new Map(), hiddenPromptIds: new Set() };
+const EMPTY_SCAN: QuoteRepliesScan = {
+  replies: new Map(),
+  reactions: new Map(),
+  hiddenPromptIds: new Set(),
+};
 
 /**
  * Reads your quote replies from the chat. Each quote is looked for in the agent's replies before
@@ -133,15 +155,16 @@ export function scanQuoteReplies(
   }
   const sources: AssistantItem[] = [];
   const replies = new Map<string, QuoteReply[]>();
+  const reactions = new Map<string, QuoteReaction[]>();
   const hiddenPromptIds = new Set<string>();
-  // Replies still waiting for the agent's first message after their prompt.
-  let awaiting: QuoteReply[] = [];
+  // Replies and reactions still waiting for the agent's first message after their prompt.
+  let awaiting: (QuoteReply | QuoteReaction)[] = [];
   let awaitingTurn: string | undefined;
 
-  const add = (messageId: string, reply: QuoteReply) => {
-    const list = replies.get(messageId) ?? [];
-    list.push(reply);
-    replies.set(messageId, list);
+  const add = <T>(map: Map<string, T[]>, messageId: string, entry: T) => {
+    const list = map.get(messageId) ?? [];
+    list.push(entry);
+    map.set(messageId, list);
   };
 
   const readPrompt = (prompt: UserItem) => {
@@ -150,24 +173,28 @@ export function scanQuoteReplies(
       prompt.timelineCursor === undefined ||
       (input.activeTurnId != null && prompt.turnId === input.activeTurnId);
     let hides = parts.length > 0 && !lead && !prompt.images?.length && !prompt.attachments?.length;
-    const sent: QuoteReply[] = [];
+    const sent: (QuoteReply | QuoteReaction)[] = [];
     parts.forEach(({ quote, reply }, index) => {
       const source = sourceOf(sources, quote);
       if (!source || !reply) {
         hides = false;
         return;
       }
-      if (isReaction(source, quote, reply)) return;
-      const entry: QuoteReply = {
+      const base = {
         id: `${prompt.id}:${index}`,
         promptId: prompt.id,
         quote,
-        occurrence: 0,
-        text: reply,
         sentAt: prompt.timestamp,
         ...(pending ? { pending } : {}),
       };
-      add(source.messageId!, entry);
+      if (isReaction(source, quote, reply)) {
+        const entry: QuoteReaction = { ...base, emoji: reply };
+        add(reactions, source.messageId!, entry);
+        sent.push(entry);
+        return;
+      }
+      const entry: QuoteReply = { ...base, occurrence: 0, text: reply };
+      add(replies, source.messageId!, entry);
       sent.push(entry);
     });
     if (hides) hiddenPromptIds.add(prompt.id);
@@ -192,19 +219,22 @@ export function scanQuoteReplies(
   for (const prompt of queued) {
     parseQuotedPrompt(prompt.text).parts.forEach(({ quote, reply }, index) => {
       const source = sourceOf(sources, quote);
-      if (!source || !reply || isReaction(source, quote, reply)) return;
-      add(source.messageId!, {
+      if (!source || !reply) return;
+      const base = {
         id: `queued:${prompt.id}:${index}`,
         promptId: prompt.id,
         quote,
-        occurrence: 0,
-        text: reply,
         ...(prompt.created_at !== undefined ? { sentAt: new Date(prompt.created_at) } : {}),
         pending: true,
-      });
+      };
+      if (isReaction(source, quote, reply)) {
+        add(reactions, source.messageId!, { ...base, emoji: reply });
+      } else {
+        add(replies, source.messageId!, { ...base, occurrence: 0, text: reply });
+      }
     });
   }
-  return { replies, hiddenPromptIds };
+  return { replies, reactions, hiddenPromptIds };
 }
 
 /** Your replies to quoted text, keyed by the agent reply they quote. */
@@ -215,18 +245,21 @@ export function deriveQuoteReplies(
   return scanQuoteReplies(items, input).replies;
 }
 
-function sameReplies(a: readonly QuoteReply[], b: readonly QuoteReply[]): boolean {
+type SentEntry = QuoteReply | QuoteReaction;
+
+function sameEntries(a: readonly SentEntry[], b: readonly SentEntry[]): boolean {
   return (
     a.length === b.length &&
-    a.every((reply, i) => {
+    a.every((entry, i) => {
       const other = b[i]!;
       return (
-        reply.id === other.id &&
-        reply.quote === other.quote &&
-        reply.text === other.text &&
-        reply.sentAt?.getTime() === other.sentAt?.getTime() &&
-        reply.responseId === other.responseId &&
-        reply.pending === other.pending
+        entry.id === other.id &&
+        entry.quote === other.quote &&
+        ("text" in entry ? entry.text : entry.emoji) ===
+          ("text" in other ? other.text : other.emoji) &&
+        entry.sentAt?.getTime() === other.sentAt?.getTime() &&
+        entry.responseId === other.responseId &&
+        entry.pending === other.pending
       );
     })
   );
@@ -235,17 +268,18 @@ function sameReplies(a: readonly QuoteReply[], b: readonly QuoteReply[]): boolea
 /**
  * `next` with every list equal to the one in `previous` replaced by it, and `previous` itself when
  * nothing changed, so a streaming update does not re-place the chips of replies it did not touch.
+ * Takes replies or reactions.
  */
-export function reuseQuoteReplies(
-  previous: ReadonlyMap<string, QuoteReply[]> | null,
-  next: ReadonlyMap<string, QuoteReply[]>,
-): ReadonlyMap<string, QuoteReply[]> {
+export function reuseQuoteReplies<T extends SentEntry>(
+  previous: ReadonlyMap<string, T[]> | null,
+  next: ReadonlyMap<string, T[]>,
+): ReadonlyMap<string, T[]> {
   if (!previous) return next;
   let changed = previous.size !== next.size;
-  const merged = new Map<string, QuoteReply[]>();
+  const merged = new Map<string, T[]>();
   for (const [messageId, list] of next) {
     const old = previous.get(messageId);
-    if (old && sameReplies(old, list)) merged.set(messageId, old);
+    if (old && sameEntries(old, list)) merged.set(messageId, old);
     else {
       merged.set(messageId, list);
       changed = true;
@@ -274,18 +308,116 @@ export function quoteReplyChipLabel(replies: readonly QuoteReply[]): string {
   return replies.length > 1 ? `${QUOTE_REPLY_CHIP} ${replies.length}` : QUOTE_REPLY_CHIP;
 }
 
-/** Newest first: the order the replies list shows them in. */
-export function newestFirst(replies: readonly QuoteReply[]): QuoteReply[] {
-  return replies.toReversed();
+/** Where a reply or reaction on a quote stands with the agent. */
+export type AnswerState =
+  /** Queued, not yet echoed, or its turn is still running. */
+  | "pending"
+  /** The agent answered it: the card jumps there. */
+  | "answered"
+  /** Its turn ended with no message from the agent. */
+  | "unanswered"
+  /** A reaction chip with no prompt behind it in the chat (removed from the queue before it ran). */
+  | "unsent";
+
+/** One row of the card a quote's chip opens: one reply, or one reaction you sent. */
+export interface QuoteCardEntry {
+  id: string;
+  kind: "reply" | "reaction";
+  /** The reply's text, or the emoji. */
+  text: string;
+  /** Who reacted, when it was not you. */
+  by?: string;
+  sentAt?: Date;
+  /** The agent's message answering it; set only when `state` is "answered". */
+  responseId?: string;
+  state: AnswerState;
+}
+
+function answerState(entry: { pending?: boolean; responseId?: string }): AnswerState {
+  if (entry.pending) return "pending";
+  return entry.responseId ? "answered" : "unanswered";
+}
+
+function entryOf(
+  kind: QuoteCardEntry["kind"],
+  entry: SentEntry,
+  text: string,
+  by: string | undefined,
+): QuoteCardEntry {
+  const state = answerState(entry);
+  return {
+    id: entry.id,
+    kind,
+    text,
+    ...(by ? { by } : {}),
+    ...(entry.sentAt ? { sentAt: entry.sentAt } : {}),
+    ...(state === "answered" ? { responseId: entry.responseId } : {}),
+    state,
+  };
+}
+
+/**
+ * The rows of a quote's card, newest first: your replies, and every time an emoji on the quote was
+ * sent. `chips` are the reactions on the quote; `sent` the emoji prompts read from the chat
+ * (`QuoteRepliesScan.reactions`) for the whole reply. A chip whose prompt is not in the chat still
+ * gets a row, so hovering any chip explains it. A row not yet sent to the daemon counts as newest.
+ */
+export function quoteCardEntries(
+  replies: readonly QuoteReply[],
+  chips: readonly ReplyReaction[],
+  sent: readonly QuoteReaction[],
+): QuoteCardEntry[] {
+  const rows = replies.map((reply) => entryOf("reply", reply, reply.text, undefined));
+  const used = new Set<string>();
+  for (const chip of chips) {
+    const key = chip.anchor ? normalizeQuoteText(chip.anchor.quote) : undefined;
+    const matches = sent.filter(
+      (reaction) =>
+        !used.has(reaction.id) &&
+        reaction.emoji === chip.emoji &&
+        normalizeQuoteText(reaction.quote) === key,
+    );
+    for (const reaction of matches) {
+      used.add(reaction.id);
+      rows.push(entryOf("reaction", reaction, chip.emoji, chip.by));
+    }
+    if (matches.length > 0) continue;
+    rows.push({
+      id: `chip:${chip.emoji}:${chip.anchor?.occurrence ?? 0}:${chip.anchor?.quote ?? ""}`,
+      kind: "reaction",
+      text: chip.emoji,
+      ...(chip.by ? { by: chip.by } : {}),
+      ...(chip.at ? { sentAt: chip.at } : {}),
+      state: chip.pending ? "pending" : "unsent",
+    });
+  }
+  const time = (row: QuoteCardEntry) => row.sentAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => time(b.row) - time(a.row) || b.index - a.index)
+    .map(({ row }) => row);
+}
+
+/** Whether any row still waits for the agent. */
+export function hasPendingEntry(entries: readonly QuoteCardEntry[]): boolean {
+  return entries.some((entry) => entry.state === "pending");
 }
 
 const NO_REPLIES: readonly QuoteReply[] = [];
+const NO_REACTIONS: readonly QuoteReaction[] = [];
+
+/** Something the card can jump to: the agent's message answering a reply or a reaction. */
+export interface QuoteJumpTarget {
+  responseId?: string;
+}
 
 export interface QuoteRepliesValue {
   /** Your replies, keyed by the agent reply they quote. */
   replies: ReadonlyMap<string, QuoteReply[]>;
-  /** Scroll the chat to the agent's response to a reply. */
-  jumpToReply: (reply: QuoteReply) => void;
+  /** The emoji you sent on quotes, keyed the same way. */
+  reactions?: ReadonlyMap<string, QuoteReaction[]>;
+  /** Scroll the chat to the agent's answer to a reply or reaction. */
+  jumpToReply: (target: QuoteJumpTarget) => void;
 }
 
 export const QuoteRepliesContext = createContext<QuoteRepliesValue | null>(null);
@@ -296,7 +428,13 @@ export function useQuoteReplies(messageId: string | undefined): readonly QuoteRe
   return (messageId ? value?.replies.get(messageId) : undefined) ?? NO_REPLIES;
 }
 
-/** Jumps to a reply's response; undefined outside a chat. */
-export function useJumpToQuoteReply(): ((reply: QuoteReply) => void) | undefined {
+/** The emoji you sent on quotes of the agent reply `messageId`. */
+export function useQuoteReactions(messageId: string | undefined): readonly QuoteReaction[] {
+  const value = useContext(QuoteRepliesContext);
+  return (messageId ? value?.reactions?.get(messageId) : undefined) ?? NO_REACTIONS;
+}
+
+/** Jumps to the answer to a reply or reaction; undefined outside a chat. */
+export function useJumpToQuoteReply(): ((target: QuoteJumpTarget) => void) | undefined {
   return useContext(QuoteRepliesContext)?.jumpToReply;
 }

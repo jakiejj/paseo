@@ -322,6 +322,7 @@ describe("reaction placement (shared by web and native)", () => {
         left: 94,
         top: 20,
         emojis: ["👍"],
+        reactions: [{ emoji: "👍", anchor: { quote: "the cache", occurrence: 0 } }],
         replies: [],
         highlights: twoLines,
       },

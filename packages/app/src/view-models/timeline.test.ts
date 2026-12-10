@@ -80,6 +80,29 @@ describe("timeline view model", () => {
     });
   });
 
+  it("keeps when each reaction was made, and who made it when that was not this client", () => {
+    const wire = item(1, "assistant_message", {
+      text: "hello",
+      reactions: [
+        { emoji: "👍", by: "phone", at: 5_000 },
+        { emoji: "❓", by: "laptop", at: 6_000 },
+      ],
+    });
+    const [mine] = toStreamItems(wire, "claude", { callerName: "phone" });
+    expect(mine).toMatchObject({
+      reactions: [
+        { emoji: "👍", at: new Date(5_000) },
+        { emoji: "❓", by: "laptop", at: new Date(6_000) },
+      ],
+    });
+    if (mine?.kind !== "assistant_message") throw new Error("expected a reply");
+    expect(mine.reactions?.[0]).not.toHaveProperty("by");
+    // Before the daemon names this client, every reaction counts as yours.
+    const [unknown] = toStreamItems(wire, "claude");
+    if (unknown?.kind !== "assistant_message") throw new Error("expected a reply");
+    expect(unknown.reactions?.map((reaction) => reaction.by)).toEqual([undefined, undefined]);
+  });
+
   it("marks a steered user message", () => {
     const [user] = toStreamItems(
       item(0, "user_message", { text: "also this", steered: true }),

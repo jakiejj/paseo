@@ -25,6 +25,8 @@ export interface AnchoredReactionGroup {
   left: number;
   top: number;
   emojis: string[];
+  /** The reactions behind `emojis`, one per emoji: who made each and when. */
+  reactions: ReplyReaction[];
   /** Your replies to the span; with any, the group also shows the 💬 chip that opens them. */
   replies: QuoteReply[];
   highlights: AnchorRect[];
@@ -118,6 +120,7 @@ export function anchorReactions(
       left: last.left + last.width + ANCHOR_GAP,
       top: last.top,
       emojis: [],
+      reactions: [],
       replies: [],
       highlights: lines,
     };
@@ -128,7 +131,10 @@ export function anchorReactions(
     const anchor = reaction.anchor;
     const group = anchor ? groupFor(anchor.quote, anchor.occurrence) : undefined;
     if (!group) unplaced.push(reaction);
-    else if (!group.emojis.includes(reaction.emoji)) group.emojis.push(reaction.emoji);
+    else if (!group.emojis.includes(reaction.emoji)) {
+      group.emojis.push(reaction.emoji);
+      group.reactions.push(reaction);
+    }
   }
   for (const reply of replies) {
     const group = groupFor(reply.quote, reply.occurrence);

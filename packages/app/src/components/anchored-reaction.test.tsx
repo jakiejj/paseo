@@ -2,7 +2,12 @@
 import React from "react";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QuoteRepliesContext, type QuoteReply } from "@/assistant-selection-copy/quote-replies";
+import {
+  QuoteRepliesContext,
+  type QuoteReaction,
+  type QuoteReply,
+} from "@/assistant-selection-copy/quote-replies";
+import type { ReplyReaction } from "@/types/stream";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
 import { AnchoredReaction } from "./anchored-reaction";
 
@@ -81,11 +86,12 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
 afterEach(cleanup);
 
 const line = { left: 10, top: 20, width: 80, height: 20 };
-const group = (replies: QuoteReply[]): AnchoredReactionGroup => ({
+const group = (replies: QuoteReply[], reactions: ReplyReaction[] = []): AnchoredReactionGroup => ({
   key: "0\u0000the cache",
   left: 94,
   top: 20,
-  emojis: ["👍"],
+  emojis: reactions.map((reaction) => reaction.emoji),
+  reactions,
   replies,
   highlights: [line],
 });
@@ -100,12 +106,17 @@ const reply = (n: number, text: string, waiting?: "pending" | "unanswered"): Quo
   ...(waiting === "pending" ? { pending: true } : {}),
 });
 
-function renderGroup(replies: QuoteReply[], jumpToReply = vi.fn()) {
+function renderGroup(
+  replies: QuoteReply[],
+  jumpToReply = vi.fn(),
+  reactions: ReplyReaction[] = [],
+  sent: QuoteReaction[] = [],
+) {
   return render(
     React.createElement(
       QuoteRepliesContext.Provider,
       { value: { replies: new Map(), jumpToReply } },
-      <AnchoredReaction group={group(replies)}>
+      <AnchoredReaction group={group(replies, reactions)} sent={sent}>
         <span>👍💬</span>
       </AnchoredReaction>,
     ),
@@ -135,7 +146,7 @@ it("opens your replies newest first on a tap, and a reply jumps to the agent's a
   // The quote stays marked while its replies are open.
   expect(view.getAllByTestId("assistant-reaction-highlight")).toHaveLength(1);
   fireEvent.click(view.getAllByTestId("quote-reply-row")[1]!);
-  expect(jumpToReply).toHaveBeenCalledWith(replies[0]);
+  expect(jumpToReply).toHaveBeenCalledWith(expect.objectContaining({ responseId: "a1" }));
   expect(view.queryByRole("dialog")).toBeNull();
 });
 
@@ -148,11 +159,75 @@ it("closes the replies without jumping", () => {
   expect(jumpToReply).not.toHaveBeenCalled();
 });
 
-it("keeps a reaction-only group a quote highlight with no replies to open", () => {
-  const view = renderGroup([]);
-  fireEvent.click(view.getByRole("button", { name: "message.actions.showReactionQuote:👍" }));
+const chip = (emoji: string, extra: Partial<ReplyReaction> = {}): ReplyReaction => ({
+  emoji,
+  anchor: { quote: "the cache", occurrence: 0 },
+  ...extra,
+});
+const sentEmoji = (n: number, emoji: string, answered: boolean): QuoteReaction => ({
+  id: `r${n}:0`,
+  promptId: `r${n}`,
+  quote: "the cache",
+  emoji,
+  sentAt: new Date(2026, 11, 9, 10, n),
+  ...(answered ? { responseId: `a${n}` } : {}),
+});
+
+it("opens the same card for an emoji chip: who reacted and when, newest first", () => {
+  const jumpToReply = vi.fn();
+  const view = renderGroup(
+    [],
+    jumpToReply,
+    [chip("👍"), chip("🎉", { by: "laptop" })],
+    [sentEmoji(1, "👍", true), sentEmoji(3, "🎉", true)],
+  );
+  fireEvent.click(view.getByRole("button", { name: "message.actions.showReactionQuote:👍 🎉" }));
+  const dialog = view.getByRole("dialog", { name: "message.actions.quoteRepliesTitle" });
+  expect(dialog.textContent).toContain("the cache");
+  expect(view.getAllByTestId("quote-reaction-emoji").map((node) => node.textContent)).toEqual([
+    "🎉",
+    "👍",
+  ]);
+  expect(view.getAllByTestId("quote-reaction-by").map((node) => node.textContent)).toEqual([
+    "laptop",
+    "message.actions.reactionByYou",
+  ]);
+  expect(view.getAllByTestId("quote-reply-time").every((node) => node.textContent !== "")).toBe(
+    true,
+  );
+  expect(view.getAllByTestId("quote-reply-jump")).toHaveLength(2);
+  fireEvent.click(view.getAllByTestId("quote-reply-row")[1]!);
+  expect(jumpToReply).toHaveBeenCalledWith(expect.objectContaining({ responseId: "a1" }));
   expect(view.queryByRole("dialog")).toBeNull();
-  expect(view.getAllByTestId("assistant-reaction-highlight")).toHaveLength(1);
+});
+
+it("says so when an emoji never got an answer, instead of offering a jump", () => {
+  const jumpToReply = vi.fn();
+  const view = renderGroup(
+    [],
+    jumpToReply,
+    // 👍 was sent but its turn ended with no reply; 🎉 has a chip but no prompt in the chat.
+    [chip("👍"), chip("🎉", { at: new Date(2026, 11, 9, 9, 0) })],
+    [sentEmoji(2, "👍", false)],
+  );
+  fireEvent.click(view.getByRole("button", { name: "message.actions.showReactionQuote:👍 🎉" }));
+  const rows = view.getAllByTestId("quote-reply-row");
+  expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+    "👍 message.actions.reactionByYou, message.actions.quotedReplyUnanswered",
+    "🎉 message.actions.reactionByYou, message.actions.reactionNotSent",
+  ]);
+  expect(view.getByTestId("quote-reply-unanswered").textContent).toBe(
+    "message.actions.quotedReplyUnanswered",
+  );
+  expect(view.getByTestId("quote-reply-unsent").textContent).toBe(
+    "message.actions.reactionNotSent",
+  );
+  expect(view.queryByTestId("quote-reply-jump")).toBeNull();
+  for (const row of rows) {
+    expect(row).toHaveProperty("disabled", true);
+    fireEvent.click(row);
+  }
+  expect(jumpToReply).not.toHaveBeenCalled();
 });
 
 it("shows a reply the agent has not answered as waiting, without a jump", () => {
@@ -182,8 +257,11 @@ it("shows a reply the agent has not answered as waiting, without a jump", () => 
   expect(jumpToReply).toHaveBeenCalledWith(expect.objectContaining({ responseId: "a1" }));
 });
 
-it("keeps a settled reply with no answer yet from jumping", () => {
+it("says a settled reply got no answer, and does not jump", () => {
   const view = renderGroup([reply(1, "Why?", "unanswered")]);
   fireEvent.click(view.getByRole("button", { name: "message.actions.viewQuotedReply" }));
   expect(view.getByTestId("quote-reply-row")).toHaveProperty("disabled", true);
+  expect(view.getByTestId("quote-reply-unanswered").textContent).toBe(
+    "message.actions.quotedReplyUnanswered",
+  );
 });

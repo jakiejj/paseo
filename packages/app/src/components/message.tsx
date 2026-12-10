@@ -26,7 +26,9 @@ import {
 import { QuoteReplyRow } from "@/assistant-selection-copy/quote-reply-row";
 import {
   hasPendingReply,
+  quoteCardEntries,
   quoteReplyChipLabel,
+  useQuoteReactions,
   useQuoteReplies,
   type QuoteReply,
 } from "@/assistant-selection-copy/quote-replies";
@@ -1189,6 +1191,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [rowSize, setRowSize] = useState({ width: 0, height: 0 });
   const rowLayoutKey = `${rowSize.width}x${rowSize.height}`;
   const quoteReplies = useQuoteReplies(messageId);
+  const quoteReactions = useQuoteReactions(messageId);
   const anchored = useAnchoredReactions(
     containerRef,
     chips,
@@ -1263,6 +1266,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <AnchoredReaction
           key={group.key}
           group={group}
+          sent={quoteReactions}
           style={assistantMessageStylesheet.anchoredChips(reactionChipOpacity)}
         >
           {group.emojis.map((emoji) => (
@@ -1330,9 +1334,11 @@ function UnplacedQuoteRepliesChip({ replies }: { replies: readonly QuoteReply[] 
   const show = useCallback(() => setOpen(true), []);
   const close = useCallback(() => setOpen(false), []);
   const pending = hasPendingReply(replies);
+  const entries = useMemo(() => quoteCardEntries(replies, [], []), [replies]);
+  const quote = replies.at(-1)?.quote ?? "";
   return (
     <>
-      <QuoteRepliesHover replies={replies}>
+      <QuoteRepliesHover quote={quote} entries={entries}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
@@ -1353,7 +1359,7 @@ function UnplacedQuoteRepliesChip({ replies }: { replies: readonly QuoteReply[] 
           </Text>
         </Pressable>
       </QuoteRepliesHover>
-      <QuoteRepliesDialog replies={replies} visible={open} onClose={close} />
+      <QuoteRepliesDialog quote={quote} entries={entries} visible={open} onClose={close} />
     </>
   );
 }

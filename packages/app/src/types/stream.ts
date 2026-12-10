@@ -981,6 +981,12 @@ export interface ReactionAnchor {
 export interface ReplyReaction {
   emoji: string;
   anchor?: ReactionAnchor;
+  /** Who reacted, when it was not you: the daemon's name for their client. */
+  by?: string;
+  /** When the daemon stored it. */
+  at?: Date;
+  /** Added on this device, not yet stored by the daemon. */
+  pending?: boolean;
 }
 
 export interface SeededFrom {

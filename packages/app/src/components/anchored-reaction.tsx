@@ -1,21 +1,30 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
-import { hasPendingReply } from "@/assistant-selection-copy/quote-replies";
+import {
+  hasPendingReply,
+  quoteCardEntries,
+  type QuoteReaction,
+} from "@/assistant-selection-copy/quote-replies";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
 import { QuoteRepliesDialog, QuoteRepliesHover } from "./quote-replies-preview";
 
 const QUOTE_FLASH_MS = 900;
 
+const NO_REACTIONS: readonly QuoteReaction[] = [];
+
 export function AnchoredReaction({
   group,
+  sent = NO_REACTIONS,
   style,
   children,
 }: {
   group: AnchoredReactionGroup;
+  /** The emoji sent on quotes of this reply, read from the chat: when each was sent and answered. */
+  sent?: readonly QuoteReaction[];
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
@@ -26,15 +35,22 @@ export function AnchoredReaction({
   const [repliesOpen, setRepliesOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hasReplies = group.replies.length > 0;
+  // One card for every chip on the quote, emoji or 💬: what was sent, when, and the agent's answer.
+  const entries = useMemo(
+    () => quoteCardEntries(group.replies, group.reactions, sent),
+    [group.replies, group.reactions, sent],
+  );
+  const quote = group.replies[0]?.quote ?? group.reactions[0]?.anchor?.quote ?? "";
+  const hasEntries = entries.length > 0;
 
   useEffect(() => () => clearTimeout(timer.current), []);
-  // A press flashes the quote; with replies it also pins them open (a tap is how touch sees them).
+  // A press flashes the quote and pins its card open (a tap is how touch sees it).
   const showQuote = useCallback(() => {
     clearTimeout(timer.current);
     setFlashed(true);
     timer.current = setTimeout(() => setFlashed(false), QUOTE_FLASH_MS);
-    if (hasReplies) setRepliesOpen(true);
-  }, [hasReplies]);
+    if (hasEntries) setRepliesOpen(true);
+  }, [hasEntries]);
   const closeReplies = useCallback(() => setRepliesOpen(false), []);
 
   const handleHoverIn = useCallback(() => setHovered(true), []);
@@ -62,7 +78,7 @@ export function AnchoredReaction({
         ))}
       </View>
       <View style={[styles.anchor, { left: group.left, top: group.top }]}>
-        <QuoteRepliesHover replies={group.replies}>
+        <QuoteRepliesHover quote={quote} entries={entries}>
           <PressHighlight
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -79,8 +95,13 @@ export function AnchoredReaction({
           </PressHighlight>
         </QuoteRepliesHover>
       </View>
-      {hasReplies ? (
-        <QuoteRepliesDialog replies={group.replies} visible={repliesOpen} onClose={closeReplies} />
+      {hasEntries ? (
+        <QuoteRepliesDialog
+          quote={quote}
+          entries={entries}
+          visible={repliesOpen}
+          onClose={closeReplies}
+        />
       ) : null}
     </>
   );

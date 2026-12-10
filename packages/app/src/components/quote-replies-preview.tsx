@@ -4,9 +4,9 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
-  newestFirst,
   useJumpToQuoteReply,
-  type QuoteReply,
+  type QuoteCardEntry,
+  type QuoteJumpTarget,
 } from "@/assistant-selection-copy/quote-replies";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -15,36 +15,47 @@ import { ICON_SIZE } from "@/styles/theme";
 import { formatMessageTimestamp } from "@/utils/time";
 
 /**
- * The quote, then your replies to it, newest first: a short preview each, when it was sent, and
- * "Jump to answer". Pressing one jumps to the agent's answer to it; a reply still waiting for the
- * agent says so and does not jump.
+ * The quote, then everything sent on it, newest first: your replies (a short preview each) and the
+ * reactions (the emoji and who sent it), each with when it was sent and where it stands. A row the
+ * agent answered says "Jump to answer" and jumps there; any other row says why it cannot.
  */
 export function QuoteRepliesPreview({
-  replies,
+  quote,
+  entries,
   jumpToReply,
   onJump,
   title,
 }: {
-  replies: readonly QuoteReply[];
+  quote: string;
+  /** Newest first (`quoteCardEntries`). */
+  entries: readonly QuoteCardEntry[];
   /**
    * Read by the caller outside any portal: a portalled card or sheet does not see the chat's
    * context.
    */
-  jumpToReply: ((reply: QuoteReply) => void) | undefined;
+  jumpToReply: ((target: QuoteJumpTarget) => void) | undefined;
   /** Called before the jump, e.g. to close the sheet the list is in. */
   onJump?: () => void;
   /** A heading above the quote; the sheet has its own header instead. */
   title?: string;
 }) {
   const { t } = useTranslation();
-  const ordered = useMemo(() => newestFirst(replies), [replies]);
-  const quote = ordered[0]?.quote ?? "";
+  const labels = useMemo<RowLabels>(
+    () => ({
+      jump: t("message.actions.jumpToQuotedReply"),
+      pending: t("message.actions.quotedReplyPending"),
+      unanswered: t("message.actions.quotedReplyUnanswered"),
+      unsent: t("message.actions.reactionNotSent"),
+      you: t("message.actions.reactionByYou"),
+    }),
+    [t],
+  );
   return (
     <View style={styles.preview} testID="quote-replies-preview">
       {title ? (
         <View style={styles.head}>
           <Text style={styles.title}>{title}</Text>
-          <Text style={styles.count}>{ordered.length}</Text>
+          <Text style={styles.count}>{entries.length}</Text>
         </View>
       ) : null}
       <View style={styles.quote}>
@@ -52,12 +63,11 @@ export function QuoteRepliesPreview({
           {quote}
         </Text>
       </View>
-      {ordered.map((reply) => (
-        <QuoteReplyRow
-          key={reply.id}
-          reply={reply}
-          label={t("message.actions.jumpToQuotedReply")}
-          pendingLabel={t("message.actions.quotedReplyPending")}
+      {entries.map((entry) => (
+        <QuoteEntryRow
+          key={entry.id}
+          entry={entry}
+          labels={labels}
           jumpToReply={jumpToReply}
           onJump={onJump}
         />
@@ -66,54 +76,80 @@ export function QuoteRepliesPreview({
   );
 }
 
-function QuoteReplyRow({
-  reply,
-  label,
-  pendingLabel,
+interface RowLabels {
+  jump: string;
+  pending: string;
+  unanswered: string;
+  unsent: string;
+  you: string;
+}
+
+const STATE_TEST_IDS = {
+  pending: "quote-reply-pending",
+  unanswered: "quote-reply-unanswered",
+  unsent: "quote-reply-unsent",
+} as const;
+
+function QuoteEntryRow({
+  entry,
+  labels,
   jumpToReply,
   onJump,
 }: {
-  reply: QuoteReply;
-  label: string;
-  pendingLabel: string;
-  jumpToReply: ((reply: QuoteReply) => void) | undefined;
+  entry: QuoteCardEntry;
+  labels: RowLabels;
+  jumpToReply: ((target: QuoteJumpTarget) => void) | undefined;
   onJump?: () => void;
 }) {
   const press = useCallback(() => {
     onJump?.();
-    jumpToReply?.(reply);
-  }, [jumpToReply, onJump, reply]);
-  const waiting = reply.pending === true || reply.responseId === undefined;
+    jumpToReply?.(entry);
+  }, [jumpToReply, onJump, entry]);
   const sentAt = useMemo(
-    () => (reply.sentAt ? formatMessageTimestamp(reply.sentAt) : ""),
-    [reply.sentAt],
+    () => (entry.sentAt ? formatMessageTimestamp(entry.sentAt) : ""),
+    [entry.sentAt],
   );
+  // Why the row cannot jump; unset when the agent answered.
+  const why = entry.state === "answered" ? undefined : entry.state;
+  const summary =
+    entry.kind === "reaction" ? `${entry.text} ${entry.by ?? labels.you}` : entry.text;
   return (
     <PressHighlight
       accessibilityRole="button"
-      accessibilityLabel={waiting ? `${reply.text}, ${pendingLabel}` : `${label}: ${reply.text}`}
+      accessibilityLabel={why ? `${summary}, ${labels[why]}` : `${labels.jump}: ${summary}`}
       style={styles.row}
       highlightStyle={styles.rowPressed}
       onPress={press}
-      disabled={!jumpToReply || waiting}
+      disabled={!jumpToReply || why !== undefined}
       testID="quote-reply-row"
     >
-      <Text numberOfLines={2} style={styles.reply} testID="quote-reply-text">
-        {reply.text}
-      </Text>
+      {entry.kind === "reaction" ? (
+        <View style={styles.reaction}>
+          <Text style={styles.emoji} testID="quote-reaction-emoji">
+            {entry.text}
+          </Text>
+          <Text numberOfLines={1} style={styles.reply} testID="quote-reaction-by">
+            {entry.by ?? labels.you}
+          </Text>
+        </View>
+      ) : (
+        <Text numberOfLines={2} style={styles.reply} testID="quote-reply-text">
+          {entry.text}
+        </Text>
+      )}
       <View style={styles.meta}>
         <Text style={styles.metaText} testID="quote-reply-time">
           {sentAt}
         </Text>
-        {waiting ? (
-          <Text style={styles.metaText} testID="quote-reply-pending">
-            {pendingLabel}
+        {why ? (
+          <Text style={styles.metaText} testID={STATE_TEST_IDS[why]}>
+            {labels[why]}
           </Text>
         ) : (
           <View style={styles.jump}>
             <CornerDownRight size={ICON_SIZE.sm} color={styles.metaText.color} />
             <Text style={styles.metaText} testID="quote-reply-jump">
-              {label}
+              {labels.jump}
             </Text>
           </View>
         )}
@@ -123,25 +159,28 @@ function QuoteReplyRow({
 }
 
 /**
- * Shows your replies while a mouse-like pointer is on `children`. A touch screen renders the
+ * Shows the quote's card while a mouse-like pointer is on `children`. A touch screen renders the
  * children alone; there the chip's press opens `QuoteRepliesDialog`.
  */
 export function QuoteRepliesHover({
-  replies,
+  quote,
+  entries,
   children,
 }: {
-  replies: readonly QuoteReply[];
+  quote: string;
+  entries: readonly QuoteCardEntry[];
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   const jumpToReply = useJumpToQuoteReply();
-  if (replies.length === 0) return children;
+  if (entries.length === 0) return children;
   return (
     <HoverCard>
       <HoverCardTrigger>{children}</HoverCardTrigger>
       <HoverCardContent placement="top" style={styles.card} testID="quote-replies-hover">
         <QuoteRepliesPreview
-          replies={replies}
+          quote={quote}
+          entries={entries}
           jumpToReply={jumpToReply}
           title={t("message.actions.quoteRepliesTitle")}
         />
@@ -151,15 +190,17 @@ export function QuoteRepliesHover({
 }
 
 /**
- * Your replies, pinned open by a press so the text can be selected: a sheet on a phone, a modal on
+ * The quote's card, pinned open by a press so the text can be selected: a sheet on a phone, a modal on
  * a wider screen. Close, the backdrop, Escape and Back dismiss it.
  */
 export function QuoteRepliesDialog({
-  replies,
+  quote,
+  entries,
   visible,
   onClose,
 }: {
-  replies: readonly QuoteReply[];
+  quote: string;
+  entries: readonly QuoteCardEntry[];
   visible: boolean;
   onClose: () => void;
 }) {
@@ -174,7 +215,12 @@ export function QuoteRepliesDialog({
       desktopMaxWidth={420}
       testID="quote-replies-dialog"
     >
-      <QuoteRepliesPreview replies={replies} jumpToReply={jumpToReply} onJump={onClose} />
+      <QuoteRepliesPreview
+        quote={quote}
+        entries={entries}
+        jumpToReply={jumpToReply}
+        onJump={onClose}
+      />
     </AdaptiveModalSheet>
   );
 }
@@ -195,6 +241,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowPressed: { backgroundColor: theme.colors.surface2 },
   reply: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  reaction: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  emoji: { fontSize: theme.fontSize.base },
   head: {
     flexDirection: "row",
     justifyContent: "space-between",
