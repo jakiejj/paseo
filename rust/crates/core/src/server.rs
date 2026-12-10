@@ -2413,11 +2413,14 @@ mod tests {
         reg.capability("b");
         reg.dynamic_capability(|_ctx| async { vec!["a".to_string(), "b".to_string()] });
         ctx.install_registry(reg);
-        assert_eq!(ctx.capabilities().await, vec!["a", "b"]);
+        assert_eq!(ctx.capabilities().await, vec!["a", "b", "usageFeatures"]);
         let info = ctx
             .call_local(Caller::Internal, "host.info", Value::Null, None, None)
             .await?;
-        assert_eq!(info["own_capabilities"], serde_json::json!(["b"]));
+        let mut own_capabilities: Vec<String> =
+            serde_json::from_value(info["own_capabilities"].clone())?;
+        own_capabilities.sort();
+        assert_eq!(own_capabilities, vec!["b", "usageFeatures"]);
         Ok(())
     }
 }
