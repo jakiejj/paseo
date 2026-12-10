@@ -60,6 +60,15 @@ import {
 
 export type AgentOverlay = (agent: Agent) => Agent;
 
+/**
+ * What made a workspace on a Rust host: `device`, `schedule`, `agent` or `thread` (open, so a newer
+ * daemon's kind passes through). An agent-made one names the agent as `<host id>/<agent id>`.
+ */
+export interface WorkspaceOrigin {
+  kind: string;
+  sourceId: string | null;
+}
+
 export interface WorkspaceDescriptor {
   parentWorkspaceId?: string;
   createdAt: Date | null;
@@ -99,6 +108,9 @@ export interface WorkspaceDescriptor {
   autoArchiveOnMerge?: boolean;
   /** Rust hosts: starred by the user (`workspace.update`), shared by every device. */
   favorite?: boolean;
+  // FORK(sidebar-from-agents): Rust hosts record what made a workspace; upstream has no such field.
+  /** Rust hosts: what made the workspace; an agent-made one shows in the sidebar's From agents. */
+  origin?: WorkspaceOrigin;
   /** Rust hosts: the tab that drives the status and opens from the sidebar (if one exists). */
   latestTab?: WorkspaceTab | null;
 }

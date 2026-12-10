@@ -26,9 +26,11 @@ function emptyState(): CollapsedProjectsState {
     collapsedPinned: false,
     collapsedFavorites: false,
     collapsedRecent: false,
+    collapsedFromAgents: false,
     showAllProjects: false,
     expandedFavoriteProjectKeys: new Set(),
     expandedRecentProjectKeys: new Set(),
+    expandedFromAgentsProjectKeys: new Set(),
     collapsedWorkspaces: false,
     expandedArchived: false,
   };
@@ -37,7 +39,7 @@ function emptyState(): CollapsedProjectsState {
 describe("projects default to folded", () => {
   it("folds every project nothing has expanded, in every section", () => {
     const state = emptyState();
-    for (const section of ["favorites", "recent", "projects"] as const) {
+    for (const section of ["favorites", "recent", "fromAgents", "projects"] as const) {
       expect(isSectionProjectFolded(state, section, ["alpha"])).toBe(true);
     }
     expect(
@@ -111,10 +113,12 @@ describe("persistence", () => {
       expandedProjectKeys: ["project-a"],
       expandedFavoriteProjectKeys: ["alpha"],
       expandedRecentProjectKeys: [],
+      expandedFromAgentsProjectKeys: [],
       collapsedWorkspaceGroupKeys: ["running"],
       collapsedPinned: true,
       collapsedFavorites: false,
       collapsedRecent: false,
+      collapsedFromAgents: false,
       showAllProjects: false,
       collapsedWorkspaces: true,
       expandedArchived: true,
@@ -129,6 +133,17 @@ describe("persistence", () => {
     expect(Array.from(restored.expandedRecentProjectKeys)).toEqual(["beta"]);
     expect(restored.expandedFavoriteProjectKeys.size).toBe(0);
     expect(isSectionProjectFolded(restored, "recent", ["beta"])).toBe(false);
+  });
+
+  it("restores From agents' expansions and collapse on their own", () => {
+    const restored = mergePersistedCollapsedProjects(
+      { expandedFromAgentsProjectKeys: ["gamma"], collapsedFromAgents: true },
+      emptyState(),
+    );
+    expect(isSectionProjectFolded(restored, "fromAgents", ["gamma"])).toBe(false);
+    expect(isSectionProjectFolded(restored, "recent", ["gamma"])).toBe(true);
+    expect(restored.collapsedFromAgents).toBe(true);
+    expect(toggleSectionCollapsed(restored, "fromAgents").collapsedFromAgents).toBe(false);
   });
 
   it("toggles and restores the Workspaces section collapse flag", () => {

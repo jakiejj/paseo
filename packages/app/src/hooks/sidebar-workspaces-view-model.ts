@@ -4,7 +4,7 @@ import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import type { WorkspaceDescriptor, WorkspaceOrigin } from "@/stores/session-store";
 import { workspaceLastPromptSortAt } from "@/projects/workspace-structure";
 import type {
   WorkspaceStructureHostPlacement,
@@ -62,6 +62,8 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   pinnedAt?: string | null;
   /** Starred on a Rust host; shown in the Favorites group. */
   favorite?: boolean;
+  /** What made it, on a Rust host; an agent-made workspace shows in From agents. */
+  origin?: WorkspaceOrigin | null;
   labels?: string[];
   // Checkout branch (null when not a git checkout or detached HEAD).
   currentBranch: string | null;
@@ -191,6 +193,7 @@ export function createSidebarWorkspaceEntry(input: {
     lastPromptSortAt: workspaceLastPromptSortAt(input.workspace),
     pinnedAt: input.workspace.pinnedAt,
     favorite: input.workspace.favorite ?? false,
+    origin: input.workspace.origin ?? null,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
     currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
     statusBucket: effectiveStatus.status,

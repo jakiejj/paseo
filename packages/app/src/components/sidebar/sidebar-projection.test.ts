@@ -98,8 +98,10 @@ function projectionInput(options?: {
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
     favoritesCollapsed: false,
     recentCollapsed: false,
+    fromAgentsCollapsed: false,
     foldedFavoriteProjectKeys: new Set<string>(),
     foldedRecentProjectKeys: new Set<string>(),
+    foldedFromAgentsProjectKeys: new Set<string>(),
     projectsHidden: false,
     now: 0,
     localActivityAtByKey: {},
@@ -213,6 +215,8 @@ describe("buildSidebarProjection", () => {
       favoritesCollapsed?: boolean;
       foldedFavoriteProjectKeys?: ReadonlySet<string>;
       foldedRecentProjectKeys?: ReadonlySet<string>;
+      fromAgentsCollapsed?: boolean;
+      foldedFromAgentsProjectKeys?: ReadonlySet<string>;
     }) {
       const favorite = makeWorkspace("favorite");
       favorite.entry.favorite = true;
@@ -222,12 +226,15 @@ describe("buildSidebarProjection", () => {
       busy.entry.statusEnteredAt = new Date(NOW - 3 * DAY);
       const idle = makeWorkspace("idle", "done", [], "other-project");
       idle.entry.statusEnteredAt = new Date(NOW - 3 * DAY);
-      const all = [favorite, recent, busy, idle];
+      // Made by an agent and running: From agents, never Recent.
+      const agentMade = makeWorkspace("agent-made", "running", [], "other-project");
+      agentMade.entry.origin = { kind: "agent", sourceId: "host-a/agt_1" };
+      const all = [favorite, recent, busy, idle, agentMade];
       return {
         ...projectionInput(),
         projects: [
           makeProject([favorite.placement, recent.placement, busy.placement]),
-          makeProject([idle.placement], "other-project"),
+          makeProject([idle.placement, agentMade.placement], "other-project"),
         ],
         pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
         workspaceEntriesByKey: new Map(all.map(({ entry }) => [entry.workspaceKey, entry])),
@@ -237,15 +244,38 @@ describe("buildSidebarProjection", () => {
         favoritesCollapsed: overrides.favoritesCollapsed ?? false,
         foldedFavoriteProjectKeys: overrides.foldedFavoriteProjectKeys ?? new Set<string>(),
         foldedRecentProjectKeys: overrides.foldedRecentProjectKeys ?? new Set<string>(),
+        fromAgentsCollapsed: overrides.fromAgentsCollapsed ?? false,
+        foldedFromAgentsProjectKeys: overrides.foldedFromAgentsProjectKeys ?? new Set<string>(),
       };
     }
 
-    it("walks Favorites, then Recent, then the project groups", () => {
+    it("walks Favorites, then Recent, then From agents, then the project groups", () => {
       const projection = buildSidebarProjection(sectionsInput({}));
       expect(ids(flattenSectionGroups(projection.sections.favorites))).toEqual(["favorite"]);
       expect(ids(flattenSectionGroups(projection.sections.recent))).toEqual(["busy", "recent"]);
+      expect(ids(flattenSectionGroups(projection.sections.fromAgents))).toEqual(["agent-made"]);
       expect(projection.sections.projects.map(projectWorkspaceIds)).toEqual([[], ["idle"]]);
       expect(ids(projection.shortcutModel.shortcutTargets)).toEqual([
+        "favorite",
+        "busy",
+        "recent",
+        "agent-made",
+        "idle",
+      ]);
+    });
+
+    it("skips From agents' rows while it is collapsed or its project is folded there", () => {
+      const collapsed = buildSidebarProjection(sectionsInput({ fromAgentsCollapsed: true }));
+      expect(ids(collapsed.shortcutModel.shortcutTargets)).toEqual([
+        "favorite",
+        "busy",
+        "recent",
+        "idle",
+      ]);
+      const folded = buildSidebarProjection(
+        sectionsInput({ foldedFromAgentsProjectKeys: new Set(["other-project"]) }),
+      );
+      expect(ids(folded.shortcutModel.shortcutTargets)).toEqual([
         "favorite",
         "busy",
         "recent",
@@ -257,7 +287,11 @@ describe("buildSidebarProjection", () => {
       const projection = buildSidebarProjection(
         sectionsInput({ projectsHidden: true, favoritesCollapsed: true }),
       );
-      expect(ids(projection.shortcutModel.shortcutTargets)).toEqual(["busy", "recent"]);
+      expect(ids(projection.shortcutModel.shortcutTargets)).toEqual([
+        "busy",
+        "recent",
+        "agent-made",
+      ]);
     });
 
     it("skips the rows of a project folded in one section, and only there", () => {
@@ -265,14 +299,23 @@ describe("buildSidebarProjection", () => {
       const favoriteFolded = buildSidebarProjection(
         sectionsInput({ foldedFavoriteProjectKeys: new Set(["project"]) }),
       );
-      expect(ids(favoriteFolded.shortcutModel.shortcutTargets)).toEqual(["busy", "recent", "idle"]);
+      expect(ids(favoriteFolded.shortcutModel.shortcutTargets)).toEqual([
+        "busy",
+        "recent",
+        "agent-made",
+        "idle",
+      ]);
       // The fold hides rows; it does not move them out of the section.
       expect(ids(flattenSectionGroups(favoriteFolded.sections.favorites))).toEqual(["favorite"]);
 
       const recentFolded = buildSidebarProjection(
         sectionsInput({ foldedRecentProjectKeys: new Set(["project"]) }),
       );
-      expect(ids(recentFolded.shortcutModel.shortcutTargets)).toEqual(["favorite", "idle"]);
+      expect(ids(recentFolded.shortcutModel.shortcutTargets)).toEqual([
+        "favorite",
+        "agent-made",
+        "idle",
+      ]);
     });
   });
 

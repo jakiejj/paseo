@@ -3,8 +3,8 @@
 // expanded ones.
 //
 // The project list publishes visible rows and complete section rows (`publishSidebarFoldTargets`).
-// Section menus use visible rows; global actions also include groups under a collapsed Favorites or
-// Recent header so unfolding the header restores its groups too. Show more while closed is out of
+// Section menus use visible rows; global actions also include groups under a collapsed Favorites,
+// Recent or From agents header so unfolding the header restores its groups too. Show more while closed is out of
 // scope. Every question reads row state through `isSectionProjectFolded`, the function rows use.
 
 import { useCallback } from "react";
@@ -24,17 +24,34 @@ export type SidebarFoldTargets = Record<SidebarFoldSection, readonly SidebarFold
 export const ALL_SIDEBAR_FOLD_SECTIONS: readonly SidebarFoldSection[] = [
   "favorites",
   "recent",
+  "fromAgents",
   "projects",
 ];
 
-const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
+const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], fromAgents: [], projects: [] };
 
-interface SectionPresence {
-  favorites: boolean;
-  recent: boolean;
+/** The sections whose header Fold all and Unfold all collapse and open as well. */
+type CollapsibleFoldSection = "favorites" | "recent" | "fromAgents";
+/** Which of those sections has rows, so its header is on screen. */
+type SectionPresence = Record<CollapsibleFoldSection, boolean>;
+
+const COLLAPSED_FLAG = {
+  favorites: "collapsedFavorites",
+  recent: "collapsedRecent",
+  fromAgents: "collapsedFromAgents",
+} as const satisfies Record<CollapsibleFoldSection, keyof CollapsedProjectsState>;
+
+const COLLAPSIBLE_FOLD_SECTIONS = Object.keys(COLLAPSED_FLAG) as CollapsibleFoldSection[];
+
+const NO_SECTIONS: SectionPresence = { favorites: false, recent: false, fromAgents: false };
+
+function presenceOf(targets: SidebarFoldTargets): SectionPresence {
+  return {
+    favorites: targets.favorites.length > 0,
+    recent: targets.recent.length > 0,
+    fromAgents: targets.fromAgents.length > 0,
+  };
 }
-
-const NO_SECTIONS: SectionPresence = { favorites: false, recent: false };
 
 const useSidebarFoldTargetsStore = create<{
   targets: SidebarFoldTargets;
@@ -50,10 +67,7 @@ const useSidebarFoldTargetsStore = create<{
 export function publishSidebarFoldTargets(
   targets: SidebarFoldTargets,
   globalTargets: SidebarFoldTargets = targets,
-  sectionPresence: SectionPresence = {
-    favorites: globalTargets.favorites.length > 0,
-    recent: globalTargets.recent.length > 0,
-  },
+  sectionPresence: SectionPresence = presenceOf(globalTargets),
 ): () => void {
   useSidebarFoldTargetsStore.setState({ targets, globalTargets, sectionPresence });
   return () => {
@@ -79,10 +93,7 @@ export function sidebarFoldAvailability(
   state: CollapsedProjectsState,
   targets: SidebarFoldTargets,
   sections: readonly SidebarFoldSection[],
-  sectionPresence: SectionPresence = {
-    favorites: targets.favorites.length > 0,
-    recent: targets.recent.length > 0,
-  },
+  sectionPresence: SectionPresence = presenceOf(targets),
 ): SidebarFoldAvailability {
   let canFold = false;
   let canUnfold = false;
@@ -93,12 +104,9 @@ export function sidebarFoldAvailability(
     }
   }
   if (ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section))) {
-    if (sectionPresence.favorites) {
-      if (state.collapsedFavorites) canUnfold = true;
-      else canFold = true;
-    }
-    if (sectionPresence.recent) {
-      if (state.collapsedRecent) canUnfold = true;
+    for (const section of COLLAPSIBLE_FOLD_SECTIONS) {
+      if (!sectionPresence[section]) continue;
+      if (state[COLLAPSED_FLAG[section]]) canUnfold = true;
       else canFold = true;
     }
   }
@@ -156,6 +164,7 @@ export function setSidebarRowsFolded(
     useSidebarCollapsedSectionsStore.setState({
       collapsedFavorites: folded && published.sectionPresence.favorites,
       collapsedRecent: folded && published.sectionPresence.recent,
+      collapsedFromAgents: folded && published.sectionPresence.fromAgents,
     });
   }
 }

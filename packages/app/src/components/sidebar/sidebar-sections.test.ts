@@ -5,6 +5,7 @@ import type {
 } from "@/hooks/sidebar-workspaces-view-model";
 import {
   flattenSectionGroups,
+  originAgentId,
   recentWindowMs,
   splitSidebarSections,
   type SidebarSectionEntry,
@@ -30,6 +31,10 @@ function placement(id: string, projectViewKey: string, serverId = "a"): SidebarW
   };
 }
 
+function placements(ids: readonly string[], projectViewKey: string): SidebarWorkspacePlacement[] {
+  return ids.map((id) => placement(id, projectViewKey));
+}
+
 function project(viewKey: string, workspaces: SidebarWorkspacePlacement[]): SidebarProjectEntry {
   return {
     viewKey,
@@ -51,6 +56,8 @@ function entry(overrides: Partial<SidebarSectionEntry> = {}): SidebarSectionEntr
 }
 
 const hoursAgo = (hours: number) => new Date(NOW - hours * HOUR);
+
+const AGENT_MADE = { kind: "agent" } as const;
 
 function split(
   projects: SidebarProjectEntry[],
@@ -78,10 +85,22 @@ function split(
     nextChangeAt: result.nextChangeAt,
     favorites: keys(flattenSectionGroups(result.favorites)),
     recent: keys(flattenSectionGroups(result.recent)),
+    fromAgents: keys(flattenSectionGroups(result.fromAgents)),
     favoriteGroups: groupKeys(result.favorites),
     recentGroups: groupKeys(result.recent),
+    fromAgentsGroups: groupKeys(result.fromAgents),
     projects: result.projects.map((p) => [p.viewKey, keys(p.workspaces)] as const),
   };
+}
+
+/** Every row the split lists, in any section or project. */
+function listedKeys(result: ReturnType<typeof split>): string[] {
+  return [
+    ...result.favorites,
+    ...result.fromAgents,
+    ...result.recent,
+    ...result.projects.flatMap(([, ws]) => ws),
+  ];
 }
 
 describe("splitSidebarSections", () => {
@@ -367,5 +386,96 @@ describe("splitSidebarSections", () => {
       });
       expect(projectNames(result.favorites)).toEqual(["Shop"]);
     });
+  });
+
+  describe("From agents", () => {
+    it("takes agent-made workspaces, busy or idle, ahead of Recent", () => {
+      const projects = [
+        project("p1", placements(["made-busy", "made-old", "mine", "scheduled"], "p1")),
+      ];
+      const result = split(projects, {
+        "a:made-busy": entry({
+          origin: AGENT_MADE,
+          statusBucket: "running",
+          statusEnteredAt: hoursAgo(1),
+        }),
+        "a:made-old": entry({ origin: AGENT_MADE, statusEnteredAt: hoursAgo(72) }),
+        "a:mine": entry({ origin: { kind: "device" }, statusEnteredAt: hoursAgo(1) }),
+        "a:scheduled": entry({ origin: { kind: "schedule" } }),
+      });
+      expect(result.fromAgents).toEqual(["a:made-busy", "a:made-old"]);
+      expect(result.recent).toEqual(["a:mine"]);
+      expect(result.projects).toEqual([["p1", ["a:scheduled"]]]);
+    });
+
+    it("gives Favorites precedence, and takes the workspace back once it is unstarred", () => {
+      const projects = [project("p1", [placement("w1", "p1")])];
+      const made = entry({ origin: AGENT_MADE, statusBucket: "running" });
+      const starred = split(projects, { "a:w1": { ...made, favorite: true } });
+      expect(starred.favorites).toEqual(["a:w1"]);
+      expect(starred.fromAgents).toEqual([]);
+      expect(starred.recent).toEqual([]);
+
+      const unstarred = split(projects, { "a:w1": made });
+      expect(unstarred.favorites).toEqual([]);
+      expect(unstarred.fromAgents).toEqual(["a:w1"]);
+    });
+
+    it("keeps membership when the workspace is opened or prompted, and with Recent off", () => {
+      const projects = [project("p1", [placement("w1", "p1")])];
+      const entries = { "a:w1": entry({ origin: AGENT_MADE, statusEnteredAt: hoursAgo(72) }) };
+      expect(split(projects, entries).fromAgents).toEqual(["a:w1"]);
+      const opened = split(projects, entries, recentWindowMs("24h"), { local: { "a:w1": NOW } });
+      expect(opened.fromAgents).toEqual(["a:w1"]);
+      expect(opened.recent).toEqual([]);
+      expect(split(projects, entries, recentWindowMs("off")).fromAgents).toEqual(["a:w1"]);
+      // From agents never ages out, so it schedules no re-split.
+      expect(split(projects, entries).nextChangeAt).toBeNull();
+    });
+
+    it("groups by project, projects ordered by their newest workspace like Recent", () => {
+      const projects = [
+        project("alpha", [placement("a1", "alpha"), placement("a2", "alpha")]),
+        project("beta", [placement("b1", "beta")]),
+        project("gamma", [placement("g1", "gamma")]),
+      ];
+      const result = split(projects, {
+        "a:a1": entry({ origin: AGENT_MADE, statusEnteredAt: hoursAgo(50) }),
+        "a:a2": entry({ origin: AGENT_MADE, statusEnteredAt: hoursAgo(3) }),
+        "a:b1": entry({ origin: AGENT_MADE, statusBucket: "needs_input" }),
+        "a:g1": entry({ origin: AGENT_MADE, statusEnteredAt: hoursAgo(1) }),
+      });
+      // beta's row is busy, so it leads; then gamma's newer row; inside alpha the newer row first.
+      expect(result.fromAgentsGroups).toEqual([
+        ["beta", ["a:b1"]],
+        ["gamma", ["a:g1"]],
+        ["alpha", ["a:a2", "a:a1"]],
+      ]);
+    });
+
+    it("lists every workspace exactly once", () => {
+      const projects = [project("p1", placements(["w1", "w2", "w3", "w4"], "p1"))];
+      const result = split(projects, {
+        "a:w1": entry({ origin: AGENT_MADE, favorite: true }),
+        "a:w2": entry({ origin: AGENT_MADE, statusBucket: "running" }),
+        "a:w3": entry({ statusEnteredAt: hoursAgo(1) }),
+        "a:w4": entry(),
+      });
+      expect(listedKeys(result).sort()).toEqual(["a:w1", "a:w2", "a:w3", "a:w4"]);
+    });
+  });
+});
+
+describe("originAgentId", () => {
+  it("reads the agent id from an agent origin's `<host id>/<agent id>`", () => {
+    expect(originAgentId({ kind: "agent", sourceId: "host-a/agt_1" })).toBe("agt_1");
+    expect(originAgentId({ kind: "agent", sourceId: "agt_2" })).toBe("agt_2");
+  });
+
+  it("is null for other origins and for an agent origin with no source", () => {
+    expect(originAgentId({ kind: "schedule", sourceId: "host-a/sch_1" })).toBeNull();
+    expect(originAgentId({ kind: "agent", sourceId: null })).toBeNull();
+    expect(originAgentId({ kind: "agent", sourceId: "host-a/" })).toBeNull();
+    expect(originAgentId(null)).toBeNull();
   });
 });

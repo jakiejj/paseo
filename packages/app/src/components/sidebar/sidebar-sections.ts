@@ -1,8 +1,11 @@
-// The project-mode sidebar on Rust builds: Favorites, then Recent, then everything else under its
-// project. Favorites and Recent are grouped by project, so a row there is found under its project
-// header. Pure, so the list and the keyboard shortcuts read the same split.
+// The project-mode sidebar on Rust builds: Favorites, then Recent, then From agents, then
+// everything else under its project. A workspace takes the first section it qualifies for in the
+// order Favorites, From agents, Recent, so an agent-made workspace never shows in Recent. The
+// sections are grouped by project, so a row there is found under its project header. Pure, so the
+// list and the keyboard shortcuts read the same split.
 
 import { isGroupMarked } from "@/projects/group-aliases";
+import type { WorkspaceOrigin } from "@/stores/session-store";
 import { isSidebarWorkspaceBusy } from "@/utils/sidebar-agent-state";
 import type {
   SidebarProjectEntry,
@@ -31,12 +34,28 @@ export function recentWindowMs(value: RecentWindow): number | null {
 
 export interface SidebarSectionEntry {
   favorite?: boolean;
+  /** What made the workspace; kind `agent` puts it in From agents. */
+  origin?: Pick<WorkspaceOrigin, "kind"> | null;
   statusBucket: SidebarStateBucket;
   /** Latest activity; on Rust hosts the newest agent update. */
   statusEnteredAt: Date | null;
 }
 
-/** One project's rows inside Favorites or Recent. Cross-host projects arrive as one group. */
+/** Whether another agent made the workspace, which puts it in From agents. */
+export function isAgentMadeWorkspace(entry: Pick<SidebarSectionEntry, "origin">): boolean {
+  return entry.origin?.kind === "agent";
+}
+
+/**
+ * The id of the agent that made the workspace, from `<host id>/<agent id>`; null when no agent did.
+ */
+export function originAgentId(origin: WorkspaceOrigin | null | undefined): string | null {
+  if (origin?.kind !== "agent" || !origin.sourceId) return null;
+  const agentId = origin.sourceId.slice(origin.sourceId.lastIndexOf("/") + 1);
+  return agentId.length > 0 ? agentId : null;
+}
+
+/** One project's rows inside a section. Cross-host projects arrive as one group. */
 export interface SidebarSectionGroup {
   projectViewKey: string;
   projectAliases: readonly string[];
@@ -50,6 +69,8 @@ export interface SidebarSections {
   favorites: SidebarSectionGroup[];
   /** Busy and recently active workspaces by project, projects by their newest workspace. */
   recent: SidebarSectionGroup[];
+  /** Workspaces another agent made, busy or not, by project; ordered like Recent. */
+  fromAgents: SidebarSectionGroup[];
   /**
    * The projects with their remaining workspaces. A project whose workspaces all moved up keeps
    * its header, which carries the new-workspace action.
@@ -136,6 +157,7 @@ function compareDescending(a: number, b: number): number {
 
 export function splitSidebarSections(input: SidebarSectionsInput): SidebarSections {
   const favorites: SidebarWorkspacePlacement[] = [];
+  const fromAgents: SidebarWorkspacePlacement[] = [];
   const recent: SidebarWorkspacePlacement[] = [];
   const projectNames = new Map(
     input.projects.map((project) => [project.viewKey, project.projectName]),
@@ -147,6 +169,10 @@ export function splitSidebarSections(input: SidebarSectionsInput): SidebarSectio
       if (!entry) return true;
       if (entry.favorite) {
         favorites.push(workspace);
+        return false;
+      }
+      if (isAgentMadeWorkspace(entry)) {
+        fromAgents.push(workspace);
         return false;
       }
       if (isRecent(workspace.workspaceKey, entry, input)) {
@@ -164,14 +190,26 @@ export function splitSidebarSections(input: SidebarSectionsInput): SidebarSectio
     return workspaces.length === project.workspaces.length ? project : { ...project, workspaces };
   });
 
-  const recentGroups = groupByProject(recent, input, projectNames);
-  // Projects by their most recent workspace, so the project with the newest activity leads.
-  recentGroups.sort((left, right) =>
-    compareDescending(topRank(left, input), topRank(right, input)),
-  );
   const favoriteGroups = groupByProject(favorites, input, projectNames);
   favoriteGroups.sort((left, right) => left.projectName.localeCompare(right.projectName));
-  return { favorites: favoriteGroups, recent: recentGroups, projects, nextChangeAt };
+  return {
+    favorites: favoriteGroups,
+    recent: groupByNewestProject(recent, input, projectNames),
+    fromAgents: groupByNewestProject(fromAgents, input, projectNames),
+    projects,
+    nextChangeAt,
+  };
+}
+
+/** Groups by project, the project with the newest activity first. */
+function groupByNewestProject(
+  workspaces: readonly SidebarWorkspacePlacement[],
+  input: SidebarSectionsInput,
+  projectNames: ReadonlyMap<string, string>,
+): SidebarSectionGroup[] {
+  const groups = groupByProject(workspaces, input, projectNames);
+  groups.sort((left, right) => compareDescending(topRank(left, input), topRank(right, input)));
+  return groups;
 }
 
 function topRank(group: SidebarSectionGroup, input: SidebarSectionsInput): number {

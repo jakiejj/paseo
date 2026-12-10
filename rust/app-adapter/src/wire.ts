@@ -106,8 +106,28 @@ export interface Workspace {
   /** The bookmark push and pull requests use (a name; jj gets it on the first push). */
   bookmark?: string;
   archived: boolean;
+  /** When it was last archived, unix ms; absent from daemons that predate `workspace.archive.list`. */
+  archived_at?: number;
   created_by_daemon: boolean;
   created_at: number;
+}
+
+/** One row of `workspace.archive.list` (capability `workspace_archive_list`). */
+export interface ArchivedWorkspaceRow {
+  workspace_id: string;
+  project_id: string;
+  project_name: string;
+  name: string;
+  bookmark: string | null;
+  /** Unix ms. */
+  archived_at: number;
+  agents: { id: string; title: string | null; provider: string }[];
+}
+
+/** `workspace.archive.list`, latest archive first; `has_more` when the list was cut at `limit`. */
+export interface WorkspaceArchiveListResult {
+  workspaces: ArchivedWorkspaceRow[];
+  has_more: boolean;
 }
 
 /** `workspace.setup.status` / `workspace.setup`; commands run in order and a failure stops the run. */

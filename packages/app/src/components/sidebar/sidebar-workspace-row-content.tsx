@@ -21,6 +21,7 @@ import {
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
   WorkspaceMetaRow,
+  WorkspaceOriginAgentLine,
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
@@ -163,6 +164,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   showShortcutBadge = false,
   reserveIdleStatusIndicatorSpace = true,
   titleEditor = null,
+  originAgentId,
   children,
 }: {
   workspace: SidebarWorkspaceRowSubject;
@@ -188,6 +190,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   reserveIdleStatusIndicatorSpace?: boolean;
   /** Takes the title's place, in a box exactly one title line tall, while renaming in place. */
   titleEditor?: ReactNode;
+  /** From agents: the agent that made the workspace, named on a line of its own when known. */
+  originAgentId?: string | null;
   children?: ReactNode;
 }) {
   const {
@@ -276,6 +280,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               labels={labels}
               workspace={workspace}
             />
+            {/* FORK(sidebar-from-agents): the agent that made the workspace. */}
+            <WorkspaceOriginAgentLine serverId={workspace.serverId} agentId={originAgentId} />
           </View>
         </View>
       </View>

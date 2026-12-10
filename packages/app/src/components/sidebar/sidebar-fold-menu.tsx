@@ -25,6 +25,7 @@ import {
 const SECTION_SCOPE: Record<SidebarFoldSection, readonly SidebarFoldSection[]> = {
   favorites: ["favorites"],
   recent: ["recent"],
+  fromAgents: ["fromAgents"],
   projects: ["projects"],
 };
 

@@ -25,7 +25,7 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { CoreActionsProvider } from "@/core-actions";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { toggleFoldAllSidebarProjects } from "@/components/sidebar/sidebar-fold-all";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-store";
@@ -157,16 +157,16 @@ function ModelList() {
 
 /**
  * Section markers, project groups and workspace rows, in document order. A project group inside
- * Favorites or Recent reads as "group", so the tests say where a row sits without its project name.
+ * a section reads as "group", so the tests say where a row sits without its project name.
  */
 function layout(): string[] {
   const nodes = document.querySelectorAll<HTMLElement>(
-    '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-favorites-section-project-"], [data-testid^="sidebar-recent-section-project-"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
+    '[data-testid="sidebar-favorites-section"], [data-testid="sidebar-recent-section"], [data-testid="sidebar-from-agents-section"], [data-testid="sidebar-projects-show-more"], [data-testid^="sidebar-favorites-section-project-"], [data-testid^="sidebar-recent-section-project-"], [data-testid^="sidebar-from-agents-section-project-"], [data-testid^="sidebar-project-row-"], [data-testid^="sidebar-workspace-row-"]',
   );
   // A project header inside a section is that section's, not the Show more project list's.
   const inSection = (node: HTMLElement) =>
     node.closest(
-      '[data-testid^="sidebar-favorites-section"], [data-testid^="sidebar-recent-section"]',
+      '[data-testid^="sidebar-favorites-section"], [data-testid^="sidebar-recent-section"], [data-testid^="sidebar-from-agents-section"]',
     ) !== null;
   return Array.from(nodes)
     .filter((node) => !(node.dataset.testid?.startsWith("sidebar-project-row-") && inSection(node)))
@@ -405,6 +405,112 @@ describe("sidebar sections", () => {
         "group",
         "starred",
         "touched",
+        SHOW_MORE,
+      ]),
+    );
+  });
+
+  it("lists agent-made workspaces in From agents, after Recent, naming the agent that made them", async () => {
+    const maker: Agent = {
+      serverId: SERVER_ID,
+      id: "agt_maker",
+      workspaceId: "touched",
+      provider: "claude",
+      status: "running",
+      createdAt: new Date(NOW - 5 * HOUR),
+      updatedAt: new Date(NOW - HOUR),
+      lastUserMessageAt: null,
+      lastActivityAt: new Date(NOW - HOUR),
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: "Plan the release",
+      cwd: "/repo/alpha",
+      model: null,
+      parentAgentId: null,
+      labels: {},
+      archivedAt: null,
+      turn: { phase: "idle", cancellationRequestId: null },
+    };
+    act(() => {
+      useSessionStore.getState().setAgents(SERVER_ID, new Map([[maker.id, maker]]));
+    });
+    await act(async () => {
+      useCollapsedStore.getState().setSectionProjectExpanded("fromAgents", [viewKeyOf("beta")]);
+    });
+    update([
+      // Busy, so it would be in Recent if no agent had made it.
+      workspace("made", "beta", {
+        status: "running",
+        statusEnteredAt: new Date(NOW - HOUR),
+        origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_maker` },
+      }),
+      // Made by an agent this client does not know: listed, with no agent line.
+      workspace("orphan", "beta", { origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_gone` } }),
+    ]);
+    await vi.waitFor(() =>
+      expect(layout()).toEqual([
+        "favorites-section",
+        "group",
+        "starred",
+        "recent-section",
+        "group",
+        "busy",
+        "group",
+        "touched",
+        "from-agents-section",
+        "group",
+        "made",
+        "orphan",
+        SHOW_MORE,
+      ]),
+    );
+    const originLine = (id: string) =>
+      byTestId(`sidebar-workspace-row-${SERVER_ID}:${id}`)?.querySelector(
+        '[data-testid="sidebar-workspace-origin-agent"]',
+      ) ?? null;
+    expect(originLine("made")?.textContent).toBe("Plan the release");
+    expect(originLine("orphan")).toBeNull();
+    expect(originLine("busy")).toBeNull();
+
+    // Starring moves it to Favorites.
+    await act(async () => {
+      useCollapsedStore
+        .getState()
+        .setSectionProjectExpanded("favorites", [viewKeyOf("alpha"), viewKeyOf("beta")]);
+    });
+    update([
+      workspace("made", "beta", {
+        favorite: true,
+        status: "running",
+        statusEnteredAt: new Date(NOW - HOUR),
+        origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_maker` },
+      }),
+    ]);
+    await vi.waitFor(() =>
+      expect(layout()).toEqual([
+        "favorites-section",
+        "group",
+        "starred",
+        "group",
+        "made",
+        "recent-section",
+        "group",
+        "busy",
+        "group",
+        "touched",
+        "from-agents-section",
+        "group",
+        "orphan",
         SHOW_MORE,
       ]),
     );

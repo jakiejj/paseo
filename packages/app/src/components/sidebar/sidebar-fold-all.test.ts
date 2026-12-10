@@ -25,6 +25,7 @@ const keysOf = (set: ReadonlySet<string>) => Array.from(set).sort();
 const TARGETS: SidebarFoldTargets = {
   favorites: [["alpha", "alpha-placement"]],
   recent: [["alpha", "alpha-placement"], ["beta"]],
+  fromAgents: [["delta"]],
   projects: [["gamma"]],
 };
 
@@ -41,8 +42,10 @@ describe("fold all sidebar projects", () => {
       expandedProjectKeys: new Set(),
       expandedFavoriteProjectKeys: new Set(),
       expandedRecentProjectKeys: new Set(),
+      expandedFromAgentsProjectKeys: new Set(),
       collapsedFavorites: false,
       collapsedRecent: false,
+      collapsedFromAgents: false,
     });
   });
 
@@ -56,7 +59,7 @@ describe("fold all sidebar projects", () => {
   });
 
   it("has nothing to do over no rows", () => {
-    const none: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
+    const none: SidebarFoldTargets = { favorites: [], recent: [], fromAgents: [], projects: [] };
     expect(availability(none)).toEqual({ canFold: false, canUnfold: false });
   });
 
@@ -104,14 +107,23 @@ describe("fold all sidebar projects", () => {
     expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
   });
 
-  it("global Fold all and Unfold all also persist the Favorites and Recent section state", () => {
+  it("global Fold all and Unfold all also persist the section headers' state", () => {
     unpublish = publishSidebarFoldTargets(TARGETS);
     foldAllSidebarProjects();
-    expect(store()).toMatchObject({ collapsedFavorites: true, collapsedRecent: true });
+    expect(store()).toMatchObject({
+      collapsedFavorites: true,
+      collapsedRecent: true,
+      collapsedFromAgents: true,
+    });
     expect(availability(TARGETS)).toEqual({ canFold: false, canUnfold: true });
 
     unfoldAllSidebarProjects();
-    expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
+    expect(store()).toMatchObject({
+      collapsedFavorites: false,
+      collapsedRecent: false,
+      collapsedFromAgents: false,
+    });
+    expect(keysOf(store().expandedFromAgentsProjectKeys)).toEqual(["delta"]);
     expect(availability(TARGETS)).toEqual({ canFold: true, canUnfold: false });
     expect(keysOf(store().expandedFavoriteProjectKeys)).toEqual(["alpha", "alpha-placement"]);
     expect(keysOf(store().expandedRecentProjectKeys)).toEqual(["alpha", "alpha-placement", "beta"]);

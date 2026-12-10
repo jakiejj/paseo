@@ -149,6 +149,27 @@ describe("toWorkspaceDirectory", () => {
     });
   });
 
+  it("carries what made the workspace, for the sidebar's From agents", () => {
+    const directory = toWorkspaceDirectory({
+      workspaces: [
+        workspace("w1", { origin: { kind: "agent", source_id: "host-a/agt_1" } }),
+        workspace("w2", { origin: { kind: "device" } }),
+        workspace("w3"),
+      ],
+      projects: [project],
+      agents: [],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.origin).toEqual({
+      kind: "agent",
+      sourceId: "host-a/agt_1",
+    });
+    expect(directory.workspaces.get("w2")?.origin).toEqual({ kind: "device", sourceId: null });
+    expect(directory.workspaces.get("w3")?.origin).toBeUndefined();
+  });
+
   it("dates a workspace's activity by its newest turn across live agents, else null", () => {
     const live = { ...agent("a1", "idle"), last_turn_at: 5_000, updated_at: 5_000 };
     const other = { ...agent("a3", "idle"), last_turn_at: 4_000 };

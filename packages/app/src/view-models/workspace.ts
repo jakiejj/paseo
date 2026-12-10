@@ -233,6 +233,9 @@ export function toWorkspaceDescriptor(
     project: workspacePlacement(workspace, project),
     autoArchiveOnMerge: workspace.auto_archive_on_merge ?? false,
     favorite: workspace.favorite ?? false,
+    ...(workspace.origin
+      ? { origin: { kind: workspace.origin.kind, sourceId: workspace.origin.source_id ?? null } }
+      : {}),
   };
 }
 

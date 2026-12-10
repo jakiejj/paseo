@@ -26,6 +26,7 @@ import type {
   AgentSkillsSaveResult,
   AgentSkillsStatus,
   AgentSnapshotPayload,
+  ArchivedWorkspacePayload,
   CreationSnapshot,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
@@ -120,6 +121,7 @@ import type {
   JjBookmark,
   Welcome,
   Workspace,
+  WorkspaceArchiveListResult,
   RsClientSession,
 } from "./wire";
 
@@ -594,8 +596,6 @@ class AdapterDaemonClient {
     string,
     Set<(message: SessionOutboundMessage) => void>
   >();
-  /** Agents each `archiveWorkspace` archived, for `undoWorkspaceArchive`. */
-  private readonly archivedWorkspaceAgents = new Map<string, string[]>();
   /** Stops for everything this client holds open, so `close()` ends them on a shared connection. */
   private readonly live = new Set<() => void>();
   private readonly eventFeeds = new Set<OwnedController<unknown>>();
@@ -924,8 +924,12 @@ class AdapterDaemonClient {
         // The app's Created and Last prompt sorts (projects/workspace-structure.ts) read each
         // workspace's times, which the app derives from the Rust workspace and agent records.
         workspaceSortTimes: true,
-        // workspace.unarchive + agent.unarchive; see undoWorkspaceArchive.
+        // workspace.unarchive brings back the archive's agents; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
+        // workspace.archive.list feeds the sidebar's Archived dock; see listArchivedWorkspaces.
+        ...(info.capabilities.includes("workspace_archive_list")
+          ? { workspaceArchiveList: true }
+          : {}),
         ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
         ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
@@ -2232,20 +2236,44 @@ class AdapterDaemonClient {
   }
 
   async archiveWorkspace(workspaceId: string, requestId?: string) {
-    // The archive cascades to the workspace's agents; remember which were live for the undo.
-    const live = await this.call<Agent[]>("agent.list", { workspace_id: workspaceId }).catch(
-      () => [] as Agent[],
-    );
-    await this.call("workspace.archive", { id: workspaceId });
-    this.archivedWorkspaceAgents.set(
-      workspaceId,
-      live.filter((agent) => !agent.archived).map((agent) => agent.id),
-    );
+    // The archive cascades to the workspace's agents; the daemon records which, for unarchive.
+    const archived = await this.call<Workspace | null>("workspace.archive", { id: workspaceId });
     return {
       requestId: this.requestId(requestId),
       workspaceId,
-      archivedAt: new Date().toISOString(),
+      archivedAt: new Date(archived?.archived_at ?? Date.now()).toISOString(),
       error: null,
+    };
+  }
+
+  /** The Archived dock; latest archive first. Gated on `features.workspaceArchiveList`. */
+  async listArchivedWorkspaces(
+    options: { limit: number; query?: string; workspaceId?: string; includeBackground?: boolean },
+    _requestId?: string,
+  ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
+    const result = await this.call<WorkspaceArchiveListResult>("workspace.archive.list", {
+      limit: options.limit,
+      ...(options.query !== undefined ? { query: options.query } : {}),
+      ...(options.workspaceId !== undefined ? { workspace_id: options.workspaceId } : {}),
+      ...(options.includeBackground !== undefined
+        ? { include_background: options.includeBackground }
+        : {}),
+    });
+    return {
+      workspaces: result.workspaces.map((row) => ({
+        workspaceId: row.workspace_id,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        name: row.name,
+        branch: row.bookmark,
+        archivedAt: new Date(row.archived_at).toISOString(),
+        agents: row.agents.map((agent) => ({
+          id: agent.id,
+          title: agent.title,
+          provider: agent.provider,
+        })),
+      })),
+      hasMore: result.has_more,
     };
   }
 
@@ -2273,15 +2301,11 @@ class AdapterDaemonClient {
   }
 
   /**
-   * The archive toast's Undo: `workspace.unarchive`, then `agent.unarchive` for each agent the
-   * archive took down. Rejects with the daemon's `conflict` (message names the branch) when the
-   * worktree folder is gone, which is the usual case for a daemon-made worktree.
+   * The archive toast's Undo. `workspace.unarchive` recreates a daemon-made jj workspace whose
+   * folder was removed and brings back the agents the archive took down.
    */
   async undoWorkspaceArchive(workspaceId: string, _requestId?: string): Promise<void> {
     await this.call("workspace.unarchive", { id: workspaceId });
-    const agents = this.archivedWorkspaceAgents.get(workspaceId) ?? [];
-    this.archivedWorkspaceAgents.delete(workspaceId);
-    await Promise.allSettled(agents.map((id) => this.call("agent.unarchive", { id })));
   }
 
   async setWorkspaceTitle(

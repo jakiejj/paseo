@@ -892,6 +892,109 @@ describe("workspace recovery", () => {
   });
 });
 
+describe("archived workspaces", () => {
+  function advertise(capabilities: string[]) {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities,
+    }));
+  }
+
+  it("leaves the archive list off when the host does not advertise it", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceArchiveList).toBeUndefined();
+  });
+
+  it("maps workspace.archive.list rows to the app's archived workspaces", async () => {
+    advertise(["workspace_archive_list"]);
+    const archivedAt = Date.UTC(2026, 11, 9, 12, 0, 0);
+    daemon.methods.set("workspace.archive.list", () => ({
+      workspaces: [
+        {
+          workspace_id: "w2",
+          project_id: "p1",
+          project_name: "repo",
+          name: "fix-login",
+          bookmark: "fix-login",
+          archived_at: archivedAt,
+          agents: [{ id: "a1", title: null, provider: "claude" }],
+        },
+        {
+          workspace_id: "w3",
+          project_id: "p1",
+          project_name: "repo",
+          name: "scratch",
+          bookmark: null,
+          archived_at: archivedAt - 1,
+          agents: [],
+        },
+      ],
+      has_more: true,
+    }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceArchiveList).toBe(true);
+    const listed = await c.listArchivedWorkspaces({ limit: 2, query: "fix", workspaceId: "w2" });
+    expect(calls("workspace.archive.list")[0]?.params).toEqual({
+      limit: 2,
+      query: "fix",
+      workspace_id: "w2",
+    });
+    expect(listed).toEqual({
+      workspaces: [
+        {
+          workspaceId: "w2",
+          projectId: "p1",
+          projectName: "repo",
+          name: "fix-login",
+          branch: "fix-login",
+          archivedAt: "2026-12-09T12:00:00.000Z",
+          agents: [{ id: "a1", title: null, provider: "claude" }],
+        },
+        {
+          workspaceId: "w3",
+          projectId: "p1",
+          projectName: "repo",
+          name: "scratch",
+          branch: null,
+          archivedAt: "2026-12-09T11:59:59.999Z",
+          agents: [],
+        },
+      ],
+      hasMore: true,
+    });
+  });
+
+  it("dates an archive by the daemon's archived_at", async () => {
+    const archivedAt = Date.UTC(2026, 11, 9, 8, 30, 0);
+    daemon.methods.set("workspace.archive", () => ({
+      ...workspace,
+      archived: true,
+      archived_at: archivedAt,
+    }));
+    const c = client();
+    await c.connect();
+    expect((await c.archiveWorkspace("w1")).archivedAt).toBe("2026-12-09T08:30:00.000Z");
+    expect(calls("agent.list")).toHaveLength(0);
+  });
+
+  it("restores and undoes with workspace.unarchive alone", async () => {
+    daemon.methods.set("workspace.archive", () => ({ ...workspace, archived: true }));
+    daemon.methods.set("workspace.unarchive", () => workspace);
+    const c = client();
+    await c.connect();
+    await c.archiveWorkspace("w1");
+    await c.undoWorkspaceArchive("w1");
+    await c.restoreWorkspace("w1");
+    expect(calls("workspace.unarchive").map((m) => m.params)).toEqual([{ id: "w1" }, { id: "w1" }]);
+    expect(calls("agent.unarchive")).toHaveLength(0);
+  });
+});
+
 describe("worktree setup", () => {
   const wt: Workspace = { ...workspace, id: "w2", kind: "added", path: "/wt/x", bookmark: "x" };
   const run = (status: WorkspaceSetup["status"]): WorkspaceSetup => ({

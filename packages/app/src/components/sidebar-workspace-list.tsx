@@ -83,6 +83,7 @@ import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-vie
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   flattenSectionGroups,
+  originAgentId,
   unfoldedSectionWorkspaces,
   type SidebarSectionGroup,
   type SidebarSections,
@@ -349,6 +350,8 @@ interface WorkspaceRowInnerProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   reserveIdleStatusIndicatorSpace?: boolean;
+  /** From agents: a second line names the agent that made the workspace. */
+  showOriginAgent?: boolean;
 }
 
 export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }) {
@@ -1371,6 +1374,7 @@ function WorkspaceRowInner({
   isPinned,
   onTogglePin,
   reserveIdleStatusIndicatorSpace = true,
+  showOriginAgent = false,
 }: WorkspaceRowInnerProps) {
   const [isHighlighted, setIsHighlighted] = useState(false);
   const isSelectionMode = useIsSidebarSelectionMode();
@@ -1501,6 +1505,7 @@ function WorkspaceRowInner({
                 showShortcutBadge={showShortcutBadge}
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
                 titleEditor={titleEditor}
+                originAgentId={showOriginAgent ? originAgentId(workspace.origin) : null}
               >
                 <WorkspaceRowRightGroup
                   workspace={workspace}
@@ -1553,6 +1558,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
+  showOriginAgent = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   hostBadge?: HostBadgeModel | null;
@@ -1570,6 +1576,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
+  showOriginAgent?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -1674,6 +1681,7 @@ function WorkspaceRowWithMenu({
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+        showOriginAgent={showOriginAgent}
       />
       {rename.modal}
     </>
@@ -1693,6 +1701,8 @@ interface WorkspaceRowItemProps {
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
+  /** From agents: a second line names the agent that made the workspace. */
+  showOriginAgent?: boolean;
   selectionEnabled: boolean;
   activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   onWorkspacePress?: () => void;
@@ -1714,6 +1724,7 @@ function WorkspaceRowItem({
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
+  showOriginAgent = false,
   selectionEnabled,
   activeWorkspaceSelection,
   drag,
@@ -1744,6 +1755,7 @@ function WorkspaceRowItem({
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
       isCreating={isCreating}
+      showOriginAgent={showOriginAgent}
       selected={isWorkspaceSelected({
         selection: activeWorkspaceSelection,
         serverId: workspace.serverId,
@@ -1787,6 +1799,7 @@ function areWorkspaceRowItemPropsEqual(
     previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
     previous.reserveIdleStatusIndicatorSpace === next.reserveIdleStatusIndicatorSpace &&
     previous.isCreating === next.isCreating &&
+    previous.showOriginAgent === next.showOriginAgent &&
     previous.onWorkspacePress === next.onWorkspacePress &&
     previous.drag === next.drag &&
     previous.isDragging === next.isDragging &&
@@ -1813,6 +1826,7 @@ function WorkspaceRow({
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
+  showOriginAgent = false,
   selected,
 }: {
   workspaceEntry: SidebarWorkspaceEntry | null;
@@ -1830,6 +1844,7 @@ function WorkspaceRow({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
+  showOriginAgent?: boolean;
   selected: boolean;
 }) {
   if (!workspaceEntry) {
@@ -1854,6 +1869,7 @@ function WorkspaceRow({
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
       isCreating={isCreating}
+      showOriginAgent={showOriginAgent}
     />
   );
 }
@@ -2245,7 +2261,7 @@ const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 const SHOW_ALL_POLICY = { kind: "all" } as const;
 
 /**
- * A project header inside Favorites or Recent: the same header Show more uses (new workspace, kebab,
+ * A project header inside Favorites, Recent or From agents: the same header Show more uses (new workspace, kebab,
  * fold chevron, folded indicator), folding that project's rows in this section.
  */
 function SidebarSectionProjectHeader({
@@ -2325,7 +2341,7 @@ function SidebarSectionProjectHeader({
   );
 }
 
-/** The groups of a Favorites or Recent section that are folded, by project view key. */
+/** The groups of a Favorites, Recent or From agents section that are folded, by project view key. */
 function foldedSectionGroupKeys(
   expanded: ReadonlySet<string>,
   groups: readonly SidebarSectionGroup[],
@@ -2351,8 +2367,8 @@ const EMPTY_SECTION_PROJECT: SidebarProjectEntry = {
 };
 
 /**
- * Favorites and Recent: a collapsible header over project groups. Each group has its project's
- * name as a label, so its rows carry no project name of their own. Nothing when empty.
+ * Favorites, Recent and From agents: a collapsible header over project groups. Each group has its
+ * project's name as a label, so its rows carry no project name of their own. Nothing when empty.
  */
 function SidebarSectionList({
   title,
@@ -2702,6 +2718,9 @@ function ProjectModeList({
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
+  const fromAgentsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedFromAgents,
+  );
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
   const expandedFavoriteProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.expandedFavoriteProjectKeys,
@@ -2709,7 +2728,10 @@ function ProjectModeList({
   const expandedRecentProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.expandedRecentProjectKeys,
   );
-  const { favorites, recent, projects: unpinnedProjects } = sections;
+  const expandedFromAgentsProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedFromAgentsProjectKeys,
+  );
+  const { favorites, recent, fromAgents, projects: unpinnedProjects } = sections;
   // Folded is the default: a section folds every project the user has not expanded. Each group
   // reads its own aliases, the same ones Fold all and Unfold all act on.
   const foldedFavoriteProjectKeys = useMemo(
@@ -2719,6 +2741,10 @@ function ProjectModeList({
   const foldedRecentProjectKeys = useMemo(
     () => foldedSectionGroupKeys(expandedRecentProjectKeys, recent),
     [expandedRecentProjectKeys, recent],
+  );
+  const foldedFromAgentsProjectKeys = useMemo(
+    () => foldedSectionGroupKeys(expandedFromAgentsProjectKeys, fromAgents),
+    [expandedFromAgentsProjectKeys, fromAgents],
   );
   const toggleSectionProjectFold = useSidebarCollapsedSectionsStore(
     (state) => state.toggleSectionProjectFold,
@@ -2741,7 +2767,11 @@ function ProjectModeList({
     () => toggleSectionCollapsed("recent"),
     [toggleSectionCollapsed],
   );
-  // Rust builds list Favorites and Recent first; the project groups wait behind Show more.
+  const toggleFromAgentsCollapsed = useCallback(
+    () => toggleSectionCollapsed("fromAgents"),
+    [toggleSectionCollapsed],
+  );
+  // Rust builds list Favorites, Recent and From agents first; the project groups wait behind Show more.
   const projectsHidden = isRustDaemonAdapterBuild && !showAllProjects;
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaces,
@@ -2811,6 +2841,7 @@ function ProjectModeList({
             ...flattenSectionGroups(favorites),
             ...pinnedChats,
             ...flattenSectionGroups(recent),
+            ...flattenSectionGroups(fromAgents),
             ...projectRows,
           ]
         : projectRows,
@@ -2819,6 +2850,7 @@ function ProjectModeList({
   }, [
     activeWorkspaceSelection,
     favorites,
+    fromAgents,
     pinnedChats,
     recent,
     sectionsFolded,
@@ -2869,7 +2901,18 @@ function ProjectModeList({
       ),
     [recent, entriesOf, hostStatusByServerId],
   );
-  // Show more lists the project's workspaces that Favorites and Recent do not, so its header reads those.
+  const fromAgentsIndicatorByViewKey = useMemo(
+    () =>
+      headerIndicatorsByKey(
+        fromAgents.map((group) => ({
+          key: group.projectViewKey,
+          workspaces: entriesOf(group.workspaces),
+        })),
+        hostStatusByServerId,
+      ),
+    [fromAgents, entriesOf, hostStatusByServerId],
+  );
+  // Show more lists the project's workspaces the sections above it do not, so its header reads those.
   const indicatorByViewKey = useMemo(
     () =>
       headerIndicatorsByKey(
@@ -2890,6 +2933,10 @@ function ProjectModeList({
       favorites:
         favoritesCollapsed || sectionsFolded ? [] : favorites.map((group) => group.projectAliases),
       recent: recentCollapsed || sectionsFolded ? [] : recent.map((group) => group.projectAliases),
+      fromAgents:
+        fromAgentsCollapsed || sectionsFolded
+          ? []
+          : fromAgents.map((group) => group.projectAliases),
       projects:
         showsProjectList && !workspacesCollapsed
           ? unpinnedProjects.map((project) => project.aliases)
@@ -2900,6 +2947,8 @@ function ProjectModeList({
       favoritesCollapsed,
       recent,
       recentCollapsed,
+      fromAgents,
+      fromAgentsCollapsed,
       sectionsFolded,
       unpinnedProjects,
       showsProjectList,
@@ -2910,17 +2959,19 @@ function ProjectModeList({
     () => ({
       favorites: favorites.map((group) => group.projectAliases),
       recent: recent.map((group) => group.projectAliases),
+      fromAgents: fromAgents.map((group) => group.projectAliases),
       projects: showsProjectList ? unpinnedProjects.map((project) => project.aliases) : [],
     }),
-    [favorites, recent, unpinnedProjects, showsProjectList],
+    [favorites, recent, fromAgents, unpinnedProjects, showsProjectList],
   );
   useEffect(
     () =>
       publishSidebarFoldTargets(foldTargets, allFoldTargets, {
         favorites: favorites.length > 0,
         recent: recent.length > 0,
+        fromAgents: fromAgents.length > 0,
       }),
-    [allFoldTargets, favorites.length, foldTargets, recent.length],
+    [allFoldTargets, favorites.length, foldTargets, recent.length, fromAgents.length],
   );
 
   const visibleOrderInput = {
@@ -2930,6 +2981,9 @@ function ProjectModeList({
     recent,
     recentCollapsed,
     foldedRecentProjectKeys,
+    fromAgents,
+    fromAgentsCollapsed,
+    foldedFromAgentsProjectKeys,
     projectsHidden,
     sectionsFolded,
     workspacesCollapsed,
@@ -2967,6 +3021,14 @@ function ProjectModeList({
           for (const item of unfoldedSectionWorkspaces(
             current.recent,
             current.foldedRecentProjectKeys,
+          )) {
+            keys.push(item.workspaceKey);
+          }
+        }
+        if (!current.fromAgentsCollapsed) {
+          for (const item of unfoldedSectionWorkspaces(
+            current.fromAgents,
+            current.foldedFromAgentsProjectKeys,
           )) {
             keys.push(item.workspaceKey);
           }
@@ -3219,8 +3281,10 @@ function ProjectModeList({
         drag?: () => void;
         isDragging?: boolean;
         dragHandleProps?: DraggableListDragHandleProps;
-        /** Rows under a project label in Favorites and Recent: no project name or icon. */
+        /** Rows under a project label in a section: no project name or icon. */
         underProjectLabel?: boolean;
+        /** From agents: a second line names the agent that made the workspace. */
+        showOriginAgent?: boolean;
       },
     ) => (
       <MemoWorkspaceRowItem
@@ -3240,6 +3304,7 @@ function ProjectModeList({
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
         isCreating={creatingWorkspaceIds.has(workspace.workspaceId)}
+        showOriginAgent={input?.showOriginAgent ?? false}
         selectionEnabled={selectionEnabled}
         activeWorkspaceSelection={activeWorkspaceSelection}
         onWorkspacePress={onWorkspacePress}
@@ -3266,6 +3331,12 @@ function ProjectModeList({
   const renderSectionRow = useCallback(
     (workspace: SidebarWorkspacePlacement) =>
       renderLabelledRow(workspace, { underProjectLabel: true }),
+    [renderLabelledRow],
+  );
+
+  const renderFromAgentsRow = useCallback(
+    (workspace: SidebarWorkspacePlacement) =>
+      renderLabelledRow(workspace, { underProjectLabel: true, showOriginAgent: true }),
     [renderLabelledRow],
   );
 
@@ -3329,7 +3400,7 @@ function ProjectModeList({
 
   const showWorkspacesHeader = shouldShowWorkspacesHeader({
     projects: unpinnedProjects.length,
-    sections: favorites.length + pinnedChats.length + recent.length,
+    sections: favorites.length + pinnedChats.length + recent.length + fromAgents.length,
     filtered: hasActiveHostFilter || hasActiveProjectFilter || sidebarFilterEmpty,
   });
   const headerOnTop = isRustDaemonAdapterBuild && showWorkspacesHeader;
@@ -3338,6 +3409,7 @@ function ProjectModeList({
     favorites: favorites.length > 0,
     pinned: pinnedChats.length > 0,
     recent: recent.length > 0,
+    fromAgents: fromAgents.length > 0,
   });
   const workspacesPeekBody = workspacesPeek ? (
     <SidebarSectionBody first="row" last="row">
@@ -3428,11 +3500,34 @@ function ProjectModeList({
       onWorktreeCreated={handleWorktreeCreated}
     />
   );
+  // FORK(sidebar-from-agents): workspaces other agents made, from the Rust workspace's origin.
+  const fromAgentsSection = (
+    <SidebarSectionList
+      title={t("rustV2.workspaceList.fromAgents")}
+      testID="sidebar-from-agents-section"
+      section="fromAgents"
+      ruled={rules.fromAgents}
+      collapsed={fromAgentsCollapsed}
+      onToggle={toggleFromAgentsCollapsed}
+      groups={fromAgents}
+      renderRow={renderFromAgentsRow}
+      foldedProjectKeys={foldedFromAgentsProjectKeys}
+      onToggleProjectFold={toggleSectionProjectFold}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      projectByViewKey={projectByViewKey}
+      indicatorByViewKey={fromAgentsIndicatorByViewKey}
+      supportsMultiplicityByServerId={supportsMultiplicityByServerId}
+      activeWorkspaceSelection={activeWorkspaceSelection}
+      onWorkspacePress={onWorkspacePress}
+      onWorktreeCreated={handleWorktreeCreated}
+    />
+  );
 
   const content = renderProjectModeSections({
     favorites: favoritesSection,
     pinned: pinnedSection,
     recent: recentSection,
+    fromAgents: fromAgentsSection,
     workspaces: sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody,
     workspacesPeek: workspacesPeekBody,
     showWorkspacesHeader,
@@ -3477,24 +3572,29 @@ function sectionRules(input: {
   favorites: boolean;
   pinned: boolean;
   recent: boolean;
+  fromAgents: boolean;
 }) {
   return {
     favorites: input.headerOnTop,
     pinned: input.headerOnTop || input.favorites,
     recent: input.headerOnTop || input.favorites || input.pinned,
-    workspaces: !input.headerOnTop && (input.favorites || input.pinned || input.recent),
+    fromAgents: input.headerOnTop || input.favorites || input.pinned || input.recent,
+    workspaces:
+      !input.headerOnTop && (input.favorites || input.pinned || input.recent || input.fromAgents),
   };
 }
 
 /**
  * Project mode's sections in order. Rust builds put the Workspaces header above every section,
  * since all of them are workspaces, and folding it folds them all. Elsewhere it heads the project
- * groups below Favorites, Pinned and Recent. A folded header keeps the open workspace's row.
+ * groups below Favorites, Pinned, Recent and From agents. A folded header keeps the open
+ * workspace's row.
  */
 function renderProjectModeSections({
   favorites,
   pinned,
   recent,
+  fromAgents,
   workspaces,
   workspacesPeek,
   showWorkspacesHeader,
@@ -3505,6 +3605,7 @@ function renderProjectModeSections({
   favorites: ReactNode;
   pinned: ReactNode;
   recent: ReactNode;
+  fromAgents: ReactNode;
   /** The project groups, or the empty state that stands in for them. */
   workspaces: ReactNode;
   workspacesPeek: ReactNode;
@@ -3519,6 +3620,7 @@ function renderProjectModeSections({
         {favorites}
         {pinned}
         {recent}
+        {fromAgents}
         {workspaces}
       </>
     );
@@ -3540,6 +3642,7 @@ function renderProjectModeSections({
             {favorites}
             {pinned}
             {recent}
+            {fromAgents}
             {workspacesBody}
           </>
         )}
@@ -3551,6 +3654,7 @@ function renderProjectModeSections({
       {favorites}
       {pinned}
       {recent}
+      {fromAgents}
       <WorkspacesSectionHeader ruled={workspacesHeaderRuled} />
       {workspacesCollapsed ? workspacesPeek : workspacesBody}
     </>

@@ -92,12 +92,18 @@ export function SidebarModelProvider({
   const expandedRecentProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.expandedRecentProjectKeys,
   );
+  const expandedFromAgentsProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.expandedFromAgentsProjectKeys,
+  );
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
   const favoritesCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedFavorites);
   const recentCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecent);
+  const fromAgentsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedFromAgents,
+  );
   const showAllProjects = useSidebarCollapsedSectionsStore((state) => state.showAllProjects);
   const recentWindow = useSidebarViewStore((state) => state.recentWindow);
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
@@ -206,6 +212,10 @@ export function SidebarModelProvider({
     () => foldedKeysFor(expandedRecentProjectKeys, list.projects),
     [list.projects, expandedRecentProjectKeys],
   );
+  const foldedFromAgentsProjectKeys = useMemo(
+    () => foldedKeysFor(expandedFromAgentsProjectKeys, list.projects),
+    [list.projects, expandedFromAgentsProjectKeys],
+  );
   // Rust builds put the Workspaces header above every project-mode section, so folding it folds
   // them all.
   const sectionsFolded = isRustDaemonAdapterBuild && groupMode === "project" && workspacesCollapsed;
@@ -222,8 +232,10 @@ export function SidebarModelProvider({
       pinnedCollapsed: pinnedCollapsed || sectionsFolded,
       favoritesCollapsed: favoritesCollapsed || sectionsFolded,
       recentCollapsed: recentCollapsed || sectionsFolded,
+      fromAgentsCollapsed: fromAgentsCollapsed || sectionsFolded,
       foldedFavoriteProjectKeys,
       foldedRecentProjectKeys,
+      foldedFromAgentsProjectKeys,
       projectsHidden: isRustDaemonAdapterBuild && !showAllProjects,
       now,
       localActivityAtByKey,
@@ -238,8 +250,10 @@ export function SidebarModelProvider({
     [
       favoritesCollapsed,
       recentCollapsed,
+      fromAgentsCollapsed,
       foldedFavoriteProjectKeys,
       foldedRecentProjectKeys,
+      foldedFromAgentsProjectKeys,
       showAllProjects,
       recentWindow,
       retainedRecentWorkspaceKey,

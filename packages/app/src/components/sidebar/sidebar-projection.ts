@@ -44,8 +44,9 @@ export interface SidebarProjection {
   projectIconTargets: SidebarProjectIconTarget[];
   shortcutModel: SidebarShortcutModel;
   /**
-   * Project mode's Favorites, Recent and project groups, built from `pinnedGroups.unpinnedProjects`
-   * so a pinned workspace never shows twice. Status mode leaves Favorites and Recent empty.
+   * Project mode's Favorites, Recent, From agents and project groups, built from
+   * `pinnedGroups.unpinnedProjects` so a pinned workspace never shows twice. Status mode leaves
+   * the sections above the project groups empty.
    */
   sections: SidebarSections;
 }
@@ -63,9 +64,11 @@ export interface SidebarProjectionInput {
   pinnedCollapsed: boolean;
   favoritesCollapsed: boolean;
   recentCollapsed: boolean;
-  /** Projects folded inside Favorites and inside Recent (`projectViewKey`). */
+  fromAgentsCollapsed: boolean;
+  /** Projects folded inside Favorites, Recent and From agents (`projectViewKey`). */
   foldedFavoriteProjectKeys: ReadonlySet<string>;
   foldedRecentProjectKeys: ReadonlySet<string>;
+  foldedFromAgentsProjectKeys: ReadonlySet<string>;
   /** Rust builds: project mode's groups sit behind Show more and are not shown yet. */
   projectsHidden: boolean;
   /** Epoch ms the Recent window counts back from. */
@@ -107,9 +110,15 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
           recentWindowMs: input.recentWindowMs,
           retainedRecentWorkspaceKey: input.retainedRecentWorkspaceKey,
         })
-      : { favorites: [], recent: [], projects: pinnedGroups.unpinnedProjects, nextChangeAt: null };
+      : {
+          favorites: [],
+          recent: [],
+          fromAgents: [],
+          projects: pinnedGroups.unpinnedProjects,
+          nextChangeAt: null,
+        };
 
-  // Shortcut order is the rendered order: Favorites, Pinned, Recent, then the groups.
+  // Shortcut order is the rendered order: Favorites, Pinned, Recent, From agents, then the groups.
   const shortcutSections: SidebarShortcutSection[] = [
     {
       workspaces: unfoldedSectionWorkspaces(sections.favorites, input.foldedFavoriteProjectKeys),
@@ -119,6 +128,10 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     {
       workspaces: unfoldedSectionWorkspaces(sections.recent, input.foldedRecentProjectKeys),
       collapsed: input.recentCollapsed,
+    },
+    {
+      workspaces: unfoldedSectionWorkspaces(sections.fromAgents, input.foldedFromAgentsProjectKeys),
+      collapsed: input.fromAgentsCollapsed,
     },
   ];
   // Nothing under a folded Workspaces header is on screen to walk to.

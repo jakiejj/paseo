@@ -111,6 +111,7 @@ export const OLD_CLIENT_METHODS = [
   "listAgentBackgroundWork",
   "listAgentQueue",
   "listAgentTimelinePrompts",
+  "listArchivedWorkspaces",
   "listAvailableProviders",
   "listCheckoutCommits",
   "listCheckoutWorktrees",

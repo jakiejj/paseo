@@ -96,6 +96,11 @@ export const wireWorkspace = parses<Workspace>()(
     auto_archive_on_merge: z.boolean().optional(),
     /** Starred by the user (Favorites group); set with `workspace.update`. */
     favorite: z.boolean().optional(),
+    /**
+     * What made it. An agent-made one has kind `agent` and `source_id` `<host id>/<agent id>`
+     * (the sidebar's From agents). Kind stays open, since a newer daemon may add kinds.
+     */
+    origin: z.object({ kind: z.string(), source_id: z.string().optional() }).optional(),
     /** When a client last opened it, on any device (`workspace.open`); unix ms. */
     last_opened_at: z.number().optional(),
   }),

@@ -3,6 +3,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import CornerDownRight from "lucide-react-native/icons/corner-down-right";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Folder from "lucide-react-native/icons/folder";
 import GitBranch from "lucide-react-native/icons/git-branch";
@@ -20,6 +21,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { useSidebarMetaPreferences } from "@/components/sidebar/display-preferences/model";
 import type { Theme } from "@/styles/theme";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import { useSessionStore } from "@/stores/session-store";
 import {
   PluginWorkspaceRowBadgeItems,
   usePluginWorkspaceRowBadgeItems,
@@ -42,6 +44,7 @@ export {
  */
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
+const ThemedCornerDownRight = withUnistyles(CornerDownRight);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedFolder = withUnistyles(Folder);
 const ThemedGitBranch = withUnistyles(GitBranch);
@@ -113,6 +116,38 @@ export function WorkspaceMetaRow({
       {workspace ? (
         <PluginWorkspaceRowBadgeItems targets={pluginItems} workspaceId={workspace.workspaceId} />
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * The line under a From agents row that names the agent that made the workspace, drawn like the
+ * meta line's identity items. Nothing without an agent, or when this client does not know it.
+ */
+export function WorkspaceOriginAgentLine({
+  serverId,
+  agentId,
+}: {
+  serverId: string;
+  agentId: string | null | undefined;
+}) {
+  const title = useSessionStore((state) => {
+    if (!agentId) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return agent?.title ?? null;
+  });
+  if (!title) return null;
+  return (
+    <View style={styles.row} testID="sidebar-workspace-origin-agent">
+      <View style={styles.identityItem}>
+        <View style={styles.identityIcon}>
+          <ThemedCornerDownRight size={META_ICON_SIZE} uniProps={mutedMapping} />
+        </View>
+        <Text style={styles.identityText} numberOfLines={1}>
+          {title}
+        </Text>
+      </View>
     </View>
   );
 }
