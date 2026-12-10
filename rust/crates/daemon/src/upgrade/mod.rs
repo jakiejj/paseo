@@ -87,7 +87,7 @@ impl Default for UpgradeConfig {
             canary_model: None,
             canary_timeout_secs: 180,
             health_every_secs: 15,
-            refresh_wait_secs: 600,
+            refresh_wait_secs: 120,
         }
     }
 }

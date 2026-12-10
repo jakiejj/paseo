@@ -373,7 +373,7 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
         last.holder_bump.is_none()
             && last.holder_refresh
                 == Some(HolderRefresh {
-                    from: Some(paseo_protocol::BUILD_VERSION.to_string()),
+                    from: Some(paseo_agents::holder::build()),
                     to: "refresh-1".into(),
                 }),
         "{last:?}"

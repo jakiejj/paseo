@@ -186,6 +186,8 @@ fn main() -> ExitCode {
         ("holder_qualifies_custom_acp", 33),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_qualifies_codex_acp", 34),
+        #[cfg(unix)]
+        ("holder_build_is_the_version_label", 35),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("upgrade_cli_follows_a_lost_reply", 24),
         #[cfg(all(unix, feature = "holder-fixture"))]
@@ -261,6 +263,8 @@ fn main() -> ExitCode {
                 33 => holder_providers::qualifies("custom").await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 34 => holder_providers::qualifies("codex").await,
+                #[cfg(unix)]
+                35 => holder_build_is_the_version_label().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 24 => cli_follows_a_lost_reply().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -1020,6 +1024,33 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
 /// connection that a stalled host outlasted): the CLI follows the attempt it
 /// named in this host's history to its outcome instead of failing.
 #[cfg(all(unix, feature = "holder-fixture"))]
+/// The build a holder reports, which a holder refresh compares, is the label
+/// `--version` prints (`0.1.0-<revision>`), not the bare version every build
+/// shares: with that, a refreshed holder would never be refreshed again.
+#[cfg(unix)]
+async fn holder_build_is_the_version_label() -> anyhow::Result<()> {
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_paseo"))
+            .args(args)
+            .env_remove("PASEO_HOLDER_FAULT_BUILD")
+            .env_remove("PASEO_HOLDER_FAULT_PROTOCOL")
+            .output()?;
+        anyhow::ensure!(out.status.success(), "paseo {args:?}: {out:?}");
+        anyhow::Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let version = run(&["--version"])?;
+    let label = version
+        .strip_prefix("paseo ")
+        .with_context(|| format!("--version said {version:?}"))?;
+    anyhow::ensure!(label == paseo_protocol::build_label(), "{label}");
+    let build = run(&["daemon", "holder-build"])?;
+    anyhow::ensure!(
+        build == format!("{}{label}", paseo_daemon::upgrade::HOLDER_BUILD),
+        "holder-build said {build:?}, --version {label:?}"
+    );
+    Ok(())
+}
+
 async fn cli_follows_a_lost_reply() -> anyhow::Result<()> {
     let h = start_env(
         false,

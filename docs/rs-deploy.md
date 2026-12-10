@@ -128,7 +128,7 @@ On a pass the candidate's holder stays. On a fail or a stop, the standby stops t
 
 ### Holder refreshes
 
-A change to holder code alone needs no bump. The holder reports its build in `HelloAck.build` (builds before this change report none). When the candidate attaches but its `paseo daemon holder-build` names another build, preflight checks `agent.list` every second for an agent starting, running or blocked on an approval. Once none is, it sets `holder_refresh: {from, to}`. The old daemon serves while preflight waits, so turns finish and approvals get answered. After `[upgrade] refresh_wait_secs` (600) of busy agents it gives up, and the deploy goes on as a plain attach that keeps the holder (`agent holder kept: another build, but agents stayed busy` in `daemon.log`). After the drain the standby asks the holder to stop once, with no wait:
+A change to holder code alone needs no bump. The holder reports its build, the `--version` label, in `HelloAck.build` (builds before this change report none). When the candidate attaches but its `paseo daemon holder-build` names another build, preflight checks `agent.list` every second for an agent starting, running or blocked on an approval. Once none is, it sets `holder_refresh: {from, to}`. The old daemon serves while preflight waits, so turns finish and approvals get answered. After `[upgrade] refresh_wait_secs` (120) of busy agents it gives up, and the deploy goes on as a plain attach that keeps the holder (`agent holder kept: another build, but agents stayed busy` in `daemon.log`). After the drain the standby asks the holder to stop once, with no wait:
 
 - an idle holder stops, and the standby snapshots the store and starts the candidate's holder as for a bump. The trial reason reads `agent holder build <from> to <to>: the old holder stopped idle; …`;
 - a holder that refuses, because a turn started between preflight and drain, keeps serving. The standby clears `holder_refresh`, the candidate attaches to it, and the trial reason reads `agent holder build <from> kept, not <to>: …`.
@@ -177,7 +177,7 @@ canary_providers = ["claude", "codex"]  # in order; the next runs when one canno
 # canary_model = "haiku"    # the first provider's model; default haiku for claude, else the provider's default
 canary_timeout_secs = 180
 health_every_secs = 15
-refresh_wait_secs = 600     # how long preflight waits for idle agents to replace a holder of another build
+refresh_wait_secs = 120     # how long preflight waits for idle agents to replace a holder of another build
 ```
 
 ```toml
@@ -185,7 +185,7 @@ refresh_wait_secs = 600     # how long preflight waits for idle agents to replac
 enabled = false             # see "Turning on the agent session holder"
 ```
 
-A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read. Set `refresh_wait_secs` only once every binary on the host has holder refreshes; the 600 s default needs no key.
+A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read. Set `refresh_wait_secs` only once every binary on the host has holder refreshes; the 120 s default needs no key.
 
 ## Testing
 

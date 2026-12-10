@@ -74,14 +74,15 @@ pub fn protocol() -> u32 {
 }
 /// This build, as a holder reports it in its acks: an upgrade replaces an
 /// idle holder whose build differs from the candidate's (a holder refresh),
-/// without a protocol bump. `holder-fault` builds take it from
-/// `$PASEO_HOLDER_FAULT_BUILD`.
+/// without a protocol bump. The version label (`0.1.0-<revision>`, what
+/// `--version` prints): the bare version is the same for every build.
+/// `holder-fault` builds take it from `$PASEO_HOLDER_FAULT_BUILD`.
 pub fn build() -> String {
     #[cfg(feature = "holder-fault")]
     if let Ok(b) = std::env::var("PASEO_HOLDER_FAULT_BUILD") {
         return b;
     }
-    paseo_protocol::BUILD_VERSION.to_string()
+    paseo_protocol::build_label()
 }
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
