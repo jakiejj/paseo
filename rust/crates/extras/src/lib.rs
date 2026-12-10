@@ -1,4 +1,4 @@
-//! Dictation (Groq), structured generation, the Groq key and ntfy notifications (spec 7.1, 2.17, 5.5). Method names: API.md.
+//! Dictation (Groq), voice mode, structured generation, the Groq key and ntfy notifications (spec 7.1, 7.2, 2.17, 5.5). Method names: API.md.
 
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ mod llm;
 mod notify;
 mod peers;
 mod schedule;
+pub mod voice;
 
 pub use schedule::MIGRATIONS;
 
@@ -28,8 +29,32 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     // With `base_url` the LLM has its own key; the Groq key serves dictation only.
     let groq_llm_key = llm_cfg.base_url.is_none().then(|| llm_cfg.key()).flatten();
     let secrets = paseo_core::secrets::for_ctx(ctx).await?;
-    let keys = keys::GroqKeys::load(secrets, dictation_cfg.key(), groq_llm_key).await;
+    let keys = keys::GroqKeys::load(secrets.clone(), dictation_cfg.key(), groq_llm_key).await;
     keys::register(reg, keys.clone());
+    // Engines come from the speech plugins (`paseo-plugins` stores them before this runs).
+    let engines = ctx
+        .services
+        .get::<paseo_plugin::SpeechEngines>()
+        .map(|e| e.0.clone())
+        .unwrap_or_default();
+    let speech = voice::settings::Settings::load(
+        ctx.db.clone(),
+        secrets,
+        engines,
+        std::env::vars().collect(),
+        voice::settings::DictationInfo {
+            model: dictation_cfg.model.clone(),
+            url: dictation_cfg.url.clone(),
+        },
+    )
+    .await?;
+    voice::register(
+        reg,
+        voice::Deps {
+            settings: std::sync::Arc::new(speech),
+            keys: keys.clone(),
+        },
+    );
     dictation::register(ctx, reg, http.clone(), dictation_cfg, keys.clone())?;
     llm::register(ctx, reg, http.clone(), llm_cfg, keys)?;
     // Kept in services only so `start` can find it; no other crate uses it.

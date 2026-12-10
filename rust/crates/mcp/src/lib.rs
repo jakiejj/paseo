@@ -200,6 +200,10 @@ fn tool_name(method: &str) -> String {
     if method == "agent.origin" {
         return "message_origin".into();
     }
+    // The tool voice mode tells agents to answer with (TS `speak`).
+    if method == "voice.speak" {
+        return "speak".into();
+    }
     method.replace('.', "_")
 }
 
@@ -348,6 +352,7 @@ mod tests {
         assert_eq!(tool_name("agent.get"), "agent_get");
         assert_eq!(tool_name("profiles.list"), "list_profiles");
         assert_eq!(tool_name("agent.origin"), "message_origin");
+        assert_eq!(tool_name("voice.speak"), "speak");
     }
 
     #[test]

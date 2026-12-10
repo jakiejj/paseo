@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub mod provider;
 mod serve;
 pub mod side;
+pub mod speech;
 pub mod tasks;
 pub mod transcripts;
 pub mod usage;
@@ -22,6 +23,10 @@ pub use provider::{
 };
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};
+pub use speech::{
+    SpeechAudio, SpeechEngine, SpeechSite, SpeechToText, TextToSpeech, Transcript, TurnDetection,
+    TurnDetector, TurnEvent,
+};
 pub use tasks::{AdapterLink, BackgroundTasks, Task, TaskSession, TaskSink, TaskWatch};
 pub use transcripts::{
     EnvLookup, SubagentStatus, TranscriptItem, TranscriptSession, TranscriptSubagent, Transcripts,
@@ -47,4 +52,13 @@ pub trait Plugin: Send + Sync {
     fn providers(&self) -> Vec<Arc<dyn ProviderPlugin>> {
         Vec::new()
     }
+    /// Speech engines for dictation and voice mode, by provider id. Built-in only, like providers:
+    /// audio runs per 30 ms frame.
+    fn speech_engines(&self) -> Vec<Arc<dyn SpeechEngine>> {
+        Vec::new()
+    }
 }
+
+/// Speech engines of enabled plugins. `paseo-plugins` stores it in `ctx.services`; the voice
+/// service reads it from there.
+pub struct SpeechEngines(pub Vec<Arc<dyn SpeechEngine>>);

@@ -145,6 +145,11 @@ export interface AgentSearchParams {
   workspace_id?: string | null;
 }
 
+export interface AgentSetModelParams {
+  id: string;
+  model: string;
+}
+
 export type AgentStatus =
   | "starting" | "idle" | "running" | "error" | "closed"
   /** Waiting for a permission answer. */
@@ -843,6 +848,12 @@ export interface DiagnosticsResult {
   path?: string;
 }
 
+export interface DictationStartParams {
+  /** Audio MIME type; defaults to `audio/ogg` (Opus). */
+  mime?: string | null;
+  preview?: boolean;
+}
+
 export interface DiffParams {
   /**
    * The change to diff against its parents; default `@`. Ignored when
@@ -1532,11 +1543,6 @@ export interface ModeParams {
   mode: string;
 }
 
-export interface ModelParams {
-  id: string;
-  model: string;
-}
-
 export type MoveAgents =
   /** They stay on the source host. */
   | "stay"
@@ -1750,6 +1756,11 @@ export interface PageParams {
   limit?: number | null;
 }
 
+export interface PatchParams {
+  /** A `SpeechSettingsPatch`: `{voiceMode: {enabled?, stt?, tts?, ...}}`; `null` deletes a field. */
+  patch: unknown;
+}
+
 export interface Pause {
   id: string;
   paused: boolean;
@@ -1783,6 +1794,12 @@ export interface PermissionOption {
 export interface PingResult {
   /** Milliseconds since the Unix epoch on this host. */
   now: number;
+}
+
+export interface PlayedParams {
+  /** The `audio_output` id the app played. */
+  id: string;
+  session: string;
 }
 
 export interface PluginContributes {
@@ -2623,6 +2640,15 @@ export type Source =
   /** Stored with `groq.key.set`. */
   | "stored";
 
+export interface SpeakParams {
+  /** What to say, up to 4000 characters. */
+  text: string;
+}
+
+export interface SpeechLocalModelsDeleteParams {
+  modelId: string;
+}
+
 export interface SplitParams {
   /** Default `@`. */
   change_id?: string | null;
@@ -2640,12 +2666,6 @@ export interface SquashParams {
   message?: string | null;
   paths?: string[] | null;
   workspace_id: string;
-}
-
-export interface StartParams {
-  /** Audio MIME type; defaults to `audio/ogg` (Opus). */
-  mime?: string | null;
-  preview?: boolean;
 }
 
 export interface StartResult {
@@ -3345,6 +3365,13 @@ export interface UsageListParams {
   force?: boolean;
   /** Only these report ids (from an earlier listing); nothing is discovered. */
   ids?: string[] | null;
+}
+
+export interface VoiceStartParams {
+  /** The agent voice mode talks to. */
+  agent: string;
+  /** Microphone audio format; defaults to `audio/pcm;rate=16000;bits=16`. */
+  mime?: string | null;
 }
 
 export interface WaitResult {

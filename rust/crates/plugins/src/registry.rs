@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiError, ApiResult, internal, lock};
-use paseo_plugin::{Plugin, PluginInfo, ProviderPlugin, ProviderPluginSource, UsageSource};
+use paseo_plugin::{
+    Plugin, PluginInfo, ProviderPlugin, ProviderPluginSource, SpeechEngine, UsageSource,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -96,6 +98,7 @@ struct Builtin {
     info: PluginInfo,
     sources: Vec<Arc<dyn UsageSource>>,
     providers: Vec<Arc<dyn ProviderPlugin>>,
+    speech: Vec<Arc<dyn SpeechEngine>>,
 }
 
 struct Inner {
@@ -156,6 +159,7 @@ impl Plugins {
                 info: p.info(),
                 sources: p.usage_sources(),
                 providers: p.providers(),
+                speech: p.speech_engines(),
             })
             .collect();
         let ids: BTreeSet<String> = builtins.iter().map(|b| b.info.id.clone()).collect();
@@ -237,6 +241,16 @@ impl Plugins {
             .iter()
             .filter(|b| Self::enabled_in(&inner, &b.info.id))
             .flat_map(|b| b.providers.iter().cloned())
+            .collect()
+    }
+
+    /// The speech engines of enabled built-ins, for dictation and voice mode.
+    pub fn enabled_speech_engines(&self) -> Vec<Arc<dyn SpeechEngine>> {
+        let inner = lock(&self.inner);
+        self.builtins
+            .iter()
+            .filter(|b| Self::enabled_in(&inner, &b.info.id))
+            .flat_map(|b| b.speech.iter().cloned())
             .collect()
     }
 

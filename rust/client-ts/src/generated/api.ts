@@ -162,7 +162,7 @@ export interface Methods {
   };
   /** Switch the agent's model */
   "agent.set_model": {
-    params: T.ModelParams;
+    params: T.AgentSetModelParams;
     result: T.Agent;
   };
   /** Set a session config option such as the thinking level: `key` is its id or category */
@@ -327,7 +327,7 @@ export interface Methods {
   };
   /** Start a dictation clip; stream audio on the returned channel */
   "dictation.start": {
-    params: T.StartParams;
+    params: T.DictationStartParams;
     result: T.StartResult;
   };
   /** Credential for one Eternal Terminal session on this host's embedded ET server */
@@ -765,6 +765,36 @@ export interface Methods {
     params: T.Empty;
     result: T.SkillsStatus;
   };
+  /** Delete a local speech model (not supported) */
+  "speech.local_models.delete": {
+    params: T.SpeechLocalModelsDeleteParams;
+    result: T.Done;
+  };
+  /** Download a local speech model (not supported) */
+  "speech.local_models.download": {
+    params: T.SpeechLocalModelsDeleteParams;
+    result: T.Done;
+  };
+  /** Local speech models; none are built in */
+  "speech.local_models.list": {
+    params: T.Empty;
+    result: unknown;
+  };
+  /** Whether voice mode and dictation can run now, and why not */
+  "speech.readiness": {
+    params: T.Empty;
+    result: unknown;
+  };
+  /** Speech settings as config.json `features` carries them, and which come from the environment */
+  "speech.settings.get": {
+    params: T.Empty;
+    result: unknown;
+  };
+  /** Change speech settings; answers like speech.settings.get */
+  "speech.settings.patch": {
+    params: T.PatchParams;
+    result: unknown;
+  };
   /** Plain text of a terminal's screen plus `scrollback` history lines; with `start`/`end`/`strip_ansi`, also a range of `lines` */
   "terminal.capture": {
     params: T.CaptureParams;
@@ -879,6 +909,31 @@ export interface Methods {
   "usage.list": {
     params: T.UsageListParams;
     result: T.UsageList;
+  };
+  /** Stop voice playback and the voice agent's running turn */
+  "voice.abort": {
+    params: T.SessionParams;
+    result: T.Done;
+  };
+  /** The app finished playing an audio_output chunk */
+  "voice.played": {
+    params: T.PlayedParams;
+    result: T.Done;
+  };
+  /** Speak text to the user via daemon-managed voice output. Blocks until playback completes. */
+  "voice.speak": {
+    params: T.SpeakParams;
+    result: unknown;
+  };
+  /** Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop */
+  "voice.start": {
+    params: T.VoiceStartParams;
+    result: T.Done;
+  };
+  /** End a voice session; its voice.start call returns */
+  "voice.stop": {
+    params: T.SessionParams;
+    result: T.Done;
   };
   /** Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed */
   "workspace.archive": {
@@ -1251,6 +1306,12 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "skill.list": { perm: "client", mcp: false, doc: "Installable skills, the selection and each skill's install state" },
   "skill.select": { perm: "client", mcp: false, doc: "Save which skills to install ({mode:\"all\"} or {mode:\"custom\",skills}) and install them; deselected ones are removed" },
   "skill.uninstall": { perm: "client", mcp: false, doc: "Remove every skill Paseo installed and clear the selection" },
+  "speech.local_models.delete": { perm: "client", mcp: false, doc: "Delete a local speech model (not supported)" },
+  "speech.local_models.download": { perm: "client", mcp: false, doc: "Download a local speech model (not supported)" },
+  "speech.local_models.list": { perm: "client", mcp: false, doc: "Local speech models; none are built in" },
+  "speech.readiness": { perm: "client", mcp: false, doc: "Whether voice mode and dictation can run now, and why not" },
+  "speech.settings.get": { perm: "client", mcp: false, doc: "Speech settings as config.json `features` carries them, and which come from the environment" },
+  "speech.settings.patch": { perm: "client", mcp: false, doc: "Change speech settings; answers like speech.settings.get" },
   "terminal.capture": { perm: "agent", mcp: true, doc: "Plain text of a terminal's screen plus `scrollback` history lines; with `start`/`end`/`strip_ansi`, also a range of `lines`" },
   "terminal.create": { perm: "agent", mcp: true, doc: "Open a terminal in a workspace: login shell, or (clients only) `command` with `args` and `env`" },
   "terminal.input": { perm: "agent", mcp: true, doc: "Send keys to a terminal (text with escapes, `\\r` is Enter)" },
@@ -1274,6 +1335,11 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "usage.features.record": { perm: "client", mcp: false, doc: "Count UI feature uses reported by a client" },
   "usage.features.report": { perm: "client", mcp: false, doc: "Feature and RPC use counts, all-time or for the last N days" },
   "usage.list": { perm: "client", mcp: false, doc: "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready" },
+  "voice.abort": { perm: "client", mcp: false, doc: "Stop voice playback and the voice agent's running turn" },
+  "voice.played": { perm: "client", mcp: false, doc: "The app finished playing an audio_output chunk" },
+  "voice.speak": { perm: "agent", mcp: true, doc: "Speak text to the user via daemon-managed voice output. Blocks until playback completes." },
+  "voice.start": { perm: "client", mcp: false, doc: "Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop" },
+  "voice.stop": { perm: "client", mcp: false, doc: "End a voice session; its voice.start call returns" },
   "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed" },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },

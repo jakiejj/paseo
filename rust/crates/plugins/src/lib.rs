@@ -3,8 +3,9 @@
 //! from `ctx.services`.
 //!
 //! Services stored: [`Plugins`] (the registry), [`UsageEngine`],
-//! [`paseo_plugin::ProviderPlugins`] (the built-in providers enabled at startup) and
-//! [`paseo_plugin::ProviderPluginSource`] (the same, read again on request).
+//! [`paseo_plugin::ProviderPlugins`] (the built-in providers enabled at startup),
+//! [`paseo_plugin::ProviderPluginSource`] (the same, read again on request) and
+//! [`paseo_plugin::SpeechEngines`] (the built-in speech engines enabled at startup).
 //!
 //! The plugin settings are the daemon's: its database keeps the overrides. A process that runs
 //! the agents beside the daemon puts a [`SettingsStore`] that reads that database in
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paseo_core::{Ctx, Registry};
-use paseo_plugin::{Plugin, ProviderPluginSource, ProviderPlugins};
+use paseo_plugin::{Plugin, ProviderPluginSource, ProviderPlugins, SpeechEngines};
 
 pub mod api;
 pub mod builtin;
@@ -48,6 +49,8 @@ pub fn init_with(
     let plugins = Plugins::load(&ctx.config, settings, builtins, timeouts)?;
     ctx.services
         .put(Arc::new(ProviderPlugins(plugins.enabled_providers())));
+    ctx.services
+        .put(Arc::new(SpeechEngines(plugins.enabled_speech_engines())));
     let source: Arc<dyn ProviderPluginSource> = plugins.clone();
     ctx.services.put(source);
 

@@ -2178,6 +2178,8 @@ dependencies = [
  "jiff",
  "paseo-cluster",
  "paseo-core",
+ "paseo-plugin",
+ "paseo-plugins",
  "reqwest",
  "rusqlite",
  "schemars",
@@ -2185,6 +2187,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

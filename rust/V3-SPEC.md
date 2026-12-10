@@ -125,7 +125,7 @@ The default is the agent's own provider, so summary seeds work for everyone with
 
 **Cost:** dictation ~2k Rust and app; voice mode another ~4k.
 
-**Status:** dictation is implemented for Paseo RS: `crates/extras/src/dictation.rs` accepts streamed audio, transcribes through the configured OpenAI-compatible endpoint (Groq by default), and can route a clip to a cluster host with a key; `rust/app-adapter` and the app hook provide the upload flow. The legacy real-time voice UI is not exposed on Paseo RS, and voice mode remains deferred until dictation usage justifies it. Local speech models remain deferred.
+**Status:** dictation is implemented for Paseo RS: `crates/extras/src/dictation.rs` accepts streamed audio, transcribes through the configured OpenAI-compatible endpoint (Groq by default), and can route a clip to a cluster host with a key; `rust/app-adapter` and the app hook provide the upload flow. Voice mode (7.2) is implemented at TS parity in `crates/extras/src/voice/` (`voice.*`, `speech.*` in API.md), with speech engines behind `paseo_plugin::SpeechEngine`: OpenAI-compatible speech-to-text and text-to-speech, and energy-based turn detection. Local speech models remain deferred.
 
 ## W9. Desktop for Linux and Windows
 

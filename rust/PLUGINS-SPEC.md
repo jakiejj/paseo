@@ -21,6 +21,7 @@ Scope: a plugin system for the Rust daemon, plus Rust ports of the plugins that 
 | Agent provider (ACP) | a `Provider` launch entry in `providers.rs`                                                                 | manifest `[[providers]]` with `command`, `args`, `env`; no RPC |
 | Tunnel               | `trait Tunnel { open(target) -> url stream; close }`                                                        | `tunnel.open`, `tunnel.close`, `tunnel.event` notification     |
 | Workspace hook       | `on_worktree_created(path, source)`                                                                         | `hook.worktree_created`                                        |
+| Speech engine        | `trait SpeechEngine { id; turn_detector(site); speech_to_text(site); text_to_speech(site) }` (`speech.rs`)  | none: built-in only, since audio runs per 30 ms frame          |
 
 Lifecycle hooks the daemon already has (V11) stay as they are; this adds the worktree hook only because `worktree-include` needs it.
 
@@ -86,6 +87,8 @@ In order. Each port lands with its TS tests translated to Rust and a `rust-anyth
 4. **ACP providers** as built-in launch entries, like Antigravity: `fx` (`fx acp`), `hoplite` (`hoplite acp`), `hermes`, `goose`. Each shows up only when its CLI is on `PATH`. Port mode and model mappings only where ACP doesn't report them.
 5. **`worktree-include`** (0.2k): copy ignored files named in `.worktreeinclude` into new worktrees, through the worktree hook.
 6. **`cloudflared-tunnel`** (0.2k), then `tailscale-funnel` (0.4k), through the tunnel contract.
+
+The built-in `speech` plugin (`src/builtin/speech/`) has two speech engines for voice mode: `openai` (speech-to-text and text-to-speech over the OpenAI audio API or any `baseUrl` that speaks it) and `local` (voice turn detection: the TS Silero boundary state machine over an energy detector, no native model). Voice mode in `paseo-extras` picks one engine per site from the speech settings, through `paseo_plugin::SpeechEngines` in `ctx.services`.
 
 Not ported in v1: the other nine usage sources (copilot, cursor, grok, kimi, minimax, opencode-go, openrouter, zai and the Pi/OMP stores) and `muse-provider` (5k lines). Each usage source is a small follow-up once 1–2 set the pattern.
 
