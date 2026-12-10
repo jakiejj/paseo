@@ -159,6 +159,7 @@ export const ptBR: TranslationResources = {
     autoHide: {
       latest: "Ir para o mais recente",
       message: "Mensagem",
+      attachments: "Anexos: {{count}}",
     },
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",

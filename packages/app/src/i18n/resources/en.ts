@@ -156,6 +156,7 @@ export const en = {
     autoHide: {
       latest: "Jump to latest",
       message: "Message",
+      attachments: "Attachments: {{count}}",
     },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",

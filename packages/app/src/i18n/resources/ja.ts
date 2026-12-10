@@ -159,6 +159,7 @@ export const ja: TranslationResources = {
     autoHide: {
       latest: "最新へ移動",
       message: "メッセージ",
+      attachments: "添付ファイル: {{count}}",
     },
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",

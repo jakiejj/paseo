@@ -20,6 +20,8 @@ export interface ComposerAutoHideSnapshot {
   visibility: ComposerVisibility;
   /** The composer slot's laid-out height; the timeline reserves it while the composer floats. */
   composerHeight: number;
+  /** Attachments in the composer, which fold away with it; the pill counts them. */
+  attachmentCount: number;
 }
 
 /**
@@ -34,6 +36,7 @@ export interface ComposerAutoHideStore {
   observeScroll: (sample: TimelineScrollSample) => void;
   setPin: (pin: ComposerPin, active: boolean) => void;
   setComposerHeight: (height: number) => void;
+  setAttachmentCount: (count: number) => void;
   /** The slide back into view finished. */
   finishReveal: () => void;
   /** Puts the composer back in place at once, for when auto-hide turns off. */
@@ -48,7 +51,11 @@ export interface ComposerAutoHideStore {
 
 export function createComposerAutoHideStore(): ComposerAutoHideStore {
   let state: ComposerAutoHideState = INITIAL_COMPOSER_AUTO_HIDE_STATE;
-  let snapshot: ComposerAutoHideSnapshot = { visibility: state.visibility, composerHeight: 0 };
+  let snapshot: ComposerAutoHideSnapshot = {
+    visibility: state.visibility,
+    composerHeight: 0,
+    attachmentCount: 0,
+  };
   let target: ComposerAutoHideTarget | null = null;
   let jumpToLatest: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -56,7 +63,8 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
   function publish(next: ComposerAutoHideSnapshot) {
     if (
       next.visibility === snapshot.visibility &&
-      next.composerHeight === snapshot.composerHeight
+      next.composerHeight === snapshot.composerHeight &&
+      next.attachmentCount === snapshot.attachmentCount
     ) {
       return;
     }
@@ -86,6 +94,7 @@ export function createComposerAutoHideStore(): ComposerAutoHideStore {
     setComposerHeight: (height) => {
       if (height > 0) publish({ ...snapshot, composerHeight: height });
     },
+    setAttachmentCount: (count) => publish({ ...snapshot, attachmentCount: count }),
     finishReveal: () => apply(finishComposerReveal(state)),
     reset: () => {
       apply({ ...INITIAL_COMPOSER_AUTO_HIDE_STATE, pins: state.pins });

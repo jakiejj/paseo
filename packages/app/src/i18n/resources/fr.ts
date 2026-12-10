@@ -160,6 +160,7 @@ export const fr: TranslationResources = {
     autoHide: {
       latest: "Aller au plus récent",
       message: "Message",
+      attachments: "Pièces jointes : {{count}}",
     },
     placeholders: {
       desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",

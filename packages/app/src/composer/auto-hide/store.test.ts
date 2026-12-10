@@ -78,3 +78,18 @@ describe("the pill's buttons", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("attachments", () => {
+  it("publishes the attachment count for the pill", () => {
+    const store = hiddenStore();
+    const listener = vi.fn<() => void>();
+    store.subscribe(listener);
+
+    store.setAttachmentCount(1);
+    expect(store.getSnapshot()).toMatchObject({ visibility: "hidden", attachmentCount: 1 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    store.setAttachmentCount(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});

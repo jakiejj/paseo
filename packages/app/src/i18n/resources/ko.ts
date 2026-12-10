@@ -158,6 +158,7 @@ export const ko: TranslationResources = {
     autoHide: {
       latest: "최신으로 이동",
       message: "메시지",
+      attachments: "첨부 파일: {{count}}",
     },
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",

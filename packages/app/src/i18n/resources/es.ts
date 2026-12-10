@@ -159,6 +159,7 @@ export const es: TranslationResources = {
     autoHide: {
       latest: "Ir a lo más reciente",
       message: "Mensaje",
+      attachments: "Adjuntos: {{count}}",
     },
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",

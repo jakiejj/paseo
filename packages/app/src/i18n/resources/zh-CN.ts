@@ -158,6 +158,7 @@ export const zhCN: TranslationResources = {
     autoHide: {
       latest: "跳到最新",
       message: "消息",
+      attachments: "附件：{{count}}",
     },
     placeholders: {
       desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",

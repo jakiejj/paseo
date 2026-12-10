@@ -154,18 +154,18 @@ function useComposerPin(store: ComposerAutoHideStore, pin: ComposerPin, active: 
 }
 
 /**
- * Tells the chat's auto-hide what keeps the composer on screen (a draft, attachments, dictation)
- * and lets the pill focus the composer or start dictation in it. Focus is reported by the input's
+ * Tells the chat's auto-hide what keeps the composer on screen (written text, dictation) and how
+ * many attachments fold away with it, and lets the pill focus the composer or start dictation in it. Focus is reported by the input's
  * focus callback through `useComposerAutoHideReporting`.
  */
 export function ComposerAutoHideReporter({
   text,
-  hasAttachments,
+  attachmentCount,
   isDictating,
   target,
 }: {
   text: ComposerTextSource;
-  hasAttachments: boolean;
+  attachmentCount: number;
   isDictating: boolean;
   target: ComposerAutoHideTarget;
 }) {
@@ -174,7 +174,7 @@ export function ComposerAutoHideReporter({
     <Reporter
       store={store}
       text={text}
-      hasAttachments={hasAttachments}
+      attachmentCount={attachmentCount}
       isDictating={isDictating}
       target={target}
     />
@@ -184,19 +184,23 @@ export function ComposerAutoHideReporter({
 function Reporter({
   store,
   text,
-  hasAttachments,
+  attachmentCount,
   isDictating,
   target,
 }: {
   store: ComposerAutoHideStore;
   text: ComposerTextSource;
-  hasAttachments: boolean;
+  attachmentCount: number;
   isDictating: boolean;
   target: ComposerAutoHideTarget;
 }) {
   const readHasText = () => text.getSnapshot().length > 0;
   const hasText = useSyncExternalStore(text.subscribe, readHasText, readHasText);
-  useComposerPin(store, "draft", hasText || hasAttachments);
+  // Written text keeps the composer on screen. Attachments fold away with it and the pill counts
+  // them, so a photo waiting to be sent does not hold the composer over the conversation.
+  useComposerPin(store, "draft", hasText);
+  useEffect(() => store.setAttachmentCount(attachmentCount), [attachmentCount, store]);
+  useEffect(() => () => store.setAttachmentCount(0), [store]);
   useComposerPin(store, "dictation", isDictating);
   useEffect(() => store.attachComposer(target), [store, target]);
   useEffect(() => () => store.setPin("focus", false), [store]);
@@ -318,6 +322,7 @@ export interface ComposerAutoHidePillState {
   progress: SharedValue<number>;
   pillTransparency: number;
   visibility: ComposerVisibility;
+  attachmentCount: number;
   store: ComposerAutoHideStore;
 }
 
@@ -325,11 +330,13 @@ export interface ComposerAutoHidePillState {
 export function useComposerAutoHidePill(): ComposerAutoHidePillState | null {
   const context = useContext(ComposerAutoHideContext);
   const visibility = useVisibility(context);
+  const attachmentCount = useAutoHideSnapshot(context, (snapshot) => snapshot.attachmentCount, 0);
   if (!context?.enabled) return null;
   return {
     progress: context.progress,
     pillTransparency: context.pillTransparency,
     visibility,
+    attachmentCount,
     store: context.store,
   };
 }

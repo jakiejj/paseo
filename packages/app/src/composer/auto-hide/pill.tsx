@@ -1,5 +1,6 @@
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import Mic from "lucide-react-native/icons/mic";
+import Paperclip from "lucide-react-native/icons/paperclip";
 import { useCallback, useMemo } from "react";
 import {
   StyleSheet as RNStyleSheet,
@@ -21,6 +22,7 @@ import { useComposerAutoHidePill, type ComposerAutoHidePillState } from "./index
 
 /** How far the pill rises as it fades in. */
 const PILL_RISE = SPACING[2];
+const ATTACHMENT_GLYPH_SIZE = 12;
 
 /**
  * The hidden composer's stand-in, in the thumb zone: jump to the latest messages, dictate, or
@@ -36,7 +38,10 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const glyphSize = useIconButtonChromeGlyphSize("large");
-  const { progress, pillTransparency, visibility, store } = pill;
+  const { progress, pillTransparency, visibility, attachmentCount, store } = pill;
+  const messageLabel = t("composer.autoHide.message");
+  const attachmentsLabel =
+    attachmentCount > 0 ? t("composer.autoHide.attachments", { count: attachmentCount }) : null;
   const pressed = useSharedValue(0);
   const isInteractive = visibility === "hidden";
   const bottom = resolveComposerBottomPlacement({
@@ -104,7 +109,9 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
           <PillFill fill={fill} style={styles.messageFill} />
           <PressHighlight
             accessibilityRole="button"
-            accessibilityLabel={t("composer.autoHide.message")}
+            accessibilityLabel={
+              attachmentsLabel ? `${messageLabel}, ${attachmentsLabel}` : messageLabel
+            }
             style={styles.message}
             highlightStyle={styles.messagePressed}
             onPress={store.revealAndFocus}
@@ -112,11 +119,22 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
             onPressOut={pressOut}
             testID="composer-auto-hide-message"
           >
-            <Text style={styles.messageLabel}>{t("composer.autoHide.message")}</Text>
+            <Text style={styles.messageLabel}>{messageLabel}</Text>
+            {attachmentCount > 0 ? <AttachmentBadge count={attachmentCount} /> : null}
           </PressHighlight>
         </View>
       </View>
     </Animated.View>
+  );
+}
+
+/** The attachments that folded away with the composer, so the reader knows they are still there. */
+function AttachmentBadge({ count }: { count: number }) {
+  return (
+    <View style={styles.attachmentBadge} testID="composer-auto-hide-attachments">
+      <Paperclip size={ATTACHMENT_GLYPH_SIZE} color={styles.attachmentBadgeText.color} />
+      <Text style={styles.attachmentBadgeText}>{count}</Text>
+    </View>
   );
 }
 
@@ -179,7 +197,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   message: {
     flex: 1,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3.5],
     borderRadius: theme.borderRadius.full,
   },
@@ -190,5 +210,19 @@ const styles = StyleSheet.create((theme) => ({
   messageLabel: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
+  },
+  attachmentBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[0.5],
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
+  },
+  attachmentBadgeText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: "600",
+    color: theme.colors.accentForeground,
   },
 }));

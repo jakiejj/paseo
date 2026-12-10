@@ -159,6 +159,7 @@ export const ru: TranslationResources = {
     autoHide: {
       latest: "К последним",
       message: "Сообщение",
+      attachments: "Вложения: {{count}}",
     },
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",

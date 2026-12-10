@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
+import { attachComposerTestImage } from "../support/helpers/composer";
 import {
   readScrollMetrics,
   scrollChatAwayFromBottom,
@@ -13,6 +14,7 @@ import {
 const PHONE = { width: 390, height: 844 };
 const PHONE_SIDEWAYS = { width: 844, height: 390 };
 const TABLET_SIDEWAYS = { width: 1180, height: 820 };
+const DESKTOP = { width: 1280, height: 800 };
 
 function viewportHeight(page: Page): number {
   const viewport = page.viewportSize();
@@ -53,6 +55,28 @@ async function readComposerPaintedOpacity(page: Page): Promise<number> {
     }
     return opacity;
   });
+}
+
+async function attachPhotoAndBlur(page: Page) {
+  await attachComposerTestImage(page);
+  await expect(page.getByTestId("composer-attachment-tray").filter({ visible: true })).toHaveCount(
+    1,
+  );
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+}
+
+/** The attachment tray sits inside the composer, so it moves and folds with it. */
+async function expectTrayInsideComposer(page: Page) {
+  const tray = await page
+    .getByTestId("composer-attachment-tray")
+    .filter({ visible: true })
+    .boundingBox();
+  const composer = await composerSlot(page).boundingBox();
+  if (!tray || !composer) throw new Error("the composer or its attachment tray is not laid out");
+  expect(tray.y).toBeGreaterThanOrEqual(composer.y);
+  expect(tray.y + tray.height).toBeLessThanOrEqual(composer.y + composer.height);
 }
 
 async function expectComposerShown(page: Page) {
@@ -187,6 +211,55 @@ test.describe("on a touch screen", () => {
     }
   });
 
+  test("an attached photo folds away with the composer and is counted on the pill", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(240_000);
+    const chat = await seedLongMockAgentTimeline({ turns: 16 });
+
+    try {
+      await page.setViewportSize(PHONE);
+      await openAgentTimeline(page, chat);
+      await expectTimelinePromptVisible(page, chat.newestPrompt);
+      await attachPhotoAndBlur(page);
+      await expectComposerShown(page);
+      await expectTrayInsideComposer(page);
+
+      for (const viewport of [PHONE, PHONE_SIDEWAYS]) {
+        await page.setViewportSize(viewport);
+        await page.mouse.wheel(0, 100_000);
+        await expect.poll(async () => (await readScrollMetrics(page)).distanceFromBottom).toBe(0);
+        await expectComposerShown(page);
+        await expectTrayInsideComposer(page);
+
+        await scrollChatAwayFromBottom(page, { deltaY: -1400, minDistanceFromBottom: 1000 });
+        await expectComposerHidden(page);
+        // The tray left with the composer: nothing of it stays over the conversation.
+        const tray = await page.getByTestId("composer-attachment-tray").first().boundingBox();
+        expect(tray?.y ?? viewport.height).toBeGreaterThanOrEqual(viewport.height);
+        await expect(page.getByTestId("composer-auto-hide-attachments")).toHaveText("1");
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `attachment-collapsed-${viewport.width}x${viewport.height}.png`,
+          ),
+        });
+
+        // Message brings the composer back with the photo still attached.
+        await page.getByTestId("composer-auto-hide-message").click();
+        await expectComposerShown(page);
+        await expectTrayInsideComposer(page);
+        await page.screenshot({
+          path: testInfo.outputPath(`attachment-expanded-${viewport.width}x${viewport.height}.png`),
+        });
+        await page.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        });
+      }
+    } finally {
+      await chat.cleanup();
+    }
+  });
+
   test("a tablet keeps its composer and the scroll-to-bottom arrow", async ({ page }) => {
     test.setTimeout(240_000);
     const chat = await seedLongMockAgentTimeline({ turns: 16 });
@@ -205,4 +278,28 @@ test.describe("on a touch screen", () => {
       await chat.cleanup();
     }
   });
+});
+
+test("a desktop chat keeps its composer and attached photo in place", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const chat = await seedLongMockAgentTimeline({ turns: 16 });
+
+  try {
+    await page.setViewportSize(DESKTOP);
+    await openAgentTimeline(page, chat);
+    await expectTimelinePromptVisible(page, chat.newestPrompt);
+    await attachPhotoAndBlur(page);
+    await expectTrayInsideComposer(page);
+    const composerTop = await readComposerTop(page);
+
+    await scrollChatAwayFromBottom(page, { deltaY: -2400, minDistanceFromBottom: 1500 });
+    expect(await readComposerTop(page)).toBe(composerTop);
+    await expectTrayInsideComposer(page);
+    await expect(page.getByTestId("composer-auto-hide-pill")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("attachment-desktop.png") });
+  } finally {
+    await chat.cleanup();
+  }
 });

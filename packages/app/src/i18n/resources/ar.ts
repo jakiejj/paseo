@@ -158,6 +158,7 @@ export const ar: TranslationResources = {
     autoHide: {
       latest: "الانتقال إلى الأحدث",
       message: "رسالة",
+      attachments: "المرفقات: {{count}}",
     },
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",

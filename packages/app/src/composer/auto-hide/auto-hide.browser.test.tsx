@@ -76,7 +76,11 @@ interface Harness {
   jumpToLatest: Mock<() => void>;
 }
 
-function Chat({ draft, ...harness }: Harness & { draft: string }) {
+function Chat({
+  draft,
+  attachmentCount,
+  ...harness
+}: Harness & { draft: string; attachmentCount: number }) {
   const text = useMemo(() => createTextSource(draft), [draft]);
   const target = useMemo(
     () => ({ focus: harness.focus, startDictation: harness.startDictation }),
@@ -90,7 +94,7 @@ function Chat({ draft, ...harness }: Harness & { draft: string }) {
           <View testID="composer" style={composerStyle}>
             <ComposerAutoHideReporter
               text={text}
-              hasAttachments={false}
+              attachmentCount={attachmentCount}
               isDictating={false}
               target={target}
             />
@@ -104,7 +108,7 @@ function Chat({ draft, ...harness }: Harness & { draft: string }) {
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
-function mount(draft = ""): Harness {
+function mount(draft = "", attachmentCount = 0): Harness {
   const harness: Harness = {
     focus: vi.fn<() => void>(),
     startDictation: vi.fn<() => void>(),
@@ -119,6 +123,7 @@ function mount(draft = ""): Harness {
         <SafeAreaProvider>
           <Chat
             draft={draft}
+            attachmentCount={attachmentCount}
             focus={harness.focus}
             startDictation={harness.startDictation}
             jumpToLatest={harness.jumpToLatest}
@@ -315,6 +320,33 @@ describe("composer auto-hide on a phone", () => {
     await scrollTimelineTo(timeline.scrollTop + 40);
 
     await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+  });
+
+  it("folds attachments away with the composer and counts them on the pill", async () => {
+    const harness = mount("", 2);
+    await scrollUpFromEnd(800);
+
+    await vi.waitFor(() => {
+      expect(element("composer").getBoundingClientRect().top).toBeGreaterThanOrEqual(844);
+      expectPillResting();
+    });
+    const badge = element("composer-auto-hide-attachments");
+    expect(badge.textContent).toBe("2");
+    // The test renders translation keys; the label names the attachments after the action.
+    expect(element("composer-auto-hide-message").getAttribute("aria-label")).toBe(
+      "composer.autoHide.message, composer.autoHide.attachments",
+    );
+
+    await page.getByTestId("composer-auto-hide-message").click();
+    expect(harness.focus).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
+  });
+
+  it("shows no attachment count when nothing is attached", async () => {
+    mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+    expect(document.querySelector("[data-testid=composer-auto-hide-attachments]")).toBeNull();
   });
 
   it("never hides while the composer holds a draft", async () => {
