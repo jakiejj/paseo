@@ -43,10 +43,27 @@ publish_bundle() { # commit
   local c=$1 app="/Applications/Paseo RS.app" z="$STATE/bundle.zip"
   [ -d "$app" ] || { log "no installed bundle to publish"; return 1; }
   ditto -c -k --sequesterRsrc --keepParent "$app" "$z" || return 1
-  local sha tmp; sha=$(shasum -a 256 "$z" | cut -d' ' -f1); tmp="bundle.zip.part.$$"
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/$tmp" < "$z" \
-    || { log "upload of $c failed; nothing published"; rm -f "$z"; return 1; }
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" \
+  local sha tmp attempt rc
+  sha=$(shasum -a 256 "$z" | cut -d' ' -f1) || { rm -f "$z"; return 1; }
+  tmp="bundle.zip.part.$$"
+  for attempt in 1 2 3; do
+    ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$BAKERY" \
+      "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/$tmp" < "$z" 2>>"$LOG"
+    rc=$?
+    [ "$rc" = 0 ] && break
+    log "upload of $c attempt $attempt failed (ssh exit $rc)"
+    # SSH uses 255 for transport failures. Reopen the connection and overwrite the partial file.
+    [ "$rc" = 255 ] && [ "$attempt" != 3 ] || break
+    sleep "$((attempt * 5))"
+  done
+  if [ "$rc" != 0 ]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+      "rm -f \$HOME/$BUNDLES/$c/$tmp" 2>>"$LOG" || true
+    log "upload of $c failed; nothing published"
+    rm -f "$z"
+    return 1
+  fi
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" 2>>"$LOG" \
     || { log "bakery did not verify the upload of $c; nothing published"; rm -f "$z"; return 1; }
   rm -f "$z"
   log "published $c ($sha) to bakery"
