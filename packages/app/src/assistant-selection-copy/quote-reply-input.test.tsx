@@ -218,10 +218,16 @@ beforeEach(() => {
   );
 });
 
-function renderQuoteReplyInput(onSubmit = vi.fn(), onCancel = vi.fn(), onKeyPress = vi.fn()) {
+function renderQuoteReplyInput(
+  onSubmit = vi.fn(),
+  onCancel = vi.fn(),
+  onKeyPress = vi.fn(),
+  startDictation = false,
+) {
   const view = render(
     React.createElement(QuoteReplyInput, {
       serverId: "srv",
+      startDictation,
       onSubmit,
       onCancel,
       onKeyPress,
@@ -304,6 +310,32 @@ it("stops the recording on cancel or Escape and keeps the draft open", async () 
   expect(fake.cancelDictation).toHaveBeenCalledTimes(2);
   expect(view.onCancel).not.toHaveBeenCalled();
   expect(view.onSubmit).not.toHaveBeenCalled();
+});
+
+it("records as it opens from the selection bar's mic, and the transcript lands for review", async () => {
+  const view = renderQuoteReplyInput(vi.fn(), vi.fn(), vi.fn(), true);
+  await act(async () => {});
+  expect(fake.startDictation).toHaveBeenCalledOnce();
+  // Recording, not typing: no keyboard is raised.
+  expect(view.input.autofocus).toBe(false);
+  expect(view.getByTestId("dictation-recording-controls")).toBeTruthy();
+  await act(async () =>
+    fireEvent.click(view.getByRole("button", { name: "message.dictation.insert" })),
+  );
+  await deliverTranscript("why is it shared");
+  expect(view.input.value).toBe("why is it shared");
+  expect(document.activeElement).toBe(view.input);
+  expect(view.onSubmit).not.toHaveBeenCalled();
+});
+
+it("opens for typing when the bar's mic cannot record", async () => {
+  fake.ready = false;
+  const view = renderQuoteReplyInput(vi.fn(), vi.fn(), vi.fn(), true);
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  expect(fake.startDictation).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(view.input);
 });
 
 it("disables the mic until the host can transcribe", () => {

@@ -384,6 +384,7 @@ export const ko: TranslationResources = {
       copyQuote: "인용문 복사",
       quote: "인용",
       quoteReplyPlaceholder: "인용에 답하기",
+      dictateQuoteReply: "인용에 대한 답장 받아쓰기",
       showReactionQuote: "{{reactions}}의 인용문 표시",
       viewQuotedReply: "인용한 답장 보기",
       quoteRepliesTitle: "내 답장",

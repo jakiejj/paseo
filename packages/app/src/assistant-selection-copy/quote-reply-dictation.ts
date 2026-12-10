@@ -109,6 +109,7 @@ export function useQuoteReplyDictation({
     /** The mic can start (the host is ready) or finish a recording. */
     micEnabled: (isRecording || isReady) && !isProcessing && status !== "failed",
     pressMic,
+    start,
     insert,
   };
 }

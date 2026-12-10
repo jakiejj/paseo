@@ -383,6 +383,7 @@ export const zhCN: TranslationResources = {
       copyQuote: "复制引用",
       quote: "引用",
       quoteReplyPlaceholder: "回复引用",
+      dictateQuoteReply: "语音输入对引用的回复",
       showReactionQuote: "显示 {{reactions}} 对应的引用",
       viewQuotedReply: "查看引用回复",
       quoteRepliesTitle: "你的回复",

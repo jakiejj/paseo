@@ -16,6 +16,7 @@ import {
   createElementClipboardContent,
 } from "./content.web";
 import { MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE } from "./markup";
+import type { QuoteSelection } from "./quote";
 import { AssistantSelectionCopySurface } from "./surface.web";
 
 const fixture = `
@@ -1255,7 +1256,7 @@ describe("quoted reply dictation in the browser", () => {
   // The quoted reply's dictation reports errors as toasts, as the composer's does.
   const quoteToast: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
 
-  async function openQuoteReply(onQuote = vi.fn()) {
+  function selectWords(onQuote: QuoteSelection, onReact: () => void = vi.fn()) {
     const mountedHost = document.createElement("div");
     document.body.append(mountedHost);
     host = mountedHost;
@@ -1266,20 +1267,24 @@ describe("quoted reply dictation in the browser", () => {
         h(
           I18nextProvider,
           { i18n },
-          h(
-            ToastApiProvider,
-            { api: quoteToast },
-            h(AssistantSelectionCopySurface, {
-              serverId: "srv",
-              onQuote,
-              children: h(
-                "div",
-                { "data-testid": "assistant-message" },
-                h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
-              ),
-            }),
-            h("button", { type: "button" }, "Outside quote"),
-          ),
+          h(ToastApiProvider, {
+            api: quoteToast,
+            children: h(
+              "div",
+              null,
+              h(AssistantSelectionCopySurface, {
+                serverId: "srv",
+                onQuote,
+                onReact,
+                children: h(
+                  "div",
+                  { "data-testid": "assistant-message", "data-assistant-message-id": "m1" },
+                  h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
+                ),
+              }),
+              h("button", { type: "button" }, "Outside quote"),
+            ),
+          }),
         ),
       ),
     );
@@ -1287,6 +1292,10 @@ describe("quoted reply dictation in the browser", () => {
     const message = fixtureElement(mountedHost, "p");
     selectText(message, 0, "Select these words".length);
     message.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+  }
+
+  async function openQuoteReply(onQuote = vi.fn()) {
+    selectWords(onQuote);
     await page.getByRole("button", { name: "Quote", exact: true }).click();
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
   }
@@ -1301,6 +1310,27 @@ describe("quoted reply dictation in the browser", () => {
     await expect.element(mic).toBeDisabled();
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
     expect(onQuote).not.toHaveBeenCalled();
+  });
+
+  // The bar's mic sits in the emoji row and opens the quoted reply recording. This page has no
+  // host to transcribe, so the recording cannot start and the reply opens for typing instead.
+  it("opens the quoted reply from the mic in the emoji row", async () => {
+    const onQuote = vi.fn();
+    const onReact = vi.fn();
+    selectWords(onQuote, onReact);
+    const mic = page.getByRole("button", { name: "Dictate a reply to the quote" });
+    await expect.element(mic).toBeVisible();
+    const bar = page.getByTestId("assistant-selection-bar");
+    const buttons = bar
+      .getByRole("button")
+      .elements()
+      .map((node) => node.getAttribute("aria-label") ?? node.textContent);
+    expect(buttons.at(-1)).toBe("Dictate a reply to the quote");
+    expect(buttons.slice(-6, -1)).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
+    await mic.click();
+    await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
+    expect(onQuote).not.toHaveBeenCalled();
+    expect(onReact).not.toHaveBeenCalled();
   });
 
   it("dismisses the reply on an outside click", async () => {

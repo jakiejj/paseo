@@ -20,6 +20,7 @@ import {
 } from "./actions";
 import { reduceQuoteDraft, type QuoteSelection, type SubmitQuoteReply } from "./quote";
 import {
+  DICTATE_BUTTON_HALF_WIDTH,
   QUOTE_BAR_HALF_WIDTH,
   REACT_BAR_HALF_WIDTH,
   SELECTION_BAR_HEIGHT,
@@ -108,8 +109,8 @@ export function AssistantSelectionCopySurface({
   const [draft, dispatch] = useReducer(reduceQuoteDraft, null);
   const touchInsideDraftRef = useRef(false);
 
-  const openQuote = useCallback((markdown: string, messageId: string) => {
-    dispatch({ type: "open", markdown, messageId });
+  const openQuote = useCallback((markdown: string, messageId: string, dictate?: boolean) => {
+    dispatch({ type: "open", markdown, messageId, dictate });
   }, []);
   const actions = useMemo(
     () => ({ openQuote: onQuote ? openQuote : undefined, onReact }),
@@ -136,7 +137,9 @@ export function AssistantSelectionCopySurface({
   }, []);
   useEffect(() => hideBar, [hideBar]);
 
-  const halfWidth = onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH;
+  const halfWidth =
+    (onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH) +
+    (onQuote ? DICTATE_BUTTON_HALF_WIDTH : 0);
   // Places the bar clear of the edit menu. `onlyIfCovered` keeps a shown bar where it is unless the
   // menu now covers it: a bar that moves back as the menu hides could slip from under a tap.
   const showBar = useCallback(
@@ -217,6 +220,11 @@ export function AssistantSelectionCopySurface({
     openQuote(bar.selection.markdown, bar.selection.messageId);
     hideBar();
   }, [bar, hideBar, openQuote]);
+  const dictateSelection = useCallback(() => {
+    if (!bar) return;
+    openQuote(bar.selection.markdown, bar.selection.messageId, true);
+    hideBar();
+  }, [bar, hideBar, openQuote]);
   const reactToSelection = useCallback(
     (emoji: string) => {
       if (!bar || !onReact) return;
@@ -269,6 +277,7 @@ export function AssistantSelectionCopySurface({
                 <SelectionActionBar
                   onQuote={onQuote ? quoteSelection : undefined}
                   onReact={onReact ? reactToSelection : undefined}
+                  onDictate={onQuote ? dictateSelection : undefined}
                 />
               </View>
             ) : null}

@@ -31,6 +31,11 @@ const styles = StyleSheet.create((theme) => ({
 interface QuoteReplyInputProps {
   /** The host the agent runs on, which transcribes dictation. */
   serverId: string;
+  /**
+   * Opened from the selection bar's mic: record at once instead of raising the keyboard. A
+   * recording that cannot start leaves the input focused for typing.
+   */
+  startDictation?: boolean;
   style?: StyleProp<ViewStyle>;
   onSubmit: SubmitQuoteReply;
   onCancel: () => void;
@@ -44,6 +49,7 @@ interface QuoteReplyInputProps {
 
 export function QuoteReplyInput({
   serverId,
+  startDictation = false,
   style,
   onSubmit,
   onCancel,
@@ -111,6 +117,21 @@ export function QuoteReplyInput({
     }
     wasDictatingRef.current = dictation.active;
   }, [dictation.active]);
+  // Opened from the bar's mic: record as the input opens. The mic in the input starts later ones.
+  const startOnOpenRef = useRef(startDictation);
+  const startRecordingRef = useRef(dictation.start);
+  useEffect(() => {
+    if (!startOnOpenRef.current) return;
+    let frame = 0;
+    const startThenFallBack = async () => {
+      await startRecordingRef.current();
+      frame = requestAnimationFrame(() => {
+        if (!dictationActiveRef.current) inputRef.current?.focus();
+      });
+    };
+    void startThenFallBack();
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const cancelRecording = useCallback(() => void cancelDictation(), [cancelDictation]);
   const insertRecording = useCallback(() => void insert(), [insert]);
   const retryRecording = useCallback(() => void retryFailedDictation(), [retryFailedDictation]);
@@ -123,7 +144,7 @@ export function QuoteReplyInput({
           multiline
           numberOfLines={1}
           initialValue=""
-          autoFocus
+          autoFocus={!startDictation}
           editable={!submitting && !dictation.active}
           submitBehavior="submit"
           onChangeText={handleChangeText}

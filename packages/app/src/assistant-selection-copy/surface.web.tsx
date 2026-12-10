@@ -16,6 +16,7 @@ import type { QuoteSelection, SubmitQuoteReply } from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import {
+  DICTATE_BUTTON_HALF_WIDTH,
   QUOTE_BAR_HALF_WIDTH,
   REACT_BAR_HALF_WIDTH,
   SELECTION_BAR_HEIGHT,
@@ -77,6 +78,8 @@ interface QuoteDraft {
   highlight: string;
   left: number;
   top: number;
+  /** Opened from the bar's mic: the reply input starts recording at once. */
+  dictate: boolean;
 }
 
 /** Where the reply input goes for `range`, relative to `host`; null when the span has no line boxes. */
@@ -92,6 +95,7 @@ function draftPlacement(range: Range, host: HTMLElement): Pick<QuoteDraft, "left
 
 interface QuoteReplyInputProps {
   serverId: string;
+  startDictation: boolean;
   left: number;
   top: number;
   onSubmit: SubmitQuoteReply;
@@ -101,6 +105,7 @@ interface QuoteReplyInputProps {
 /** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
 function PositionedQuoteReplyInput({
   serverId,
+  startDictation,
   left,
   top,
   onSubmit,
@@ -140,6 +145,7 @@ function PositionedQuoteReplyInput({
     <View ref={wrapRef} style={[styles.quoteReply, { left, top }]}>
       <QuoteReplyInput
         serverId={serverId}
+        startDictation={startDictation}
         onSubmit={onSubmit}
         onCancel={onCancel}
         onKeyPress={handleKeyPress}
@@ -209,7 +215,9 @@ export function AssistantSelectionCopySurface({
           right: rect.right - box.left,
         },
         host: { width: box.width, height: box.height },
-        halfWidth: onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH,
+        halfWidth:
+          (onReact ? REACT_BAR_HALF_WIDTH : QUOTE_BAR_HALF_WIDTH) +
+          (onQuote ? DICTATE_BUTTON_HALF_WIDTH : 0),
         barHeight: SELECTION_BAR_HEIGHT,
         above: SELECTION_BAR_CLEARANCE,
         below: 4,
@@ -264,21 +272,32 @@ export function AssistantSelectionCopySurface({
 
   // Quote opens the reply input at the span. The span is kept as a live range, so the highlight and
   // the input follow it; the native selection is dropped in favour of that highlight.
-  const handleQuote = useCallback(() => {
-    if (!anchor || !onQuote) return;
-    const host = hostRef.current as unknown as HTMLElement | null;
-    const selection = window.getSelection();
-    const range =
-      selection && selection.rangeCount === 1 ? selection.getRangeAt(0).cloneRange() : null;
-    const placement = host && range ? draftPlacement(range, host) : null;
-    selection?.removeAllRanges();
-    setAnchor(null);
-    if (!range || !placement) {
-      onQuote(anchor.markdown);
-      return;
-    }
-    setDraft({ markdown: anchor.markdown, range, highlight: highlightName, ...placement });
-  }, [anchor, onQuote, highlightName]);
+  const openDraft = useCallback(
+    (dictate: boolean) => {
+      if (!anchor || !onQuote) return;
+      const host = hostRef.current as unknown as HTMLElement | null;
+      const selection = window.getSelection();
+      const range =
+        selection && selection.rangeCount === 1 ? selection.getRangeAt(0).cloneRange() : null;
+      const placement = host && range ? draftPlacement(range, host) : null;
+      selection?.removeAllRanges();
+      setAnchor(null);
+      if (!range || !placement) {
+        onQuote(anchor.markdown);
+        return;
+      }
+      setDraft({
+        markdown: anchor.markdown,
+        range,
+        highlight: highlightName,
+        ...placement,
+        dictate,
+      });
+    },
+    [anchor, onQuote, highlightName],
+  );
+  const handleQuote = useCallback(() => openDraft(false), [openDraft]);
+  const handleDictate = useCallback(() => openDraft(true), [openDraft]);
 
   const draftRange = draft?.range;
   const draftHighlight = draft?.highlight;
@@ -347,6 +366,7 @@ export function AssistantSelectionCopySurface({
               serverId={serverId}
               left={draft.left}
               top={draft.top}
+              startDictation={draft.dictate}
               onSubmit={submitDraft}
               onCancel={cancelDraft}
             />
@@ -357,6 +377,7 @@ export function AssistantSelectionCopySurface({
             <SelectionActionBar
               onQuote={onQuote ? handleQuote : undefined}
               onReact={onReact && anchor.messageId ? handleReact : undefined}
+              onDictate={onQuote ? handleDictate : undefined}
             />
           </div>
         ) : null}

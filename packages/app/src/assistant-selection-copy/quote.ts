@@ -157,15 +157,22 @@ export function occurrenceAtOffset(
 export interface QuoteDraft {
   messageId: string;
   markdown: string;
+  /** Opened from the bar's mic: the reply input starts recording at once. */
+  dictate?: boolean;
 }
 
 /** The draft a quote of `markdown` in the message `messageId` opens; null for an empty selection. */
-export function openQuoteDraft(markdown: string, messageId: string): QuoteDraft | null {
-  return formatQuote(markdown) ? { messageId, markdown } : null;
+export function openQuoteDraft(
+  markdown: string,
+  messageId: string,
+  dictate = false,
+): QuoteDraft | null {
+  if (!formatQuote(markdown)) return null;
+  return dictate ? { messageId, markdown, dictate } : { messageId, markdown };
 }
 
 export type QuoteDraftAction =
-  | { type: "open"; markdown: string; messageId: string }
+  | { type: "open"; markdown: string; messageId: string; dictate?: boolean }
   /** A tap outside the draft's input, or the chat list starting to scroll. Appends nothing. */
   | { type: "close" }
   | { type: "submitted"; draft: QuoteDraft };
@@ -175,7 +182,9 @@ export function reduceQuoteDraft(
   draft: QuoteDraft | null,
   action: QuoteDraftAction,
 ): QuoteDraft | null {
-  if (action.type === "open") return openQuoteDraft(action.markdown, action.messageId);
+  if (action.type === "open") {
+    return openQuoteDraft(action.markdown, action.messageId, action.dictate);
+  }
   if (action.type === "submitted" && action.draft !== draft) return draft;
   return null;
 }

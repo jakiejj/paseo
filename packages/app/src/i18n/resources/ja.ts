@@ -388,6 +388,7 @@ export const ja: TranslationResources = {
       copyQuote: "引用をコピー",
       quote: "引用",
       quoteReplyPlaceholder: "引用への返信",
+      dictateQuoteReply: "引用への返信を音声入力",
       showReactionQuote: "{{reactions}} の引用を表示",
       viewQuotedReply: "引用した返信を表示",
       quoteRepliesTitle: "あなたの返信",
