@@ -100,6 +100,66 @@ describe("RustAgentExtras", () => {
     expect(extras.get("a1").pendingPermissions).toEqual([]);
   });
 
+  const permission = (agentId: string): WirePendingPermission => ({
+    agent_id: agentId,
+    request_id: "request-" + agentId,
+    item_id: "item-" + agentId,
+    title: "Review changes",
+    created_at: 4,
+    options: [{ id: "yes", kind: "allow_once", name: "Allow" }],
+  });
+
+  it("shows an approval while another pending agent's timeline is still loading", async () => {
+    const delayed = Promise.withResolvers<unknown>();
+    const fake = createSource({
+      "provider.list": () => [],
+      "agent.permissions": () => [permission("a1"), permission("a2")],
+      "agent.timeline.page": (params) =>
+        (params as { id: string }).id === "a2" ? delayed.promise : { items: [], has_more: false },
+    });
+    extras = new RustAgentExtras(fake.source, () => {});
+    extras.sync(agents(wireAgent("a1"), wireAgent("a2")));
+    await settle();
+    expect(extras.get("a1").pendingPermissions.map((request) => request.id)).toEqual([
+      "request-a1",
+    ]);
+    delayed.resolve(null);
+  });
+
+  it("refreshes cards when permission attention changes without an agent upsert", async () => {
+    let pending: WirePendingPermission[] = [];
+    const fake = createSource({ "provider.list": () => [], "agent.permissions": () => pending });
+    extras = new RustAgentExtras(fake.source, () => {});
+    const directory = agents(wireAgent("a1"));
+    extras.sync(directory);
+    await settle();
+
+    pending = [permission("a1")];
+    const attention = new Map([
+      [
+        "attention",
+        {
+          id: "attention",
+          target: "a1",
+          kind: "permission_pending",
+          title: "Review changes",
+          workspace_id: "w1",
+          created_at: 4,
+        },
+      ],
+    ]);
+    extras.sync(directory, attention);
+    await settle();
+    expect(extras.get("a1").pendingPermissions.map((request) => request.id)).toEqual([
+      "request-a1",
+    ]);
+
+    pending = [];
+    extras.sync(directory, new Map());
+    await settle();
+    expect(extras.get("a1").pendingPermissions).toEqual([]);
+  });
+
   it("dates an open turn from the status change and forgets it when the turn ends", () => {
     const fake = createSource({ "provider.list": () => [], "agent.permissions": () => [] });
     extras = new RustAgentExtras(fake.source, () => {});

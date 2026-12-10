@@ -12,9 +12,9 @@ import {
   wireTimelinePage,
   type WireAgent,
   type WireAgentOption,
+  type WireAttention,
   type WireChoice,
   type WirePendingPermission,
-  type WireTimelineItem,
 } from "@/subscriptions/wire";
 import type { AgentExtras } from "@/view-models/agent";
 import { toPermissionRequest } from "@/view-models/permission";
@@ -27,8 +27,30 @@ function isTurnOpen(agent: WireAgent): boolean {
   return agent.status === "running" || agent.status === "blocked";
 }
 
+interface PermissionCard {
+  row: WirePendingPermission;
+  request: AgentPermissionRequest;
+}
+
+function permissionAttentionChanged(
+  before: Collection<WireAttention> | undefined,
+  after: Collection<WireAttention> | undefined,
+): boolean {
+  if (before === after) return false;
+  const pending = (item: WireAttention) => item.kind === "permission_pending";
+  return (
+    Array.from(after?.values() ?? []).some(
+      (item) => pending(item) && before?.get(item.id) !== item,
+    ) ||
+    Array.from(before?.values() ?? []).some(
+      (item) => pending(item) && after?.get(item.id)?.kind !== "permission_pending",
+    )
+  );
+}
+
 export class RustAgentExtras {
   private agents: Collection<WireAgent> | null = null;
+  private attention?: Collection<WireAttention>;
   /** Pending permission cards by agent id, then request id, from `agent.permissions`. */
   private permissions = new Map<string, Map<string, AgentPermissionRequest>>();
   /** The `agent.permissions` refetch in flight, and whether another is wanted after it. */
@@ -68,11 +90,19 @@ export class RustAgentExtras {
   }
 
   /**
-   * Follows a new `agents` value: times turns and refetches permissions when one may have been raised or answered.
+   * Times turns and refetches cards when agents or permission attention change.
    */
-  sync(agents: Collection<WireAgent>): void {
-    if (this.disposed || agents === this.agents) return;
+  sync(agents: Collection<WireAgent>, attention?: Collection<WireAttention>): void {
+    if (this.disposed) return;
+    const attentionChanged = permissionAttentionChanged(this.attention, attention);
+    this.attention = attention;
+    const agentsChanged = this.syncAgents(agents);
+    if (attentionChanged || agentsChanged) void this.refreshPermissions();
+  }
+
+  private syncAgents(agents: Collection<WireAgent>): boolean {
     const prev = this.agents;
+    if (agents === prev) return false;
     this.agents = agents;
     if (!this.providerModes) this.loadProviders();
     let refetch = prev === null;
@@ -99,7 +129,7 @@ export class RustAgentExtras {
       this.turnStarts.delete(id);
       this.cache.delete(id);
     }
-    if (refetch) void this.refreshPermissions();
+    return refetch;
   }
 
   get(agentId: string): AgentExtras {
@@ -197,7 +227,7 @@ export class RustAgentExtras {
           .array()
           .safeParse(await this.source.call("agent.permissions", {}));
         if (!parsed.success || this.disposed) return;
-        this.applyPermissions(parsed.data, await this.permissionItems(parsed.data));
+        this.applyPermissions(parsed.data);
       } while (this.permissionsDirty && !this.disposed);
     };
     this.permissionsLoad = load()
@@ -208,45 +238,22 @@ export class RustAgentExtras {
     return this.permissionsLoad;
   }
 
-  /**
-   * The timeline items of permissions not seen before, from each agent's latest
-   * `agent.timeline.page`, keyed by item id and by `<agent>/<tool call id>`. A request raised
-   * further back shows with only its title and options.
-   */
-  private async permissionItems(
-    rows: WirePendingPermission[],
-  ): Promise<Map<string, WireTimelineItem>> {
-    const found = new Map<string, WireTimelineItem>();
-    const fresh = rows.filter((row) => !this.permissions.get(row.agent_id)?.has(row.request_id));
-    const agentIds = new Set(fresh.map((row) => row.agent_id));
-    await Promise.all(
-      Array.from(agentIds, async (id) => {
-        const page = wireTimelinePage.safeParse(
-          await this.source.call("agent.timeline.page", { id }).catch(() => null),
-        );
-        for (const item of page.success ? page.data.items : []) {
-          found.set(item.id, item);
-          const callId = item.kind === "tool_call" ? item.data.tool_call_id : undefined;
-          if (typeof callId === "string") found.set(`${id}/${callId}`, item);
-        }
-      }),
-    );
-    return found;
-  }
-
-  private applyPermissions(
-    rows: WirePendingPermission[],
-    items: Map<string, WireTimelineItem>,
-  ): void {
+  /** Show the approval from its row first. Timeline details can arrive independently. */
+  private applyPermissions(rows: WirePendingPermission[]): void {
     const next = new Map<string, Map<string, AgentPermissionRequest>>();
+    const fresh = new Map<string, PermissionCard[]>();
     for (const row of rows) {
       const known = this.permissions.get(row.agent_id)?.get(row.request_id);
       const provider = this.agents?.get(row.agent_id)?.provider ?? "unknown";
-      const tool = row.tool_call_id ? items.get(`${row.agent_id}/${row.tool_call_id}`) : undefined;
-      const request = known ?? toPermissionRequest(row, provider, items.get(row.item_id), tool);
+      const request = known ?? toPermissionRequest(row, provider);
       let byId = next.get(row.agent_id);
       if (!byId) next.set(row.agent_id, (byId = new Map()));
       byId.set(row.request_id, request);
+      if (!known) {
+        let cards = fresh.get(row.agent_id);
+        if (!cards) fresh.set(row.agent_id, (cards = []));
+        cards.push({ row, request });
+      }
     }
     const touched = new Set<string>();
     for (const id of new Set([...next.keys(), ...this.permissions.keys()])) {
@@ -261,5 +268,28 @@ export class RustAgentExtras {
     }
     this.permissions = next;
     if (touched.size > 0) this.changed(touched);
+    for (const [id, cards] of fresh) void this.enrichPermissions(id, cards).catch(() => {});
+  }
+
+  private async enrichPermissions(id: string, cards: PermissionCard[]): Promise<void> {
+    const result = wireTimelinePage.safeParse(
+      await this.source.call("agent.timeline.page", { id }),
+    );
+    const pending = this.permissions.get(id);
+    if (!result.success || this.disposed || !pending) return;
+    let changed = false;
+    for (const { row, request } of cards) {
+      if (pending.get(row.request_id) !== request) continue;
+      const item = result.data.items.find((entry) => entry.id === row.item_id);
+      const tool = row.tool_call_id
+        ? result.data.items.find(
+            (entry) => entry.kind === "tool_call" && entry.data.tool_call_id === row.tool_call_id,
+          )
+        : undefined;
+      if (!item && !tool) continue;
+      pending.set(row.request_id, toPermissionRequest(row, request.provider, item, tool));
+      changed = true;
+    }
+    if (changed) this.changed([id]);
   }
 }

@@ -119,7 +119,7 @@ class StoreAgentFeed implements AgentFeed {
     const workspaces = read(workspacesTopic);
     const projects = read(projectsTopic);
     if (!agents || !attention || !workspaces || !projects) return null;
-    this.extras?.sync(agents);
+    this.extras?.sync(agents, attention);
     const turnStarts = this.readTurnStarts(agents);
     const values = [agents, attention, workspaces, projects, ...turnStarts];
     if (
