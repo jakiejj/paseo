@@ -765,17 +765,17 @@ export interface Methods {
     params: T.Empty;
     result: T.SkillsStatus;
   };
-  /** Delete a local speech model (not supported) */
+  /** Delete a local speech model voice mode does not use */
   "speech.local_models.delete": {
     params: T.SpeechLocalModelsDeleteParams;
     result: T.Done;
   };
-  /** Download a local speech model (not supported) */
+  /** Start downloading a local speech model; answers once it starts, list shows progress */
   "speech.local_models.download": {
     params: T.SpeechLocalModelsDeleteParams;
     result: T.Done;
   };
-  /** Local speech models; none are built in */
+  /** Local speech models, their install state, and which ones voice mode uses */
   "speech.local_models.list": {
     params: T.Empty;
     result: unknown;
@@ -1306,9 +1306,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "skill.list": { perm: "client", mcp: false, doc: "Installable skills, the selection and each skill's install state" },
   "skill.select": { perm: "client", mcp: false, doc: "Save which skills to install ({mode:\"all\"} or {mode:\"custom\",skills}) and install them; deselected ones are removed" },
   "skill.uninstall": { perm: "client", mcp: false, doc: "Remove every skill Paseo installed and clear the selection" },
-  "speech.local_models.delete": { perm: "client", mcp: false, doc: "Delete a local speech model (not supported)" },
-  "speech.local_models.download": { perm: "client", mcp: false, doc: "Download a local speech model (not supported)" },
-  "speech.local_models.list": { perm: "client", mcp: false, doc: "Local speech models; none are built in" },
+  "speech.local_models.delete": { perm: "client", mcp: false, doc: "Delete a local speech model voice mode does not use" },
+  "speech.local_models.download": { perm: "client", mcp: false, doc: "Start downloading a local speech model; answers once it starts, list shows progress" },
+  "speech.local_models.list": { perm: "client", mcp: false, doc: "Local speech models, their install state, and which ones voice mode uses" },
   "speech.readiness": { perm: "client", mcp: false, doc: "Whether voice mode and dictation can run now, and why not" },
   "speech.settings.get": { perm: "client", mcp: false, doc: "Speech settings as config.json `features` carries them, and which come from the environment" },
   "speech.settings.patch": { perm: "client", mcp: false, doc: "Change speech settings; answers like speech.settings.get" },

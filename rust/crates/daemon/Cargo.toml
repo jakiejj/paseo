@@ -19,6 +19,7 @@ paseo-agents.workspace = true
 paseo-jj.workspace = true
 paseo-plugin.workspace = true
 paseo-plugins.workspace = true
+paseo-speech-local = { workspace = true, features = ["native"] }
 # Optional feature crates: each sits behind the Cargo feature of the same
 # name (see [features] and README "Smaller builds").
 paseo-cluster = { workspace = true, optional = true }

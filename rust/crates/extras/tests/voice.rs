@@ -1,6 +1,9 @@
-//! Voice mode end to end over a WebSocket: the built-in speech engines (`openai` against a mock
-//! OpenAI audio API, `local` turn detection on synthesized audio), a fake agent, the `speak` tool
-//! and barge-in.
+//! Voice mode end to end over a WebSocket: the built-in `openai` engine against a mock OpenAI
+//! audio API, a stand-in `local` turn detector on synthesized audio, a fake agent, the `speak`
+//! tool and barge-in; and the built-in `local` engine's model readiness and downloads.
+
+#[path = "support/energy_vad.rs"]
+mod energy_vad;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,6 +15,7 @@ use paseo_core::client::{CallEvent, Client};
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiError, Caller, Ctx, MethodOpts};
+use paseo_plugin::SpeechEngine;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -69,11 +73,30 @@ async fn daemon(agent: Agent) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     host(Some(agent), None).await
 }
 
+/// `openai` from the built-in speech plugin, and the stand-in `local` turn detector.
+fn test_engines() -> Vec<Arc<dyn SpeechEngine>> {
+    let http = reqwest::Client::new();
+    vec![
+        Arc::new(paseo_plugins::builtin::speech::openai::OpenAiEngine::new(
+            http,
+        )),
+        Arc::new(energy_vad::LocalEngine),
+    ]
+}
+
 /// A daemon as [`daemon`]; with `cluster_name`, also a cluster host (`paseo-cluster`) of that
 /// name; without `agent`, no `agent.*` methods.
 async fn host(
     agent: Option<Agent>,
     cluster_name: Option<&str>,
+) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
+    host_with(agent, cluster_name, test_engines()).await
+}
+
+async fn host_with(
+    agent: Option<Agent>,
+    cluster_name: Option<&str>,
+    engines: Vec<Arc<dyn SpeechEngine>>,
 ) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     let dir = tempfile::tempdir()?;
     std::fs::write(
@@ -87,9 +110,8 @@ async fn host(
     }
     let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
     paseo_core::secrets::use_sqlite(&ctx);
-    ctx.services.put(Arc::new(paseo_plugin::SpeechEngines(
-        paseo_plugins::builtin::speech::plugin().speech_engines(),
-    )));
+    ctx.services
+        .put(Arc::new(paseo_plugin::SpeechEngines(engines)));
     let mut reg = ctx.new_registry();
     if cluster_name.is_some() {
         paseo_cluster::init(&ctx, &mut reg).await?;
@@ -198,7 +220,15 @@ async fn next_event(
     rx: &mut mpsc::UnboundedReceiver<CallEvent>,
     name: &str,
 ) -> anyhow::Result<Value> {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    next_event_within(rx, name, Duration::from_secs(5)).await
+}
+
+async fn next_event_within(
+    rx: &mut mpsc::UnboundedReceiver<CallEvent>,
+    name: &str,
+    budget: Duration,
+) -> anyhow::Result<Value> {
+    tokio::time::timeout(budget, async {
         while let Some(e) = rx.recv().await {
             if e.event == name {
                 return Ok(e.data);
@@ -594,5 +624,348 @@ async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
     assert_eq!(r, json!({"ok": true}));
     a.cancel.cancel();
     b.cancel.cancel();
+    Ok(())
+}
+
+/// A daemon whose `local` engine is the built-in one, downloading from `archives`. The speech
+/// worker never starts: these checks need no model to run.
+async fn local_host(archives: &str) -> anyhow::Result<(tempfile::TempDir, Ctx, Arc<Client>)> {
+    let models = tempfile::tempdir()?;
+    let library = paseo_speech_local::ModelLibrary::with_base_url(
+        models.path().to_path_buf(),
+        reqwest::Client::new(),
+        archives.to_string(),
+    );
+    let worker = paseo_speech_local::WorkerCommand {
+        program: "/nonexistent/paseo-speech-worker".into(),
+        args: Vec::new(),
+    };
+    let local = paseo_plugins::builtin::speech::local::LocalEngine::new(
+        paseo_speech_local::LocalSpeech::new(library, worker),
+    );
+    let engines: Vec<Arc<dyn SpeechEngine>> = vec![Arc::new(local)];
+    let agent: Agent = Arc::new(Mutex::new(FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    }));
+    let (dir, ctx) = host_with(Some(agent), None, engines).await?;
+    // The models directory lives as long as the daemon's.
+    std::mem::forget(models);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let client = Arc::new(Client::connect(&format!("ws://{addr}/ws"), &token).await?);
+    Ok((dir, ctx, client))
+}
+
+/// Serves junk for every archive once `open` is set, so downloads hang until then and then fail.
+async fn archive_server() -> anyhow::Result<(String, tokio::sync::watch::Sender<bool>)> {
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let app = axum::Router::new().fallback(move || {
+        let mut gate = gate.clone();
+        async move {
+            let _ = gate.wait_for(|open| *open).await;
+            "not a model archive"
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((format!("http://{addr}"), open))
+}
+
+#[tokio::test]
+async fn local_speech_is_the_default_and_downloads_its_models() -> anyhow::Result<()> {
+    let (archives, open) = archive_server().await?;
+    let (_dir, _ctx, client) = local_host(&archives).await?;
+    const STT: &str = "parakeet-tdt-0.6b-v2-int8";
+    const TTS: &str = "kokoro-en-v0_19";
+
+    // Voice mode off: no model is needed.
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["requiredLocalModelIds"], json!([]));
+    assert_eq!(r["voiceFeature"]["reasonCode"], "ready");
+    let list = client
+        .call("speech.local_models.list", json!({}), None)
+        .await?;
+    let models = list["models"].as_array().cloned().unwrap_or_default();
+    assert_eq!(models.len(), 19);
+    let stt = models
+        .iter()
+        .find(|m| m["id"] == STT)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(stt["kind"], "stt");
+    assert_eq!(stt["isDefault"], true);
+    assert_eq!(stt["inUse"], false);
+    assert_eq!(stt["status"], "not_installed");
+    assert_eq!(stt["downloadSizeBytes"], 482_440_461u64);
+
+    // On with the defaults: every part is `local`, and its models download in the background.
+    let s = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"enabled": true}}}),
+            None,
+        )
+        .await?;
+    assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "local");
+    assert_eq!(s["features"]["voiceMode"]["tts"]["provider"], "local");
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["requiredLocalModelIds"], json!([STT, TTS]));
+    assert_eq!(r["missingLocalModelIds"], json!([STT, TTS]));
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "ready");
+    assert_eq!(
+        r["voiceFeature"]["reasonCode"], "model_download_in_progress",
+        "{r}"
+    );
+    assert_eq!(r["voiceFeature"]["retryable"], true);
+    assert_eq!(r["download"]["inProgress"], true);
+    let e = client
+        .call("voice.start", json!({"agent": AGENT}), None)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("voice.start ran without its models"))?;
+    assert_eq!(e.code, "failed_precondition");
+    let data = e.data.unwrap_or_default();
+    assert_eq!(data["reasonCode"], "model_download_in_progress");
+    assert_eq!(data["missingModelIds"], json!([STT, TTS]));
+    let list = client
+        .call("speech.local_models.list", json!({}), None)
+        .await?;
+    let stt = list["models"]
+        .as_array()
+        .and_then(|m| m.iter().find(|m| m["id"] == STT).cloned())
+        .unwrap_or_default();
+    assert_eq!(stt["inUse"], true);
+    assert_eq!(stt["status"], "downloading");
+
+    // A model in use cannot be deleted.
+    let e = client
+        .call("speech.local_models.delete", json!({"modelId": TTS}), None)
+        .await
+        .err()
+        .map(|e| e.message);
+    assert_eq!(
+        e.as_deref(),
+        Some(
+            "kokoro-en-v0_19 is selected for dictation or voice mode. Choose another model first."
+        )
+    );
+
+    // The archive is not the catalog's: the download fails, and readiness says so.
+    open.send_replace(true);
+    let mut r = Value::Null;
+    for _ in 0..200 {
+        r = client.call("speech.readiness", json!({}), None).await?;
+        if r["download"]["inProgress"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        r["voiceFeature"]["reasonCode"], "model_download_failed",
+        "{r}"
+    );
+    assert!(
+        r["voiceFeature"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Model archive size mismatch")),
+        "{r}"
+    );
+    assert_eq!(r["voiceFeature"]["missingModelIds"], json!([STT, TTS]));
+
+    // Model ids are checked against the catalog.
+    let e = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"stt": {"model": "nope"}}}}),
+            None,
+        )
+        .await
+        .err()
+        .map(|e| e.message);
+    assert_eq!(
+        e.as_deref(),
+        Some("Unknown local speech-to-text model: nope")
+    );
+    // Picking another model clears the failure and fetches the new selection.
+    client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"stt": {"model": "whisper-tiny-en"}}}}),
+            None,
+        )
+        .await?;
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["requiredLocalModelIds"], json!(["whisper-tiny-en", TTS]));
+
+    // A download asked for directly answers at once; the list follows it.
+    client
+        .call(
+            "speech.local_models.download",
+            json!({"modelId": "piper-de-thorsten"}),
+            None,
+        )
+        .await?;
+    let mut status = Value::Null;
+    for _ in 0..200 {
+        let list = client
+            .call("speech.local_models.list", json!({}), None)
+            .await?;
+        status = list["models"]
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["id"] == "piper-de-thorsten").cloned())
+            .unwrap_or_default();
+        if status["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(status["status"], "failed", "{status}");
+    assert_eq!(status["inUse"], false);
+    client
+        .call(
+            "speech.local_models.delete",
+            json!({"modelId": "piper-de-thorsten"}),
+            None,
+        )
+        .await?;
+    let e = client
+        .call(
+            "speech.local_models.download",
+            json!({"modelId": "nope"}),
+            None,
+        )
+        .await
+        .err()
+        .map(|e| e.message);
+    assert_eq!(e.as_deref(), Some("Unknown local speech model: nope"));
+    Ok(())
+}
+
+/// Voice mode on the built-in `local` engine with real models in the speech worker: Piper's
+/// spoken sentence goes in as microphone audio, Silero finds the turn, Whisper transcribes it for
+/// the agent, and the agent's `speak` comes back as Piper audio. Needs the models in
+/// `PASEO_TEST_SPEECH_MODELS` (see `paseo-speech-local`'s worker test, which downloads them) and
+/// the worker binary in `PASEO_SPEECH_WORKER` (`target/debug/paseo-speech-worker`).
+#[tokio::test]
+async fn voice_mode_on_local_models() -> anyhow::Result<()> {
+    let (Some(models), Some(worker)) = (
+        std::env::var_os("PASEO_TEST_SPEECH_MODELS"),
+        std::env::var_os("PASEO_SPEECH_WORKER"),
+    ) else {
+        eprintln!("PASEO_TEST_SPEECH_MODELS or PASEO_SPEECH_WORKER is not set; skipping");
+        return Ok(());
+    };
+    const STT: &str = "whisper-tiny-en";
+    const TTS: &str = "piper-en-us-libritts-r";
+    // Models load in the worker, and a busy machine slows that.
+    const SLOW: Duration = Duration::from_secs(60);
+    let library = paseo_speech_local::ModelLibrary::new(models.into(), reqwest::Client::new());
+    let speech = paseo_speech_local::LocalSpeech::new(
+        library,
+        paseo_speech_local::WorkerCommand {
+            program: worker.into(),
+            args: Vec::new(),
+        },
+    );
+    let local = paseo_plugins::builtin::speech::local::LocalEngine::new(speech.clone());
+    let agent: Agent = Arc::new(Mutex::new(FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    }));
+    let (_dir, ctx) = host_with(Some(agent.clone()), None, vec![Arc::new(local)]).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let client = Arc::new(Client::connect(&format!("ws://{addr}/ws"), &token).await?);
+    client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"voiceMode": {"enabled": true,
+                "stt": {"model": STT}, "tts": {"model": TTS}}}}),
+            None,
+        )
+        .await?;
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["voiceFeature"]["reasonCode"], "ready", "{r}");
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "ready", "{r}");
+
+    // The microphone audio: Piper's sentence at 16 kHz between silences.
+    let (pcm, rate) = speech
+        .synthesize(TTS, "Please open the readme file.", 0, 1.0)
+        .await?;
+    let said: Vec<i16> = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    let n = (said.len() as u64 * u64::from(RATE) / u64::from(rate)) as usize;
+    let mut audio: Vec<u8> = vec![0; 16_000];
+    audio.extend((0..n).flat_map(|i| {
+        let src = (i as u64 * u64::from(rate) / u64::from(RATE)) as usize;
+        said[src.min(said.len() - 1)].to_le_bytes()
+    }));
+    audio.extend(vec![0u8; 64_000]);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let c = client.clone();
+    tokio::spawn(async move {
+        c.call_with_events("voice.start", json!({"agent": AGENT}), None, tx)
+            .await
+    });
+    let started = next_event_within(&mut rx, "started", SLOW).await?;
+    let session = started["session"].clone();
+    let channel = started["channel"]
+        .as_u64()
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or_else(|| anyhow::anyhow!("no channel"))?;
+    upload(&client, channel, &audio).await?;
+    assert_eq!(
+        next_event_within(&mut rx, "voice_input_state", SLOW).await?,
+        json!({"isSpeaking": true})
+    );
+    let t = tokio::time::timeout(SLOW, async {
+        loop {
+            let t = next_event_within(&mut rx, "transcription_result", SLOW).await?;
+            if t["text"] != "" {
+                return anyhow::Ok(t);
+            }
+        }
+    })
+    .await??;
+    let text = t["text"].as_str().unwrap_or_default().to_lowercase();
+    assert!(text.contains("readme") || text.contains("read me"), "{t}");
+
+    // The reply in the local voice.
+    let c = ctx.clone();
+    let speak = tokio::spawn(async move {
+        c.call(
+            &agent_caller(),
+            None,
+            "voice.speak",
+            json!({"text": "Opening it now."}),
+        )
+        .await
+    });
+    let out = next_event_within(&mut rx, "audio_output", SLOW).await?;
+    assert!(
+        out["format"]
+            .as_str()
+            .is_some_and(|f| f.starts_with("pcm;rate=")),
+        "{out}"
+    );
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": out["id"]}),
+            None,
+        )
+        .await?;
+    assert_eq!(speak.await??, json!({"ok": true}));
     Ok(())
 }

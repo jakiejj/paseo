@@ -1,14 +1,11 @@
-//! The `local` engine's turn detection. The boundary state machine is the TS
-//! `SherpaSileroVadSession` one (`silero-vad-session.ts`): speech has to last `CONFIRM_MS` before
-//! `speech_started`, and silence `SILENCE_MS` before `speech_stopped`. Each 512-sample window is
-//! voiced when its RMS level clears both an absolute floor and a multiple of the tracked noise
-//! level, which stands in for the Silero probability.
+//! A stand-in `local` turn detector for voice mode tests: the Silero boundary state machine over an
+//! energy detector, so tests can drive turns with synthesized tones and no speech worker.
 
 use std::sync::Arc;
 
 use paseo_plugin::{SpeechEngine, SpeechSite, TurnDetection, TurnDetector, TurnEvent};
 
-pub const SAMPLE_RATE: u32 = 16_000;
+const SAMPLE_RATE: u32 = 16_000;
 const WINDOW: usize = 512;
 const CONFIRM_MS: f64 = 800.0;
 const SILENCE_MS: f64 = 1000.0;
@@ -20,6 +17,7 @@ const NOISE_RATIO: f64 = 3.0;
 const NOISE_FALL: f64 = 0.2;
 const NOISE_RISE: f64 = 0.01;
 
+/// Only turn detection; speech-to-text and text-to-speech come from `openai` in these tests.
 pub struct LocalEngine;
 
 impl SpeechEngine for LocalEngine {
@@ -32,8 +30,9 @@ impl SpeechEngine for LocalEngine {
     }
 }
 
-pub struct EnergyVad;
+struct EnergyVad;
 
+#[async_trait::async_trait]
 impl TurnDetector for EnergyVad {
     fn id(&self) -> &str {
         "local"
@@ -43,8 +42,8 @@ impl TurnDetector for EnergyVad {
         SAMPLE_RATE
     }
 
-    fn session(&self) -> Box<dyn TurnDetection> {
-        Box::new(EnergyVadSession::default())
+    async fn session(&self) -> anyhow::Result<Box<dyn TurnDetection>> {
+        Ok(Box::new(EnergyVadSession::default()))
     }
 }
 
@@ -57,7 +56,7 @@ enum Phase {
 }
 
 #[derive(Debug)]
-pub struct EnergyVadSession {
+struct EnergyVadSession {
     pending: Vec<i16>,
     noise: Option<f64>,
     phase: Phase,
@@ -142,8 +141,9 @@ impl EnergyVadSession {
     }
 }
 
+#[async_trait::async_trait]
 impl TurnDetection for EnergyVadSession {
-    fn push(&mut self, samples: &[i16]) -> Vec<TurnEvent> {
+    async fn push(&mut self, samples: &[i16]) -> anyhow::Result<Vec<TurnEvent>> {
         self.pending.extend_from_slice(samples);
         let mut events = Vec::new();
         let mut start = 0;
@@ -155,62 +155,12 @@ impl TurnDetection for EnergyVadSession {
             events.extend(self.step(detected));
         }
         self.pending.drain(..start);
-        events
+        Ok(events)
     }
 
-    fn reset(&mut self) {
+    async fn reset(&mut self) -> anyhow::Result<()> {
         self.pending.clear();
         self.phase = Phase::Idle;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tone(ms: u32, amplitude: f64) -> Vec<i16> {
-        let n = (SAMPLE_RATE * ms / 1000) as usize;
-        (0..n)
-            .map(|i| {
-                let t = i as f64 / f64::from(SAMPLE_RATE);
-                (amplitude * 32767.0 * (2.0 * std::f64::consts::PI * 220.0 * t).sin()) as i16
-            })
-            .collect()
-    }
-
-    #[test]
-    fn speech_needs_confirming_and_silence_ends_it() {
-        let mut s = EnergyVadSession::default();
-        assert!(s.push(&tone(500, 0.0005)).is_empty(), "background noise");
-        assert!(s.push(&tone(300, 0.3)).is_empty(), "too short to confirm");
-        assert!(s.push(&tone(500, 0.0005)).is_empty());
-        let started = s.push(&tone(1200, 0.3));
-        assert_eq!(started, vec![TurnEvent::SpeechStarted]);
-        assert!(
-            s.push(&tone(500, 0.0005)).is_empty(),
-            "a pause shorter than the silence"
-        );
-        assert!(s.push(&tone(400, 0.3)).is_empty(), "speech resumed");
-        assert_eq!(s.push(&tone(1300, 0.0005)), vec![TurnEvent::SpeechStopped]);
-    }
-
-    #[test]
-    fn steady_loud_noise_never_counts_as_speech_after_it_is_learned() {
-        let mut s = EnergyVadSession::default();
-        // Starts loud: the first window sets the noise level, so it is not 3x louder than itself.
-        assert!(s.push(&tone(3000, 0.05)).is_empty());
-    }
-
-    #[test]
-    fn pushes_carry_partial_windows_over() {
-        let mut s = EnergyVadSession::default();
-        let quiet = tone(200, 0.0005);
-        s.push(&quiet);
-        let loud = tone(1500, 0.3);
-        let mut events = Vec::new();
-        for chunk in loud.chunks(100) {
-            events.extend(s.push(chunk));
-        }
-        assert_eq!(events, vec![TurnEvent::SpeechStarted]);
+        Ok(())
     }
 }

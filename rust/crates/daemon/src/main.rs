@@ -169,6 +169,10 @@ enum Cmd {
         #[arg(long)]
         linger_ms: Option<u64>,
     },
+    /// The process that runs local speech models for voice mode (started by the daemon;
+    /// handled in `main` before the runtime starts).
+    #[command(hide = true)]
+    SpeechWorker,
     /// Report an agent CLI's state to the terminal it runs in:
     /// `paseo hooks <claude|codex|opencode> <event>`. Run by the hooks the
     /// daemon installs (`[terminals] agent_hooks`); always exits 0.
@@ -691,6 +695,14 @@ fn main() {
     // Invoked as an agent's `jj` or `git` shim (docs/jj.md): no runtime, no CLI.
     if let Some(code) = paseo_daemon::shim::dispatch() {
         std::process::exit(code);
+    }
+    // The speech worker (`paseo speech-worker`): stdio only, no runtime, no config.
+    if std::env::args().nth(1).as_deref() == Some("speech-worker") {
+        if let Err(e) = paseo_speech_local::worker::run() {
+            eprintln!("speech worker: {e:#}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1766,6 +1778,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         | Cmd::Debug { .. }
         | Cmd::PtyHolder { .. }
         | Cmd::Hooks { .. }
+        | Cmd::SpeechWorker
         | Cmd::Ls { .. }
         | Cmd::Run(_) => Output::Done,
     };

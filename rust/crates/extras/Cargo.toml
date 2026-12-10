@@ -25,6 +25,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 paseo-plugins.workspace = true
+paseo-speech-local.workspace = true
 axum.workspace = true
 tempfile.workspace = true
 paseo-cluster.workspace = true

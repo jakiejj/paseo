@@ -7,6 +7,10 @@
 //! the settings and asks it for that part. An engine that cannot serve a part with the given
 //! settings (no key, no model) answers `Ok(None)`, and voice mode reports that part unavailable.
 //! Audio in and out is PCM16 little-endian mono; the caller resamples to the rate a part asks for.
+//!
+//! An engine that runs downloaded models (the built-in `local` one) also answers
+//! [`SpeechEngine::models`] and [`SpeechEngine::model_for`]: voice mode then reports missing
+//! models, downloads them in the background, and serves `speech.local_models.*` from it.
 
 use std::sync::Arc;
 
@@ -31,6 +35,68 @@ pub trait SpeechEngine: Send + Sync {
     fn text_to_speech(&self, _site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TextToSpeech>>> {
         Ok(None)
     }
+
+    /// The downloadable models this engine runs, if it runs any.
+    fn models(&self) -> Option<Arc<dyn SpeechModels>> {
+        None
+    }
+
+    /// The model `part` would run with `site`, when it needs one from [`SpeechEngine::models`].
+    fn model_for(&self, _part: SpeechPart, _site: &SpeechSite) -> Option<String> {
+        None
+    }
+}
+
+/// The three parts of voice mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpeechPart {
+    TurnDetection,
+    SpeechToText,
+    TextToSpeech,
+}
+
+/// One downloadable model, as `speech.local_models.list` shows it (`LocalSpeechModel`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeechModel {
+    pub id: String,
+    /// [`SpeechPart::SpeechToText`] or [`SpeechPart::TextToSpeech`].
+    pub part: SpeechPart,
+    pub label: String,
+    pub description: String,
+    pub languages: Vec<String>,
+    pub download_size_bytes: u64,
+    /// The model a site uses when the settings name none.
+    pub is_default: bool,
+    pub state: ModelState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelState {
+    Installed,
+    NotInstalled,
+    Downloading {
+        received_bytes: u64,
+        total_bytes: u64,
+    },
+    Extracting,
+    Failed {
+        error: String,
+    },
+}
+
+/// An engine's models directory: what is installed, downloads and deletes.
+#[async_trait::async_trait]
+pub trait SpeechModels: Send + Sync {
+    /// Every model the engine can run, with its state.
+    async fn list(&self) -> Vec<SpeechModel>;
+    /// Whether `id` names a model for `part`.
+    fn knows(&self, part: SpeechPart, id: &str) -> bool;
+    /// The ids in `ids` that are not installed.
+    async fn missing(&self, ids: &[String]) -> Vec<String>;
+    /// Download and install `id`, or join its running download.
+    async fn download(&self, id: &str) -> anyhow::Result<()>;
+    /// Remove `id`. Refused while it downloads.
+    async fn delete(&self, id: &str) -> anyhow::Result<()>;
 }
 
 /// One settings site as the engine sees it: the stored fields (camelCase, as in config.json)
@@ -73,6 +139,10 @@ pub trait SpeechToText: Send + Sync {
     fn id(&self) -> &str;
     /// The PCM rate `transcribe` expects.
     fn sample_rate(&self) -> u32;
+    /// Load what `transcribe` needs, so the first utterance is not slowed by it.
+    async fn prepare(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Transcribe one utterance of PCM16LE mono at [`SpeechToText::sample_rate`].
     async fn transcribe(
         &self,
@@ -93,6 +163,10 @@ pub struct SpeechAudio {
 #[async_trait::async_trait]
 pub trait TextToSpeech: Send + Sync {
     fn id(&self) -> &str;
+    /// Load what `synthesize` needs, so the first reply is not slowed by it.
+    async fn prepare(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     async fn synthesize(&self, text: &str) -> anyhow::Result<SpeechAudio>;
 }
 
@@ -103,18 +177,20 @@ pub enum TurnEvent {
     SpeechStopped,
 }
 
+#[async_trait::async_trait]
 pub trait TurnDetector: Send + Sync {
     fn id(&self) -> &str;
     /// The PCM rate a session's `push` expects.
     fn sample_rate(&self) -> u32;
     /// A detector for one voice session.
-    fn session(&self) -> Box<dyn TurnDetection>;
+    async fn session(&self) -> anyhow::Result<Box<dyn TurnDetection>>;
 }
 
 /// Per-session voice activity state. `push` takes PCM16 samples at the detector's rate and
 /// returns the turn boundaries they crossed, in order.
+#[async_trait::async_trait]
 pub trait TurnDetection: Send {
-    fn push(&mut self, samples: &[i16]) -> Vec<TurnEvent>;
+    async fn push(&mut self, samples: &[i16]) -> anyhow::Result<Vec<TurnEvent>>;
     /// Forget the current turn (after speech stopped).
-    fn reset(&mut self);
+    async fn reset(&mut self) -> anyhow::Result<()>;
 }

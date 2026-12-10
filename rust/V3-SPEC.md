@@ -21,7 +21,7 @@ Rules carried over: no compatibility with Paseo (TS), every host in a cluster ru
 | W11 | Dropped features, decided again            | spec 5.1–5.3, 3.8b/c, 7.5, 7.6    | P3        |
 | W12 | Small items                                | various                           | as needed |
 
-Stays deferred past v3: Raft for the cluster record (V10's reason still holds), a native Claude adapter (its control protocol is undocumented), a plugin UI runtime (V11 hooks cover automation), and local speech models (7.3) unless W8 asks for offline use.
+Stays deferred past v3: Raft for the cluster record (V10's reason still holds), a native Claude adapter (its control protocol is undocumented), and a plugin UI runtime (V11 hooks cover automation).
 
 ---
 
@@ -125,7 +125,7 @@ The default is the agent's own provider, so summary seeds work for everyone with
 
 **Cost:** dictation ~2k Rust and app; voice mode another ~4k.
 
-**Status:** dictation is implemented for Paseo RS: `crates/extras/src/dictation.rs` accepts streamed audio, transcribes through the configured OpenAI-compatible endpoint (Groq by default), and can route a clip to a cluster host with a key; `rust/app-adapter` and the app hook provide the upload flow. Voice mode (7.2) is implemented at TS parity in `crates/extras/src/voice/` (`voice.*`, `speech.*` in API.md), with speech engines behind `paseo_plugin::SpeechEngine`: OpenAI-compatible speech-to-text and text-to-speech, and energy-based turn detection. Local speech models remain deferred.
+**Status:** dictation is implemented for Paseo RS: `crates/extras/src/dictation.rs` accepts streamed audio, transcribes through the configured OpenAI-compatible endpoint (Groq by default), and can route a clip to a cluster host with a key; `rust/app-adapter` and the app hook provide the upload flow. Voice mode (7.2) is implemented at TS parity in `crates/extras/src/voice/` (`voice.*`, `speech.*` in API.md), with speech engines behind `paseo_plugin::SpeechEngine`: the default `local` engine (Silero turn detection and the TS sherpa-onnx speech-to-text and text-to-speech models, downloaded on demand and run in the speech worker process) and the optional OpenAI-compatible one. Voice mode needs no key.
 
 ## W9. Desktop for Linux and Windows
 

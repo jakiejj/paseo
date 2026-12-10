@@ -32,7 +32,12 @@ const REAP_EVERY: Duration = Duration::from_secs(30);
 
 /// Load plugins, register methods, store services.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
-    init_with(ctx, reg, builtin::all(), external::Timeouts::default())
+    init_with(
+        ctx,
+        reg,
+        builtin::all(&ctx.config.home),
+        external::Timeouts::default(),
+    )
 }
 
 /// [`init`] with chosen built-ins and host timeouts (tests).

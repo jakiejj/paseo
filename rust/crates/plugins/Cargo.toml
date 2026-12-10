@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 paseo-core.workspace = true
 paseo-plugin.workspace = true
+paseo-speech-local.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true

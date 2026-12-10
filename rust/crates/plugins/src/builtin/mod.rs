@@ -9,11 +9,12 @@ pub mod claude_usage;
 pub mod codex_usage;
 pub mod speech;
 
-pub fn all() -> Vec<Arc<dyn Plugin>> {
+/// The built-ins; `home` is the daemon's home, where the speech plugin keeps its models.
+pub fn all(home: &std::path::Path) -> Vec<Arc<dyn Plugin>> {
     vec![
         claude_usage::plugin(),
         codex_usage::plugin(),
         antigravity::plugin(),
-        speech::plugin(),
+        speech::plugin(speech::models_dir(home), None),
     ]
 }

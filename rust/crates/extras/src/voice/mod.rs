@@ -25,7 +25,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use futures::StreamExt;
 use futures::stream::FuturesOrdered;
 use paseo_core::{ApiError, ApiResult, Caller, ConnHandle, Done, Empty, MethodOpts, Registry, Req};
-use paseo_plugin::{SpeechToText, TextToSpeech, Transcript, TurnDetector, TurnEvent};
+use paseo_plugin::{
+    ModelState, SpeechPart, SpeechToText, TextToSpeech, Transcript, TurnDetection, TurnEvent,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -419,7 +421,8 @@ impl Session {
 
 /// Engines one session runs with.
 struct Engines {
-    turn: Arc<dyn TurnDetector>,
+    detector: Box<dyn TurnDetection>,
+    detector_rate: u32,
     stt: Arc<dyn SpeechToText>,
     language: String,
 }
@@ -456,8 +459,11 @@ async fn run(
     engines: Engines,
     rate: u32,
 ) {
-    let mut detector = engines.turn.session();
-    let detector_rate = engines.turn.sample_rate();
+    let Engines {
+        mut detector,
+        detector_rate,
+        ..
+    } = engines;
     let preroll = rate as usize * PREROLL_MS / 1000;
     let max = rate as usize * MAX_UTTERANCE_SECONDS;
     let mut carry: Option<u8> = None;
@@ -482,7 +488,19 @@ async fn run(
                     .map(|b| i16::from_le_bytes(*b))
                     .collect();
                 audio.extend_from_slice(&samples);
-                for event in detector.push(&resample(&samples, rate, detector_rate)) {
+                let events = match detector.push(&resample(&samples, rate, detector_rate)).await {
+                    Ok(events) => events,
+                    Err(e) => {
+                        tracing::warn!(session = %s.id, "voice turn detection failed: {e:#}");
+                        s.emit(
+                            "activity_log",
+                            activity("error", &format!("Voice turn detection failed: {e:#}"), None),
+                        )
+                        .await;
+                        break;
+                    }
+                };
+                for event in events {
                     match event {
                         TurnEvent::SpeechStarted if !capturing => {
                             capturing = true;
@@ -490,7 +508,9 @@ async fn run(
                         }
                         TurnEvent::SpeechStopped if capturing => {
                             capturing = false;
-                            detector.reset();
+                            if let Err(e) = detector.reset().await {
+                                tracing::warn!(session = %s.id, "voice turn detection reset failed: {e:#}");
+                            }
                             let utterance = std::mem::take(&mut audio);
                             s.on_speech_stopped().await;
                             pending.push_back(transcribe(
@@ -636,18 +656,21 @@ impl Voice {
             .conn
             .clone()
             .ok_or_else(|| ApiError::bad_request("voice mode needs a WebSocket connection"))?;
-        let services = self.settings.services();
-        let state = self.settings.voice_readiness(&services);
-        let (Some(turn), Some(stt), Some(tts), true) =
-            (services.turn, services.stt, services.tts, state.available)
-        else {
-            return Err(
-                ApiError::failed_precondition(state.message.clone()).with_data(json!({
-                    "reasonCode": state.reason_code,
-                    "retryable": state.retryable,
-                    "missingModelIds": [],
-                })),
-            );
+        let readiness = self.settings.readiness(true).await;
+        self.settings.fetch_missing_models().await;
+        let refused = |state: &settings::State| {
+            ApiError::failed_precondition(state.message.clone()).with_data(json!({
+                "reasonCode": state.reason_code,
+                "retryable": state.retryable,
+                "missingModelIds": state.missing_model_ids,
+            }))
+        };
+        if let Some(state) = readiness.voice_unavailable() {
+            return Err(refused(state));
+        }
+        let services = readiness.services;
+        let (Some(turn), Some(stt), Some(tts)) = (services.turn, services.stt, services.tts) else {
+            return Err(refused(&readiness.voice));
         };
         let mime = p
             .mime
@@ -676,6 +699,26 @@ impl Voice {
                 )
                 .await?;
         }
+        // Load the models while the user starts talking (TS creates them with the session).
+        for (part, prepare) in [
+            ("speech-to-text", {
+                let stt = stt.clone();
+                tokio::spawn(async move { stt.prepare().await })
+            }),
+            ("text-to-speech", {
+                let tts = tts.clone();
+                tokio::spawn(async move { tts.prepare().await })
+            }),
+        ] {
+            tokio::spawn(async move {
+                if let Ok(Err(e)) = prepare.await {
+                    tracing::warn!("voice {part} failed to load: {e:#}");
+                }
+            });
+        }
+        let detector = turn.session().await.map_err(|e| {
+            ApiError::unavailable(format!("Voice turn detection failed to start: {e:#}"))
+        })?;
         self.stop_overlapping(&conn, &p.agent);
         let (channel, rx) = conn.open_upload();
         let session = Arc::new(Session {
@@ -706,7 +749,8 @@ impl Voice {
             )
             .await;
         let engines = Engines {
-            turn,
+            detector,
+            detector_rate: turn.sample_rate(),
             stt,
             language: services.language,
         };
@@ -914,6 +958,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
             async move {
                 v.settings.patch(&p.patch).await?;
                 tracing::info!("speech settings changed");
+                v.settings.fetch_missing_models().await;
                 Ok(v.settings.read(k.dictation().is_some()))
             }
         },
@@ -932,40 +977,143 @@ pub fn register(reg: &mut Registry, deps: Deps) {
                     .await
                     .iter()
                     .any(|c| c == "dictation");
-                Ok(v.settings.readiness(dictation))
+                let r = v.settings.readiness(dictation).await;
+                v.settings.fetch_missing_models().await;
+                Ok(r.to_json())
             }
         },
     );
 
+    let v = voice.clone();
     reg.method(
         "speech.local_models.list",
-        MethodOpts::client("Local speech models; none are built in"),
-        |_req, _: Empty| async move { Ok(json!({"models": []})) },
+        MethodOpts::client(
+            "Local speech models, their install state, and which ones voice mode uses",
+        ),
+        move |_req, _: Empty| {
+            let v = v.clone();
+            async move {
+                let (sources, in_use) = v.settings.model_sources();
+                let mut models = Vec::new();
+                for source in sources {
+                    for m in source.list().await {
+                        models.push(model_json(&m, in_use.contains(&m.id)));
+                    }
+                }
+                Ok(json!({"models": models}))
+            }
+        },
     );
-    for (name, doc) in [
-        (
-            "speech.local_models.download",
-            "Download a local speech model (not supported)",
+
+    let v = voice.clone();
+    reg.method(
+        "speech.local_models.download",
+        MethodOpts::client(
+            "Start downloading a local speech model; answers once it starts, list shows progress",
         ),
-        (
-            "speech.local_models.delete",
-            "Delete a local speech model (not supported)",
-        ),
-    ] {
-        reg.method(
-            name,
-            MethodOpts::client(doc),
-            |_req, _: ModelParams| async move {
-                Err::<Done, _>(ApiError::unsupported(
-                    "Local speech models are not available on this host",
-                ))
-            },
-        );
+        move |_req, p: ModelParams| {
+            let v = v.clone();
+            async move {
+                let (sources, _) = v.settings.model_sources();
+                let source = sources
+                    .into_iter()
+                    .find(|s| {
+                        s.knows(SpeechPart::SpeechToText, &p.model_id)
+                            || s.knows(SpeechPart::TextToSpeech, &p.model_id)
+                    })
+                    .ok_or_else(|| {
+                        ApiError::bad_request(format!(
+                            "Unknown local speech model: {}",
+                            p.model_id
+                        ))
+                    })?;
+                let settings = v.settings.clone();
+                tokio::spawn(async move {
+                    match source.download(&p.model_id).await {
+                        Ok(()) => settings.fetch_missing_models().await,
+                        Err(e) => tracing::warn!(model = %p.model_id, "local speech model download failed: {e:#}"),
+                    }
+                });
+                Ok(Done::ok())
+            }
+        },
+    );
+
+    let v = voice.clone();
+    reg.method(
+        "speech.local_models.delete",
+        MethodOpts::client("Delete a local speech model voice mode does not use"),
+        move |_req, p: ModelParams| {
+            let v = v.clone();
+            async move {
+                let (sources, in_use) = v.settings.model_sources();
+                let source = sources
+                    .into_iter()
+                    .find(|s| {
+                        s.knows(SpeechPart::SpeechToText, &p.model_id)
+                            || s.knows(SpeechPart::TextToSpeech, &p.model_id)
+                    })
+                    .ok_or_else(|| {
+                        ApiError::bad_request(format!("Unknown local speech model: {}", p.model_id))
+                    })?;
+                if in_use
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(p.model_id.trim()))
+                {
+                    return Err(ApiError::failed_precondition(format!(
+                        "{} is selected for dictation or voice mode. Choose another model first.",
+                        p.model_id
+                    )));
+                }
+                source
+                    .delete(&p.model_id)
+                    .await
+                    .map_err(|e| ApiError::failed_precondition(format!("{e:#}")))?;
+                Ok(Done::ok())
+            }
+        },
+    );
+
+    // Models voice mode needs start downloading when the daemon starts.
+    let settings = voice.settings.clone();
+    tokio::spawn(async move { settings.fetch_missing_models().await });
+}
+
+/// `LocalSpeechModel` on the wire (`toWireModel`).
+fn model_json(m: &paseo_plugin::SpeechModel, in_use: bool) -> Value {
+    let status = match &m.state {
+        ModelState::Installed => "installed",
+        ModelState::NotInstalled => "not_installed",
+        ModelState::Downloading { .. } => "downloading",
+        ModelState::Extracting => "extracting",
+        ModelState::Failed { .. } => "failed",
+    };
+    let mut v = json!({
+        "id": m.id,
+        "kind": if m.part == SpeechPart::TextToSpeech { "tts" } else { "stt" },
+        "label": m.label,
+        "description": m.description,
+        "languages": m.languages,
+        "downloadSizeBytes": m.download_size_bytes,
+        "isDefault": m.is_default,
+        "inUse": in_use,
+        "status": status,
+    });
+    match &m.state {
+        ModelState::Downloading {
+            received_bytes,
+            total_bytes,
+        } => {
+            v["receivedBytes"] = json!(received_bytes);
+            v["totalBytes"] = json!(total_bytes);
+        }
+        ModelState::Failed { error } => v["error"] = json!(error),
+        _ => {}
     }
+    v
 }
 
 #[derive(Deserialize, JsonSchema)]
-#[allow(dead_code)]
 struct ModelParams {
     #[serde(rename = "modelId")]
     model_id: String,

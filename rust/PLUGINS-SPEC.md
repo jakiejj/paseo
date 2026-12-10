@@ -15,13 +15,13 @@ Scope: a plugin system for the Rust daemon, plus Rust ports of the plugins that 
 
 ## Contribution kinds (v1)
 
-| Kind                 | Trait in `paseo-plugin`                                                                                     | Wire methods (hidden by the crate)                             |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Usage source         | `trait UsageSource { id, label, icon, providers; discover(scope) -> Vec<Account>; fetch(input) -> Report }` | `usage.discover`, `usage.fetch`                                |
-| Agent provider (ACP) | a `Provider` launch entry in `providers.rs`                                                                 | manifest `[[providers]]` with `command`, `args`, `env`; no RPC |
-| Tunnel               | `trait Tunnel { open(target) -> url stream; close }`                                                        | `tunnel.open`, `tunnel.close`, `tunnel.event` notification     |
-| Workspace hook       | `on_worktree_created(path, source)`                                                                         | `hook.worktree_created`                                        |
-| Speech engine        | `trait SpeechEngine { id; turn_detector(site); speech_to_text(site); text_to_speech(site) }` (`speech.rs`)  | none: built-in only, since audio runs per 30 ms frame          |
+| Kind                 | Trait in `paseo-plugin`                                                                                                                     | Wire methods (hidden by the crate)                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Usage source         | `trait UsageSource { id, label, icon, providers; discover(scope) -> Vec<Account>; fetch(input) -> Report }`                                 | `usage.discover`, `usage.fetch`                                |
+| Agent provider (ACP) | a `Provider` launch entry in `providers.rs`                                                                                                 | manifest `[[providers]]` with `command`, `args`, `env`; no RPC |
+| Tunnel               | `trait Tunnel { open(target) -> url stream; close }`                                                                                        | `tunnel.open`, `tunnel.close`, `tunnel.event` notification     |
+| Workspace hook       | `on_worktree_created(path, source)`                                                                                                         | `hook.worktree_created`                                        |
+| Speech engine        | `trait SpeechEngine { id; turn_detector(site); speech_to_text(site); text_to_speech(site); models(); model_for(part, site) }` (`speech.rs`) | none: built-in only, since audio runs per 30 ms frame          |
 
 Lifecycle hooks the daemon already has (V11) stay as they are; this adds the worktree hook only because `worktree-include` needs it.
 
@@ -88,7 +88,7 @@ In order. Each port lands with its TS tests translated to Rust and a `rust-anyth
 5. **`worktree-include`** (0.2k): copy ignored files named in `.worktreeinclude` into new worktrees, through the worktree hook.
 6. **`cloudflared-tunnel`** (0.2k), then `tailscale-funnel` (0.4k), through the tunnel contract.
 
-The built-in `speech` plugin (`src/builtin/speech/`) has two speech engines for voice mode: `openai` (speech-to-text and text-to-speech over the OpenAI audio API or any `baseUrl` that speaks it) and `local` (voice turn detection: the TS Silero boundary state machine over an energy detector, no native model). Voice mode in `paseo-extras` picks one engine per site from the speech settings, through `paseo_plugin::SpeechEngines` in `ctx.services`.
+The built-in `speech` plugin (`src/builtin/speech/`) has two speech engines for voice mode. `local`, the default for every part as in TS, runs Silero turn detection and the TS catalog of sherpa-onnx speech-to-text and text-to-speech models (`crates/speech-local`): models download to `$PASEO_LOCAL_MODELS_DIR` or `<home>/models/local-speech`, and run in the speech worker process (`paseo speech-worker`), never in the daemon. `openai` is the optional cloud engine (the OpenAI audio API or any `baseUrl` that speaks it). Voice mode in `paseo-extras` picks one engine per site from the speech settings, through `paseo_plugin::SpeechEngines` in `ctx.services`; an engine with `models()` gets its missing models downloaded and listed the same way whichever engine it is.
 
 Not ported in v1: the other nine usage sources (copilot, cursor, grok, kimi, minimax, opencode-go, openrouter, zai and the Pi/OMP stores) and `muse-provider` (5k lines). Each usage source is a small follow-up once 1–2 set the pattern.
 

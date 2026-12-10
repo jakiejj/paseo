@@ -4,23 +4,28 @@
 //!
 //! Dictation stays the Groq path configured in config.toml `[dictation]` (spec 7.1); the settings
 //! report it read-only.
+//!
+//! Every voice mode part defaults to the `local` engine, as in TS. An engine that runs downloaded
+//! models names the model each part needs ([`SpeechEngine::model_for`]); while voice mode is on,
+//! missing ones download in the background and readiness reports them (`speech-runtime.ts`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::secrets::SecretStore;
 use paseo_core::{ApiError, ApiResult, internal};
-use paseo_plugin::{SpeechEngine, SpeechSite, SpeechToText, TextToSpeech, TurnDetector};
+use paseo_plugin::{
+    SpeechEngine, SpeechModels, SpeechPart, SpeechSite, SpeechToText, TextToSpeech, TurnDetector,
+};
 use serde_json::{Map, Value, json};
 
 const SETTINGS_KEY: &str = "speech.settings";
 /// Voice mode is opt-in, as in TS (`VOICE_MODE_ENABLED_BY_DEFAULT`).
 const VOICE_MODE_ENABLED_BY_DEFAULT: bool = false;
-/// TS defaults every site to the sherpa-onnx `local` engine. The built-in `local` engine here only
-/// detects turns, so speech-to-text and text-to-speech default to `openai`.
+/// Every site defaults to the `local` engine (sherpa-onnx models, no key), as in TS.
 const DEFAULT_TURN_PROVIDER: &str = "local";
-const DEFAULT_STT_PROVIDER: &str = "openai";
-const DEFAULT_TTS_PROVIDER: &str = "openai";
+const DEFAULT_STT_PROVIDER: &str = "local";
+const DEFAULT_TTS_PROVIDER: &str = "local";
 const DEFAULT_LANGUAGE: &str = "en";
 const DICTATION_SOURCE: &str = "config.toml [dictation]";
 
@@ -55,6 +60,12 @@ impl Kind {
             Kind::Tts => "PASEO_VOICE_TTS_PROVIDER",
         }
     }
+    fn part(self) -> SpeechPart {
+        match self {
+            Kind::Stt => SpeechPart::SpeechToText,
+            Kind::Tts => SpeechPart::TextToSpeech,
+        }
+    }
 }
 
 /// How dictation looks from config.toml, for the read-only `features.dictation` entry.
@@ -72,6 +83,7 @@ pub struct State {
     pub reason_code: &'static str,
     pub message: String,
     pub retryable: bool,
+    pub missing_model_ids: Vec<String>,
 }
 
 impl State {
@@ -82,6 +94,7 @@ impl State {
             reason_code,
             message: message.into(),
             retryable: false,
+            missing_model_ids: Vec::new(),
         }
     }
 
@@ -92,8 +105,109 @@ impl State {
             "reasonCode": self.reason_code,
             "message": self.message,
             "retryable": self.retryable,
-            "missingModelIds": [],
+            "missingModelIds": self.missing_model_ids,
         })
+    }
+}
+
+/// The background download of missing models (`speech-runtime.ts`).
+#[derive(Debug, Clone, Default)]
+struct Download {
+    in_progress: bool,
+    error: Option<String>,
+}
+
+/// `SpeechReadinessSnapshot`, with the engines voice mode would run with now.
+pub struct Readiness {
+    pub services: Services,
+    pub voice: State,
+    pub dictation: State,
+    pub feature: State,
+    pub required: Vec<String>,
+    pub missing: Vec<String>,
+    download: Download,
+}
+
+impl Readiness {
+    /// Why voice mode cannot start, in the TS order (`resolveVoiceFeatureUnavailableContext`).
+    pub fn voice_unavailable(&self) -> Option<&State> {
+        if !self.voice.enabled {
+            return Some(&self.voice);
+        }
+        if !self.feature.available {
+            return Some(&self.feature);
+        }
+        (!self.voice.available).then_some(&self.voice)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "generatedAt": jiff::Timestamp::now().to_string(),
+            "requiredLocalModelIds": self.required,
+            "missingLocalModelIds": self.missing,
+            "download": {"inProgress": self.download.in_progress, "error": self.download.error},
+            "realtimeVoice": self.voice.to_json(),
+            "dictation": self.dictation.to_json(),
+            "voiceFeature": self.feature.to_json(),
+        })
+    }
+}
+
+fn join_ids(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "none".into()
+    } else {
+        ids.join(", ")
+    }
+}
+
+/// `buildVoiceFeatureReadiness`.
+fn feature_state(
+    voice: &State,
+    dictation: &State,
+    missing: &[String],
+    download: &Download,
+) -> State {
+    if !voice.enabled && !dictation.enabled {
+        return State::new(
+            false,
+            false,
+            "disabled",
+            "Voice features are disabled in daemon config.",
+        );
+    }
+    if missing.is_empty() {
+        return State::new(true, true, "ready", "Voice features are ready.");
+    }
+    let ids = join_ids(missing);
+    let (reason, message, retryable) = if download.in_progress {
+        (
+            "model_download_in_progress",
+            format!(
+                "Voice features are unavailable while models download in the background ({ids})."
+            ),
+            true,
+        )
+    } else if let Some(e) = &download.error {
+        (
+            "model_download_failed",
+            format!("Voice features are unavailable: model download failed ({e})."),
+            false,
+        )
+    } else {
+        (
+            "models_missing",
+            format!("Voice features are unavailable: missing local models ({ids})."),
+            true,
+        )
+    };
+    State {
+        enabled: true,
+        available: false,
+        reason_code: reason,
+        message,
+        retryable,
+        missing_model_ids: missing.to_vec(),
     }
 }
 
@@ -117,6 +231,7 @@ pub struct Settings {
     stored: Mutex<Value>,
     /// Stored API keys by [`Kind::secret`].
     keys: Mutex<HashMap<&'static str, String>>,
+    download: Mutex<Download>,
 }
 
 fn obj(v: Option<&Value>) -> Map<String, Value> {
@@ -162,6 +277,7 @@ impl Settings {
             dictation,
             stored: Mutex::new(stored),
             keys: Mutex::new(keys),
+            download: Mutex::new(Download::default()),
         })
     }
 
@@ -270,6 +386,29 @@ impl Settings {
                 }
             }
         }
+        if provider == "local" {
+            let model_env = match kind {
+                Kind::Stt => "PASEO_VOICE_LOCAL_STT_MODEL",
+                Kind::Tts => "PASEO_VOICE_LOCAL_TTS_MODEL",
+            };
+            if let Some(v) = self.env(model_env) {
+                fields.insert("model".into(), v.into());
+            }
+            if kind == Kind::Tts {
+                for (env, field) in [
+                    ("PASEO_VOICE_LOCAL_TTS_SPEAKER_ID", "speakerId"),
+                    ("PASEO_VOICE_LOCAL_TTS_SPEED", "speed"),
+                ] {
+                    if let Some(v) = self
+                        .env(env)
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .filter(|v| v.is_finite())
+                    {
+                        fields.insert(field.into(), json!(v));
+                    }
+                }
+            }
+        }
         fields.remove("apiKey");
         (provider, SpeechSite { fields, api_key })
     }
@@ -290,6 +429,101 @@ impl Settings {
         self.engines.iter().find(|e| e.id() == id)
     }
 
+    fn turn_site(&self) -> SpeechSite {
+        SpeechSite {
+            fields: obj(self.voice_mode().get("turnDetection")),
+            api_key: None,
+        }
+    }
+
+    /// The models the voice mode parts need from their engines, while voice mode is on
+    /// (`computeRequiredLocalModelIds`).
+    fn required_models(&self) -> Vec<(Arc<dyn SpeechModels>, String)> {
+        if !self.voice_enabled() {
+            return Vec::new();
+        }
+        let (stt, stt_site) = self.site(Kind::Stt);
+        let (tts, tts_site) = self.site(Kind::Tts);
+        let parts = [
+            (
+                SpeechPart::TurnDetection,
+                self.turn_provider(),
+                self.turn_site(),
+            ),
+            (SpeechPart::SpeechToText, stt, stt_site),
+            (SpeechPart::TextToSpeech, tts, tts_site),
+        ];
+        let mut out: Vec<(Arc<dyn SpeechModels>, String)> = Vec::new();
+        for (part, provider, site) in parts {
+            let Some(engine) = self.engine(&provider) else {
+                continue;
+            };
+            if let (Some(models), Some(id)) = (engine.models(), engine.model_for(part, &site))
+                && !out.iter().any(|(_, have)| *have == id)
+            {
+                out.push((models, id));
+            }
+        }
+        out
+    }
+
+    async fn missing_models(required: &[(Arc<dyn SpeechModels>, String)]) -> Vec<String> {
+        let mut missing = Vec::new();
+        for (models, id) in required {
+            missing.extend(models.missing(std::slice::from_ref(id)).await);
+        }
+        missing
+    }
+
+    /// Download the missing models in the background, unless a download runs or the last one
+    /// failed (`startBackgroundDownload`). A settings change clears the failure first.
+    pub async fn fetch_missing_models(self: &Arc<Self>) {
+        let required = self.required_models();
+        let missing = Self::missing_models(&required).await;
+        if missing.is_empty() {
+            return;
+        }
+        {
+            let mut d = paseo_core::lock(&self.download);
+            if d.in_progress || d.error.is_some() {
+                return;
+            }
+            d.in_progress = true;
+        }
+        tracing::info!(models = ?missing, "downloading missing local speech models");
+        let me = self.clone();
+        tokio::spawn(async move {
+            let downloads = required
+                .into_iter()
+                .filter(|(_, id)| missing.contains(id))
+                .map(|(models, id)| async move { models.download(&id).await });
+            let result = futures::future::try_join_all(downloads).await;
+            let mut d = paseo_core::lock(&me.download);
+            d.in_progress = false;
+            match result {
+                Ok(_) => {
+                    d.error = None;
+                    tracing::info!("local speech models are ready");
+                }
+                Err(e) => {
+                    tracing::warn!("local speech model download failed: {e:#}");
+                    d.error = Some(format!("{e:#}"));
+                }
+            }
+        });
+    }
+
+    /// The engines with downloadable models, and the model ids voice mode needs now.
+    pub fn model_sources(&self) -> (Vec<Arc<dyn SpeechModels>>, Vec<String>) {
+        let sources = self.engines.iter().filter_map(|e| e.models()).collect();
+        let in_use = self
+            .required_models()
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        (sources, in_use)
+    }
+
     /// Build the voice engines from the settings now.
     pub fn services(&self) -> Services {
         let enabled = self.voice_enabled();
@@ -300,10 +534,7 @@ impl Settings {
                 ..Services::default()
             };
         }
-        let turn_site = SpeechSite {
-            fields: obj(self.voice_mode().get("turnDetection")),
-            api_key: None,
-        };
+        let turn_site = self.turn_site();
         let turn = self
             .engine(&self.turn_provider())
             .and_then(|e| log_err(e.turn_detector(&turn_site), "turn detection"));
@@ -362,8 +593,12 @@ impl Settings {
     }
 
     /// The `SpeechReadinessSnapshot`. Dictation readiness comes from the `dictation` capability.
-    pub fn readiness(&self, dictation_available: bool) -> Value {
-        let voice = self.voice_readiness(&self.services());
+    pub async fn readiness(&self, dictation_available: bool) -> Readiness {
+        let services = self.services();
+        let voice = self.voice_readiness(&services);
+        let required = self.required_models();
+        let missing = Self::missing_models(&required).await;
+        let download = paseo_core::lock(&self.download).clone();
         let dictation = if dictation_available {
             State::new(true, true, "ready", "Dictation is ready.")
         } else {
@@ -374,21 +609,16 @@ impl Settings {
                 "Dictation is unavailable: speech-to-text service is not ready.",
             )
         };
-        let feature = State::new(
-            voice.enabled || dictation.enabled,
-            true,
-            "ready",
-            "Voice features are ready.",
-        );
-        json!({
-            "generatedAt": jiff::Timestamp::now().to_string(),
-            "requiredLocalModelIds": [],
-            "missingLocalModelIds": [],
-            "download": {"inProgress": false, "error": null},
-            "realtimeVoice": voice.to_json(),
-            "dictation": dictation.to_json(),
-            "voiceFeature": feature.to_json(),
-        })
+        let feature = feature_state(&voice, &dictation, &missing, &download);
+        Readiness {
+            services,
+            voice,
+            dictation,
+            feature,
+            required: required.into_iter().map(|(_, id)| id).collect(),
+            missing,
+            download,
+        }
     }
 
     /// `{features, envOverrides}` as `get_daemon_config` carries them (`readSpeechSettings`).
@@ -564,6 +794,9 @@ impl Settings {
                 }
             }
         }
+        for kind in [Kind::Stt, Kind::Tts] {
+            self.check_model(kind, &obj(vm.get(kind.key())))?;
+        }
         for (kind, key) in &key_changes {
             match key {
                 Some(k) => self.secrets.set(kind.secret(), k).await,
@@ -591,7 +824,33 @@ impl Settings {
             .kv_set(SETTINGS_KEY, next.to_string())
             .await
             .map_err(internal)?;
+        // A failure for the previous selection must not block downloading the new one.
+        paseo_core::lock(&self.download).error = None;
         Ok(())
+    }
+
+    /// A site's `model` must be one its engine runs, when the engine runs downloaded models.
+    fn check_model(&self, kind: Kind, site: &Map<String, Value>) -> ApiResult<()> {
+        let provider = site
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or(kind.default_provider());
+        let Some(model) = site.get("model").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some(models) = self.engine(provider).and_then(|e| e.models()) else {
+            return Ok(());
+        };
+        if models.knows(kind.part(), model) {
+            return Ok(());
+        }
+        let what = match kind {
+            Kind::Stt => "speech-to-text",
+            Kind::Tts => "voice",
+        };
+        Err(ApiError::bad_request(format!(
+            "Unknown local {what} model: {model}"
+        )))
     }
 }
 
@@ -658,17 +917,6 @@ fn merge_site(
     if !next.contains_key("provider") {
         next.insert("provider".into(), kind.default_provider().into());
     }
-    if next.get("provider").and_then(Value::as_str) == Some("local")
-        && let Some(model) = next.get("model").and_then(Value::as_str)
-    {
-        let what = match kind {
-            Kind::Stt => "speech-to-text",
-            Kind::Tts => "voice",
-        };
-        return Err(ApiError::bad_request(format!(
-            "Unknown local {what} model: {model}"
-        )));
-    }
     Ok((next, key))
 }
 
@@ -706,18 +954,5 @@ mod tests {
         );
         assert_eq!(key, Some(Some("sk-1".into())));
         Ok(())
-    }
-
-    #[test]
-    fn local_models_are_unknown() {
-        let patch = Map::from_iter([
-            ("provider".to_string(), json!("local")),
-            ("model".to_string(), json!("parakeet")),
-        ]);
-        let e = merge_site(Map::new(), &patch, Kind::Stt).err();
-        assert_eq!(
-            e.map(|e| e.message),
-            Some("Unknown local speech-to-text model: parakeet".into())
-        );
     }
 }
