@@ -334,11 +334,15 @@ fn timeline_line(item: &Value) -> String {
         "user_message" | "assistant_message" | "thought" => {
             d["text"].as_str().unwrap_or_default().to_string()
         }
-        "tool_call" => format!(
-            "{} [{}]",
-            d["title"].as_str().unwrap_or_default(),
-            d["status"].as_str().unwrap_or_default()
-        ),
+        "tool_call" => {
+            let status = d["status"].as_str().unwrap_or_default();
+            // Turn cleanup can close a row without a final status from the provider.
+            let label = match (item["done"].as_bool(), status) {
+                (Some(true), "pending" | "in_progress") => "outcome unknown",
+                _ => status,
+            };
+            format!("{} [{label}]", d["title"].as_str().unwrap_or_default())
+        }
         _ => d.to_string(),
     };
     format!("{kind}: {text}")
@@ -348,6 +352,28 @@ fn timeline_line(item: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn timeline_labels_tool_calls_closed_without_an_outcome() {
+        for (done, status, label) in [
+            (false, "pending", "pending"),
+            (false, "in_progress", "in_progress"),
+            (true, "pending", "outcome unknown"),
+            (true, "in_progress", "outcome unknown"),
+            (true, "completed", "completed"),
+            (true, "failed", "failed"),
+        ] {
+            let items = json!([{
+                "kind": "tool_call",
+                "done": done,
+                "data": {"title": "Read README.md", "status": status}
+            }]);
+            assert_eq!(
+                render(View::Timeline, &items),
+                format!("tool_call: Read README.md [{label}]")
+            );
+        }
+    }
 
     #[test]
     fn tables() {
