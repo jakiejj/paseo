@@ -73,7 +73,7 @@ it("quotes, and reacts with the pressed emoji", () => {
   expect(onReact).toHaveBeenCalledWith("🤔");
 });
 
-it("ends the emoji row with the mic, styled as the emojis are, which dictates a quoted reply", () => {
+it("puts the mic before the quick emojis and dictates a quoted reply", () => {
   const onDictate = vi.fn();
   const { container, getByLabelText } = render(
     <SelectionActionBar onQuote={vi.fn()} onReact={vi.fn()} onDictate={onDictate} />,
@@ -81,7 +81,7 @@ it("ends the emoji row with the mic, styled as the emojis are, which dictates a 
   const labels = Array.from(container.querySelectorAll("button")).map(
     (button) => button.getAttribute("aria-label") ?? button.textContent,
   );
-  expect(labels.slice(1)).toEqual([...QUICK_EMOJIS, "message.actions.dictateQuoteReply"]);
+  expect(labels.slice(1)).toEqual(["message.actions.dictateQuoteReply", ...QUICK_EMOJIS]);
   const mic = getByLabelText("message.actions.dictateQuoteReply");
   expect(mic.getAttribute("data-icon")).toBe("yes");
   fireEvent.click(mic);

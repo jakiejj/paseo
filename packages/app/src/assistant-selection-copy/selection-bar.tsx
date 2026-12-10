@@ -11,12 +11,12 @@ import { QUICK_EMOJIS } from "./quote";
 export const SELECTION_BAR_HEIGHT = 32;
 /** Half the width of the bar with Quote alone, and with the emoji row beside it. */
 export const QUOTE_BAR_HALF_WIDTH = 44;
-export const REACT_BAR_HALF_WIDTH = 150;
-/** What the mic adds to the bar's half width: half an icon button and the gap before it. */
-export const DICTATE_BUTTON_HALF_WIDTH = 18;
+export const REACT_BAR_HALF_WIDTH = 145;
+/** What the mic adds to the bar's half width: half an icon button and half the adjacent gap. */
+export const DICTATE_BUTTON_HALF_WIDTH = 17;
 
 const styles = StyleSheet.create({
-  bar: { flexDirection: "row", alignItems: "center", gap: 4 },
+  bar: { flexDirection: "row", alignItems: "center", gap: 2 },
 });
 
 function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: string) => void }) {
@@ -38,8 +38,8 @@ interface SelectionActionBarProps {
 }
 
 /**
- * What selecting text in an agent's reply offers, on every platform: Quote, one button per quick
- * emoji, then the mic, which opens the quoted reply already recording. The surface places it
+ * What selecting text in an agent's reply offers, on every platform: Quote, the mic to start recording
+ * a quoted reply, then one button per quick emoji. The surface places the bar
  * against the selection.
  */
 export function SelectionActionBar({ onQuote, onReact, onDictate }: SelectionActionBarProps) {
@@ -51,9 +51,6 @@ export function SelectionActionBar({ onQuote, onReact, onDictate }: SelectionAct
           {t("message.actions.quote")}
         </Button>
       ) : null}
-      {onReact
-        ? QUICK_EMOJIS.map((emoji) => <EmojiButton key={emoji} emoji={emoji} onReact={onReact} />)
-        : null}
       {onDictate ? (
         <Button
           size="sm"
@@ -64,6 +61,9 @@ export function SelectionActionBar({ onQuote, onReact, onDictate }: SelectionAct
           testID="assistant-selection-dictate"
         />
       ) : null}
+      {onReact
+        ? QUICK_EMOJIS.map((emoji) => <EmojiButton key={emoji} emoji={emoji} onReact={onReact} />)
+        : null}
     </View>
   );
 }
