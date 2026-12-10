@@ -263,7 +263,60 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         let ops = turn_ops(&ws, &workspace, agent).await?;
         ensure!(ops == 1, "{ops} turn checkpoints for {agent}'s one turn");
     }
+
+    // A permission raises the app's needs-input dot (the agent's
+    // `permission_pending` item) on the daemon, and answering clears it.
+    let asking = ws
+        .call(
+            "agent.create",
+            json!({"workspace_id": workspace, "provider": "codex", "title": "asks"}),
+            None,
+        )
+        .await?;
+    let asking = asking["id"].as_str().context("asking id")?.to_owned();
+    ws.call(
+        "agent.prompt",
+        json!({"id": asking, "text": "needs permission", "op": "asks"}),
+        None,
+    )
+    .await?;
+    until_status(&ws, &asking, AgentStatus::Blocked).await?;
+    until_permission_item(&ws, &asking, true).await?;
+    let pending = ws.call("agent.permissions", json!({}), None).await?;
+    let request = pending
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["agent_id"] == asking.as_str())
+        .context("the pending permission")?;
+    ws.call(
+        "agent.permission.respond",
+        json!({"id": asking, "request_id": request["request_id"], "option_id": "accept"}),
+        None,
+    )
+    .await?;
+    until_permission_item(&ws, &asking, false).await?;
     ws.shutdown().await;
     stop(home, front).await?;
     Ok(())
+}
+
+/// Until `agent`'s `permission_pending` attention item is there (`open`) or gone.
+async fn until_permission_item(client: &Client, agent: &str, open: bool) -> anyhow::Result<()> {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let items = client.call("attention.list", json!({}), None).await?;
+            let found = items.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|a| a["kind"] == "permission_pending" && a["target"] == agent)
+            });
+            if found == open {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("{agent}'s permission item never open={open}"))?
 }
