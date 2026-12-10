@@ -13,6 +13,7 @@ import {
 } from "@/agent-controls/option-controls";
 import { ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import {
+  type ComposerControlChoice,
   type ComposerControlItem,
   type ComposerControlSurface,
 } from "@/composer/agent-controls/composer-control";
@@ -34,6 +35,23 @@ function getFeatureHighlight(
   if (!isControlActive(control, options)) return undefined;
   const color = getFeatureHighlightColor(control.key);
   return color === "default" ? undefined : color;
+}
+
+const ON_VALUES = new Set(["on", "true", "enabled"]);
+const OFF_VALUES = new Set(["off", "false", "disabled"]);
+
+/**
+ * A two-choice on/off select lists On first, as a toggle's list does. Providers disagree:
+ * claude-agent-acp sends Fast mode as Off, On and Ultracode as On, Off.
+ */
+function orderOnOffChoices(
+  choices: readonly ComposerControlChoice[],
+): readonly ComposerControlChoice[] {
+  if (choices.length !== 2) return choices;
+  const [first, second] = choices;
+  const isOff = (value: string) => OFF_VALUES.has(value.toLowerCase());
+  const isOn = (value: string) => ON_VALUES.has(value.toLowerCase());
+  return isOff(first.value) && isOn(second.value) ? [second, first] : choices;
 }
 
 function toFeatureItem(
@@ -69,7 +87,7 @@ function toFeatureItem(
     type: "select",
     tooltip: getControlTooltip(control),
     value: readSelectOption(control, options),
-    choices: control.choices,
+    choices: orderOnOffChoices(control.choices),
     iconOnly,
     onChange: (value) => onSetOption(control.key, value),
   };

@@ -598,6 +598,50 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     expect(modeCard.getBoundingClientRect().top).toBeLessThan(modeTopBefore);
   });
 
+  it("lists On before Off in every on/off select, whatever order the provider sent", async () => {
+    setupSession();
+    // claude-agent-acp's select fallbacks: Fast mode lists Off first, Ultracode On first.
+    pushServerUpdate({
+      controls: [
+        {
+          type: "select",
+          key: "fast_mode",
+          label: "Fast mode",
+          choices: [
+            { value: "off", label: "Off" },
+            { value: "on", label: "On" },
+          ],
+        },
+        {
+          type: "select",
+          key: "ultracode",
+          label: "Ultracode",
+          choices: [
+            { value: "on", label: "On" },
+            { value: "off", label: "Off" },
+          ],
+        },
+      ],
+      options: { fast_mode: "off", ultracode: "off" },
+    });
+    renderSheet();
+
+    const choiceOrder = async (key: string) => {
+      const track = await screen.findByTestId(`agent-feature-${key}`);
+      return Array.from(track.querySelectorAll<HTMLElement>("[data-testid]"))
+        .map((el) => el.dataset.testid)
+        .filter((id) => id?.startsWith(`agent-feature-${key}-`));
+    };
+    expect(await choiceOrder("fast_mode")).toEqual([
+      "agent-feature-fast_mode-on",
+      "agent-feature-fast_mode-off",
+    ]);
+    expect(await choiceOrder("ultracode")).toEqual([
+      "agent-feature-ultracode-on",
+      "agent-feature-ultracode-off",
+    ]);
+  });
+
   it("styles compact mode rows by isUnattended rather than colorTier", async () => {
     setupSession();
     pushServerUpdate({
