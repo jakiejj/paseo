@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::holder_boot::{TIMEOUT, provider_requests};
 use super::holder_enable::{ENABLED, cli, config, deploy, idle, isolated};
-use super::holder_prompt::turn_texts;
+use super::holder_prompt::{count, turn_texts};
 use super::holder_start::{alive, get, holder_pid};
 use super::holder_upgrade::{local, owner};
 
@@ -120,7 +120,23 @@ async fn run(home: &Path, previous: &Path) -> anyhow::Result<()> {
         )
         .await?;
     idle(&client, &id).await?;
-    let turns = turn_texts(&provider_requests(home)?);
+    let loads_before = count(&provider_requests(home)?, "thread/resume");
+    let reloaded: Agent = serde_json::from_value(
+        client
+            .call("agent.session.reload", json!({"id": id}), None)
+            .await?,
+    )?;
+    ensure!(
+        reloaded.session_id.as_deref() == Some(session.as_str()),
+        "reload changed the provider session: {reloaded:?}"
+    );
+    let requests = provider_requests(home)?;
+    let loads_after = count(&requests, "thread/resume");
+    ensure!(
+        loads_after == loads_before + 1,
+        "reload did not resume the provider"
+    );
+    let turns = turn_texts(&requests);
     ensure!(
         turns.last().is_some_and(|t| t.contains(NEXT)),
         "provider turns {turns:?}"

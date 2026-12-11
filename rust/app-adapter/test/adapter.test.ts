@@ -1861,7 +1861,13 @@ describe("agent actions", () => {
     const archived = { ...agent("a2"), archived: true, title: "old work", updated_at: 20 };
     agents.upsert(agent("a1"), { skipSend: true });
     agents.upsert(archived, { skipSend: true });
-    for (const m of ["agent.unarchive", "agent.rename", "agent.delete", "agent.archive"])
+    for (const m of [
+      "agent.session.reload",
+      "agent.unarchive",
+      "agent.rename",
+      "agent.delete",
+      "agent.archive",
+    ])
       daemon.methods.set(m, (p) => ({ ...agent(p.id as string), updated_at: 50 }));
     daemon.methods.set("terminal.remove", (p) => {
       if (p.id === "gone") throw new FakeError("not_found", "no terminal");
@@ -1878,6 +1884,7 @@ describe("agent actions", () => {
 
     await c.refreshAgent("a1");
     await c.refreshAgent("a2");
+    expect(calls("agent.session.reload").map((m) => m.params)).toEqual([{ id: "a1" }]);
     expect(calls("agent.unarchive").map((m) => m.params)).toEqual([{ id: "a2" }]);
 
     await c.updateAgent("a1", { name: "Renamed" });

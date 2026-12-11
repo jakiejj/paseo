@@ -1696,11 +1696,10 @@ class AdapterDaemonClient {
     await this.call("agent.unarchive", { id: agentId });
   }
 
-  /** Unarchives an archived agent (`agent.unarchive`); a live one is only read (`agent.get`). */
   async refreshAgent(agentId: string, requestId?: string) {
     const agent = await this.call<Agent>("agent.get", { id: agentId });
     if (agent.archived) await this.call("agent.unarchive", { id: agentId });
-    // `agent.unarchive` keeps the transcript, so the history never diverges.
+    else await this.call("agent.session.reload", { id: agentId });
     return {
       status: "agent_refreshed" as const,
       agentId,

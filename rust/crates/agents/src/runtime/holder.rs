@@ -53,7 +53,8 @@ pub const SOCKET: &str = "s";
 /// 12: no interface change; replaces the holders that hand agents port 0 for
 /// MCP after a bump, kill a turn the adapter starts on its own, and cannot be
 /// probed on macOS.
-pub const PROTOCOL: u32 = 12;
+/// 13: the holder serves `agent.session.reload`.
+pub const PROTOCOL: u32 = 13;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1212,7 +1213,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL, interface),
             (
-                12,
+                13,
                 vec![
                     "agent.archive",
                     "agent.archive_workspace",
@@ -1222,6 +1223,7 @@ mod tests {
                     "agent.handoff",
                     "agent.list",
                     "agent.queue_prompt",
+                    "agent.session.reload",
                     "agent.wait",
                     "provider.list",
                     "provider.plugins.reload",

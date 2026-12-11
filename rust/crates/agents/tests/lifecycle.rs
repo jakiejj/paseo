@@ -1203,6 +1203,42 @@ async fn permission_round_trip() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn reload_resumes_session_and_runs_queued_prompt_after_interrupted_turn() -> anyhow::Result<()>
+{
+    let e = env().await?;
+    let a = e.create(Some("hang")).await?;
+    until("first prompt reached provider", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let before: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert!(before.session_id.is_some());
+    let queued = e
+        .call("agent.prompt", json!({"id": a.id, "text": "after reload"}))
+        .await?;
+    assert_eq!(queued["queued"], true);
+
+    e.call("agent.session.reload", json!({"id": a.id})).await?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Idle);
+    assert_eq!(done.session_id, before.session_id);
+    assert_eq!(e.call("agent.queue", json!({"id": a.id})).await?, json!([]));
+    assert_eq!(
+        e.log()
+            .iter()
+            .filter(|m| m["method"] == "session/load")
+            .count(),
+        1
+    );
+    let items = e.items(&a.id).await?;
+    let turns = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].data["reason"], "cancelled");
+    assert_eq!(turns[1].data["reason"], "end_turn");
+    Ok(())
+}
+
+#[tokio::test]
 async fn prompts_queue_behind_a_running_turn() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create(Some("slow please")).await?;

@@ -87,6 +87,8 @@ fn provider_error(e: RpcError) -> ApiError {
 
 /// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
 const RESUME_PROMPT: &str = "Resume working.";
+/// Bound the RPC even when a provider fails to complete its handshake.
+const RELOAD_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A catalog probe that takes longer is abandoned.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a stopped probe's processes get to exit before SIGKILL.
@@ -475,7 +477,8 @@ struct Live {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionStart {
-    Prompt,
+    Prompt(u64),
+    Reload,
     Import,
     Recover,
 }
@@ -1250,7 +1253,8 @@ impl AgentRt {
         }
         self.begin_turn(st, &p).await;
         let me = self.clone();
-        tokio::spawn(async move { me.turn_loop(p).await });
+        let turn = st.turn;
+        tokio::spawn(async move { me.turn_loop(p, turn).await });
     }
 
     /// `agent.provider.switch`: move the agent to another provider (or, on
@@ -1328,7 +1332,8 @@ impl AgentRt {
                 let p = self.switched_inflight(&mut st, p).await;
                 self.begin_turn(&mut st, &p).await;
                 let me = self.clone();
-                tokio::spawn(async move { me.turn_loop(p).await });
+                let turn = st.turn;
+                tokio::spawn(async move { me.turn_loop(p, turn).await });
                 Some(PromptResult {
                     prompt: id,
                     queued: false,
@@ -1389,8 +1394,9 @@ impl AgentRt {
                 Ok(()) => {
                     let p = self.switched_inflight(&mut st, p).await;
                     self.begin_turn(&mut st, &p).await;
+                    let turn = st.turn;
                     drop(st);
-                    self.turn_loop(p).await;
+                    self.turn_loop(p, turn).await;
                 }
                 Err(e) => {
                     tracing::warn!(agent = %st.agent.id, to = %sw.provider, "provider switch failed: {e}");
@@ -2098,15 +2104,18 @@ impl AgentRt {
         });
     }
 
-    async fn turn_loop(self: Arc<Self>, first: Prompt) {
+    async fn turn_loop(self: Arc<Self>, first: Prompt, mut turn: u64) {
         let mut p = first;
         loop {
-            let outcome = self.run_turn(&p).await;
+            let outcome = self.run_turn(&p, turn).await;
             if self.ctx.cancel.is_cancelled() {
                 // Daemon shutdown: leave the record as it is; `start` recovers it next run.
                 return;
             }
             let mut st = self.st.lock().await;
+            if st.turn != turn {
+                return;
+            }
             st.in_turn = false;
             // A turn that ended before its prompt was sent.
             if let Err(e) = self.settle_inflight(&mut st).await {
@@ -2213,6 +2222,7 @@ impl AgentRt {
                     return;
                 }
                 self.begin_turn(&mut st, &next).await;
+                turn = st.turn;
                 p = next;
                 continue;
             }
@@ -2246,10 +2256,13 @@ impl AgentRt {
     }
 
     /// One prompt round trip. Returns the stop reason.
-    async fn run_turn(self: &Arc<Self>, p: &Prompt) -> ApiResult<String> {
-        let live = self.ensure_live(SessionStart::Prompt).await?;
+    async fn run_turn(self: &Arc<Self>, p: &Prompt, turn: u64) -> ApiResult<String> {
+        let live = self.ensure_live(SessionStart::Prompt(turn)).await?;
         {
             let mut st = self.st.lock().await;
+            if st.turn != turn {
+                return Ok("cancelled".into());
+            }
             if st.agent.status == AgentStatus::Starting {
                 self.update(&mut st, |a| a.status = AgentStatus::Running)
                     .await;
@@ -2297,6 +2310,9 @@ impl AgentRt {
             // The prompt leaves the saved queue before it is written: after
             // a crash past this point recovery reports the turn as
             // interrupted and never sends it again.
+            if st.turn != turn {
+                return Ok("cancelled".into());
+            }
             let settled = self.settle_inflight(&mut st).await;
             if st.cancelled {
                 return Ok("cancelled".into());
@@ -2353,7 +2369,7 @@ impl AgentRt {
             .and_then(Value::as_str)
             .unwrap_or("end_turn")
             .to_string();
-        if reason == "end_turn" && self.settle_background_tools(&live).await {
+        if reason == "end_turn" && self.settle_background_tools(&live, turn).await {
             return Ok("cancelled".into());
         }
         Ok(reason)
@@ -2365,7 +2381,7 @@ impl AgentRt {
     /// goes on; once none does, it ends at the adapter's next `usage_update`
     /// or after [`DEFER_QUIET`] without updates. True when the turn was
     /// cancelled meanwhile.
-    async fn settle_background_tools(&self, live: &Live) -> bool {
+    async fn settle_background_tools(&self, live: &Live, turn: u64) -> bool {
         let mut deferred = false;
         let cancelled = loop {
             let notified = self.wake.notified();
@@ -2373,6 +2389,9 @@ impl AgentRt {
             notified.as_mut().enable();
             {
                 let mut st = self.st.lock().await;
+                if st.turn != turn {
+                    return true;
+                }
                 let open = st.tl.keeps_turn_open();
                 if !deferred {
                     if !open {
@@ -2398,8 +2417,10 @@ impl AgentRt {
             }
         };
         let mut st = self.st.lock().await;
-        st.deferring = false;
-        st.deferred_reply_done = false;
+        if st.turn == turn {
+            st.deferring = false;
+            st.deferred_reply_done = false;
+        }
         cancelled
     }
 
@@ -2413,6 +2434,11 @@ impl AgentRt {
             let mut st = self.st.lock().await;
             if st.agent.archived {
                 return Err(ApiError::conflict("agent is archived"));
+            }
+            if matches!(start, SessionStart::Prompt(turn) if turn != st.turn) {
+                return Err(ApiError::conflict(
+                    "agent turn changed while opening the provider",
+                ));
             }
             if let Some(l) = &st.live
                 && !l.conn.is_closed()
@@ -2438,7 +2464,7 @@ impl AgentRt {
                     "agent changed while opening the provider",
                 ));
             }
-            if matches!(start, SessionStart::Prompt) && st.cancelled {
+            if matches!(start, SessionStart::Prompt(_)) && st.cancelled {
                 return Err(ApiError::conflict(
                     "prompt cancelled while opening the provider",
                 ));
@@ -2469,7 +2495,15 @@ impl AgentRt {
         if let Some(pid) = conn.pid() {
             procs::record(&self.ctx, pid, &agent.id).await;
         }
-        match self.handshake(&conn, &agent, &ws, &token, &pc, start).await {
+        let handshake = self.handshake(&conn, &agent, &ws, &token, &pc, start);
+        let result = if start == SessionStart::Reload {
+            tokio::time::timeout(RELOAD_HANDSHAKE_TIMEOUT, handshake)
+                .await
+                .unwrap_or_else(|_| Err(ApiError::unavailable("provider session reload timed out")))
+        } else {
+            handshake.await
+        };
+        match result {
             Ok(live) => {
                 let mut st = self.st.lock().await;
                 if st.epoch != epoch {
@@ -2549,7 +2583,9 @@ impl AgentRt {
                 drop(st);
                 match r {
                     Ok(v) => (sid.clone(), v),
-                    Err(e) if start != SessionStart::Prompt => return Err(provider_error(e)),
+                    Err(e) if !matches!(start, SessionStart::Prompt(_)) => {
+                        return Err(provider_error(e));
+                    }
                     Err(e) => {
                         let msg = format!(
                             "Could not resume the previous session ({e}); started a new one."
@@ -2561,7 +2597,7 @@ impl AgentRt {
                     }
                 }
             }
-            (Some(_), false) if start != SessionStart::Prompt => {
+            (Some(_), false) if !matches!(start, SessionStart::Prompt(_)) => {
                 return Err(ApiError::unsupported(format!(
                     "provider {} cannot load sessions",
                     agent.provider
@@ -3546,6 +3582,96 @@ impl AgentRt {
         Ok(agent)
     }
 
+    async fn reload(self: &Arc<Self>, by: &str) -> ApiResult<Agent> {
+        {
+            let _start = self.start_lock.try_lock().map_err(|_| {
+                ApiError::conflict("agent session is still opening; try reloading again")
+            })?;
+            let _send = tokio::time::timeout(CANCEL_GATE, self.send_gate.lock())
+                .await
+                .map_err(|_| {
+                    ApiError::conflict("agent is sending a prompt; try reloading again")
+                })?;
+            let mut st = self.st.lock().await;
+            if st.agent.archived {
+                return Err(ApiError::conflict("agent is archived"));
+            }
+            if (st.busy && !st.in_turn) || self.draining() {
+                return Err(ApiError::conflict(
+                    "agent is changing state; try reloading again",
+                ));
+            }
+
+            if st
+                .live
+                .as_ref()
+                .is_some_and(|live| !live.load_session && !live.conn.is_closed())
+            {
+                return Err(ApiError::unsupported(format!(
+                    "provider {} cannot reload its running session",
+                    st.agent.provider
+                )));
+            }
+
+            if st.in_turn {
+                // Fence the previous turn before closing its connection. Its
+                // completion must not consume the queue or change our status.
+                st.turn += 1;
+                st.in_turn = false;
+                st.deferring = false;
+                st.deferred_reply_done = false;
+                let effects = st.tl.end_turn();
+                self.apply(&mut st, effects).await;
+                self.push(
+                    &mut st,
+                    TimelineKind::TurnEnd,
+                    json!({"reason": "cancelled", "cancelled_by": by}),
+                )
+                .await;
+                self.update(&mut st, |a| a.last_turn_at = Some(now_ms()))
+                    .await;
+                agent_api::record(
+                    &self.ctx,
+                    &st.agent.id,
+                    "agent.turn_finished",
+                    json!({"agent_id": st.agent.id, "workspace_id": st.agent.workspace_id, "reason": "cancelled", "rev": st.rev}),
+                )
+                .await;
+                self.wake.notify_waiters();
+            }
+            self.end_provider_turn(&mut st, "cancelled").await;
+            self.cancel_permissions(&mut st, "cancelled", Some(by))
+                .await;
+            st.busy = true;
+            st.cancelled = false;
+            if let Some(live) = st.live.take() {
+                self.kill_conn(&live.conn).await;
+            }
+            self.update(&mut st, |a| a.status = AgentStatus::Starting)
+                .await;
+        }
+
+        let result = self.ensure_live(SessionStart::Reload).await;
+        let mut st = self.st.lock().await;
+        if st.agent.archived || st.deleted {
+            st.busy = false;
+            return Err(ApiError::conflict("agent was archived while reloading"));
+        }
+        if let Err(error) = result {
+            st.drop_updates = false;
+            st.busy = false;
+            self.update(&mut st, |a| a.status = AgentStatus::Error)
+                .await;
+            return Err(error);
+        }
+        st.last_active = Instant::now();
+        self.run_next_or_idle(&mut st).await;
+        if !st.busy {
+            self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+        }
+        Ok(st.agent.clone())
+    }
+
     pub async fn unarchive(&self) -> ApiResult<Agent> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
@@ -3788,8 +3914,9 @@ impl AgentRt {
             }
             Some(p) => {
                 self.begin_turn(&mut st, &p).await;
+                let turn = st.turn;
                 drop(st);
-                self.turn_loop(p).await;
+                self.turn_loop(p, turn).await;
             }
             None => {
                 st.busy = false;
@@ -3982,6 +4109,13 @@ impl Handler for AgentRt {
         let update = &params["update"];
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         let mut st = self.st.lock().await;
+        if !self
+            .proc_slot()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, conn))
+        {
+            return;
+        }
         // Status updates (`session_info_update`, ...) do not extend a load
         // replay's quiet period: an adapter sending them often would hold it open.
         if is_history_update(kind) {

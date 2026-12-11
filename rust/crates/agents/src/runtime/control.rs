@@ -274,6 +274,13 @@ impl Agents {
         self.runtime(id).await?.set_open_tab(client, open).await
     }
 
+    pub(crate) async fn reload(&self, id: &str, by: &str) -> ApiResult<Agent> {
+        let _guard = self
+            .lock_operation(Operation::Configure(id.to_owned()))
+            .await;
+        self.runtime(id).await?.reload(by).await
+    }
+
     pub(crate) async fn unarchive(&self, id: &str) -> ApiResult<Agent> {
         self.runtime(id).await?.unarchive().await
     }

@@ -1294,6 +1294,20 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
 
     let a = agents.clone();
     reg.method(
+        "agent.session.reload",
+        MethodOpts::client("Restart an agent's provider session and keep its timeline and queue"),
+        move |req, p: IdParams| {
+            let a = a.clone();
+            async move {
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                a.reload(&p.id, req.caller.name()).await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
         "agent.unarchive",
         MethodOpts::agent("Restore an archived agent"),
         move |req, p: IdParams| {

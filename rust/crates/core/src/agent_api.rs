@@ -42,6 +42,7 @@ pub const METHODS: &[&str] = &[
     "agent.archive_workspace",
     "agent.handoff",
     "agent.queue_prompt",
+    "agent.session.reload",
     "provider.list",
     PROVIDER_PLUGINS_RELOAD,
 ];
