@@ -379,6 +379,23 @@ struct Queued {
     admitted: bool,
 }
 
+impl Queued {
+    fn thread_post(&self) -> Option<&str> {
+        let thread = self.p.sender.strip_prefix("thread:")?;
+        // Older saved thread posts carry only the sender label.
+        let from_thread = self.p.origin.as_ref().is_none_or(|origin| {
+            origin.kind == "thread" && origin.source_id.as_deref() == Some(thread)
+        });
+        (from_thread
+            && !self.admitted
+            && !self.steer
+            && self.p.source.is_none()
+            && self.p.switch.is_none()
+            && self.p.images.is_empty())
+        .then_some(thread)
+    }
+}
+
 fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
     queue
         .iter()
@@ -1803,7 +1820,7 @@ impl AgentRt {
             st.holder_queue_paused |= drain == DRAIN_HOLDER;
             return None;
         }
-        match self.take_queued(st, 0).await {
+        match self.take_queued(st, 0, true).await {
             Ok(p) => Some(p),
             Err(e) => {
                 tracing::error!(agent = %st.agent.id, "could not take queued prompt: {e}");
@@ -1815,13 +1832,33 @@ impl AgentRt {
     /// Take the queued prompt at `index` for the turn that starts now: it
     /// becomes the in-flight prompt, still first in the saved queue
     /// ([`Self::admit`]).
-    async fn take_queued(&self, st: &mut State, index: usize) -> ApiResult<Prompt> {
+    async fn take_queued(
+        &self,
+        st: &mut State,
+        index: usize,
+        batch_thread_posts: bool,
+    ) -> ApiResult<Prompt> {
         let mut queue = st.queue.clone();
         let mut q = Arc::unwrap_or_clone(
             queue
                 .remove(index)
                 .ok_or_else(|| ApiError::not_found("no queued prompt"))?,
         );
+        // Keep queued posts individually addressable until dispatch. Save the batch as one
+        // in-flight prompt so recovery retains every post if the adapter has yet to receive it.
+        if batch_thread_posts
+            && st.promoted.as_deref() != Some(q.id.as_str())
+            && let Some(thread) = q.thread_post()
+        {
+            let following_posts = queue
+                .iter()
+                .take_while(|next| next.thread_post() == Some(thread))
+                .count();
+            for next in queue.drain(..following_posts) {
+                q.p.text.push_str("\n\n");
+                q.p.text.push_str(&next.p.text);
+            }
+        }
         q.admitted = true;
         let p = q.p.clone();
         let before = st.inflight.replace(Arc::new(q));
@@ -1881,7 +1918,7 @@ impl AgentRt {
             let Some(me) = self.me.upgrade() else {
                 return Err(ApiError::not_found("agent is gone"));
             };
-            let p = self.take_queued(&mut st, i).await?;
+            let p = self.take_queued(&mut st, i, false).await?;
             st.busy = true;
             me.start_turn(&mut st, p).await;
             let queue = queue_list(&st.queue);

@@ -1617,6 +1617,132 @@ async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn consecutive_thread_notifications_share_one_turn() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("needs permission")).await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Blocked);
+    let permissions = e.call("agent.permissions", json!({"id": a.id})).await?;
+
+    for (sender, text) in [
+        ("thread:thr_1", "first update"),
+        ("thread:thr_1", "second update"),
+        ("phone", "direct prompt"),
+        ("thread:thr_1", "third update"),
+        ("thread:thr_2", "another thread"),
+    ] {
+        if sender == "phone" {
+            let result = e
+                .call("agent.prompt", json!({"id": a.id, "text": text}))
+                .await?;
+            assert_eq!(result["queued"], true);
+        } else {
+            let thread_id = sender.strip_prefix("thread:").unwrap();
+            let origin = paseo_core::origin::MessageOrigin::source("thread", thread_id);
+            paseo_core::origin::scope(
+                Some(origin),
+                e.ctx.call_local(
+                    Caller::Internal,
+                    "agent.queue_prompt",
+                    json!({"id": a.id, "text": text, "sender": sender}),
+                    None,
+                    None,
+                ),
+            )
+            .await?;
+        }
+    }
+    assert_eq!(
+        queue_texts(&e.call("agent.queue", json!({"id": a.id})).await?),
+        [
+            "first update",
+            "second update",
+            "direct prompt",
+            "third update",
+            "another thread"
+        ]
+    );
+
+    e.call(
+        "agent.permission.respond",
+        json!({"id": a.id, "request_id": permissions[0]["request_id"], "option_id": "allow"}),
+    )
+    .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+
+    let items = e.items(&a.id).await?;
+    let users: Vec<_> = of_kind(&items, TimelineKind::UserMessage)
+        .into_iter()
+        .map(|i| (&i.data["sender"], &i.data["text"]))
+        .collect();
+    assert_eq!(
+        users,
+        [
+            (&json!("phone"), &json!("needs permission")),
+            (
+                &json!("thread:thr_1"),
+                &json!("first update\n\nsecond update")
+            ),
+            (&json!("phone"), &json!("direct prompt")),
+            (&json!("thread:thr_1"), &json!("third update")),
+            (&json!("thread:thr_2"), &json!("another thread")),
+        ]
+    );
+    assert_eq!(of_kind(&items, TimelineKind::TurnEnd).len(), 5);
+    assert_eq!(e.call("agent.queue", json!({"id": a.id})).await?, json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn promoting_one_thread_notification_keeps_the_next_separate() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hang first")).await?;
+    until("prompt sent", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+
+    let mut prompts = Vec::new();
+    for text in ["first update", "second update"] {
+        let result = e
+            .ctx
+            .call_local(
+                Caller::Internal,
+                "agent.queue_prompt",
+                json!({"id": a.id, "text": text, "sender": "thread:thr_1"}),
+                None,
+                None,
+            )
+            .await?;
+        prompts.push(result["prompt"].clone());
+    }
+
+    let promoted = e
+        .call(
+            "agent.queue.promote",
+            json!({"id": a.id, "prompt": prompts[0]}),
+        )
+        .await?;
+    assert_eq!(promoted["cancelled"], true);
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+
+    let items = e.items(&a.id).await?;
+    let users: Vec<_> = of_kind(&items, TimelineKind::UserMessage)
+        .into_iter()
+        .map(|i| &i.data["text"])
+        .collect();
+    assert_eq!(
+        users,
+        [
+            &json!("hang first"),
+            &json!("first update"),
+            &json!("second update")
+        ]
+    );
+    assert_eq!(of_kind(&items, TimelineKind::TurnEnd).len(), 3);
+    Ok(())
+}
+
 /// `agent.reaction.add` stores the emoji on the reply it answers, so every
 /// device sees the chip and a reload keeps it, and sends the quote reply as a
 /// prompt: sent at once when the agent is idle, queued behind a running turn
