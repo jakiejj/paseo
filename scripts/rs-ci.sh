@@ -30,6 +30,7 @@ case $ROLE in
           DEPLOY=$HOME/.local/bin/paseo-rs-deploy-mac ;;   # takes the M2's passed bundle via bakery
   *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac
+DEPLOY=${RS_CI_DEPLOY:-$DEPLOY}
 
 log() { echo "$(date '+%F %T') [$ROLE] $*" | tee -a "$LOG" >&2; }
 
@@ -69,14 +70,14 @@ publish_bundle() { # commit
   log "published $c ($sha) to bakery"
 }
 
-# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 when already
-# deployed. A sha256 mismatch gets one fresh download; a second mismatch skips the bundle.
+# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 for an
+# installed bundle and 3 for a skipped bundle. Retry a checksum mismatch once.
 pull_bundle() {
   local c sha dir attempt
   c=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
   [ -n "$c" ] || return 1
   [ "$c" = "$(get pulled)" ] && return 2
-  [ -e "$STATE/skipped.$c" ] && return 2
+  [ -e "$STATE/skipped.$c" ] && return 3
   sha=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
   dir="$STATE/pull-$c"; rm -rf "$dir"; mkdir -p "$dir"
   for attempt in 1 2; do
@@ -103,11 +104,10 @@ marker_attempt() {
   echo "$id"
 }
 
-# A deploy wrapper that built the commit but whose upgrade the daemon refused to start prints
-# "REFUSED <commit> <reason>" and exits 3. Prints the reason, fails when there is no such line.
-marker_refused() {
+# Deployment failure markers carry the kind, commit and reason.
+marker_reason() {
   local line
-  line=$(grep '^REFUSED ' <<<"$1" | tail -1) || return 1
+  line=$(grep "^$1 " <<<"$2" | tail -1) || return 1
   [ -n "$line" ] || return 1
   cut -d' ' -f3- <<<"$line"
 }
@@ -244,6 +244,7 @@ if [ "$ROLE" = m1 ]; then
     log "M1 iOS CI helper is missing: $IOS_CI"
   fi
   if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
+  if [ $rc = 3 ]; then log "newest bundle was skipped before"; exit 0; fi
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
   c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")
   # An inconclusive trial is tried again once the gap has passed.
@@ -255,7 +256,11 @@ if [ "$ROLE" = m1 ]; then
   # The bundle was built from $c, so its build revision is $c.
   export PASEO_BUILD_REVISION=$c
   OUT=$("$DEPLOY" "$out" 2>>"$LOG"); rc=$?
-  if [ $rc = 3 ] && WHY=$(marker_refused "$OUT"); then
+  if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
+    log "skipping previously failed bundle $c: $WHY"
+    put "skipped.$c" "$WHY"
+    record "$c" skipped "$WHY"
+  elif [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
     # Not a bad bundle: the next tick tries it again.
     [ "$(get "verdict.$c" | cut -d' ' -f1)" = refused ] || ntfy "M1 daemon refused bundle $c: $WHY"
     record "$c" refused "$WHY"
@@ -320,7 +325,13 @@ fi
 
 log "building $TARGET"
 OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); rc=$?
-if [ $rc = 3 ] && WHY=$(marker_refused "$OUT"); then
+if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
+  log "skipping previously failed candidate $TARGET: $WHY"
+  echo "$TARGET" >> "$STATE/skipped"
+  record "$TARGET" skipped "$WHY"
+  exit 0
+fi
+if [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
   # Built, but the daemon would not start the upgrade (a conflict such as the canary on a holder
   # home, or a config it rejects). The commit is not at fault: it is not skipped, does not count
   # toward the pause, and is tried again after the gap. One alert per commit.

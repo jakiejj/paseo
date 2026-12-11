@@ -1828,3 +1828,103 @@ process.exit(1);
     assert.equal(res.state.tagSha, undefined);
   });
 });
+
+test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
+  const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const live = join(root, "Live.app");
+  const candidate = join(root, "Candidate.app");
+  const liveBin = join(live, "Contents/Resources/bin/paseo");
+  const sandboxHome = join(root, "daemon");
+  mkdirSync(join(live, "Contents/Resources/bin"), { recursive: true });
+  mkdirSync(join(candidate, "Contents/Resources/bin"), { recursive: true });
+  mkdirSync(sandboxHome);
+  writeFileSync(
+    liveBin,
+    `#!/bin/bash
+case "$1 $2 $3" in
+  "call rpc.list {}") echo '["daemon.upgrade.start"]' ;;
+  "cluster get ") echo '{}' ;;
+  "--json daemon upgrade")
+    printf '%s\\n' "$*" >> "$CI_TEST_CALLS"
+    printf '%s\\n' "$CI_TEST_REFUSAL" >&2
+    exit 1 ;;
+  *) exit 99 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(candidate, "Contents/Resources/bin/paseo"),
+    "#!/bin/bash\necho 'paseo 0.1.0-testcommit'\n",
+    { mode: 0o755 },
+  );
+
+  const driveCi = `
+ssh() {
+  case "\${!#}" in
+    *bundles/latest) echo testcommit ;;
+    */sha256) echo fixture-hash ;;
+    */bundle.zip) echo fixture ;;
+    *) return 99 ;;
+  esac
+}
+shasum() { echo fixture-hash; }
+ditto() {
+  if [ "$1" = -x ]; then
+    mkdir -p "$4"
+    cp -R "$CI_TEST_CANDIDATE" "$4/Paseo RS.app"
+  else
+    cp -R "$1" "$2"
+  fi
+}
+otool() { return 0; }
+curl() { return 99; }
+export -f ssh shasum ditto otool curl
+bash "$1" m1 run
+`;
+
+  try {
+    for (const [verdict, reason, attempts] of [
+      [
+        "skipped",
+        `${"W".repeat(350)}\nerror: conflict: this candidate failed before (upg_abc: canary failed); pass force to try it again`,
+        1,
+      ],
+      ["refused", "error: conflict: the canary is enabled on an agent holder home", 2],
+    ]) {
+      const state = join(root, verdict);
+      const calls = join(root, `${verdict}.calls`);
+      const env = {
+        ...process.env,
+        CI_TEST_CALLS: calls,
+        CI_TEST_CANDIDATE: candidate,
+        CI_TEST_REFUSAL: reason,
+        PASEO_DEPLOY_APP: live,
+        PASEO_DEPLOY_WORK: join(root, `${verdict}-stage`),
+        PASEO_RS_HOME: sandboxHome,
+        RS_CI_DEPLOY: wrapper.pathname,
+        RS_CI_NTFY: "",
+        RS_CI_PASEO: liveBin,
+        RS_CI_REPO: root,
+        RS_CI_STATE: state,
+      };
+      for (let tick = 0; tick < 2; tick += 1) {
+        const run = spawnSync("bash", ["-c", driveCi, "test", ci.pathname], {
+          encoding: "utf8",
+          env,
+        });
+        assert.equal(run.status, 0, run.stderr);
+        const recorded = readFileSync(join(state, "verdict.testcommit"), "utf8");
+        assert.equal(recorded.split(" ")[0], verdict, recorded);
+      }
+      assert.equal(existsSync(join(state, "skipped.testcommit")), verdict === "skipped");
+      const invocations = readFileSync(calls, "utf8").trim().split("\n");
+      assert.equal(invocations.length, attempts);
+      assert.ok(invocations.every((invocation) => !invocation.includes("--force")));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

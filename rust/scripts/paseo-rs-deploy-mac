@@ -146,10 +146,17 @@ fi
 
 # The label is what the staged bundle's daemon reports (`paseo --version`).
 LABEL=$("$STAGE/Contents/Resources/bin/paseo" --version | awk '{print $2}')
-# The build is done. A daemon that refuses to start the upgrade (a conflict, a config it
-# rejects) is not a build failure: say so on the marker line, and exit 3.
+# Keep transient refusals separate from the installed daemon's failed-hash guard.
+# Match its CLI error before flattening or truncating stderr for the marker.
 REFUSAL=$(mktemp)
 if ! OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "$LABEL" 2>"$REFUSAL"); then
+  if FAILED_HASH=$(grep -m1 '^error: conflict: this candidate failed before (' "$REFUSAL"); then
+    rm -f "$REFUSAL"
+    REASON=$(printf '%s' "$FAILED_HASH" | cut -c1-300)
+    log "$C: the daemon skipped a previously failed candidate: $REASON"
+    echo "SKIPPED $C $REASON" >&3
+    exit 4
+  fi
   REASON=$(tr '\n' ' ' <"$REFUSAL" | cut -c1-300); rm -f "$REFUSAL"
   log "$C: the daemon refused to start the upgrade: $REASON"
   echo "REFUSED $C $REASON" >&3
