@@ -167,17 +167,19 @@ describe("resolvePinnedUsage", () => {
     ]);
   });
 
-  it("pins replace defaults, and removing all pins restores defaults", () => {
+  it("uses default quota windows in the sidebar when there are no custom pins", () => {
     const reports = [claude, codex];
     expect(
       windows(reports, preferences([{ sourceId: "claude", windowId: "weekly" }])).map(
         (item) => item.key,
       ),
     ).toEqual(["claude:default/weekly"]);
-    expect(windows(reports, preferences(null)).map((item) => item.key)).toEqual([
-      "claude:default/five-hour",
-      "codex:default/weekly",
-    ]);
+    for (const pins of [null, []]) {
+      expect(windows(reports, preferences(pins)).map((item) => item.key)).toEqual([
+        "claude:default/five-hour",
+        "codex:default/weekly",
+      ]);
+    }
   });
 
   it("lists pinned windows in card order, not pin order", () => {

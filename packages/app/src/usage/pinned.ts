@@ -230,7 +230,10 @@ export function resolvePinnedUsage(
   preferences: UsagePreferences,
   t: TFunction = i18n.t,
 ): PinnedUsageSource[] {
-  const pins = effectiveUsagePins(preferences, reports);
+  // An enabled summary still shows the host defaults when the user has no custom pins.
+  const summaryPreferences =
+    preferences.pins?.length === 0 ? { ...preferences, pins: null } : preferences;
+  const pins = effectiveUsagePins(summaryPreferences, reports);
   return usageReportsOn(reports, preferences).flatMap((entry) => {
     const snapshot = resolveUsageSnapshot(entry);
     if (!snapshot) return [];
