@@ -54,7 +54,7 @@ export function SelectionActionBar({ onQuote, onReact, onDictate }: SelectionAct
       {onDictate ? (
         <Button
           size="sm"
-          variant="ghost"
+          variant="secondary"
           leftIcon={Mic}
           onPress={onDictate}
           accessibilityLabel={t("message.actions.dictateQuoteReply")}

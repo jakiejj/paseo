@@ -231,7 +231,8 @@ export function rewindPoints(items: readonly TimelineItem[]): RewindPoint[] {
         itemId: item.id,
         text: textOf(item),
         createdAt: item.created_at,
-        rev: lastRev,
+        // A tool row above a steered message can be updated after the message arrives.
+        rev: item.rev === undefined ? lastRev : Math.min(lastRev, item.rev - 1),
       });
     }
     if (typeof item.rev === "number") lastRev = Math.max(lastRev ?? item.rev, item.rev);
