@@ -3846,6 +3846,26 @@ export const fr: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Exécution des agents",
+        holderRestart: {
+          title: "Redémarrer le processus des agents",
+          hint: "Redémarre le moteur des agents de cet hôte et reconnecte l’application. Les messages en attente sont conservés.",
+          action: "Redémarrer…",
+          restarting: "Redémarrage…",
+          confirmTitle: "Redémarrer le processus des agents sur {{name}} ?",
+          confirmMessage:
+            "L’application se déconnectera brièvement pendant que l’hôte lance le nouveau processus.",
+          busy: "Attente de la fin des agents suivants (2 minutes maximum) :\n{{agents}}",
+          more: "et {{count}} de plus",
+          needsInput: "{{name}} (en attente de réponse)",
+          force: "Forcer",
+          forceWarning:
+            "Tous les tours en cours et les demandes d’approbation en attente sur cet hôte seront interrompus.",
+          forceConfirm: "Forcer le redémarrage",
+          confirm: "Redémarrer le processus",
+          wait: "Attendre et redémarrer",
+          success: "Processus des agents redémarré",
+          failed: "Impossible de redémarrer le processus des agents",
+        },
         rename: {
           editLabel: "Modifier le libellé",
           title: "Renommer l’hôte",

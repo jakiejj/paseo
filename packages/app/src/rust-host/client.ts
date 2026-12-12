@@ -10,6 +10,7 @@ import { useSessionStore } from "@/stores/session-store";
 export { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 
 export type RustHostFeature =
+  | "agentHolderRestart"
   | "ntfyNotifications"
   | "projectTrust"
   | "groqTextToSpeech"

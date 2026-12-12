@@ -3926,6 +3926,25 @@ export const en = {
       },
       daemon: {
         runtimeTitle: "Agent runtime",
+        holderRestart: {
+          title: "Restart agent holder",
+          hint: "Restarts the host's agent runtime and reconnects the app. Queued prompts are kept.",
+          action: "Restart…",
+          restarting: "Restarting…",
+          confirmTitle: "Restart agent holder on {{name}}?",
+          confirmMessage:
+            "The app will briefly disconnect while the host starts a replacement agent holder.",
+          busy: "Waiting for these agents to finish (up to 2 minutes):\n{{agents}}",
+          more: "and {{count}} more",
+          needsInput: "{{name}} (waiting for input)",
+          force: "Force",
+          forceWarning: "This interrupts all active turns and pending approvals on this host.",
+          forceConfirm: "Force restart holder",
+          confirm: "Restart holder",
+          wait: "Wait and restart",
+          success: "Agent holder restarted",
+          failed: "Could not restart agent holder",
+        },
         rename: {
           editLabel: "Edit label",
           title: "Rename host",

@@ -3836,6 +3836,26 @@ export const es: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Ejecución de agentes",
+        holderRestart: {
+          title: "Reiniciar el proceso de agentes",
+          hint: "Reinicia el entorno de los agentes del host y vuelve a conectar la app. Los mensajes en cola se conservan.",
+          action: "Reiniciar…",
+          restarting: "Reiniciando…",
+          confirmTitle: "¿Reiniciar el proceso de agentes en {{name}}?",
+          confirmMessage:
+            "La app se desconectará brevemente mientras el host inicia el proceso de reemplazo.",
+          busy: "Esperando a que terminen estos agentes (hasta 2 minutos):\n{{agents}}",
+          more: "y {{count}} más",
+          needsInput: "{{name}} (espera una respuesta)",
+          force: "Forzar",
+          forceWarning:
+            "Esto interrumpe todos los turnos activos y las solicitudes de aprobación pendientes en este host.",
+          forceConfirm: "Forzar reinicio",
+          confirm: "Reiniciar proceso",
+          wait: "Esperar y reiniciar",
+          success: "Proceso de agentes reiniciado",
+          failed: "No se pudo reiniciar el proceso de agentes",
+        },
         rename: {
           editLabel: "Editar etiqueta",
           title: "Cambiar nombre de host",

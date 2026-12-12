@@ -984,6 +984,9 @@ class AdapterDaemonClient {
           : {}),
         ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
+        ...(info.capabilities.includes("daemon_holder_restart")
+          ? { agentHolderRestart: true }
+          : {}),
         ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
         ...(info.capabilities.includes("provider_subagents")
           ? {

@@ -110,6 +110,44 @@ async function observeReplacement(
   throw new Error("Replacement worker could not be confirmed. Check daemon status and logs.");
 }
 
+export interface AgentHolderStatus {
+  host_id: string;
+  pid: number;
+  busy_agents: { id: string; title: string; status: string }[];
+}
+
+export async function restartAgentHolderFromSettings(
+  previous: AgentHolderStatus,
+  deps: {
+    restart: (expectedPid: number, waitSeconds: number, force: boolean) => Promise<unknown>;
+    getStatus: () => Promise<AgentHolderStatus>;
+  },
+  force = false,
+): Promise<void> {
+  try {
+    await deps.restart(previous.pid, force ? 0 : 120, force);
+  } catch (error) {
+    if (!isReconnectFailure(error)) throw error;
+  }
+  const deadline = Date.now() + 600_000;
+  while (Date.now() < deadline) {
+    try {
+      const current = await deps.getStatus();
+      if (current.host_id !== previous.host_id) throw new Error("Host identity changed");
+      if (current.pid !== previous.pid) return;
+    } catch (error) {
+      if (
+        !isReconnectFailure(error) &&
+        !(error instanceof Error && Reflect.get(error, "code") === "unavailable")
+      ) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Replacement agent holder could not be confirmed. Check the host logs.");
+}
+
 function isReconnectFailure(error: unknown): boolean {
   return Boolean(
     error &&

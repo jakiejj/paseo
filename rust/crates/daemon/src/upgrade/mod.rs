@@ -23,6 +23,8 @@
 pub mod handover;
 #[cfg(unix)]
 mod holder_bump;
+#[cfg(unix)]
+mod holder_restart;
 pub mod preflight;
 #[cfg(unix)]
 pub mod trial;
@@ -343,6 +345,9 @@ pub struct Process {
     /// serving again.
     #[cfg(unix)]
     pub holder_start: bool,
+    /// The command-line daemon can rebuild its front on the retained listeners.
+    #[cfg(unix)]
+    pub can_restart_holder: bool,
     /// The stable path of this daemon's binary: where it stays after an
     /// upgrade installs it. Default: the running executable.
     pub exe: Option<PathBuf>,
@@ -542,6 +547,8 @@ pub struct Upgrader {
     /// SIGTERM or Ctrl-C ended this run: a plan made meanwhile is dropped,
     /// so a stop during the preflight or drain stops the daemon.
     stop_requested: AtomicBool,
+    #[cfg(unix)]
+    restart_holder: AtomicBool,
     /// The attempt this daemon is preparing (preflight, drain).
     active: Mutex<Option<Plan>>,
 }
@@ -555,6 +562,8 @@ impl Upgrader {
             build: Arc::new(OnceLock::new()),
             hashing: std::sync::Once::new(),
             stop_requested: AtomicBool::new(false),
+            #[cfg(unix)]
+            restart_holder: AtomicBool::new(false),
             active: Mutex::new(None),
         };
         // Hash now: a candidate runs from its staging path, and a pass moves that away.
@@ -565,6 +574,12 @@ impl Upgrader {
     /// A stop signal arrived; see [`Upgrader::take_plan`].
     pub fn stop_requested(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn take_holder_restart(&self) -> bool {
+        self.restart_holder.swap(false, Ordering::SeqCst)
+            && !self.stop_requested.load(Ordering::SeqCst)
     }
 
     /// The handover plan, once an upgrade ended the run for one. After a
@@ -1386,6 +1401,8 @@ fn split_peer_statuses(
 pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
     let up = Arc::new(Upgrader::new(process));
     ctx.services.put(up.clone());
+    #[cfg(unix)]
+    holder_restart::register(ctx, reg, up.clone());
     reg.method(
         "daemon.upgrade.start",
         MethodOpts::client(

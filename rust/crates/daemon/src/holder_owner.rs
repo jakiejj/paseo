@@ -145,16 +145,17 @@ pub(crate) fn host_id(home: &Path) -> anyhow::Result<String> {
         .context("the host database has no host id")
 }
 
+pub(crate) fn recorded_pid(home: &Path) -> Option<u32> {
+    std::fs::read_to_string(home.join(OWNER_LOCK))
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok())
+}
+
 /// Request a graceful stop on the marked home without a daemon connection.
 pub async fn stop(home: &Path, wait_secs: u64) -> anyhow::Result<()> {
     let marker = home.join(crate::AGENT_STORE_OWNER_FILE);
     let (home, store) = crate::holder_fixture::marked_store(home, &marker)?;
-    let recorded_pid = || {
-        std::fs::read_to_string(home.join(OWNER_LOCK))
-            .ok()
-            .and_then(|pid| pid.trim().parse::<u32>().ok())
-    };
-    let before = recorded_pid();
+    let before = recorded_pid(&home);
     let pid = paseo_agents::holder::stop_store(&home, &store, wait_secs)
         .await?
         .or(before);
@@ -166,7 +167,7 @@ pub async fn stop(home: &Path, wait_secs: u64) -> anyhow::Result<()> {
         Some(home.join(crate::holder_fixture::HOLDER_LOG)),
         paseo_agents::holder::Patience::HOLDER,
     );
-    while claimed(&home)? && (pid.is_none() || recorded_pid() == pid) {
+    while claimed(&home)? && (pid.is_none() || recorded_pid(&home) == pid) {
         progress
             .check()
             .context("the agent holder acknowledged its stop but still owns the store")?;

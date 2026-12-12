@@ -188,6 +188,21 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let approval = create(&client, workspace, "needs permission").await?;
     with_state(&client, &approval.id, AgentStatus::Blocked).await?;
     let initial = status(home).await?;
+    let running_holder = client
+        .call("daemon.holder.status", json!({"include_busy": true}), None)
+        .await?;
+    assert_eq!(running_holder["pid"], owner);
+    assert_eq!(running_holder["busy_agents"][0]["id"], approval.id);
+    let refused_restart = client
+        .call(
+            "daemon.holder.restart",
+            json!({"expected_pid": owner}),
+            None,
+        )
+        .await
+        .expect_err("restart must refuse an unresolved approval");
+    assert!(refused_restart.message.contains("waiting for approval"));
+    assert!(refused_restart.message.contains(&approval.id));
     refused(
         command(home, &["daemon", "holder-stop"]).output().await?,
         &["waiting for approval", &approval.id],
@@ -313,6 +328,60 @@ async fn run(home: &Path) -> anyhow::Result<()> {
             .count(),
         1
     );
+    let front_pid = front.id().context("front process")?;
+    let owner_before = holder_pid(home)?;
+    client.shutdown().await;
+    let restart = command(
+        home,
+        &["--json", "daemon", "holder-restart", "--wait", "2s"],
+    )
+    .output()
+    .await?;
+    ensure!(restart.status.success(), "{restart:?}");
+    let restarted: Value = serde_json::from_slice(&restart.stdout)?;
+    assert_eq!(restarted["previous_pid"], owner_before);
+    assert_ne!(restarted["pid"], owner_before);
+    let client = unix_client(home, &mut front).await?;
+    let replacement = client.call("daemon.holder.status", json!({}), None).await?;
+    assert_eq!(replacement["pid"], holder_pid(home)?);
+    assert_eq!(paseo_daemon::pidfile::running(home)?, Some(front_pid));
+    assert_eq!(get(&client, &second.id).await?.status, AgentStatus::Idle);
+    ensure!(!alive(owner_before), "the previous holder still runs");
+
+    client
+        .call(
+            "agent.prompt",
+            json!({"id": approval.id, "text": "needs permission"}),
+            None,
+        )
+        .await?;
+    with_state(&client, &approval.id, AgentStatus::Blocked).await?;
+    let force_owner = holder_pid(home)?;
+    let stale = client
+        .call(
+            "daemon.holder.restart",
+            json!({"expected_pid": owner_before, "force": true}),
+            None,
+        )
+        .await
+        .expect_err("force must not signal a replacement holder");
+    assert!(stale.message.contains("agent holder changed"));
+    assert_eq!(holder_pid(home)?, force_owner);
+    let forced = command(home, &["--json", "daemon", "holder-restart", "--force"])
+        .output()
+        .await?;
+    ensure!(forced.status.success(), "{forced:?}");
+    let forced: Value = serde_json::from_slice(&forced.stdout)?;
+    assert_eq!(forced["previous_pid"], force_owner);
+    assert_ne!(forced["pid"], force_owner);
+    client.shutdown().await;
+    let client = unix_client(home, &mut front).await?;
+    assert_eq!(paseo_daemon::pidfile::running(home)?, Some(front_pid));
+    assert_eq!(get(&client, &approval.id).await?.status, AgentStatus::Idle);
+    let permissions = client
+        .call("agent.permissions", json!({"id": approval.id}), None)
+        .await?;
+    assert_eq!(permissions, json!([]));
     client.shutdown().await;
     stop(home, front).await?;
     let out = command(home, &["daemon", "holder-stop"]).output().await?;

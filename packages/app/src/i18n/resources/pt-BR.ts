@@ -3821,6 +3821,26 @@ export const ptBR: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Execução de agentes",
+        holderRestart: {
+          title: "Reiniciar o processo dos agentes",
+          hint: "Reinicia o ambiente dos agentes do host e reconecta o aplicativo. As mensagens na fila são preservadas.",
+          action: "Reiniciar…",
+          restarting: "Reiniciando…",
+          confirmTitle: "Reiniciar o processo dos agentes em {{name}}?",
+          confirmMessage:
+            "O aplicativo será desconectado brevemente enquanto o host inicia o novo processo.",
+          busy: "Aguardando estes agentes terminarem (até 2 minutos):\n{{agents}}",
+          more: "e mais {{count}}",
+          needsInput: "{{name}} (aguardando resposta)",
+          force: "Forçar",
+          forceWarning:
+            "Isso interrompe todos os turnos ativos e as aprovações pendentes deste host.",
+          forceConfirm: "Forçar reinício",
+          confirm: "Reiniciar processo",
+          wait: "Aguardar e reiniciar",
+          success: "Processo dos agentes reiniciado",
+          failed: "Não foi possível reiniciar o processo dos agentes",
+        },
         rename: {
           editLabel: "Editar rótulo",
           title: "Renomear host",

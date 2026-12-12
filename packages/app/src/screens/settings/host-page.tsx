@@ -71,6 +71,7 @@ import { RestartRecoveryRow } from "./restart-recovery-card";
 import { ConnectedHostsSection } from "./connected-hosts-section";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
+import { RestartAgentHolderCard } from "./holder-restart-card";
 
 const ThemedRestart = withUnistyles(RotateCw);
 const ThemedUpdate = withUnistyles(ArrowUpToLine);
@@ -441,6 +442,11 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
       <SettingsSection title={t("settings.host.daemon.dangerZone")}>
         <RestartDaemonCard host={host} />
+        <RestartAgentHolderCard
+          key={host.serverId}
+          serverId={host.serverId}
+          hostLabel={host.label}
+        />
       </SettingsSection>
     </View>
   );

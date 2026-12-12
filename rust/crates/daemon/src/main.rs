@@ -396,6 +396,16 @@ enum DaemonCmd {
         )]
         wait: Option<u64>,
     },
+    /// Restart the connected host's agent holder and verify the replacement.
+    #[cfg(unix)]
+    HolderRestart {
+        /// Wait for running turns to finish before restarting (up to 5m).
+        #[arg(long, value_name = "DUR", value_parser = parse_stop_wait)]
+        wait: Option<u64>,
+        /// Interrupt running turns and pending approvals instead of waiting.
+        #[arg(long, conflicts_with = "wait")]
+        force: bool,
+    },
     /// Move this stopped home's agent store to the agent session holder
     /// (internal; an upgrade runs it when `[holder] enabled` is set).
     #[cfg(unix)]
@@ -800,6 +810,78 @@ impl Api {
     }
 }
 
+#[cfg(unix)]
+async fn restart_holder_cli(
+    cli: &Cli,
+    config: &Config,
+    wait_secs: u64,
+    force: bool,
+) -> anyhow::Result<Output> {
+    use anyhow::Context;
+
+    fn unavailable(error: &anyhow::Error) -> bool {
+        error
+            .downcast_ref::<paseo_core::ApiError>()
+            .is_some_and(|error| error.code == paseo_protocol::error::code::UNAVAILABLE)
+    }
+
+    let api = Api {
+        client: connect(cli, config).await?,
+        host: cli.host.clone(),
+    };
+    let before = api.call("daemon.holder.status", json!({})).await?;
+    let previous_pid = before["pid"].as_u64().context("missing agent holder PID")?;
+    let host = before["host_id"]
+        .as_str()
+        .context("missing host identity")?;
+    let start = api
+        .call(
+            "daemon.holder.restart",
+            json!({"expected_pid": previous_pid, "wait_secs": wait_secs, "force": force}),
+        )
+        .await;
+    if let Err(error) = start
+        && !unavailable(&error)
+    {
+        return Err(error);
+    }
+    api.client.shutdown().await;
+
+    let pid = tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            if let Ok(client) = connect(cli, config).await {
+                let api = Api {
+                    client,
+                    host: cli.host.clone(),
+                };
+                let status = api.call("daemon.holder.status", json!({})).await;
+                api.client.shutdown().await;
+                match status {
+                    Ok(status) => {
+                        anyhow::ensure!(
+                            status["host_id"].as_str() == Some(host),
+                            "host identity changed"
+                        );
+                        let pid = status["pid"].as_u64().context("missing agent holder PID")?;
+                        if pid != previous_pid {
+                            return Ok(pid);
+                        }
+                    }
+                    Err(error) if unavailable(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("replacement agent holder could not be confirmed; check the host logs")??;
+    Ok(Output::Text(
+        format!("restarted agent holder (pid {previous_pid} → {pid})"),
+        json!({ "previous_pid": previous_pid, "pid": pid }),
+    ))
+}
+
 /// Take the pid file lock, waiting up to `wait` for another daemon (one
 /// handing over) to let go of it.
 async fn acquire_lock(
@@ -897,6 +979,10 @@ async fn daemon_run(
                 // The new binary takes the lock again under the same pid.
                 drop(lock);
                 return Ok(paseo_daemon::update::restart_into(&binary));
+            }
+            #[cfg(unix)]
+            RunEnd::RestartHolder => {
+                process.holder_start = true;
             }
             RunEnd::HandedBack => {
                 tracing::info!("handed back to the standby");
@@ -1050,6 +1136,11 @@ async fn real_main() -> anyhow::Result<i32> {
     }
     // Commands that work without a running daemon.
     let local = match &cli.cmd {
+        #[cfg(unix)]
+        Cmd::Daemon {
+            cmd: DaemonCmd::HolderRestart { wait, force },
+        } => Some(restart_holder_cli(&cli, &config, wait.unwrap_or(0), *force).await?),
+
         Cmd::Daemon {
             cmd: DaemonCmd::Anchor,
         } => {
@@ -1188,6 +1279,8 @@ async fn real_main() -> anyhow::Result<i32> {
                 // the service's own start may start one.
                 #[cfg(unix)]
                 holder_start: (*holder_fixture_start || holder_enabled) && !*handover && !*sandbox,
+                #[cfg(unix)]
+                can_restart_holder: !*sandbox,
             };
             return daemon_run(config, process, *handover, args).await;
         }

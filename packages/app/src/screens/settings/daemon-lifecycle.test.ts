@@ -1,5 +1,9 @@
-import { expect, test } from "vitest";
-import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
+import { expect, test, vi } from "vitest";
+import {
+  restartAgentHolderFromSettings,
+  restartDaemonFromSettings,
+  updateDaemonFromSettings,
+} from "./daemon-lifecycle";
 
 test("settings restart completes when a replacement worker is observed without a sampled disconnect", async () => {
   let pid = 10;
@@ -158,4 +162,49 @@ test("RPC errors mentioning transport are not retried", async () => {
       },
     }),
   ).rejects.toThrow("Connection policy denied by plugin");
+});
+
+test("holder restart waits for a different holder on the selected host", async () => {
+  const previous = { host_id: "selected", pid: 10, busy_agents: [] };
+  const getStatus = vi
+    .fn()
+    .mockResolvedValueOnce(previous)
+    .mockResolvedValueOnce({ ...previous, pid: 11 });
+  const restart = vi.fn().mockRejectedValue(
+    Object.assign(new Error("Connection closed"), {
+      code: "DAEMON_CONNECTION_LOST",
+    }),
+  );
+  vi.useFakeTimers();
+  try {
+    const result = restartAgentHolderFromSettings(previous, { restart, getStatus });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(restart).toHaveBeenCalledWith(10, 120, false);
+    expect(getStatus).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    await result;
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("holder restart surfaces a refusal without waiting for a replacement", async () => {
+  const previous = { host_id: "selected", pid: 10, busy_agents: [] };
+  const refusal = Object.assign(new Error("agent busy: agt_1"), { code: "conflict" });
+  const restart = vi.fn().mockRejectedValue(refusal);
+  const getStatus = vi.fn();
+  await expect(restartAgentHolderFromSettings(previous, { restart, getStatus })).rejects.toBe(
+    refusal,
+  );
+  expect(getStatus).not.toHaveBeenCalled();
+});
+
+test("forced holder restart skips the wait and verifies a new holder", async () => {
+  const previous = { host_id: "selected", pid: 10, busy_agents: [] };
+  const restart = vi.fn().mockResolvedValue({});
+  const getStatus = vi.fn().mockResolvedValue({ ...previous, pid: 11 });
+  await restartAgentHolderFromSettings(previous, { restart, getStatus }, true);
+  expect(restart).toHaveBeenCalledWith(10, 0, true);
+  expect(getStatus).toHaveBeenCalledTimes(1);
 });

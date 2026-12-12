@@ -136,7 +136,7 @@ pub(super) async fn hand_over(
     if let Err(error) = started {
         let back = async {
             let h = home.to_path_buf();
-            tokio::task::spawn_blocking(move || terminate(&h)).await??;
+            tokio::task::spawn_blocking(move || terminate(&h, None)).await??;
             restore(home, attempt)?;
             crate::holder_fixture::ensure_started(home, &marker(home), this).await
         }
@@ -245,7 +245,7 @@ pub(super) fn recover(home: &Path, attempt: &str) -> bool {
                 ours,
                 "upgrade recovery: stopping the agent holder the interrupted protocol bump left"
             );
-            terminate(home)?;
+            terminate(home, None)?;
         }
         if claimed(home)? {
             // This build's holder: it reads the store.
@@ -296,7 +296,7 @@ where
     };
     tracing::warn!("upgrade: agent holder stop refused ({refused:#}); interrupting its turns");
     let h = home.to_path_buf();
-    tokio::task::spawn_blocking(move || terminate(&h)).await??;
+    tokio::task::spawn_blocking(move || terminate(&h, None)).await??;
     Ok(format!(
         "was stopped with SIGTERM, interrupting its turns ({refused:#})"
     ))
@@ -324,7 +324,7 @@ async fn candidate_stop(home: &Path, candidate: &Path, wait: u64) -> anyhow::Res
 
 /// SIGTERM the holder that owns the store, and wait until it has released
 /// the store and removed its endpoint.
-fn terminate(home: &Path) -> anyhow::Result<()> {
+pub(super) fn terminate(home: &Path, expected_pid: Option<u32>) -> anyhow::Result<()> {
     if !claimed(home)? {
         return Ok(());
     }
@@ -333,6 +333,13 @@ fn terminate(home: &Path) -> anyhow::Result<()> {
         .and_then(|p| p.trim().parse::<i32>().ok())
         .and_then(rustix::process::Pid::from_raw)
         .context("the agent holder's owner lock names no pid")?;
+    if let Some(expected) = expected_pid {
+        ensure!(
+            u32::try_from(pid.as_raw_nonzero().get()).ok() == Some(expected)
+                && crate::holder_status::lock_owner(&home.join(OWNER_LOCK))? == Some(expected),
+            "the agent holder changed; refusing to signal a different process"
+        );
+    }
     rustix::process::kill_process(pid, rustix::process::Signal::TERM)
         .with_context(|| format!("SIGTERM the agent holder (pid {})", pid.as_raw_nonzero()))?;
     let deadline = std::time::Instant::now() + TERM_WAIT;

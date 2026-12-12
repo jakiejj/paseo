@@ -366,6 +366,9 @@ pub enum RunEnd {
     Stopped,
     /// `daemon.update.apply`: re-exec this binary ([`update::restart_into`]).
     Restart(std::path::PathBuf),
+    /// Rebuild the front on the same listeners, starting a fresh agent holder.
+    #[cfg(unix)]
+    RestartHolder,
     /// `daemon.upgrade.start` drained this daemon: stand by for the
     /// candidate ([`upgrade::handover::standby`]).
     Handover(Box<upgrade::Plan>),
@@ -414,7 +417,11 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     let link = opts.link.clone();
     let upgrader = ctx.services.get::<upgrade::Upgrader>();
     tokio::spawn(async move {
-        shutdown_signal().await;
+        tokio::select! {
+            biased;
+            () = shutdown_signal() => {},
+            () = cancel.cancelled() => return,
+        }
         if let Some(u) = &upgrader {
             u.stop_requested();
         }
@@ -452,6 +459,14 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         .and_then(|u| u.take_plan(&ctx.config.home))
     {
         return Ok(RunEnd::Handover(Box::new(plan)));
+    }
+    #[cfg(unix)]
+    if ctx
+        .services
+        .get::<upgrade::Upgrader>()
+        .is_some_and(|u| u.take_holder_restart())
+    {
+        return Ok(RunEnd::RestartHolder);
     }
     Ok(
         match ctx

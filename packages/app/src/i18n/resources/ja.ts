@@ -3800,6 +3800,25 @@ export const ja: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "エージェントランタイム",
+        holderRestart: {
+          title: "エージェントホルダーを再起動",
+          hint: "ホストのエージェントランタイムを再起動し、アプリを再接続します。キュー内のプロンプトは保持されます。",
+          action: "再起動…",
+          restarting: "再起動中…",
+          confirmTitle: "{{name}} のエージェントホルダーを再起動しますか？",
+          confirmMessage:
+            "ホストが新しいエージェントホルダーを起動する間、アプリの接続が一時的に切断されます。",
+          busy: "次のエージェントの完了を待ちます（最大2分）：\n{{agents}}",
+          more: "ほか {{count}} 件",
+          needsInput: "{{name}}（入力待ち）",
+          force: "強制",
+          forceWarning: "このホストで実行中のすべてのターンと承認待ちのリクエストが中断されます。",
+          forceConfirm: "ホルダーを強制再起動",
+          confirm: "ホルダーを再起動",
+          wait: "待機して再起動",
+          success: "エージェントホルダーを再起動しました",
+          failed: "エージェントホルダーを再起動できませんでした",
+        },
         rename: {
           editLabel: "ラベルを編集",
           title: "ホストの名前を変更",

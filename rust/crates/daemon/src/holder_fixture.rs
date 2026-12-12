@@ -23,6 +23,7 @@ const STORE: &str = "agent-runtime/paseo.db";
 
 pub struct Front {
     controller: Mutex<Option<Controller>>,
+    pub(crate) pid: Option<u32>,
     /// The holder's methods and topics, read at attach.
     methods: Vec<RemoteMethod>,
 }
@@ -337,6 +338,7 @@ impl Front {
             .context("read the agent holder's methods")?;
         Ok(Self {
             controller: Mutex::new(Some(controller)),
+            pid: crate::holder_owner::recorded_pid(&home),
             methods,
         })
     }
