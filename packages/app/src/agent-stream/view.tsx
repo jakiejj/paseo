@@ -945,6 +945,21 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         if (payload.source === "agent") {
           const data = payload.data;
 
+          const questions = (data.detail as { questions?: unknown }).questions;
+          if (
+            data.status === "completed" &&
+            data.detail.type === "plain_text" &&
+            data.detail.text &&
+            Array.isArray(questions) &&
+            questions.some((question) => typeof question?.answer === "string")
+          ) {
+            return (
+              <Text selectable style={stylesheet.answeredQuestion} testID="answered-question">
+                {data.detail.text}
+              </Text>
+            );
+          }
+
           if (
             data.name === "speak" &&
             data.detail.type === "unknown" &&
@@ -1949,6 +1964,10 @@ function PermissionRequestCard({
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+  answeredQuestion: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+  },
   container: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
