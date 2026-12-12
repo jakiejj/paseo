@@ -96,6 +96,9 @@ struct Fake {
     mode: String,
     /// The client advertised the AIR async tasks.
     async_tasks: bool,
+    /// The client advertised AIR `backgroundSubagents`: a turn ends at its
+    /// result while background subagents it spawned still run.
+    background_subagents: bool,
 }
 
 fn config_models() -> bool {
@@ -629,6 +632,10 @@ impl Fake {
                         && air["capabilities"]
                             .as_array()
                             .is_some_and(|c| c.iter().any(|c| c == "asyncTasks"));
+                    self.background_subagents = air["version"].as_u64().is_some_and(|v| v >= 1)
+                        && air["capabilities"]
+                            .as_array()
+                            .is_some_and(|c| c.iter().any(|c| c == "backgroundSubagents"));
                     if let Some(ms) = std::env::var("FAKE_ACP_INIT_DELAY_MS")
                         .ok()
                         .and_then(|v| v.parse().ok())
@@ -712,6 +719,15 @@ impl Fake {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));
                         continue;
+                    }
+                    if text.contains("spawn subagent") {
+                        // claude-agent-acp holds the reply of a turn whose
+                        // background subagent still runs, unless the client
+                        // advertised `backgroundSubagents`.
+                        chunk(&sid, "agent_message_chunk", "Subagent launched.");
+                        if !self.background_subagents {
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
                     }
                     reply(&id, json!({"stopReason": reason}));
                     if text.contains("background") && !text.contains("daemon") {
@@ -889,6 +905,7 @@ pub fn main() {
         effort: "medium".into(),
         mode: "default".into(),
         async_tasks: false,
+        background_subagents: false,
     }
     .run();
 }

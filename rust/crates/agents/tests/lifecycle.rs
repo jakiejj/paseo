@@ -6423,6 +6423,25 @@ async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A turn that spawned a background subagent ends at its result, as the TS
+/// daemon's Claude turn does: the runtime advertises AIR
+/// `backgroundSubagents`, so claude-agent-acp does not hold the prompt reply
+/// (and the agent `running`, with no turn end) until the subagent finishes.
+#[tokio::test]
+async fn a_turn_with_a_background_subagent_ends_at_its_result() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("spawn subagent")).await?;
+    let agent = e.wait(&a.id).await?;
+    assert_eq!(agent.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(
+        ends.last().map(|i| i.data["reason"].clone()),
+        Some(json!("end_turn"))
+    );
+    Ok(())
+}
+
 /// Assistant text the adapter streams after the prompt reply (background
 /// work finishing between turns) becomes its own finished item, and the next
 /// reply does not continue it.

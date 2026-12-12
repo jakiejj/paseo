@@ -697,8 +697,16 @@ pub fn steer_outcome(result: &Value) -> Result<SteerOutcome, RpcError> {
 /// `async_task_spawned` session update with `taskType: "turn"`, and its end as
 /// an `async_task_state_update`. Background jobs come as tasks of other types;
 /// the runtime takes those from the provider's task source instead.
+///
+/// `backgroundSubagents` makes a prompt's turn end at its result while
+/// background subagents it spawned still run, as the TS daemon's Claude turn
+/// does. Without it claude-agent-acp holds the `session/prompt` reply until
+/// those subagents finish (its `Turn.deferredSettle`), so the agent stays
+/// `running` for as long as a background agent works, with no turn end. Their
+/// later output comes out of turn, and the `turn` task above runs the
+/// follow-up their results start.
 pub fn air_client_meta() -> Value {
-    json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}})
+    json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks", "backgroundSubagents"]}}})
 }
 pub const ASYNC_TASK_SPAWNED: &str = "async_task_spawned";
 pub const ASYNC_TASK_STATE: &str = "async_task_state_update";
