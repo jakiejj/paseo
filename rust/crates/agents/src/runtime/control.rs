@@ -12,6 +12,7 @@ pub(super) enum Operation {
     Create(String),
     Prompt(String),
     Configure(String),
+    UpdateProvider(String),
 }
 
 pub(crate) enum Configuration {
@@ -22,18 +23,56 @@ pub(crate) enum Configuration {
 }
 
 impl Agents {
-    async fn lock_operation(&self, operation: Operation) -> tokio::sync::OwnedMutexGuard<()> {
-        let lane = {
-            let mut operations = paseo_core::lock(&self.operations);
-            operations.retain(|_, lane| lane.strong_count() > 0);
-            let entry = operations.entry(operation).or_default();
-            entry.upgrade().unwrap_or_else(|| {
-                let lane = Arc::new(tokio::sync::Mutex::new(()));
-                *entry = Arc::downgrade(&lane);
-                lane
-            })
+    pub(crate) async fn update_provider_cli(&self, provider: &str) -> ApiResult<()> {
+        let command = match provider {
+            "codex" => "codex",
+            "claude" => "claude",
+            _ => return Err(ApiError::unsupported("provider has no built-in updater")),
         };
-        lane.lock_owned().await
+        let executable = crate::acp::which(command)
+            .ok_or_else(|| ApiError::unavailable(format!("{command} is not on the host PATH")))?;
+        let _guard = self
+            .operation_lane(Operation::UpdateProvider(provider.to_string()))
+            .try_lock_owned()
+            .map_err(|_| ApiError::conflict(format!("{command} update is already running")))?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(180),
+            tokio::process::Command::new(executable)
+                .arg("update")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| ApiError::unavailable(format!("{command} update timed out")))?
+        .map_err(internal)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let mut lines = output.stdout;
+        lines.extend_from_slice(&output.stderr);
+        let start = lines.len().saturating_sub(4096);
+        let tail = String::from_utf8_lossy(&lines[start..]);
+        Err(ApiError::unavailable(format!(
+            "{command} update failed ({}). {}",
+            output.status,
+            tail.trim()
+        )))
+    }
+
+    fn operation_lane(&self, operation: Operation) -> Arc<tokio::sync::Mutex<()>> {
+        let mut operations = paseo_core::lock(&self.operations);
+        operations.retain(|_, lane| lane.strong_count() > 0);
+        let entry = operations.entry(operation).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let lane = Arc::new(tokio::sync::Mutex::new(()));
+            *entry = Arc::downgrade(&lane);
+            lane
+        })
+    }
+
+    async fn lock_operation(&self, operation: Operation) -> tokio::sync::OwnedMutexGuard<()> {
+        self.operation_lane(operation).lock_owned().await
     }
 
     pub(crate) async fn create(

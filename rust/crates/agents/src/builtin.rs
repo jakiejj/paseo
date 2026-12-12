@@ -134,10 +134,22 @@ impl ProviderPlugin for Codex {
     }
 
     fn launches(&self) -> Vec<ProviderLaunch> {
-        vec![
+        let mut launches = vec![
             ProviderLaunch::new("codex-acp", &[]),
             ProviderLaunch::new("npx", &["-y", CODEX_ACP]),
-        ]
+        ];
+        // The ACP package otherwise uses its bundled Codex, so updating the
+        // installed CLI would leave both the model list and new turns behind.
+        if std::env::var_os("CODEX_PATH").is_none()
+            && let Some(codex) = crate::acp::which("codex")
+        {
+            for launch in &mut launches {
+                launch
+                    .env
+                    .insert("CODEX_PATH".into(), codex.to_string_lossy().into_owned());
+            }
+        }
+        launches
     }
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {

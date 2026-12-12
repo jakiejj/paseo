@@ -11,6 +11,7 @@ export { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 
 export type RustHostFeature =
   | "agentHolderRestart"
+  | "providerCliUpdate"
   | "ntfyNotifications"
   | "projectTrust"
   | "groqTextToSpeech"

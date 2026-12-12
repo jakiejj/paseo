@@ -83,6 +83,9 @@ impl Front {
         {
             reg.capability(PROVIDER_SETTINGS);
         }
+        if reg.methods.contains_key(paseo_agents::UPDATE_PROVIDER_CLI) {
+            reg.capability(paseo_agents::PROVIDER_CLI_UPDATE);
+        }
         // Advertise the forwarded switch RPC as the in-process runtime does.
         if reg.methods.contains_key("agent.provider.switch") {
             reg.capability("provider_switching");

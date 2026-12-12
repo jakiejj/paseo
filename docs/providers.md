@@ -302,6 +302,12 @@ promise for completion: equal results, including equal discovery timestamps, emi
 
 ## Installation and updates
 
+On a Rust host, **Update** in Codex or Claude's **Installation** section runs the installed CLI's
+own updater on that host. Codex ACP ships with its own Codex binary, so the built-in launch prefers
+the host's installed Codex when it is on PATH. Set `CODEX_PATH` to pin a different binary.
+Claude ACP has a bundled runtime of its own. Updating the standalone Claude CLI leaves that
+adapter's bundled version in place.
+
 The provider list and the **Installation** section of a provider's page read `AgentClient.installation`. Built-ins set
 it on the client; plugins set `ProviderRegistration.installation`, which the plugin bridge maps to
 the same interface. `ProviderInstallations` in `packages/server/src/server/agent/provider-installation/`

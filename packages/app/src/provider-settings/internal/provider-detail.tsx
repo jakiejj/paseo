@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useRustHostFeature } from "@/rust-host/client";
+import { toRustCallError, useRustSource } from "@/rust-v2/source";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -132,6 +134,14 @@ export function ProviderDetail({
         updates={installation.updates}
         action={installation.action}
       />
+      {provider === "codex" || provider === "claude" ? (
+        <NativeProviderUpdate
+          key={`${serverId}:${provider}`}
+          serverId={serverId}
+          provider={provider}
+          onUpdated={handleRefresh}
+        />
+      ) : null}
       {sections.models ? (
         <ProviderModels
           serverId={serverId}
@@ -149,6 +159,71 @@ export function ProviderDetail({
         <DangerZone removing={detail.removing} onRemove={detail.remove} />
       ) : null}
     </View>
+  );
+}
+
+function NativeProviderUpdate({
+  serverId,
+  provider,
+  onUpdated,
+}: {
+  serverId: string;
+  provider: "codex" | "claude";
+  onUpdated: () => void;
+}) {
+  const { t } = useTranslation();
+  const supported = useRustHostFeature(serverId, "providerCliUpdate");
+  const source = useRustSource(serverId);
+  const connected = useHostRuntimeIsConnected(serverId);
+  const [pending, setPending] = useState(false);
+  const [updated, setUpdated] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = useCallback(async () => {
+    if (!source || !connected || pending) return;
+    setPending(true);
+    setUpdated(false);
+    setError(null);
+    try {
+      await source.call(
+        "provider.installation.update.request",
+        { provider },
+        { timeoutMs: 185_000 },
+      );
+      setUpdated(true);
+      onUpdated();
+    } catch (failure) {
+      setError(toRustCallError(failure).message);
+    } finally {
+      setPending(false);
+    }
+  }, [connected, onUpdated, pending, provider, source]);
+  if (!supported) return null;
+  return (
+    <SettingsSection title={t("settings.providers.installation.title")}>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.providers.installation.updates")}
+          hint={updated ? t("settings.providers.installation.updated") : `${provider} update`}
+        >
+          <Button
+            variant="outline"
+            disabled={!connected}
+            loading={pending}
+            onPress={run}
+            testID="provider-native-update"
+          >
+            {t("settings.providers.installation.update")}
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+      {error ? (
+        <Alert
+          variant="error"
+          title={t("settings.providers.installation.updateFailed")}
+          description={error}
+        />
+      ) : null}
+    </SettingsSection>
   );
 }
 

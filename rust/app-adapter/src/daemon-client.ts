@@ -988,6 +988,7 @@ class AdapterDaemonClient {
           ? { agentHolderRestart: true }
           : {}),
         ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
+        ...(info.capabilities.includes("provider_cli_update") ? { providerCliUpdate: true } : {}),
         ...(info.capabilities.includes("provider_subagents")
           ? {
               providerSubagents: true,

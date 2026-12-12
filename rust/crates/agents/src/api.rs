@@ -61,11 +61,18 @@ struct ProviderListParams {
 
 pub const SET_PROVIDER_ENABLED: &str = "provider.settings.set_enabled";
 pub const REFRESH_PROVIDER_CATALOG: &str = "provider.catalog.refresh";
+pub const UPDATE_PROVIDER_CLI: &str = "provider.installation.update.request";
+pub const PROVIDER_CLI_UPDATE: &str = "provider_cli_update";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
 
 #[derive(Deserialize, JsonSchema)]
 struct ProviderEnabledParams {
     providers: BTreeMap<String, bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UpdateProviderCliParams {
+    provider: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -962,6 +969,16 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 }
                 Ok::<_, ApiError>(a.providers.list().await)
             }
+        },
+    );
+    let a = agents.clone();
+    reg.capability(PROVIDER_CLI_UPDATE);
+    reg.method(
+        UPDATE_PROVIDER_CLI,
+        MethodOpts::client("Run the installed provider CLI's own updater"),
+        move |_req, p: UpdateProviderCliParams| {
+            let a = a.clone();
+            async move { a.update_provider_cli(&p.provider).await }
         },
     );
     let a = agents.clone();
