@@ -244,6 +244,18 @@ describe("timelines", () => {
     expect(revAtItem(items, "missing")).toBeNull();
   });
 
+  it("rewinds before a steered message even if an earlier tool row was updated later", () => {
+    const timeline = [
+      item(0, "user_message", 1, "first"),
+      item(1, "tool_call", 5),
+      item(2, "user_message", 4, "steered"),
+    ];
+
+    expect(rewindPoints(timeline).map((point) => [point.text, point.rev])).toEqual([
+      ["steered", 3],
+    ]);
+  });
+
   it("counts messages and characters", () => {
     expect(transcriptSize(items, true)).toEqual({ messages: 5, characters: 26, partial: true });
   });
