@@ -3,8 +3,11 @@
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { resolveRustFileTarget } from "@/host-files/rust-target";
+import { subscriptionHostKey } from "@/subscriptions/host-key";
 import { getTopicSource, type TopicSource } from "@/subscriptions/source";
-import { wireTerminal } from "@/subscriptions/wire";
+import { subscriptions } from "@/subscriptions/store";
+import { terminalsTopic } from "@/subscriptions/topics";
+import { wireTerminal, type WireTerminal } from "@/subscriptions/wire";
 import type {
   CreatedHostTerminal,
   CreateHostTerminalInput,
@@ -37,6 +40,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Puts a created terminal in the host's held `terminals` topic before the create resolves. The
+ * caller refetches the list right away; a list without the terminal closes the tab just opened
+ * for it, and the topic's own delta brings it back unfocused.
+ */
+function listCreatedTerminal(serverId: string, terminal: WireTerminal): void {
+  subscriptions.update(subscriptionHostKey(serverId), terminalsTopic, {}, (current) =>
+    current.has(terminal.id) ? current : new Map(current).set(terminal.id, terminal),
+  );
+}
+
 async function workspaceIdFor(source: TopicSource, input: CreateHostTerminalInput) {
   if (input.workspaceId) return input.workspaceId;
   return (await resolveRustFileTarget(source, { cwd: input.cwd, path: "" })).workspaceId;
@@ -59,6 +73,7 @@ export async function createHostTerminal(
         ...(input.size ? { cols: input.size.cols, rows: input.size.rows } : {}),
       }),
     );
+    if (input.serverId) listCreatedTerminal(input.serverId, terminal);
     return {
       terminal: {
         id: terminal.id,

@@ -1488,6 +1488,7 @@ export function NewWorkspaceScreen({
         createTerminal: async (input) => {
           const connectedClient = withConnectedClient();
           const createdTerminal = await createHostTerminal(connectedClient, {
+            serverId: selectedServerId,
             cwd: input.workspaceDirectory,
             workspaceId: input.workspaceId,
             name: input.name,

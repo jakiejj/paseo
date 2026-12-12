@@ -3,6 +3,7 @@ import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import type { WireTerminal } from "@/subscriptions/wire";
 import type { TerminalDirectoryPayload } from "./directory";
+import { createHostTerminal } from "./commands.rust";
 import { listTerminalDirectory, observeTerminalDirectory } from "./directory.rust";
 
 vi.mock("@/subscriptions/host-key", () => ({
@@ -40,7 +41,7 @@ function workspace(id: string, path: string) {
   };
 }
 
-function connect(hostId: string) {
+function connect(hostId: string, call: TopicSource["call"] = () => Promise.resolve(null)) {
   const subs: OpenSub[] = [];
   const source: TopicSource = {
     subscribe(topic, _params, handlers) {
@@ -48,7 +49,7 @@ function connect(hostId: string) {
       subs.push(sub);
       return { close: () => (sub.closed = true) };
     },
-    call: () => Promise.resolve(null),
+    call,
   };
   subscriptions.setSource(hostId, source);
   const open = (topic: string) => subs.find((s) => s.topic === topic && !s.closed);
@@ -61,7 +62,7 @@ function connect(hostId: string) {
     });
     open("attention")!.handlers.snapshot([], { resumed: false });
   };
-  return { subs, open, snapshotAll };
+  return { subs, open, snapshotAll, source };
 }
 
 const hosts: string[] = [];
@@ -139,5 +140,31 @@ describe("listTerminalDirectory", () => {
     expect(payload.terminals.map((t) => [t.id, t.cwd])).toEqual([["t2", "/other"]]);
     expect(payload.requestId).toMatch(/^terminal-directory-/);
     await vi.waitFor(() => expect(allSubscriptionsClosed(fake.subs)).toBe(true));
+  });
+});
+
+describe("createHostTerminal", () => {
+  // The workspace screen refetches the list as soon as the create resolves. When the list lacked
+  // the new terminal, its focused tab closed and came back unfocused once the topic caught up.
+  it("lists the new terminal before the create resolves, ahead of the topic's own delta", async () => {
+    const fake = connect(hostForTest("dir-4"), (method) =>
+      Promise.resolve(method === "terminal.create" ? terminal("t3", "w1") : null),
+    );
+    const release = observeTerminalDirectory(
+      {} as never,
+      { serverId: "dir-4", cwd: "/repo" },
+      { terminals: () => {}, error: () => {} },
+    );
+    fake.snapshotAll();
+    const client = { rustTopicSource: () => fake.source } as never;
+    const created = await createHostTerminal(client, {
+      serverId: "dir-4",
+      cwd: "/repo",
+      workspaceId: "w1",
+    });
+    expect(created.terminal?.id).toBe("t3");
+    const payload = await listTerminalDirectory({} as never, { serverId: "dir-4", cwd: "/repo" });
+    expect(ids(payload)).toEqual(["t1", "t3"]);
+    release();
   });
 });

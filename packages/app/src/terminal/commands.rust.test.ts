@@ -7,6 +7,10 @@ import {
   sendHostTerminalInput,
 } from "./commands.rust";
 
+vi.mock("@/subscriptions/host-key", () => ({
+  subscriptionHostKey: (serverId: string) => serverId,
+}));
+
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
 

@@ -17,6 +17,8 @@ export type RenamedHostTerminal = Result<"renameTerminal">;
 export type HostTerminalInput = Parameters<DaemonClient["sendTerminalInput"]>[1];
 
 export interface CreateHostTerminalInput {
+  /** The host. Rust builds list the new terminal under it before the create resolves. */
+  serverId?: string;
   /** The workspace directory the terminal starts in. */
   cwd: string;
   /** Names the workspace directly; without it the host finds it from `cwd`. */

@@ -136,6 +136,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       }
       const profile = _input.profile ? resolveTerminalProfileLaunch(_input.profile, "") : undefined;
       const payload = await createHostTerminal(client, {
+        serverId: normalizedServerId,
         cwd: workspaceDirectory,
         workspaceId: normalizedWorkspaceId || undefined,
         defaultColors: getActiveTerminalDefaultColors(),
