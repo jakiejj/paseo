@@ -1,13 +1,17 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import type { TopicSource } from "@/subscriptions/source";
 import cleanFixture from "../fixtures/jj/status-clean.json";
 import statusFixture from "../fixtures/jj/status.json";
 import { workspaceJjSchema, type WorkspaceJj } from "../wire";
 import { ChangesPanelView, type ChangesPanelViewProps } from "./changes-panel";
+import { ConflictView } from "./conflict-view";
 
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
   useTranslation: () => ({
     t: (key: string, options?: { count?: number }) =>
       options?.count === undefined ? key : `${key}:${options.count}`,
@@ -15,7 +19,18 @@ vi.mock("react-i18next", () => ({
 }));
 
 // The view takes everything through props; the container's data layer stays out of the test.
-vi.mock("../hooks", () => ({}));
+const conflictHooks = vi.hoisted(() => ({
+  diff: vi.fn(),
+  actions: vi.fn(),
+}));
+
+vi.mock("../hooks", () => ({
+  useJjDiff: conflictHooks.diff,
+  useJjChangeActions: conflictHooks.actions,
+}));
+vi.mock("@/components/adaptive-modal-sheet", () => ({
+  AdaptiveModalSheet: ({ children }: { children: React.ReactNode }) => children,
+}));
 vi.mock("../use-topic", () => ({ topicValue: () => null }));
 vi.mock("../source", () => ({
   toRustCallError: (error: unknown) => error,
@@ -37,7 +52,7 @@ beforeEach(() => {
   vi.stubGlobal("navigator", dom.window.navigator);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
 });
 
 afterEach(() => {
@@ -48,6 +63,7 @@ afterEach(() => {
 
 const conflicted = workspaceJjSchema.parse(statusFixture);
 const clean = workspaceJjSchema.parse(cleanFixture);
+const conflictSource: TopicSource = { call: vi.fn(), subscribe: vi.fn() };
 
 function render(status: WorkspaceJj, overrides: Partial<ChangesPanelViewProps> = {}) {
   const props: ChangesPanelViewProps = {
@@ -167,5 +183,79 @@ describe("ChangesPanelView", () => {
     expect(byTestId("jj-stack-row-wprnvpnzzooylvwuuvuwvqkzkmrzsrxt-workspaces")?.textContent).toBe(
       "alpha",
     );
+  });
+});
+
+describe("ConflictView", () => {
+  const destination = { label: "Change on trunk (rebase destination)", text: "trunk content" };
+  const rebased = { label: "Local change (rebased revision)", text: "local content" };
+
+  function renderConflict(sides?: Array<{ label: string; text: string }>) {
+    const resolve = vi.fn();
+    const create = vi.fn();
+    conflictHooks.diff.mockReturnValue({
+      data: { files: [{ path: "app.txt", conflict: sides ? { sides } : undefined }] },
+    });
+    conflictHooks.actions.mockReturnValue({
+      resolve: { isPending: false, mutate: resolve },
+      create: { isPending: false, mutate: create },
+    });
+    act(() =>
+      root?.render(
+        <ConflictView
+          changeId="conflicted-change"
+          onClose={vi.fn()}
+          path="app.txt"
+          serverId="server"
+          source={conflictSource}
+          workspaceId="workspace"
+        />,
+      ),
+    );
+    return { resolve, create };
+  }
+
+  it("shows jj's labels and resolves the first and second sides in order", () => {
+    const { resolve } = renderConflict([destination, rebased]);
+    expect(byTestId("jj-conflict-side-0")?.textContent).toContain(destination.label);
+    expect(byTestId("jj-conflict-side-1")?.textContent).toContain(rebased.label);
+
+    press("jj-conflict-take-0");
+    press("jj-conflict-take-1");
+
+    expect(resolve).toHaveBeenNthCalledWith(
+      1,
+      { change_id: "conflicted-change", path: "app.txt", take: "ours" },
+      expect.any(Object),
+    );
+    expect(resolve).toHaveBeenNthCalledWith(
+      2,
+      { change_id: "conflicted-change", path: "app.txt", take: "theirs" },
+      expect.any(Object),
+    );
+  });
+
+  it("offers working-copy resolution for a three-sided conflict", () => {
+    const { create, resolve } = renderConflict([
+      destination,
+      rebased,
+      { label: "Another side", text: "another version" },
+    ]);
+
+    for (const index of [0, 1, 2]) {
+      expect(byTestId(`jj-conflict-side-${index}`)).not.toBeNull();
+      expect(byTestId(`jj-conflict-take-${index}`)).toBeNull();
+    }
+    press("jj-conflict-resolve-in-working-copy");
+    expect(create).toHaveBeenCalledWith({ parents: ["conflicted-change"] }, expect.any(Object));
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("shows no side to take for a file without a conflict", () => {
+    renderConflict();
+
+    expect(document.body.textContent).toContain("rustV2.jj.conflict.none");
+    expect(byTestId("jj-conflict-side-0")).toBeNull();
+    expect(byTestId("jj-conflict-take-0")).toBeNull();
   });
 });
