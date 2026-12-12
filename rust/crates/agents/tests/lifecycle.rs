@@ -107,7 +107,7 @@ async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
             "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\n"
         ),
     )?;
-    let ctx = boot(home, Db::open_in_memory()?).await?;
+    let ctx = boot_defaults(home, Db::open_in_memory()?).await?;
     let call = |method: &'static str, params: Value| {
         let ctx = ctx.clone();
         async move { call_as(&ctx, &phone(), method, params).await }
@@ -123,6 +123,13 @@ async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
     let entry = provider(call("provider.list", json!({ "probe": false })).await?)?;
     assert_eq!(entry["name"], "Antigravity");
     assert_eq!(entry["available"], true);
+    // A plugin's provider starts off.
+    assert_eq!(entry["enabled"], false);
+    call(
+        "provider.settings.set_enabled",
+        json!({"providers": {"antigravity": true}}),
+    )
+    .await?;
 
     let agent = call(
         "agent.create",
@@ -820,11 +827,29 @@ async fn boot_watching(
     boot_with(home, db, vec![]).await
 }
 
-/// [`boot_watching`] with more provider plugins.
+/// [`boot`] on a host where the user has turned on no provider: a plugin's provider is off.
+async fn boot_defaults(home: &Path, db: Db) -> anyhow::Result<Ctx> {
+    Ok(boot_inner(home, db, vec![], false).await?.0)
+}
+
+/// [`boot_watching`] with more provider plugins. Every plugin's provider is turned on, as the
+/// user does before using one.
 async fn boot_with(
     home: &Path,
     db: Db,
     plugins: Vec<Arc<dyn paseo_plugin::ProviderPlugin>>,
+) -> anyhow::Result<(
+    Ctx,
+    tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
+)> {
+    boot_inner(home, db, plugins, true).await
+}
+
+async fn boot_inner(
+    home: &Path,
+    db: Db,
+    plugins: Vec<Arc<dyn paseo_plugin::ProviderPlugin>>,
+    enable_plugins: bool,
 ) -> anyhow::Result<(
     Ctx,
     tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
@@ -836,6 +861,10 @@ async fn boot_with(
     // What `paseo_plugins::init` stores: the built-in Antigravity provider.
     let mut all = vec![paseo_plugins::builtin::antigravity::provider()];
     all.extend(plugins);
+    let plugin_ids: serde_json::Map<String, Value> = all
+        .iter()
+        .map(|p| (p.id().to_string(), Value::Bool(true)))
+        .collect();
     ctx.services
         .put(Arc::new(paseo_plugin::ProviderPlugins(all)));
     let mut reg = ctx.new_registry();
@@ -843,6 +872,17 @@ async fn boot_with(
     paseo_agents::register_profiles(&ctx, &mut reg)?;
     paseo_agents::init(&ctx, &mut reg).await?;
     ctx.install_registry(reg);
+    if enable_plugins {
+        ctx.call_local(
+            phone(),
+            "provider.settings.set_enabled",
+            json!({ "providers": plugin_ids }),
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    }
     // What the daemon starts: agent attention reaches its table through the
     // agent events.
     paseo_core::attention::start_projection(&ctx);
@@ -3322,6 +3362,51 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     e.call("provider.catalog.refresh", json!({"providers": ["fake"]}))
         .await?;
     assert_eq!(started(&e), 3);
+    Ok(())
+}
+
+/// A plugin's provider (Antigravity) starts disabled until the user turns it on; the built-in
+/// providers and ones written into `[agents.providers]` start enabled.
+#[tokio::test]
+async fn plugin_providers_start_disabled_and_enabling_one_persists() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db = Db::open_in_memory()?;
+    let ctx = boot_defaults(dir.path(), db.clone()).await?;
+    let e = Env { dir, ctx };
+    let enabled = |list: &Value, id: &str| {
+        list.as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == id))
+            .map(|p| p["enabled"].clone())
+            .unwrap_or(Value::Null)
+    };
+
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    assert_eq!(enabled(&list, "antigravity"), false, "{list}");
+    assert_eq!(enabled(&list, "claude"), true, "{list}");
+    assert_eq!(enabled(&list, "fake"), true, "{list}");
+
+    let list = e
+        .call(
+            "provider.settings.set_enabled",
+            json!({"providers": {"antigravity": true}}),
+        )
+        .await?;
+    assert_eq!(enabled(&list, "antigravity"), true, "{list}");
+
+    paseo_agents::shutdown(&e.ctx).await;
+    let Env { dir, .. } = e;
+    let ctx = boot_defaults(dir.path(), db).await?;
+    let e = Env { dir, ctx };
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    assert_eq!(enabled(&list, "antigravity"), true, "{list}");
+    let list = e
+        .call(
+            "provider.settings.set_enabled",
+            json!({"providers": {"antigravity": false}}),
+        )
+        .await?;
+    assert_eq!(enabled(&list, "antigravity"), false, "{list}");
     Ok(())
 }
 

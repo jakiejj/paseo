@@ -138,6 +138,9 @@ struct Provider {
     plugin: Option<Arc<dyn ProviderPlugin>>,
     /// A built-in provider's native adapter, for `adapter = "native"`.
     native: Option<Native>,
+    /// On until the user turns it off. A plugin's provider starts off; the built-ins and
+    /// providers written into `[agents.providers]` start on.
+    enabled_by_default: bool,
 }
 
 impl From<paseo_plugin::ProviderChoice> for Choice {
@@ -164,9 +167,16 @@ impl From<paseo_plugin::ProviderCatalog> for Catalog {
 /// A provider from `[agents.providers.<id>]`, over the built-in one of
 /// that id if any.
 fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow::Result<Provider> {
-    let (name, fallback, candidates, plugin, native) = match builtin {
-        Some(b) => (b.name, b.fallback, b.candidates, b.plugin, b.native),
-        None => (id.to_string(), Catalog::default(), vec![], None, None),
+    let (name, fallback, candidates, plugin, native, enabled_by_default) = match builtin {
+        Some(b) => (
+            b.name,
+            b.fallback,
+            b.candidates,
+            b.plugin,
+            b.native,
+            b.enabled_by_default,
+        ),
+        None => (id.to_string(), Catalog::default(), vec![], None, None, true),
     };
     let chosen = match p.adapter.as_deref() {
         None | Some("acp") => None,
@@ -213,6 +223,7 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
         fallback,
         plugin,
         native,
+        enabled_by_default,
     })
 }
 
@@ -225,9 +236,9 @@ fn build(
     let builtin = crate::builtin::providers();
     let all = builtin
         .into_iter()
-        .map(|b| (b.plugin, b.native))
-        .chain(plugins.iter().map(|p| (p.clone(), None)));
-    for (plugin, native) in all {
+        .map(|b| (b.plugin, b.native, true))
+        .chain(plugins.iter().map(|p| (p.clone(), None, false)));
+    for (plugin, native, enabled_by_default) in all {
         list.insert(
             plugin.id().to_string(),
             Provider {
@@ -245,6 +256,7 @@ fn build(
                 fallback: plugin.fallback_catalog().into(),
                 plugin: Some(plugin),
                 native,
+                enabled_by_default,
             },
         );
     }
@@ -254,6 +266,13 @@ fn build(
         list.insert(id.clone(), provider);
     }
     Ok(list)
+}
+
+fn read_set(ctx: &Ctx, key: &str) -> anyhow::Result<BTreeSet<String>> {
+    Ok(match ctx.db.kv_get_now(key)? {
+        Some(value) => serde_json::from_str(&value)?,
+        None => BTreeSet::new(),
+    })
 }
 
 /// Table `provider_cache`: part of the crate's baseline step
@@ -266,13 +285,18 @@ pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
 }
 
 const DISABLED_KEY: &str = "agents.disabled_providers";
+/// Providers the user turned on that start off (a plugin's).
+const ENABLED_KEY: &str = "agents.enabled_providers";
 
 pub struct Providers {
     /// `[agents.providers]`, laid over the plugins' providers on every change.
     configured: BTreeMap<String, ProviderConfig>,
     list: Mutex<Arc<BTreeMap<String, Provider>>>,
     cache: Mutex<HashMap<String, Catalog>>,
+    /// The user's choices: `disabled` beats `enabled`, and a provider in neither is
+    /// `enabled_by_default`.
     disabled: Mutex<BTreeSet<String>>,
+    enabled: Mutex<BTreeSet<String>>,
 }
 
 impl Providers {
@@ -298,10 +322,8 @@ impl Providers {
             configured: cfg.providers,
             list: Mutex::new(Arc::new(list)),
             cache: Mutex::new(cache),
-            disabled: Mutex::new(match ctx.db.kv_get_now(DISABLED_KEY)? {
-                Some(value) => serde_json::from_str(&value)?,
-                None => BTreeSet::new(),
-            }),
+            disabled: Mutex::new(read_set(ctx, DISABLED_KEY)?),
+            enabled: Mutex::new(read_set(ctx, ENABLED_KEY)?),
         })
     }
 
@@ -335,7 +357,11 @@ impl Providers {
     }
 
     pub(crate) fn enabled(&self, id: &str) -> bool {
-        !paseo_core::lock(&self.disabled).contains(id)
+        if paseo_core::lock(&self.disabled).contains(id) {
+            return false;
+        }
+        paseo_core::lock(&self.enabled).contains(id)
+            || self.current().get(id).is_some_and(|p| p.enabled_by_default)
     }
 
     pub(crate) fn require_enabled(&self, id: &str) -> ApiResult<()> {
@@ -364,19 +390,26 @@ impl Providers {
                 // Keep the persisted preference and the live launch policy in step,
                 // including concurrent edits and clients that disconnect mid-write.
                 let mut disabled = paseo_core::lock(&providers.disabled);
-                let mut next = disabled.clone();
-                for (id, enabled) in changes {
-                    if enabled {
-                        next.remove(&id);
+                let mut enabled = paseo_core::lock(&providers.enabled);
+                let (mut next_off, mut next_on) = (disabled.clone(), enabled.clone());
+                for (id, on) in changes {
+                    if on {
+                        next_off.remove(&id);
+                        next_on.insert(id);
                     } else {
-                        next.insert(id);
+                        next_on.remove(&id);
+                        next_off.insert(id);
                     }
                 }
-                c.execute(
-                    "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
-                    rusqlite::params![DISABLED_KEY, serde_json::to_string(&next)?],
-                )?;
-                *disabled = next;
+                let tx = c.transaction()?;
+                for (key, set) in [(DISABLED_KEY, &next_off), (ENABLED_KEY, &next_on)] {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
+                        rusqlite::params![key, serde_json::to_string(set)?],
+                    )?;
+                }
+                tx.commit()?;
+                (*disabled, *enabled) = (next_off, next_on);
                 Ok(())
             })
             .await
@@ -731,6 +764,7 @@ mod tests {
                     .into_iter()
                     .find(|b| b.plugin.id() == "codex")
                     .and_then(|b| b.native),
+                enabled_by_default: true,
             })
         };
         // Native without a command runs `codex app-server`.

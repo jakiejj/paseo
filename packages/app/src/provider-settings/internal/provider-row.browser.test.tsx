@@ -140,12 +140,18 @@ describe("provider row", () => {
     expect(row.toggle()).not.toBeNull();
   });
 
-  it("offers no switch on a provider that is not installed", () => {
-    const row = mount({ kind: "notInstalled" });
+  it("offers no switch on a disabled provider that is not installed", () => {
+    const row = mount({ kind: "notInstalled", enabled: false });
     expect(row.view.getByText("Not installed")).toBeTruthy();
     expect(row.toggle()).toBeNull();
     act(() => row.opener().click());
     expect(row.onOpen).toHaveBeenCalledWith("claude");
+  });
+
+  it("keeps the switch on an enabled provider that is not installed, so it can be turned off", () => {
+    const row = mount({ kind: "notInstalled", enabled: true });
+    expect(row.view.getByText("Not installed")).toBeTruthy();
+    expect(row.toggle()).not.toBeNull();
   });
 
   it("keeps the row as tall while its line loads as once it has arrived", () => {

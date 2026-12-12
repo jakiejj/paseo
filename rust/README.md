@@ -13,9 +13,9 @@ State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLi
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
-The built-in `claude` and `codex` providers use the ACP adapters `claude-agent-acp` and `codex-acp` from `PATH`. The fallback uses Node and `npx` to find the executable for a pinned version. An agent can wait for that first lookup so its adapter runs directly for the lifetime of the session. Catalog discovery can start while the lookup runs. The host also needs the provider's own CLI login.
+The built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from the daemon's `PATH`; there is no npx fallback. Without them the provider lists as not installed. Install them with `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp` using a Node whose `bin` is on the daemon's `PATH`. The host also needs the provider's own CLI login.
 
-Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP.
+Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP. It starts disabled, as does any plugin's provider; turn it on in the app's provider settings.
 Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
 set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.providers.antigravity]`.
 

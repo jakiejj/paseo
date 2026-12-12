@@ -82,12 +82,26 @@ async fn env_plugins(
     let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
+    // A plugin's provider starts off; these tests use them as the user would, turned on.
+    let plugin_ids: serde_json::Map<String, Value> = plugins
+        .iter()
+        .map(|p| (p.id().to_string(), Value::Bool(true)))
+        .collect();
     ctx.services
         .put(Arc::new(paseo_plugin::ProviderPlugins(plugins)));
     let mut reg = ctx.new_registry();
     paseo_agents::init(&ctx, &mut reg).await?;
     extra(&mut reg);
     ctx.install_registry(reg);
+    ctx.call_local(
+        Caller::Internal,
+        "provider.settings.set_enabled",
+        serde_json::json!({ "providers": plugin_ids }),
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     paseo_agents::start(&ctx).await?;
     Ok(Env { dir, ctx })
 }
