@@ -1,6 +1,13 @@
 //! The provider plugins compiled into this crate: Claude Code and Codex. They are registered
 //! here, in one place, and the daemon treats them like any plugin provider; everything that
 //! differs between them lives in their [`ProviderPlugin`] impls.
+//!
+//! Verified against (nothing pins these: each host runs the `claude-agent-acp` and `codex-acp` on
+//! its `PATH` with its installed CLI; update this when you verify a newer pair, and check it first
+//! when a provider breaks after an update):
+//!
+//! - Claude: `@agentclientprotocol/claude-agent-acp` 0.113.0 with Claude Code 2.1.332
+//! - Codex: `@agentclientprotocol/codex-acp` 2.12.1 with Codex CLI 0.172.0
 
 use std::sync::Arc;
 
