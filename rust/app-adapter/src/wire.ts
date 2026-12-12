@@ -360,6 +360,7 @@ export interface ProviderInfo {
   id: string;
   name: string;
   available: boolean;
+  enabled?: boolean;
   models: Choice[];
   modes: Choice[];
   /**

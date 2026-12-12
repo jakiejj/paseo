@@ -153,7 +153,9 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
     () => [
       { id: "same", value: SAME, label: t("rustV2.agent.fork.providerSame") },
       ...(providers.data ?? [])
-        .filter((entry) => entry.available && entry.id !== agent?.provider)
+        .filter(
+          (entry) => entry.available && entry.enabled !== false && entry.id !== agent?.provider,
+        )
         .map((entry) => ({ id: entry.id, value: entry.id, label: entry.name })),
     ],
     [agent?.provider, providers.data, t],

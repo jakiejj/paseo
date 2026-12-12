@@ -1266,13 +1266,10 @@ impl AgentRt {
         sw: ProviderSwitch,
         prompt: Option<Prompt>,
     ) -> ApiResult<SwitchResult> {
-        if !self.providers.exists(&sw.provider) {
-            return Err(ApiError::bad_request(format!(
-                "unknown provider {}",
-                sw.provider
-            )));
-        }
         let mut st = self.st.lock().await;
+        if sw.provider != st.agent.provider {
+            self.providers.require_enabled(&sw.provider)?;
+        }
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
@@ -1457,7 +1454,8 @@ impl AgentRt {
             }
             return Ok(());
         }
-        // Not installed or not runnable: refuse before dropping the session.
+        // Check again when a queued switch runs, before dropping the session.
+        self.providers.require_enabled(&sw.provider)?;
         self.providers.resolve_checked(&sw.provider).await?;
         let _start = self.start_lock.lock().await;
         let seed = crate::seed::build_for_switch(&self.ctx, &agent_id, &from).await?;
@@ -4222,6 +4220,8 @@ const DRAIN_OPEN: u8 = 0;
 const DRAIN_UPGRADE: u8 = 1;
 const DRAIN_HOLDER: u8 = 2;
 
+type CatalogProbe = Shared<BoxFuture<'static, Result<(), String>>>;
+
 /// In-process interface for the agent runtime. The host authorizes requests
 /// before invoking operations on this owner.
 pub struct Agents {
@@ -4234,7 +4234,7 @@ pub struct Agents {
     /// Set once [`Agents::shutdown`] has run; later calls wait for it.
     shut_down: tokio::sync::OnceCell<()>,
     /// Catalog probes started this run, by provider (see [`Agents::probe_catalogs`]).
-    probes: Mutex<HashMap<String, Shared<BoxFuture<'static, ()>>>>,
+    probes: Mutex<HashMap<String, CatalogProbe>>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
 }
@@ -4352,17 +4352,48 @@ impl Agents {
                 if probes.contains_key(&id) {
                     continue;
                 }
-                let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
-                let stop = self.probe_stop.clone();
-                let task = tokio::spawn(probe(ctx, providers, id.clone(), launch, stop));
-                let done: BoxFuture<'static, ()> = Box::pin(async move {
-                    let _ = task.await;
-                });
-                probes.insert(id, done.shared());
+                probes.insert(id.clone(), self.start_catalog_probe(id, launch));
             }
             probes.values().cloned().collect()
         };
         let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
+    }
+
+    fn start_catalog_probe(&self, id: String, launch: Launch) -> CatalogProbe {
+        let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
+        let stop = self.probe_stop.clone();
+        let task = tokio::spawn(async move {
+            let result = probe(ctx, providers, id.clone(), launch, stop).await;
+            if let Err(error) = &result {
+                tracing::warn!("probing provider {id}: {error}");
+            }
+            result
+        });
+        let probe = async move { task.await.map_err(|error| error.to_string())? }
+            .boxed()
+            .shared();
+        tokio::spawn(probe.clone());
+        probe
+    }
+
+    pub(crate) async fn refresh_catalog(&self, id: String) -> ApiResult<()> {
+        let launch = self.providers.resolve_checked(&id).await?;
+        let probe = {
+            let mut probes = paseo_core::lock(&self.probes);
+            if self.probe_stop.is_cancelled() {
+                return Err(ApiError::unavailable("provider catalog is shutting down"));
+            }
+            if let Some(probe) = probes.get(&id).filter(|probe| probe.peek().is_none()) {
+                probe.clone()
+            } else {
+                let probe = self.start_catalog_probe(id.clone(), launch);
+                probes.insert(id.clone(), probe.clone());
+                probe
+            }
+        };
+        probe
+            .await
+            .map_err(|error| ApiError::unavailable(format!("refreshing {id}: {error}")))
     }
 
     fn cached(&self, id: &str) -> Option<Arc<AgentRt>> {
@@ -4458,12 +4489,7 @@ impl Agents {
     }
 
     async fn insert(&self, n: NewAgent) -> ApiResult<Arc<AgentRt>> {
-        if !self.providers.exists(&n.provider) {
-            return Err(ApiError::bad_request(format!(
-                "unknown provider {}",
-                n.provider
-            )));
-        }
+        self.providers.require_enabled(&n.provider)?;
         // Fails with not_found for a bad id.
         if self.ctx.workspace(&n.workspace_id).await?.archived {
             return Err(ApiError::conflict("workspace is archived"));
@@ -5151,22 +5177,14 @@ async fn probe(
     id: String,
     launch: Launch,
     stop: CancellationToken,
-) {
+) -> Result<(), String> {
     let started = Instant::now();
-    let dir = match tempfile::Builder::new().prefix("paseo-probe-").tempdir() {
-        Ok(d) => d,
-        Err(e) => {
-            tracing::warn!("probing provider {id}: {e}");
-            return;
-        }
-    };
-    let conn = match Conn::spawn(&launch, dir.path(), Arc::new(ProbeHandler)) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("probing provider {id}: {e}");
-            return;
-        }
-    };
+    let dir = tempfile::Builder::new()
+        .prefix("paseo-probe-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let conn = Conn::spawn(&launch, dir.path(), Arc::new(ProbeHandler))
+        .map_err(|error| error.to_string())?;
     if let Some(pid) = conn.pid() {
         procs::record(&ctx, pid, &format!("probe:{id}")).await;
     }
@@ -5193,16 +5211,10 @@ async fn probe(
         transcripts.discard_unused(&state, dir.path());
     }
     let resp = match res {
-        None => return,
-        Some(Ok(Ok(v))) => v,
-        Some(Ok(Err(e))) => {
-            tracing::warn!("probing provider {id}: {e}");
-            return;
-        }
-        Some(Err(_)) => {
-            tracing::warn!("probing provider {id}: no session within {PROBE_TIMEOUT:?}");
-            return;
-        }
+        None => return Err("catalog probe cancelled".into()),
+        Some(Ok(Ok(response))) => response,
+        Some(Ok(Err(error))) => return Err(error.to_string()),
+        Some(Err(_)) => return Err(format!("no session within {PROBE_TIMEOUT:?}")),
     };
     let per_model = providers
         .plugin(&id)
@@ -5218,9 +5230,10 @@ async fn probe(
         models: r.models,
         modes: r.modes,
     };
-    if let Err(e) = providers.remember(&ctx, &id, cat).await {
-        tracing::warn!("probing provider {id}: {e}");
-    }
+    providers
+        .remember(&ctx, &id, cat)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Write an agent row and its `agents` upsert in one transaction.
@@ -5496,6 +5509,29 @@ fn reported(resp: &Value, per_model: bool) -> Reported {
     let session_thinking = config_select(&resp["configOptions"], "thought_level")
         .map(|(_, list, _)| list)
         .unwrap_or_default();
+    // Codex ACP can report a new default in configOptions before its legacy
+    // list includes it. Keep the legacy modelId[effort] form for clients that
+    // set a model through session/set_model.
+    if let Some(current) = cur_model.as_deref()
+        && let Some((base, _)) = current.strip_suffix(']').and_then(|id| id.rsplit_once('['))
+        && !models.iter().any(|model| model.id == current)
+        && let Some((_, choices, _)) = config_select(&resp["configOptions"], "model")
+        && let Some(choice) = choices.into_iter().find(|choice| choice.id == base)
+    {
+        let mut variant = choice.clone();
+        variant.id = current.to_string();
+        variant.is_default = true;
+        models.push(variant);
+        for effort in &session_thinking {
+            let id = format!("{base}[{}]", effort.id);
+            if !models.iter().any(|model| model.id == id) {
+                let mut variant = choice.clone();
+                variant.id = id;
+                variant.is_default = false;
+                models.push(variant);
+            }
+        }
+    }
     let meta = model_meta(resp);
     for m in &mut models {
         let own = meta.get(&m.id).unwrap_or(&Value::Null);
@@ -5881,6 +5917,34 @@ mod tests {
         );
         assert!(r.models[1].thinking_options.is_empty());
         assert_eq!(r.models[2].thinking_options[0].id, "x");
+    }
+
+    #[test]
+    fn catalog_includes_new_codex_default_missing_from_legacy_models() {
+        let reply = json!({
+            "models": {"currentModelId": "new-astra[medium]", "availableModels": [
+                {"modelId": "old-astra[medium]", "name": "Old Astra"}]},
+            "configOptions": [
+                {"id": "model", "category": "model", "type": "select", "currentValue": "new-astra",
+                 "options": [{"value": "old-astra", "name": "Old Astra"},
+                             {"value": "new-astra", "name": "New Astra"}]},
+                {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+                 "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}
+            ]
+        });
+        let reported = reported(&reply, false);
+        let ids = reported
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            ["old-astra[medium]", "new-astra[medium]", "new-astra[high]"]
+        );
+        assert!(reported.models[1].is_default);
+        assert_eq!(reported.cur_model.as_deref(), Some("new-astra[medium]"));
+        assert_eq!(reported.model_cfg, None);
     }
 
     #[test]

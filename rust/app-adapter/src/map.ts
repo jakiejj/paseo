@@ -761,7 +761,7 @@ export function toDaemonConfig(
     mcp: { enabled: true, injectIntoAgents: true },
     usage: { enabled: host.usage },
     browserTools: { enabled: false },
-    providers: Object.fromEntries(providers.map((p) => [p.id, { enabled: true }])),
+    providers: Object.fromEntries(providers.map((p) => [p.id, { enabled: p.enabled ?? true }])),
     metadataGeneration: { providers: [] },
     autoArchiveAfterMerge: false,
     enableTerminalAgentHooks: host.terminalAgentHooks === true,

@@ -1,3 +1,5 @@
+import { providersSnapshotQueryRoot } from "@/data/providers-snapshot";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
@@ -39,6 +41,7 @@ export interface ProviderConfigActions {
 export function useProviderConfigActions(serverId: string): ProviderConfigActions {
   const { t } = useTranslation();
   const toast = useToast();
+  const queryClient = useQueryClient();
   const { config, patchConfig } = useDaemonConfig(serverId);
   const { entries, refresh } = useProvidersSnapshot(serverId);
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
@@ -52,6 +55,12 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     (providerId: string, enabled: boolean) => {
       setTogglingProviderId(providerId);
       void patchConfig({ providers: { [providerId]: { enabled } } })
+        .then(() =>
+          Promise.all([
+            queryClient.invalidateQueries({ queryKey: providersSnapshotQueryRoot(serverId) }),
+            queryClient.invalidateQueries({ queryKey: ["rust-v2-providers", serverId] }),
+          ]),
+        )
         .catch((error: unknown) => {
           Alert.alert(
             t("settings.providers.updateErrorTitle"),
@@ -62,7 +71,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
           setTogglingProviderId((current) => (current === providerId ? null : current));
         });
     },
-    [patchConfig, t],
+    [patchConfig, queryClient, serverId, t],
   );
 
   // Config owns derived providers and the opt-in bundled catalog providers.

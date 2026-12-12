@@ -95,10 +95,14 @@ export function ProviderDetail({
 }) {
   const { provider, presence, label } = detail;
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
   const refreshInstallation = installation.refresh;
   const handleRefresh = useCallback(() => {
-    void refresh([provider]);
+    setRefreshError(null);
+    void refresh([provider]).catch((error: unknown) => {
+      setRefreshError(error instanceof Error ? error.message : String(error));
+    });
     refreshInstallation();
   }, [provider, refresh, refreshInstallation]);
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
@@ -118,9 +122,10 @@ export function ProviderDetail({
     run: handleRefresh,
   };
 
+  const error = refreshError ?? sections.error;
   return (
     <View testID="provider-detail">
-      {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
+      {error !== null ? <ProviderErrorAlert label={label} error={error} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
       <ProviderInstallationSection
         state={shownInstallation}

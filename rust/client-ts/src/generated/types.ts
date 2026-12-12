@@ -2111,6 +2111,10 @@ export interface PromptResult {
   queued: boolean;
 }
 
+export interface ProviderEnabledParams {
+  providers: Record<string, boolean>;
+}
+
 export interface ProviderInfo {
   available: boolean;
   /**
@@ -2124,6 +2128,7 @@ export interface ProviderInfo {
    * facts that help when it fails (several lines).
    */
   diagnostic?: string;
+  enabled?: boolean;
   id: string;
   models: Choice[];
   modes: Choice[];
@@ -2269,6 +2274,11 @@ export interface RecordParams {
 
 export interface RecordResult {
   accepted: number;
+}
+
+export interface RefreshProviderCatalogParams {
+  /** Omit to refresh each available, enabled provider. */
+  providers?: string[] | null;
 }
 
 export interface ReloadParams {

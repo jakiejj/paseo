@@ -1721,6 +1721,13 @@ describe("connection liveness", () => {
 
 describe("providers", () => {
   it("maps provider.list onto the snapshot, models and modes", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_settings"],
+    }));
     daemon.methods.set("provider.list", () => [
       {
         id: "claude",
@@ -1753,10 +1760,30 @@ describe("providers", () => {
       { provider: "claude", available: true, error: null },
       { provider: "codex", available: false, error: null },
     ]);
-    // provider.list is cached until a refresh.
     expect(calls("provider.list")).toHaveLength(1);
-    await c.refreshProvidersSnapshot();
-    expect(calls("provider.list")).toHaveLength(2);
+    daemon.methods.set("provider.catalog.refresh", () => [
+      {
+        id: "claude",
+        name: "Claude",
+        available: true,
+        models: [{ id: "new-opus", name: "New Opus" }],
+        modes: [],
+      },
+    ]);
+    await c.refreshProvidersSnapshot({ providers: ["claude"] });
+    expect(calls("provider.catalog.refresh")[0]?.params).toEqual({ providers: ["claude"] });
+    expect((await c.listProviderModels("claude")).models[0]?.id).toBe("new-opus");
+
+    daemon.methods.set("provider.settings.set_enabled", () => [
+      { id: "claude", name: "Claude", available: true, enabled: false, models: [], modes: [] },
+    ]);
+    const { config } = await c.patchDaemonConfig({ providers: { claude: { enabled: false } } });
+    expect(calls("provider.settings.set_enabled")[0]?.params).toEqual({
+      providers: { claude: false },
+    });
+    expect(config.providers?.claude?.enabled).toBe(false);
+    expect((await c.getProvidersSnapshot()).entries[0]?.enabled).toBe(false);
+    expect(calls("provider.list")).toHaveLength(1);
   });
 
   it("passes a plugin-declared default mode on as defaultModeId", async () => {

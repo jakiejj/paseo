@@ -3274,7 +3274,14 @@ async fn slash_commands_from_the_session() -> anyhow::Result<()> {
 #[tokio::test]
 async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    write_config_with(dir.path(), ", FAKE_ACP_CONFIG_MODELS = \"1\"")?;
+    let model_file = dir.path().join("models");
+    write_config_with(
+        dir.path(),
+        &format!(
+            ", FAKE_ACP_CONFIG_MODELS = \"1\", FAKE_ACP_MODEL_FILE = {:?}",
+            model_file.to_string_lossy(),
+        ),
+    )?;
     let cfg = dir.path().join("config.toml");
     let toml = std::fs::read_to_string(&cfg)?;
     // Probe on; the built-ins point at nothing installed, so only `fake` runs.
@@ -3306,6 +3313,65 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     // Cached now: no second probe.
     e.call("provider.list", Value::Null).await?;
     assert_eq!(started(&e), 1);
+    std::fs::write(&model_file, "m3")?;
+    let refreshed = e
+        .call("provider.catalog.refresh", json!({"providers": ["fake"]}))
+        .await?;
+    assert_eq!(fake(refreshed)["models"][1]["id"], "m3");
+    assert_eq!(started(&e), 2);
+    e.call("provider.catalog.refresh", json!({"providers": ["fake"]}))
+        .await?;
+    assert_eq!(started(&e), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_toggle_persists_and_blocks_new_agents() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db = Db::open_in_memory()?;
+    let ctx = boot(dir.path(), db.clone()).await?;
+    let e = Env { dir, ctx };
+
+    let list = e
+        .call(
+            "provider.settings.set_enabled",
+            json!({"providers": {"fake": false}}),
+        )
+        .await?;
+    assert_eq!(fake_provider(&list)["enabled"], false);
+    assert!(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake"})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        e.call("provider.catalog.refresh", json!({"providers": ["fake"]}))
+            .await
+            .is_err()
+    );
+
+    paseo_agents::shutdown(&e.ctx).await;
+    let Env { dir, .. } = e;
+    let ctx = boot(dir.path(), db).await?;
+    let e = Env { dir, ctx };
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    assert_eq!(fake_provider(&list)["enabled"], false);
+    let list = e
+        .call(
+            "provider.settings.set_enabled",
+            json!({"providers": {"fake": true}}),
+        )
+        .await?;
+    assert_eq!(fake_provider(&list)["enabled"], true);
+    e.call(
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake"}),
+    )
+    .await?;
     Ok(())
 }
 

@@ -77,6 +77,12 @@ impl Front {
                 reg.methods.insert(remote.name.clone(), method);
             }
         }
+        use paseo_agents::{PROVIDER_SETTINGS, REFRESH_PROVIDER_CATALOG, SET_PROVIDER_ENABLED};
+        if reg.methods.contains_key(SET_PROVIDER_ENABLED)
+            && reg.methods.contains_key(REFRESH_PROVIDER_CATALOG)
+        {
+            reg.capability(PROVIDER_SETTINGS);
+        }
         // Advertise the forwarded switch RPC as the in-process runtime does.
         if reg.methods.contains_key("agent.provider.switch") {
             reg.capability("provider_switching");

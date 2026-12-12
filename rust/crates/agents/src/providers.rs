@@ -7,7 +7,7 @@
 //! ([`Providers::set_plugins`]); a running adapter keeps going, and the next
 //! launch uses the new list.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
@@ -113,6 +113,8 @@ pub struct ProviderInfo {
     pub id: String,
     pub name: String,
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// What the provider's plugin reports about it: why it cannot run, or
     /// facts that help when it fails (several lines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,12 +266,15 @@ pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+const DISABLED_KEY: &str = "agents.disabled_providers";
+
 pub struct Providers {
     /// `[agents.providers]`, laid over the plugins' providers on every change.
     configured: BTreeMap<String, ProviderConfig>,
     list: Mutex<Arc<BTreeMap<String, Provider>>>,
     cache: Mutex<HashMap<String, Catalog>>,
     bins: Arc<NpxBins>,
+    disabled: Mutex<BTreeSet<String>>,
 }
 
 impl Providers {
@@ -296,6 +301,10 @@ impl Providers {
             list: Mutex::new(Arc::new(list)),
             cache: Mutex::new(cache),
             bins: Arc::new(NpxBins::load(&ctx.db)?),
+            disabled: Mutex::new(match ctx.db.kv_get_now(DISABLED_KEY)? {
+                Some(value) => serde_json::from_str(&value)?,
+                None => BTreeSet::new(),
+            }),
         })
     }
 
@@ -328,6 +337,55 @@ impl Providers {
         self.current().contains_key(id)
     }
 
+    pub(crate) fn enabled(&self, id: &str) -> bool {
+        !paseo_core::lock(&self.disabled).contains(id)
+    }
+
+    pub(crate) fn require_enabled(&self, id: &str) -> ApiResult<()> {
+        if !self.exists(id) {
+            return Err(ApiError::bad_request(format!("unknown provider {id}")));
+        }
+        if !self.enabled(id) {
+            return Err(ApiError::unavailable(format!("provider {id} is disabled")));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn set_enabled(
+        self: &Arc<Self>,
+        ctx: &Ctx,
+        changes: BTreeMap<String, bool>,
+    ) -> ApiResult<()> {
+        for id in changes.keys() {
+            if !self.exists(id) {
+                return Err(ApiError::bad_request(format!("unknown provider {id}")));
+            }
+        }
+        let providers = self.clone();
+        ctx.db
+            .call(move |c| {
+                // Keep the persisted preference and the live launch policy in step,
+                // including concurrent edits and clients that disconnect mid-write.
+                let mut disabled = paseo_core::lock(&providers.disabled);
+                let mut next = disabled.clone();
+                for (id, enabled) in changes {
+                    if enabled {
+                        next.remove(&id);
+                    } else {
+                        next.insert(id);
+                    }
+                }
+                c.execute(
+                    "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
+                    rusqlite::params![DISABLED_KEY, serde_json::to_string(&next)?],
+                )?;
+                *disabled = next;
+                Ok(())
+            })
+            .await
+            .map_err(internal)
+    }
+
     /// The command to run for a provider, or `unavailable` when none is
     /// installed. A pinned npx package runs its installed bin directly once
     /// that is known. Skips the plugin's check; tests only.
@@ -349,6 +407,7 @@ impl Providers {
     /// [`Providers::resolve_agent`] without the npx bin lookup: an npx
     /// package runs through npx until its bin is known.
     pub async fn resolve_checked(&self, id: &str) -> ApiResult<Launch> {
+        self.require_enabled(id)?;
         let launch = self.candidate(id)?;
         self.check(id, &launch).await?;
         Ok(self.bins.launch(&launch))
@@ -543,6 +602,7 @@ impl Providers {
                     id: id.clone(),
                     name: p.name.clone(),
                     available,
+                    enabled: Some(self.enabled(id)),
                     diagnostic,
                     models: cat.models,
                     modes: cat.modes,

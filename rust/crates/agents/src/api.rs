@@ -1,5 +1,6 @@
 //! Registered methods and topics (API.md, "agents").
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,21 @@ struct ProviderListParams {
     /// `false`: answer from the cache without starting catalog probes.
     #[serde(default)]
     probe: Option<bool>,
+}
+
+pub const SET_PROVIDER_ENABLED: &str = "provider.settings.set_enabled";
+pub const REFRESH_PROVIDER_CATALOG: &str = "provider.catalog.refresh";
+pub const PROVIDER_SETTINGS: &str = "provider_settings";
+
+#[derive(Deserialize, JsonSchema)]
+struct ProviderEnabledParams {
+    providers: BTreeMap<String, bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RefreshProviderCatalogParams {
+    /// Omit to refresh each available, enabled provider.
+    providers: Option<BTreeSet<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -905,6 +921,49 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     crate::origin::register(reg, agents.clone());
     // The runtime's events, for host services (`AgentApi::agent_events`).
     paseo_core::agent_api::register_events(reg);
+    reg.capability(PROVIDER_SETTINGS);
+    let a = agents.clone();
+    reg.method(
+        SET_PROVIDER_ENABLED,
+        MethodOpts::client("Set which providers can be selected for new agents on this host")
+            .ordered(),
+        move |req, p: ProviderEnabledParams| {
+            let a = a.clone();
+            async move {
+                a.providers.set_enabled(&req.ctx, p.providers).await?;
+                Ok::<_, ApiError>(a.providers.list().await)
+            }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        REFRESH_PROVIDER_CATALOG,
+        MethodOpts::client("Probe providers for their current models and modes"),
+        move |_req, p: RefreshProviderCatalogParams| {
+            let a = a.clone();
+            async move {
+                let providers = match p.providers {
+                    Some(ids) => ids,
+                    None => a
+                        .providers
+                        .list()
+                        .await
+                        .into_iter()
+                        .filter(|p| p.available && p.enabled != Some(false))
+                        .map(|p| p.id)
+                        .collect(),
+                };
+                let outcomes = futures::future::join_all(
+                    providers.into_iter().map(|id| a.refresh_catalog(id)),
+                )
+                .await;
+                for outcome in outcomes {
+                    outcome?;
+                }
+                Ok::<_, ApiError>(a.providers.list().await)
+            }
+        },
+    );
     let a = agents.clone();
     reg.method(
         paseo_core::agent_api::PROVIDER_PLUGINS_RELOAD,

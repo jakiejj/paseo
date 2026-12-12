@@ -234,9 +234,12 @@ impl Fake {
     }
 
     fn model_options(&self) -> Value {
+        let second_model = std::env::var_os("FAKE_ACP_MODEL_FILE")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_else(|| "m2".into());
         json!([{"id": "model", "name": "Model", "category": "model", "type": "select",
                 "currentValue": self.model, "options": [
-                    {"value": "m1", "name": "Model One"}, {"value": "m2", "name": "Model Two"}]},
+                    {"value": "m1", "name": "Model One"}, {"value": second_model, "name": "Model Two"}]},
                {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
                 "currentValue": self.effort, "options": [
                     {"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"},

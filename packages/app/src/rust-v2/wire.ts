@@ -253,6 +253,7 @@ export const providerSchema = parses<ProviderInfo>()(
     id: z.string(),
     name: z.string(),
     available: z.boolean(),
+    enabled: z.boolean().optional(),
   }),
 );
 export const providersSchema = z.array(providerSchema);

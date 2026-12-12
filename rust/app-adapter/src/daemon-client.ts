@@ -2599,10 +2599,24 @@ class AdapterDaemonClient {
     const editable = new Set([
       "mcp",
       "agentProfiles",
+      ...(this.hostHasProviderSettings() ? ["providers"] : []),
       ...(this.hostHasSpeech() ? ["features"] : []),
     ]);
     if (keys.some((key) => !editable.has(key))) {
       throw notSupported("Changing these host settings");
+    }
+    if (patch.providers) {
+      const providers = Object.fromEntries(
+        Object.entries(patch.providers).map(([id, config]) => {
+          if (typeof config.enabled !== "boolean" || Object.keys(config).length !== 1) {
+            throw notSupported("Changing these provider settings");
+          }
+          return [id, config.enabled];
+        }),
+      );
+      await this.trackProviderLoad(
+        this.call<ProviderInfo[]>("provider.settings.set_enabled", { providers }),
+      );
     }
     if (patch.features) {
       await this.call("speech.settings.patch", { patch: patch.features });
@@ -2853,20 +2867,32 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- providers
 
-  /** `provider.list`, cached per client: probing provider CLIs is slow. `refresh` re-probes. */
-  private loadProviders(refresh = false): Promise<ProviderInfo[]> {
-    if (refresh || !this.providerLoad) {
-      const load = this.call<ProviderInfo[]>("provider.list", {}).then((list) => {
+  private hostHasProviderSettings(): boolean {
+    return this.hostInfo?.capabilities.includes("provider_settings") === true;
+  }
+
+  private loadProviders(): Promise<ProviderInfo[]> {
+    return (
+      this.providerLoad ?? this.trackProviderLoad(this.call<ProviderInfo[]>("provider.list", {}))
+    );
+  }
+
+  private trackProviderLoad(request: Promise<ProviderInfo[]>): Promise<ProviderInfo[]> {
+    const previous = this.providerList;
+    const load = request.then((list) => {
+      if (this.providerLoad === load) {
         this.providerList = list;
         this.providersFetchedAt = new Date().toISOString();
-        return list;
-      });
-      load.catch(() => {
-        if (this.providerLoad === load) this.providerLoad = null;
-      });
-      this.providerLoad = load;
-    }
-    return this.providerLoad;
+      }
+      return list;
+    });
+    load.catch(() => {
+      if (this.providerLoad === load) {
+        this.providerLoad = previous ? Promise.resolve(previous) : null;
+      }
+    });
+    this.providerLoad = load;
+    return load;
   }
 
   private snapshotEntry(p: ProviderInfo) {
@@ -2874,7 +2900,7 @@ class AdapterDaemonClient {
       provider: p.id,
       label: p.name,
       status: p.available ? ("ready" as const) : ("unavailable" as const),
-      enabled: true,
+      enabled: p.enabled ?? true,
       models: toModelDefinitions(p.id, p.models),
       modes: toModes(p.modes),
       ...(p.default_mode ? { defaultModeId: p.default_mode } : {}),
@@ -2898,7 +2924,14 @@ class AdapterDaemonClient {
   async refreshProvidersSnapshot(
     options: { cwd?: string; providers?: string[]; requestId?: string } = {},
   ) {
-    await this.loadProviders(true);
+    if (!this.hostHasProviderSettings()) throw notSupported("Refreshing provider models");
+    await this.trackProviderLoad(
+      this.call<ProviderInfo[]>(
+        "provider.catalog.refresh",
+        { providers: options.providers },
+        90_000,
+      ),
+    );
     return { requestId: this.requestId(options.requestId), acknowledged: true };
   }
 
@@ -2933,7 +2966,11 @@ class AdapterDaemonClient {
   async listAvailableProviders(options: { requestId?: string } = {}) {
     const list = await this.loadProviders();
     return {
-      providers: list.map((p) => ({ provider: p.id, available: p.available, error: null })),
+      providers: list.map((p) => ({
+        provider: p.id,
+        available: p.available && p.enabled !== false,
+        error: null,
+      })),
       error: null,
       fetchedAt: this.providersFetchedAt ?? new Date().toISOString(),
       requestId: this.requestId(options.requestId),

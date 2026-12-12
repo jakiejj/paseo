@@ -150,6 +150,11 @@ export interface Methods {
     params: T.AgentSearchParams;
     result: T.SearchHit[];
   };
+  /** Restart an agent's provider session and keep its timeline and queue */
+  "agent.session.reload": {
+    params: T.IdParams;
+    result: T.Agent;
+  };
   /** Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import) */
   "agent.sessions.list": {
     params: T.SessionsParams;
@@ -665,6 +670,11 @@ export interface Methods {
     params: T.ProjectTrustStatusParams;
     result: T.TrustStatus;
   };
+  /** Probe providers for their current models and modes */
+  "provider.catalog.refresh": {
+    params: T.RefreshProviderCatalogParams;
+    result: T.ProviderInfo[];
+  };
   /** Agent providers with availability and last-seen models and modes */
   "provider.list": {
     params: T.ProviderListParams;
@@ -689,6 +699,11 @@ export interface Methods {
   "provider.profiles.set": {
     params: T.ProfileInput;
     result: T.Profile;
+  };
+  /** Set which providers can be selected for new agents on this host */
+  "provider.settings.set_enabled": {
+    params: T.ProviderEnabledParams;
+    result: T.ProviderInfo[];
   };
   /** Every method and topic with JSON schemas */
   "rpc.list": {
@@ -1183,6 +1198,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
   "agent.rewind.undo": { perm: "agent", mcp: true, doc: "Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind" },
   "agent.search": { perm: "agent", mcp: false, doc: "Full-text search over this host's timelines (messages and tool titles), best first" },
+  "agent.session.reload": { perm: "client", mcp: false, doc: "Restart an agent's provider session and keep its timeline and queue" },
   "agent.sessions.list": { perm: "client", mcp: false, doc: "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)" },
   "agent.set_mode": { perm: "client", mcp: false, doc: "Switch the agent's mode" },
   "agent.set_model": { perm: "client", mcp: false, doc: "Switch the agent's model" },
@@ -1286,11 +1302,13 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "project.remove": { perm: "client", mcp: false, doc: "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched" },
   "project.trust": { perm: "client", mcp: false, doc: "Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget)" },
   "project.trust.status": { perm: "client", mcp: false, doc: "Whether the project's gated .paseo/config.toml sections are trusted" },
+  "provider.catalog.refresh": { perm: "client", mcp: false, doc: "Probe providers for their current models and modes" },
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
   "provider.profiles.delete": { perm: "client", mcp: false, doc: "Delete a provider profile" },
   "provider.profiles.list": { perm: "agent", mcp: false, doc: "Provider profiles (named model, mode and options), by provider and name" },
   "provider.profiles.replace": { perm: "client", mcp: false, doc: "Save the host's complete agent profile list atomically" },
   "provider.profiles.set": { perm: "client", mcp: false, doc: "Create or replace a provider profile, chosen at agent.create {profile}" },
+  "provider.settings.set_enabled": { perm: "client", mcp: false, doc: "Set which providers can be selected for new agents on this host" },
   "rpc.list": { perm: "agent", mcp: false, doc: "Every method and topic with JSON schemas" },
   "schedule.create": { perm: "client", mcp: false, doc: "Create or replace a recurring prompt" },
   "schedule.delete": { perm: "client", mcp: false, doc: "Remove a recurring prompt" },
