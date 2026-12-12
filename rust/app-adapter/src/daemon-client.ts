@@ -33,6 +33,10 @@ import type {
   MutableDaemonConfigPatch,
   PluginListItem,
   ProjectPlacementPayload,
+  ProviderInstallationCheckUpdatesResponseMessage,
+  ProviderInstallationInspection,
+  ProviderInstallationInspectResponseMessage,
+  ProviderInstallationUpdate,
   ServerInfoStatusPayload,
   SessionOutboundMessage,
   SetVoiceModeResponseMessage,
@@ -586,6 +590,14 @@ function isCode(error: unknown, ...codes: string[]): boolean {
   return error instanceof DaemonRpcError && codes.includes(error.code);
 }
 
+/** `provider.installation.update.subscribe.response`'s payload. */
+interface ProviderUpdatesSnapshot {
+  provider: AgentProvider;
+  update: ProviderInstallationUpdate | null;
+  error: string | null;
+  requestId: string;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -989,6 +1001,11 @@ class AdapterDaemonClient {
           : {}),
         ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
         ...(info.capabilities.includes("provider_cli_update") ? { providerCliUpdate: true } : {}),
+        // provider.installation.inspect.request: the installed CLI version; update checks and the
+        // tracked update are not served, see inspectProviderInstallation.
+        ...(info.capabilities.includes("provider_cli_inspect")
+          ? { providerInstallation: true }
+          : {}),
         ...(info.capabilities.includes("provider_subagents")
           ? {
               providerSubagents: true,
@@ -2050,6 +2067,52 @@ class AdapterDaemonClient {
         closed: (error) => ctl.fail(error),
       },
     );
+    return ctl.subscription;
+  }
+
+  // ---------------------------------------------------------------- provider installation
+
+  /**
+   * `provider.installation.inspect.request`: the provider CLI's installed version. `canUpdate` is
+   * never set: RS updates through `provider.installation.update.request` with no tracked
+   * operation, which the provider page offers on its own (`providerCliUpdate`).
+   */
+  async inspectProviderInstallation(
+    provider: AgentProvider,
+    options?: { refresh?: boolean; requestId?: string },
+  ): Promise<ProviderInstallationInspectResponseMessage["payload"]> {
+    const requestId = this.requestId(options?.requestId);
+    try {
+      const { inspection } = await this.call<{ inspection: ProviderInstallationInspection | null }>(
+        "provider.installation.inspect.request",
+        { provider, ...(options?.refresh ? { refresh: true } : {}) },
+      );
+      return { provider, installation: inspection ? { inspection } : null, error: null, requestId };
+    } catch (error) {
+      return { provider, installation: null, error: errorMessage(error), requestId };
+    }
+  }
+
+  /** RS has no update check: null, which the app shows as no update information. */
+  async checkProviderUpdates(
+    provider: AgentProvider,
+    options?: { refresh?: boolean; requestId?: string },
+  ): Promise<ProviderInstallationCheckUpdatesResponseMessage["payload"]> {
+    return {
+      provider,
+      updateCheck: null,
+      error: null,
+      requestId: this.requestId(options?.requestId),
+    };
+  }
+
+  /** RS tracks no update operation: one snapshot with no update, and no progress. */
+  observeProviderUpdates(
+    provider: AgentProvider,
+    options?: { signal?: AbortSignal },
+  ): OwnedSubscription<ProviderUpdatesSnapshot> {
+    const ctl = this.own<ProviderUpdatesSnapshot>(() => undefined, options?.signal);
+    ctl.snapshot({ provider, update: null, error: null, requestId: this.requestId() });
     return ctl.subscription;
   }
 

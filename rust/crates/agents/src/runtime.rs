@@ -4237,6 +4237,8 @@ pub struct Agents {
     probes: Mutex<HashMap<String, CatalogProbe>>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
+    /// Provider CLI `--version` reads, by provider (see [`Agents::inspect_provider_cli`]).
+    pub(crate) installations: control::CliInspections,
 }
 
 pub struct NewAgent {
@@ -4270,6 +4272,7 @@ impl Agents {
             shut_down: Default::default(),
             probes: Default::default(),
             probe_stop: CancellationToken::new(),
+            installations: control::CliInspections::default(),
         })
     }
 

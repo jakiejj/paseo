@@ -161,6 +161,22 @@ fn antigravity_home(env: &str) -> anyhow::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
+/// A phone can read a provider's installation; a provider with no CLI to read reports none.
+#[tokio::test]
+async fn provider_installation_inspect_is_a_client_method() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let answer = call_as(
+        &ctx,
+        &phone(),
+        "provider.installation.inspect.request",
+        json!({ "provider": "no-such-provider" }),
+    )
+    .await?;
+    assert_eq!(answer, json!({ "inspection": null, "can_update": false }));
+    Ok(())
+}
+
 #[tokio::test]
 async fn antigravity_older_than_1_5_1_is_unavailable() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_VERSION = \"1.5.0\"")?;

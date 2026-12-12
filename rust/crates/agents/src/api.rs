@@ -63,6 +63,9 @@ pub const SET_PROVIDER_ENABLED: &str = "provider.settings.set_enabled";
 pub const REFRESH_PROVIDER_CATALOG: &str = "provider.catalog.refresh";
 pub const UPDATE_PROVIDER_CLI: &str = "provider.installation.update.request";
 pub const PROVIDER_CLI_UPDATE: &str = "provider_cli_update";
+pub const INSPECT_PROVIDER_CLI: &str = "provider.installation.inspect.request";
+/// Advertised with [`INSPECT_PROVIDER_CLI`].
+pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
 
 #[derive(Deserialize, JsonSchema)]
@@ -73,6 +76,14 @@ struct ProviderEnabledParams {
 #[derive(Deserialize, JsonSchema)]
 struct UpdateProviderCliParams {
     provider: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct InspectProviderCliParams {
+    provider: String,
+    /// Skip the cached read and run `<cli> --version` again.
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -979,6 +990,18 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: UpdateProviderCliParams| {
             let a = a.clone();
             async move { a.update_provider_cli(&p.provider).await }
+        },
+    );
+    let a = agents.clone();
+    reg.capability(PROVIDER_CLI_INSPECT);
+    reg.method(
+        INSPECT_PROVIDER_CLI,
+        MethodOpts::client(
+            "The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation",
+        ),
+        move |_req, p: InspectProviderCliParams| {
+            let a = a.clone();
+            async move { ApiResult::Ok(a.inspect_provider_cli(&p.provider, p.refresh).await) }
         },
     );
     let a = agents.clone();

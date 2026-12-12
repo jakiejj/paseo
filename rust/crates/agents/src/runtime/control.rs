@@ -22,11 +22,141 @@ pub(crate) enum Configuration {
     Apply(ProviderSwitch),
 }
 
+/// The CLI a provider's installation is read from, and whether `<cli> update` updates it.
+/// `None`: the provider reports no installation.
+fn provider_cli(provider: &str) -> Option<(&'static str, bool)> {
+    match provider {
+        "codex" => Some(("codex", true)),
+        "claude" => Some(("claude", true)),
+        "antigravity" => Some(("agy", false)),
+        _ => None,
+    }
+}
+
+/// How long `<cli> --version` may run; the TypeScript daemon's inspect deadline.
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a read is reused; the TypeScript daemon's inspect cache.
+const INSPECT_CACHE: Duration = Duration::from_secs(30);
+
+/// A provider CLI's installed state, shaped as the protocol's `ProviderInstallationInspection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum CliInspection {
+    Installed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    NotInstalled,
+    Error {
+        message: String,
+    },
+}
+
+/// `provider.installation.inspect.request`'s answer. `inspection` is null for a provider that
+/// reports no installation; `can_update` marks one `provider.installation.update.request` updates.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct ProviderInstallationInfo {
+    pub inspection: Option<CliInspection>,
+    pub can_update: bool,
+}
+
+type CachedInspection = Option<(Instant, CliInspection)>;
+
+/// Cached `<cli> --version` reads, one lane per provider: concurrent reads of one provider run the
+/// CLI once, and a slow CLI holds up only its own provider.
+#[derive(Default)]
+pub(crate) struct CliInspections {
+    lanes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<CachedInspection>>>>,
+}
+
+impl CliInspections {
+    fn lane(&self, provider: &str) -> Arc<tokio::sync::Mutex<CachedInspection>> {
+        paseo_core::lock(&self.lanes)
+            .entry(provider.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// The cached read of `provider` unless `refresh` or it expired, else a new read of
+    /// `executable` (`None`: not on the PATH).
+    pub(crate) async fn read(
+        &self,
+        provider: &str,
+        executable: Option<std::path::PathBuf>,
+        refresh: bool,
+    ) -> CliInspection {
+        let lane = self.lane(provider);
+        let mut cached = lane.lock().await;
+        if !refresh
+            && let Some((at, inspection)) = cached.as_ref()
+            && at.elapsed() < INSPECT_CACHE
+        {
+            return inspection.clone();
+        }
+        let inspection = match executable {
+            None => CliInspection::NotInstalled,
+            Some(executable) => read_cli_version(&executable).await,
+        };
+        *cached = Some((Instant::now(), inspection.clone()));
+        inspection
+    }
+
+    /// Drops `provider`'s cached read, so the next one runs the CLI again.
+    pub(crate) async fn clear(&self, provider: &str) {
+        *self.lane(provider).lock().await = None;
+    }
+}
+
+async fn read_cli_version(executable: &std::path::Path) -> CliInspection {
+    let name = executable
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let run = tokio::process::Command::new(executable)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(INSPECT_TIMEOUT, run).await {
+        Err(_) => CliInspection::Error {
+            message: format!("{name} --version timed out"),
+        },
+        Ok(Err(error)) => CliInspection::Error {
+            message: format!("{name} --version could not run: {error}"),
+        },
+        Ok(Ok(output)) if !output.status.success() => CliInspection::Error {
+            message: format!("{name} --version failed ({})", output.status),
+        },
+        Ok(Ok(output)) => CliInspection::Installed {
+            version: paseo_plugin::version::version_of(&String::from_utf8_lossy(&output.stdout)),
+        },
+    }
+}
+
 impl Agents {
+    /// The provider's installed CLI version, read with `<cli> --version` and cached.
+    pub(crate) async fn inspect_provider_cli(
+        &self,
+        provider: &str,
+        refresh: bool,
+    ) -> ProviderInstallationInfo {
+        let Some((command, can_update)) = provider_cli(provider) else {
+            return ProviderInstallationInfo {
+                inspection: None,
+                can_update: false,
+            };
+        };
+        let executable = crate::acp::which(command);
+        let inspection = self.installations.read(provider, executable, refresh).await;
+        ProviderInstallationInfo {
+            inspection: Some(inspection),
+            can_update,
+        }
+    }
+
     pub(crate) async fn update_provider_cli(&self, provider: &str) -> ApiResult<()> {
-        let command = match provider {
-            "codex" => "codex",
-            "claude" => "claude",
+        let command = match provider_cli(provider) {
+            Some((command, true)) => command,
             _ => return Err(ApiError::unsupported("provider has no built-in updater")),
         };
         let executable = crate::acp::which(command)
@@ -46,6 +176,8 @@ impl Agents {
         .await
         .map_err(|_| ApiError::unavailable(format!("{command} update timed out")))?
         .map_err(internal)?;
+        // Whatever the outcome, the installed version may have changed.
+        self.installations.clear(provider).await;
         if output.status.success() {
             return Ok(());
         }
@@ -469,4 +601,110 @@ fn watch_subscription<T: Serialize + Send + Sync + 'static>(
         watch: None,
         events,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::{CliInspection, CliInspections};
+
+    /// A fake CLI: `--version` prints `version-file`'s contents, `update` writes `2.0.0` to it.
+    fn fake_cli(dir: &Path) -> anyhow::Result<PathBuf> {
+        let version = dir.join("version");
+        std::fs::write(&version, "1.0.0 (Fake CLI)\n")?;
+        let cli = dir.join("fake-cli");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) cat '{v}' ;;\nupdate) echo 2.0.0 > '{v}' ;;\n*) exit 2 ;;\nesac\n",
+                v = version.display()
+            ),
+        )?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        Ok(cli)
+    }
+
+    fn installed(version: &str) -> CliInspection {
+        CliInspection::Installed {
+            version: Some(version.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_the_installed_version() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cli = fake_cli(dir.path())?;
+        let inspections = CliInspections::default();
+        assert_eq!(
+            inspections.read("fake", Some(cli), false).await,
+            installed("1.0.0")
+        );
+        let json = serde_json::to_value(installed("1.0.0"))?;
+        assert_eq!(
+            json,
+            serde_json::json!({"status": "installed", "version": "1.0.0"})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cli_off_the_path_is_not_installed() -> anyhow::Result<()> {
+        let inspections = CliInspections::default();
+        let inspection = inspections.read("fake", None, false).await;
+        assert_eq!(inspection, CliInspection::NotInstalled);
+        assert_eq!(
+            serde_json::to_value(inspection)?,
+            serde_json::json!({"status": "not_installed"})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failing_cli_is_an_error() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cli = dir.path().join("broken");
+        std::fs::write(&cli, "#!/bin/sh\nexit 3\n")?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        let inspection = CliInspections::default()
+            .read("fake", Some(cli), false)
+            .await;
+        assert!(
+            matches!(inspection, CliInspection::Error { .. }),
+            "{inspection:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_read_is_cached_until_cleared_or_refreshed() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cli = fake_cli(dir.path())?;
+        let inspections = CliInspections::default();
+        assert_eq!(
+            inspections.read("fake", Some(cli.clone()), false).await,
+            installed("1.0.0")
+        );
+        let status = std::process::Command::new(&cli).arg("update").status()?;
+        assert!(status.success());
+        // Cached: still the old version.
+        assert_eq!(
+            inspections.read("fake", Some(cli.clone()), false).await,
+            installed("1.0.0")
+        );
+        // `refresh` skips the cache.
+        assert_eq!(
+            inspections.read("fake", Some(cli.clone()), true).await,
+            installed("2.0.0")
+        );
+        std::fs::write(dir.path().join("version"), "3.0.0\n")?;
+        // What an update does: the next read runs the CLI again.
+        inspections.clear("fake").await;
+        assert_eq!(
+            inspections.read("fake", Some(cli), false).await,
+            installed("3.0.0")
+        );
+        Ok(())
+    }
 }

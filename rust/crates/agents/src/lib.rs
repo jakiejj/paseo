@@ -34,8 +34,8 @@ use std::sync::Arc;
 use paseo_core::{Ctx, Registry};
 
 pub use crate::api::{
-    PROVIDER_CLI_UPDATE, PROVIDER_SETTINGS, REFRESH_PROVIDER_CATALOG, SET_PROVIDER_ENABLED,
-    UPDATE_PROVIDER_CLI, register_profiles,
+    INSPECT_PROVIDER_CLI, PROVIDER_CLI_INSPECT, PROVIDER_CLI_UPDATE, PROVIDER_SETTINGS,
+    REFRESH_PROVIDER_CATALOG, SET_PROVIDER_ENABLED, UPDATE_PROVIDER_CLI, register_profiles,
 };
 /// Adapter process groups a store records that still run (for holder status).
 pub use crate::procs::live_recorded as live_adapter_groups;

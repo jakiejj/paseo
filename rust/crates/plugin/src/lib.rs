@@ -14,6 +14,7 @@ pub mod speech;
 pub mod tasks;
 pub mod transcripts;
 pub mod usage;
+pub mod version;
 
 pub use async_trait::async_trait;
 pub use provider::{

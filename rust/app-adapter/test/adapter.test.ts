@@ -3346,3 +3346,78 @@ describe("schedules on the Rust daemon", () => {
     expect(payload.schedule?.status).toBe("active");
   });
 });
+
+describe("provider installation", () => {
+  function advertise(capabilities: string[]) {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities,
+    }));
+  }
+
+  it("leaves providerInstallation off when the host cannot inspect", async () => {
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.providerInstallation).toBeUndefined();
+  });
+
+  it("reads the installed version through provider.installation.inspect.request", async () => {
+    advertise(["provider_cli_inspect"]);
+    let version = "1.0.0";
+    daemon.methods.set("provider.installation.inspect.request", (params) => {
+      if (params.provider === "codex") {
+        return { inspection: { status: "installed", version }, can_update: true };
+      }
+      if (params.provider === "claude") {
+        return { inspection: { status: "not_installed" }, can_update: true };
+      }
+      return { inspection: null, can_update: false };
+    });
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerInstallation === true);
+
+    const first = await c.inspectProviderInstallation("codex");
+    expect(first).toMatchObject({
+      provider: "codex",
+      installation: { inspection: { status: "installed", version: "1.0.0" } },
+      error: null,
+    });
+    // canUpdate stays off: the RS update runs from the provider page's own button.
+    expect(first.installation?.canUpdate).toBeUndefined();
+    expect(calls("provider.installation.inspect.request")[0]?.params).toEqual({
+      provider: "codex",
+    });
+
+    version = "2.0.0";
+    const refreshed = await c.inspectProviderInstallation("codex", { refresh: true });
+    expect(calls("provider.installation.inspect.request")[1]?.params).toEqual({
+      provider: "codex",
+      refresh: true,
+    });
+    expect(refreshed.installation?.inspection).toEqual({ status: "installed", version: "2.0.0" });
+
+    expect((await c.inspectProviderInstallation("claude")).installation).toEqual({
+      inspection: { status: "not_installed" },
+    });
+    expect((await c.inspectProviderInstallation("other")).installation).toBeNull();
+  });
+
+  it("answers update checks and update observation with nothing", async () => {
+    advertise(["provider_cli_inspect"]);
+    const c = client();
+    await c.connect();
+    expect(await c.checkProviderUpdates("codex")).toMatchObject({
+      provider: "codex",
+      updateCheck: null,
+      error: null,
+    });
+    const subscription = c.observeProviderUpdates("codex");
+    const snapshot = await subscription.ready;
+    expect(snapshot).toMatchObject({ provider: "codex", update: null, error: null });
+    await subscription.release();
+  });
+});
