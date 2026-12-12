@@ -23,7 +23,7 @@ use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::procs;
 use crate::providers::Providers;
 
-/// Whole call, adapter start included (an npx cold start is slow).
+/// Whole call, adapter start included.
 const TIMEOUT: Duration = Duration::from_secs(180);
 const GRACE: Duration = Duration::from_secs(2);
 

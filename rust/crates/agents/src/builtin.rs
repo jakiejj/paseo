@@ -11,13 +11,6 @@ use paseo_plugin::{
     SessionRewind, SideConversations, Transcripts,
 };
 
-/// Pinned adapters, run through npx when not installed (npx only until
-/// [`crate::npx::NpxBins`] has found the installed bin). Verified against
-/// Claude Code 2.1.332 and Codex CLI 0.172.0 (the `@zed-industries/*`
-/// packages are deprecated and no longer see the current models).
-pub(crate) const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.113.0";
-pub(crate) const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.12.1";
-
 /// A built-in provider: its plugin, and the native adapter it may run with
 /// instead of ACP (`[agents.providers.<id>] adapter = "native"`).
 pub(crate) struct Builtin {
@@ -64,10 +57,7 @@ impl ProviderPlugin for Claude {
     }
 
     fn launches(&self) -> Vec<ProviderLaunch> {
-        vec![
-            ProviderLaunch::new("claude-agent-acp", &[]),
-            ProviderLaunch::new("npx", &["-y", CLAUDE_ACP]),
-        ]
+        vec![ProviderLaunch::new("claude-agent-acp", &[])]
     }
 
     /// What claude-agent-acp reports, minus the account-dependent models. Its
@@ -134,10 +124,7 @@ impl ProviderPlugin for Codex {
     }
 
     fn launches(&self) -> Vec<ProviderLaunch> {
-        let mut launches = vec![
-            ProviderLaunch::new("codex-acp", &[]),
-            ProviderLaunch::new("npx", &["-y", CODEX_ACP]),
-        ];
+        let mut launches = vec![ProviderLaunch::new("codex-acp", &[])];
         // The ACP package otherwise uses its bundled Codex, so updating the
         // installed CLI would leave both the model list and new turns behind.
         if std::env::var_os("CODEX_PATH").is_none()

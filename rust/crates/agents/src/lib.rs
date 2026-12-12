@@ -15,7 +15,6 @@ mod elicitation;
 mod external_sessions;
 mod jj;
 mod lineage;
-mod npx;
 mod origin;
 mod procs;
 pub mod profiles;

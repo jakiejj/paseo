@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{Adapter, Launch, which};
 use crate::builtin::Native;
-use crate::npx::NpxBins;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,7 +272,6 @@ pub struct Providers {
     configured: BTreeMap<String, ProviderConfig>,
     list: Mutex<Arc<BTreeMap<String, Provider>>>,
     cache: Mutex<HashMap<String, Catalog>>,
-    bins: Arc<NpxBins>,
     disabled: Mutex<BTreeSet<String>>,
 }
 
@@ -300,7 +298,6 @@ impl Providers {
             configured: cfg.providers,
             list: Mutex::new(Arc::new(list)),
             cache: Mutex::new(cache),
-            bins: Arc::new(NpxBins::load(&ctx.db)?),
             disabled: Mutex::new(match ctx.db.kv_get_now(DISABLED_KEY)? {
                 Some(value) => serde_json::from_str(&value)?,
                 None => BTreeSet::new(),
@@ -387,30 +384,25 @@ impl Providers {
     }
 
     /// The command to run for a provider, or `unavailable` when none is
-    /// installed. A pinned npx package runs its installed bin directly once
-    /// that is known. Skips the plugin's check; tests only.
+    /// installed. Skips the plugin's check; tests only.
     #[cfg(test)]
     pub fn resolve(&self, id: &str) -> ApiResult<Launch> {
-        self.candidate(id).map(|launch| self.bins.launch(&launch))
+        self.candidate(id)
     }
 
     /// The command that starts a provider's adapter, or `unavailable` when
     /// none is installed or its plugin reports it unavailable (too old, say),
-    /// with the plugin's report. A pinned npx package's bin is looked up if
-    /// not known yet.
+    /// with the plugin's report.
     pub async fn resolve_agent(&self, id: &str) -> ApiResult<Launch> {
         let launch = self.candidate(id)?;
         self.check(id, &launch).await?;
-        Ok(self.bins.launch_resolved(&launch).await)
+        Ok(launch)
     }
 
-    /// [`Providers::resolve_agent`] without the npx bin lookup: an npx
-    /// package runs through npx until its bin is known.
+    /// [`Providers::resolve_agent`], also refused when the provider is disabled.
     pub async fn resolve_checked(&self, id: &str) -> ApiResult<Launch> {
         self.require_enabled(id)?;
-        let launch = self.candidate(id)?;
-        self.check(id, &launch).await?;
-        Ok(self.bins.launch(&launch))
+        self.resolve_agent(id).await
     }
 
     async fn check(&self, id: &str, launch: &Launch) -> ApiResult<()> {
@@ -649,17 +641,16 @@ mod tests {
     use paseo_core::config::Config;
     use paseo_core::db::Db;
 
-    /// Set in the child process of [`path_adapter_beats_npx`]: what
+    /// Set in the child process of [`path_adapter_is_required`]: what
     /// `resolve("claude")` must give with the `PATH` it was started with.
     const EXPECT: &str = "PASEO_TEST_RESOLVE_EXPECT";
 
-    /// The installed adapter wins over the npx fallback, npx is used without
-    /// it, and with neither the provider is `unavailable`. `PATH` is process
-    /// state, so each case runs this test again in a child process with its
-    /// own `PATH` (nothing here starts npx: there is no tokio runtime).
+    /// The adapter must be installed on `PATH`; without it the provider is
+    /// `unavailable`. `PATH` is process state, so each case runs this test
+    /// again in a child process with its own `PATH`.
     #[test]
     #[cfg(unix)]
-    fn path_adapter_beats_npx() -> anyhow::Result<()> {
+    fn path_adapter_is_required() -> anyhow::Result<()> {
         if let Ok(expect) = std::env::var(EXPECT) {
             return check_resolve(&expect);
         }
@@ -673,18 +664,16 @@ mod tests {
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))?;
             Ok(d)
         };
-        let (adapter, npx) = (bin("claude-agent-acp")?, bin("npx")?);
+        let adapter = bin("claude-agent-acp")?;
         let empty = dir.path().join("empty");
         std::fs::create_dir_all(&empty)?;
         for (path, expect) in [
-            (vec![&npx, &adapter], "claude-agent-acp"),
-            (vec![&adapter, &npx], "claude-agent-acp"),
-            (vec![&npx], "npx"),
+            (vec![&adapter], "claude-agent-acp"),
             (vec![&empty], "unavailable"),
         ] {
             let out = std::process::Command::new(std::env::current_exe()?)
                 .args([
-                    "providers::tests::path_adapter_beats_npx",
+                    "providers::tests::path_adapter_is_required",
                     "--exact",
                     "--nocapture",
                 ])
@@ -707,13 +696,9 @@ mod tests {
                 assert_eq!(l.command, "claude-agent-acp");
                 assert!(l.args.is_empty());
             }
-            (Ok(l), "npx") => {
-                assert_eq!(l.command, "npx");
-                assert_eq!(l.args, ["-y", crate::builtin::CLAUDE_ACP]);
-            }
             (Err(e), "unavailable") => {
                 assert_eq!(e.code, "unavailable");
-                assert!(e.message.contains("claude-agent-acp, npx"), "{}", e.message);
+                assert!(e.message.contains("claude-agent-acp"), "{}", e.message);
             }
             (got, _) => anyhow::bail!("expected {expect}, got {got:?}"),
         }
@@ -739,10 +724,7 @@ mod tests {
         let builtin = || {
             Some(Provider {
                 name: "Codex".into(),
-                candidates: vec![
-                    launch("codex-acp", &[]),
-                    launch("npx", &["-y", crate::builtin::CODEX_ACP]),
-                ],
+                candidates: vec![launch("codex-acp", &[])],
                 fallback: Catalog::default(),
                 plugin: None,
                 native: crate::builtin::providers()
@@ -760,7 +742,7 @@ mod tests {
         assert_eq!(p.name, "Codex");
         // ACP stays the default and keeps the built-in launch.
         let p = configured("codex", provider(json!({"env": {"A": "1"}})), builtin())?;
-        assert_eq!(p.candidates.len(), 2);
+        assert_eq!(p.candidates.len(), 1);
         assert!(p.candidates.iter().all(|l| l.adapter == Adapter::Acp));
         assert!(
             p.candidates

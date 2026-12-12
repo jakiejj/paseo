@@ -80,7 +80,7 @@ fn write_config(home: &Path) -> anyhow::Result<()> {
 }
 
 /// `extra_env`: more `KEY = "value"` pairs for the fake agent's env. The
-/// catalog probe is off: it would start the built-in adapters through npx.
+/// catalog probe is off: it would start the built-in adapters.
 fn write_config_with(home: &Path, extra_env: &str) -> anyhow::Result<()> {
     let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
     let log = home.join("acp.log");
@@ -3969,7 +3969,7 @@ async fn real_turns(r: Real) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Needs `claude-agent-acp` (or npx) and a logged-in Claude Code.
+/// Needs `claude-agent-acp` on `PATH` and a logged-in Claude Code.
 #[tokio::test]
 #[ignore = "talks to the real Claude Code adapter"]
 async fn real_claude_turn() -> anyhow::Result<()> {
@@ -3983,7 +3983,7 @@ async fn real_claude_turn() -> anyhow::Result<()> {
     .await
 }
 
-/// Needs `codex-acp` (or npx) and a logged-in Codex CLI.
+/// Needs `codex-acp` on `PATH` and a logged-in Codex CLI.
 #[tokio::test]
 #[ignore = "talks to the real Codex adapter"]
 async fn real_codex_turn() -> anyhow::Result<()> {

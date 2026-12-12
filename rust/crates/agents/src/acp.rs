@@ -269,7 +269,7 @@ impl Conn {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Own process group, so killing it also takes down children (npx -> node).
+        // Own process group, so killing it also takes down the adapter's children.
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd
@@ -588,7 +588,7 @@ impl Conn {
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            // Signal the whole group; the adapter often runs under npx.
+            // Signal the whole group, so the adapter's children go too.
             let _ = tokio::process::Command::new("kill")
                 .args(["-TERM", "--", &format!("-{pid}")])
                 .stdout(Stdio::null())
