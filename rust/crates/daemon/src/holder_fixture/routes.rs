@@ -77,18 +77,12 @@ impl Front {
                 reg.methods.insert(remote.name.clone(), method);
             }
         }
-        use paseo_agents::{PROVIDER_SETTINGS, REFRESH_PROVIDER_CATALOG, SET_PROVIDER_ENABLED};
-        if reg.methods.contains_key(SET_PROVIDER_ENABLED)
-            && reg.methods.contains_key(REFRESH_PROVIDER_CATALOG)
-        {
-            reg.capability(PROVIDER_SETTINGS);
-        }
-        if reg.methods.contains_key(paseo_agents::UPDATE_PROVIDER_CLI) {
-            reg.capability(paseo_agents::PROVIDER_CLI_UPDATE);
-        }
-        // Advertise the forwarded switch RPC as the in-process runtime does.
-        if reg.methods.contains_key("agent.provider.switch") {
-            reg.capability("provider_switching");
+        // The holder's method table carries no capabilities: advertise each
+        // one the in-process runtime would, once its methods are forwarded.
+        for (cap, methods) in paseo_agents::METHOD_CAPABILITIES {
+            if methods.iter().all(|m| reg.methods.contains_key(*m)) {
+                reg.capability(cap);
+            }
         }
     }
 

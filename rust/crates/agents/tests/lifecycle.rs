@@ -393,6 +393,36 @@ async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A daemon whose agents run in the holder advertises capabilities from
+/// `METHOD_CAPABILITIES`, since the holder's method table carries none. Every
+/// capability the runtime registers must be there, keyed to methods it serves.
+#[tokio::test]
+async fn every_runtime_capability_reaches_a_holder_front() -> anyhow::Result<()> {
+    let env = env().await?;
+    let mut base = env.ctx.new_registry();
+    paseo_agents::register_profiles(&env.ctx, &mut base)?;
+    let reg = env.ctx.registry();
+    let table: HashMap<&str, &[&str]> = paseo_agents::METHOD_CAPABILITIES.iter().copied().collect();
+    for cap in &reg.capabilities {
+        if base.capabilities.contains(cap) {
+            continue;
+        }
+        let methods = table
+            .get(cap.as_str())
+            .unwrap_or_else(|| panic!("{cap} is missing from METHOD_CAPABILITIES"));
+        for m in *methods {
+            assert!(reg.methods.contains_key(*m), "{cap}: {m} is not registered");
+        }
+    }
+    for (cap, _) in paseo_agents::METHOD_CAPABILITIES {
+        assert!(
+            reg.capabilities.iter().any(|c| c == cap),
+            "{cap} is not registered"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn antigravity_relayed_subagent_calls_stay_off_the_timeline() -> anyhow::Result<()> {
     relayed_subagent_call("default").await

@@ -50,13 +50,14 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     let mut first = daemon(&home, true)?;
     let local = unix_client(&home, &mut first).await?;
     let ws = Client::connect(&ws_url, &fixture.token).await?;
-    ensure!(
-        ws.welcome
-            .capabilities
-            .iter()
-            .any(|cap| cap == "provider_switching"),
-        "the app needs provider_switching in the holder front's welcome"
-    );
+    // The holder's method table carries no capabilities: the front must
+    // advertise every one the in-process runtime does.
+    for (cap, _) in paseo_agents::METHOD_CAPABILITIES {
+        ensure!(
+            ws.welcome.capabilities.iter().any(|c| c == cap),
+            "the app needs {cap} in the holder front's welcome"
+        );
+    }
 
     // The list and timeline snapshots come from the live holder, and page and
     // get results use the established shapes and ordering.

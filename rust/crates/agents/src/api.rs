@@ -67,6 +67,28 @@ pub const INSPECT_PROVIDER_CLI: &str = "provider.installation.inspect.request";
 /// Advertised with [`INSPECT_PROVIDER_CLI`].
 pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
+const PROVIDER_SWITCHING: &str = "provider_switching";
+const PROVIDER_SUBAGENTS: &str = "provider_subagents";
+
+/// Every capability [`register`] advertises, with the methods that serve it.
+/// A daemon that forwards these methods to the agent holder advertises the
+/// capability when it registered all of them; the holder's method table
+/// carries no capabilities. `lifecycle.rs` fails when a capability is
+/// registered here and missing from this table.
+pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
+    (
+        PROVIDER_SETTINGS,
+        &[SET_PROVIDER_ENABLED, REFRESH_PROVIDER_CATALOG],
+    ),
+    (PROVIDER_CLI_UPDATE, &[UPDATE_PROVIDER_CLI]),
+    (PROVIDER_CLI_INSPECT, &[INSPECT_PROVIDER_CLI]),
+    (PROVIDER_SWITCHING, &["agent.provider.switch"]),
+    (
+        PROVIDER_SUBAGENTS,
+        &["agent.subagents", "agent.subagent.timeline"],
+    ),
+    (crate::origin::CAPABILITY, &["agent.origin"]),
+];
 
 #[derive(Deserialize, JsonSchema)]
 struct ProviderEnabledParams {
@@ -1305,7 +1327,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
-    reg.capability("provider_switching");
+    reg.capability(PROVIDER_SWITCHING);
 
     let a = agents.clone();
     reg.method(
@@ -1701,7 +1723,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
-    reg.capability("provider_subagents");
+    reg.capability(PROVIDER_SUBAGENTS);
 
     let a = agents.clone();
     reg.topic::<Empty, _, _>(
