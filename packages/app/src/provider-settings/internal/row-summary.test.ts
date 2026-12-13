@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationRead } from "@/components/provider-installation";
-import { readRowSummary, rowHasSwitch } from "./row-summary";
+import { readRowSummary } from "./row-summary";
 
 type Read = Pick<ProviderInstallationRead, "state" | "updates" | "action">;
 
@@ -136,7 +136,6 @@ describe("provider row summary", () => {
   it("calls a missing CLI Not installed, not a fault", () => {
     expect(readRowSummary(entry({ status: "unavailable" }), oldHost)).toEqual({
       kind: "notInstalled",
-      enabled: true,
     });
     const missing: Read = {
       ...oldHost,
@@ -144,7 +143,6 @@ describe("provider row summary", () => {
     };
     expect(readRowSummary(entry({ status: "error", error: "spawn ENOENT" }), missing)).toEqual({
       kind: "notInstalled",
-      enabled: true,
     });
   });
 
@@ -154,14 +152,13 @@ describe("provider row summary", () => {
     });
   });
 
-  it("calls a disabled provider whose CLI is missing Not installed, so turning it on changes nothing", () => {
+  it("calls a disabled provider whose CLI is missing Not installed", () => {
     const missing: Read = {
       ...oldHost,
       state: { status: "ready", installation: { inspection: { status: "not_installed" } } },
     };
     expect(readRowSummary(entry({ enabled: false, status: "unavailable" }), missing)).toEqual({
       kind: "notInstalled",
-      enabled: false,
     });
     // A disabled provider is never probed, so without an inspection it is only Disabled.
     expect(readRowSummary(entry({ enabled: false, status: "unavailable" }), oldHost)).toEqual({
@@ -190,23 +187,5 @@ describe("provider row summary", () => {
 
   it("reads a count alone on hosts that cannot report installations", () => {
     expect(readRowSummary(entry(), oldHost)).toEqual({ kind: "ready", version: null, models: 2 });
-  });
-});
-
-describe("rowHasSwitch", () => {
-  const missing: Read = {
-    ...oldHost,
-    state: { status: "ready", installation: { inspection: { status: "not_installed" } } },
-  };
-
-  it("keeps the switch on an enabled provider whose CLI is missing, so it can be turned off", () => {
-    const summary = readRowSummary(entry({ enabled: true }), missing);
-    expect(summary).toEqual({ kind: "notInstalled", enabled: true });
-    expect(rowHasSwitch(summary)).toBe(true);
-  });
-
-  it("hides the switch on a disabled provider whose CLI is missing", () => {
-    const summary = readRowSummary(entry({ enabled: false }), missing);
-    expect(rowHasSwitch(summary)).toBe(false);
   });
 });

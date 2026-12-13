@@ -3,7 +3,7 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsDetailRow, type SettingsRowHintStatus } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
-import { rowHasSwitch, type RowSummary } from "./row-summary";
+import type { RowSummary } from "./row-summary";
 
 export interface ProviderRowProps {
   provider: string;
@@ -38,18 +38,16 @@ export function ProviderRow({
     [onToggle, provider],
   );
   const hint = describeRowSummary(summary, t);
-  const hasSwitch = rowHasSwitch(summary);
   const toggle = useMemo(
-    () =>
-      hasSwitch ? (
-        <Switch
-          value={enabled}
-          onValueChange={handleToggle}
-          disabled={toggling}
-          accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
-        />
-      ) : null,
-    [enabled, handleToggle, hasSwitch, label, t, toggling],
+    () => (
+      <Switch
+        value={enabled}
+        onValueChange={handleToggle}
+        disabled={toggling}
+        accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
+      />
+    ),
+    [enabled, handleToggle, label, t, toggling],
   );
   return (
     <SettingsDetailRow

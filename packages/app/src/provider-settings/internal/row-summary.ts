@@ -11,8 +11,7 @@ export type RowSummary =
   | { kind: "updating"; target: string | null }
   /** The provider or its last update failed. A null message has no detail to show. */
   | { kind: "failing"; message: string | null }
-  /** `enabled` keeps the switch: an enabled provider whose CLI went missing must stay switchable off. */
-  | { kind: "notInstalled"; enabled: boolean }
+  | { kind: "notInstalled" }
   | { kind: "disabled" };
 
 type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "action">;
@@ -37,15 +36,14 @@ function readBlocker(
   entry: ProviderEntry,
   { state, action }: InstallationFacts,
 ): RowSummary | null {
-  // A missing CLI wins over Disabled, so a disabled row offers no switch that turning on would
-  // take away. An enabled row keeps its switch so the user can still turn it off.
+  // A missing CLI wins over Disabled in the row's text; every row keeps its Enabled switch.
   // Without an inspection a disabled provider is only Disabled: the host never probes it.
   const inspection = state.status === "ready" ? state.installation?.inspection : undefined;
   if (inspection?.status === "not_installed") {
-    return { kind: "notInstalled", enabled: entry.enabled };
+    return { kind: "notInstalled" };
   }
   if (!entry.enabled) return { kind: "disabled" };
-  if (entry.status === "unavailable") return { kind: "notInstalled", enabled: entry.enabled };
+  if (entry.status === "unavailable") return { kind: "notInstalled" };
   if (entry.status === "error") return { kind: "failing", message: entry.error?.trim() || null };
   const operation = action?.current?.operation;
   if (operation?.status === "failed") {
@@ -65,9 +63,4 @@ function readSettled(entry: ProviderEntry, { state, updates }: InstallationFacts
   const updateCheck = updates.status === "ready" ? updates.updateCheck : null;
   if (updateCheck?.status === "available") return { kind: "updateAvailable", version };
   return { kind: "ready", version, models };
-}
-
-/** A row without an enabled provider has nothing to switch off, so only a missing CLI hides it. */
-export function rowHasSwitch(summary: RowSummary): boolean {
-  return summary.kind !== "notInstalled" || summary.enabled;
 }
