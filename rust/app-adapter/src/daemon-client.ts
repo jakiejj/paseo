@@ -755,9 +755,21 @@ class AdapterDaemonClient {
   /** Follow the origin's `hosts` topic for whether `host` is reachable through it. */
   private watchRoute(host: string): void {
     const reachable = new Map<string, boolean>();
+    // The member's build as the origin last reported it. A routed client gets no welcome when
+    // the member's daemon restarts (the origin's socket stays up), so a new build or a return
+    // from unreachable is the signal to re-read its `host.info` and recompute the features.
+    let build: string | null = null;
+    const noteBuild = (h: HostInfo) => {
+      if (h.id !== host) return;
+      const next = `${h.version ?? ""}-${h.revision ?? ""}`;
+      const changed = build !== null && next !== build;
+      build = next;
+      if (changed) this.reloadServerInfo();
+    };
     const settle = () => {
       const next = reachable.get(host) ?? false;
       if (next === this.routeReachable) return;
+      if (next && this.routeReachable === false) this.reloadServerInfo();
       this.routeReachable = next;
       const waiters = this.routeWaiters;
       this.routeWaiters = [];
@@ -775,14 +787,18 @@ class AdapterDaemonClient {
           // routed host look offline until the next host-directory change.
           if (info.resumed) return;
           reachable.clear();
-          for (const h of (Array.isArray(value) ? value : []) as HostInfo[])
+          for (const h of (Array.isArray(value) ? value : []) as HostInfo[]) {
             reachable.set(h.id, h.reachable);
+            noteBuild(h);
+          }
           settle();
         },
         delta: (value) => {
           const d = value as CollectionDelta<HostInfo>;
-          if (d.op === "upsert") reachable.set(d.item.id, d.item.reachable);
-          else reachable.delete(d.id);
+          if (d.op === "upsert") {
+            reachable.set(d.item.id, d.item.reachable);
+            noteBuild(d.item);
+          } else reachable.delete(d.id);
           settle();
         },
         // A host outside a cluster refuses the topic: nothing to wait for.
@@ -880,6 +896,13 @@ class AdapterDaemonClient {
 
   supportsBackgroundWorkspaces(): boolean {
     return false;
+  }
+
+  /** Routed: the member's daemon changed under the origin; re-read its `host.info`. */
+  private reloadServerInfo(): void {
+    const welcome = this.conn.welcome;
+    if (this.disposed || !welcome || !this.serverInfoLoad) return;
+    this.serverInfoLoad = this.serverInfoLoad.then(() => this.refreshServerInfo(welcome));
   }
 
   /** Map the Rust host's identity and capabilities onto the old server_info status. */

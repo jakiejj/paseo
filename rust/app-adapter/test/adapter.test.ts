@@ -1565,6 +1565,33 @@ describe("cluster member reachability", () => {
     await origin.close();
   });
 
+  it("re-reads a routed member's host.info when its daemon is upgraded", async () => {
+    let info = { version: "0.1.0", revision: "aaaaaaaaa", capabilities: [] as string[] };
+    daemon.methods.set("host.info", () => ({ id: "host-b", name: "box", protocol: 1, ...info }));
+    const hosts = new Map<string, Json>([
+      ["host-a", { id: "host-a", name: "laptop", reachable: true }],
+      ["host-b", { id: "host-b", name: "box", reachable: true, ...info }],
+    ]);
+    daemon.topics.set("hosts", { snapshot: () => [...hosts.values()] });
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    expect(routed.getLastServerInfoMessage()!.versionLabel).toBe("0.1.0-aaaaaaaaa");
+
+    // The member restarts on a new build; the origin's socket never drops, so no welcome.
+    info = { version: "0.1.0", revision: "bbbbbbbbb", capabilities: ["provider_cli_inspect"] };
+    const upgraded = { id: "host-b", name: "box", reachable: true, ...info };
+    hosts.set("host-b", upgraded);
+    daemon.publish("hosts", {}, { op: "upsert", item: upgraded });
+    await until(() => routed.getLastServerInfoMessage()!.versionLabel === "0.1.0-bbbbbbbbb");
+    expect(routed.getLastServerInfoMessage()!.features?.providerInstallation).toBe(true);
+    await routed.close();
+    await origin.close();
+  });
+
   it("reports a routed member disconnected while the origin cannot reach it", async () => {
     const hosts = new Map<string, Json>([
       ["host-a", { id: "host-a", name: "laptop", reachable: true }],
