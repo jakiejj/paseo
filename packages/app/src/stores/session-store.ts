@@ -31,6 +31,7 @@ import type { Agent } from "@/view-models/agent";
 // The agent view model lives in view-models/agent.ts; this re-export keeps existing imports working.
 export type { Agent, AgentRuntimeInfo } from "@/view-models/agent";
 import type {
+  ActiveTurnBehavior,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -519,6 +520,20 @@ export function selectAgentTurnPresentation(
       TURN_LIVENESS_IDLE,
     hasActiveMessageSubmission(session?.messageSubmissions.get(agentId)),
   );
+}
+
+/** Active turn and steering capability for optimistic turn membership on direct steer sends. */
+export function selectAgentOptimisticSteerContext(
+  session: SessionState | undefined,
+  agentId: string,
+  activeTurnBehavior: ActiveTurnBehavior | undefined,
+): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
+  if (activeTurnBehavior !== "steer") return {};
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  return {
+    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
+    supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
+  };
 }
 
 /** Turn state for the chat's own timeline. Every other surface reads the true status above. */

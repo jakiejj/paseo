@@ -1,7 +1,11 @@
 // Workspace files on the Rust daemon: `file.*` and `fs.entry.*` calls over the host's source,
 // named by `{workspace_id, path}`. The TypeScript daemon's version is `operations.ts`.
 
-import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type {
+  ConditionalFileReadResult,
+  DaemonClient,
+  FileReadResult,
+} from "@getpaseo/client/internal/daemon-client";
 import type { FileWriteResult } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import { base64Decode } from "@/rust-host/et/bytes";
@@ -149,10 +153,29 @@ async function downloadFile(input: {
   };
 }
 
+/**
+ * The Rust daemon has no revisions to compare, so every read returns the file. The client's
+ * `readFileConditional` is not called: reads go over the subscription store's source.
+ */
+export async function readHostFileConditional(
+  client: Pick<DaemonClient, "readFileConditional">,
+  input: FileLocation & { ifRevision?: string },
+): Promise<ConditionalFileReadResult> {
+  const file = await readFileOverSource(client, input);
+  return { status: "modified", ...file };
+}
+
 /** `timeout` is the TypeScript client's; the Rust connection rejects reads when it drops. */
-export async function readHostFile(
+export function readHostFile(
   client: Pick<DaemonClient, "readFile">,
   input: FileLocation & { maxBytes?: number; timeout?: number },
+): Promise<FileReadResult> {
+  return readFileOverSource(client, input);
+}
+
+async function readFileOverSource(
+  client: object,
+  input: FileLocation & { maxBytes?: number },
 ): Promise<FileReadResult> {
   const source = sourceOf(client);
   const target = await resolveRustFileTarget(source, input);

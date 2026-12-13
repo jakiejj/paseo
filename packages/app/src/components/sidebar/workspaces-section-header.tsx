@@ -8,6 +8,7 @@ import { SidebarWorkspacesFoldMenu } from "@/components/sidebar/sidebar-fold-men
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 
 /**
@@ -16,6 +17,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * above it in the list and the nav separator already draws the line.
  */
 export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
+  const isCompact = useIsCompactFormFactor();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
@@ -27,7 +29,7 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
       showRule={false}
       peek={peek}
       testID="sidebar-workspaces-section-header"
-      actions={headerActions}
+      actions={isCompact ? compactHeaderActions : headerActions}
     />
   );
 }
@@ -47,7 +49,10 @@ function DisplayMenuAction() {
   );
 }
 
-// One element for every render, so the header's `actions` prop keeps its identity.
+// One element for every render, so the header's `actions` prop keeps its identity. Compact moves
+// the display menu into the sidebar's top capsule.
+// FORK(sidebar-sections): the fold menu over Favorites, Recent and the projects.
+const compactHeaderActions = <SidebarWorkspacesFoldMenu />;
 const headerActions = (
   <>
     <SidebarWorkspacesFoldMenu />

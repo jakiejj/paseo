@@ -1,4 +1,9 @@
-import { useKeyboardFocusSurface } from "@/keyboard";
+import {
+  supportsConfigurableComposerSendKeys,
+  useHardwareKeyboardPresent,
+  useKeyboardFocusSurface,
+  useShortcutKeys,
+} from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import {
   useComposerEditingSession,
@@ -82,11 +87,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useShortcutKeys } from "@/keyboard";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
-import { supportsConfigurableComposerSendKeys } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
@@ -120,6 +123,7 @@ import {
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
+  resolveShouldSubmitOnEnter,
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
@@ -1091,13 +1095,14 @@ function computeIsVoiceButtonEnabled({
   return (isDictating || canStart) && !isDictationProcessing && dictationStatus !== "failed";
 }
 
-function resolveEnterHandling(isSideChat: boolean, isCompact: boolean) {
+// FORK(side-chat): the /btw side chat always sends on Enter. Upstream: none.
+function resolveEnterHandling(isSideChat: boolean, submitsOnEnter: boolean) {
   if (isSideChat) {
     return { shouldHandleKeyPress: isWeb, shouldSubmitOnEnter: true };
   }
   return {
     shouldHandleKeyPress: supportsConfigurableComposerSendKeys,
-    shouldSubmitOnEnter: supportsConfigurableComposerSendKeys && !isCompact,
+    shouldSubmitOnEnter: submitsOnEnter,
   };
 }
 
@@ -1914,9 +1919,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onSelectionChangeCallback],
     );
 
+    const hasHardwareKeyboard = useHardwareKeyboardPresent();
     const { shouldHandleKeyPress, shouldSubmitOnEnter } = resolveEnterHandling(
       isSideChat,
-      isCompact,
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys,
+        hasHardwareKeyboard,
+        isElectron: getIsElectron(),
+      }),
     );
     const composerSubmitBehavior = resolveComposerSubmitBehavior(
       shouldSubmitOnEnter,

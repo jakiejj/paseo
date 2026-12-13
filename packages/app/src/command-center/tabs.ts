@@ -1,10 +1,11 @@
 /**
  * The command center's root tabs, in the order Tab walks them. All shows every kind of top-level
- * result; Workspaces, Messages and Actions focus on one kind. Messages searches agent timelines on
- * every connected host (Rust daemons only, rust/V2-SPEC.md V12). Scoped lists like Search files
- * and Switch model open as sub-lists rather than tabs.
+ * result; Workspaces, Messages, Archived, and Actions focus on one kind. Messages searches agent
+ * timelines on every connected host (Rust daemons only, rust/V2-SPEC.md V12). Scoped lists like
+ * Search files and Switch model open as sub-lists rather than tabs.
  */
-const COMMAND_CENTER_TABS = ["all", "workspaces", "messages", "actions"] as const;
+// FORK(command-center-messages): the Messages tab. Upstream: none.
+const COMMAND_CENTER_TABS = ["all", "workspaces", "messages", "archived", "actions"] as const;
 
 export type CommandCenterTab = (typeof COMMAND_CENTER_TABS)[number];
 

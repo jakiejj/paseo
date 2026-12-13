@@ -11,7 +11,6 @@ import { useTranslation } from "react-i18next";
 import { View, type Insets, type StyleProp, type ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
-import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
   iconButtonChromeHitSlop,
@@ -28,7 +27,6 @@ import {
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import {
   builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
@@ -60,17 +58,16 @@ const usageLeading = (
   <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
 );
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
-const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
+const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 
 const HELP_PAGE_ID = "help";
 const CLUSTERS_PAGE_ID = "clusters";
 
 /**
- * The More button and the sheet it opens: Archived and Schedules, Usage while the list top does
- * not show it, the footer plugin items its place shows, then what the desktop footer's icon line
- * holds. Hosts closes the sheet and opens the footer's host picker, with each host's connection
- * and latency.
+ * The More button and the sheet it opens: plain Usage row at the top when Usage is not shown in
+ * the sidebar, followed by Archived and Schedules, the footer plugin items its place shows, then
+ * Add project and Help.
  */
 export function PhoneMoreSheet({
   place,
@@ -87,25 +84,22 @@ export function PhoneMoreSheet({
 }): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [hostsOpen, setHostsOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
-  const { inSidebar: usageInList } = useUsageInSidebar();
+  const { inSidebar: usageInSidebar } = useUsageInSidebar();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const { closeSidebar, onAddProject, onAddHost, onManageHosts, onOpenHostSettings } = actions;
+  const { closeSidebar, onAddProject } = actions;
   const helpLabel = t("sidebar.help.trigger");
-  const hostsLabel = isRustDaemonAdapterBuild
-    ? t("rustHost.clusters.trigger")
-    : t("sidebar.actions.hosts");
+  // FORK(rs-clusters): the RS build lists clusters here; upstream's hosts sit in the top capsule.
+  const hostsLabel = t("rustHost.clusters.trigger");
 
   const openArchived = useCallback(() => {
-    setCommandCenterOpen(true, { sublistId: COMMAND_CENTER_ARCHIVED_SUBLIST_ID });
+    setCommandCenterOpen(true, { tab: "archived" });
   }, [setCommandCenterOpen]);
   const openSchedules = useCallback(() => {
     closeSidebar();
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
-  const openHosts = useCallback(() => setHostsOpen(true), []);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
     closeSidebar();
@@ -141,6 +135,18 @@ export function PhoneMoreSheet({
         scrollable
         testID="sidebar-more-sheet"
       >
+        {usageInSidebar ? null : (
+          <>
+            <DropdownMenuItem
+              testID="sidebar-usage-icon"
+              leading={usageLeading}
+              onSelect={openUsage}
+            >
+              {t(builtinSidebarNavLabelKey("usage"))}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem
           testID="sidebar-more-archived"
           leading={archivedLeading}
@@ -155,11 +161,6 @@ export function PhoneMoreSheet({
         >
           {t(builtinSidebarNavLabelKey("schedules"))}
         </DropdownMenuItem>
-        {usageInList ? null : (
-          <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
-            {t(builtinSidebarNavLabelKey("usage"))}
-          </DropdownMenuItem>
-        )}
         {pluginItems.length > 0 ? (
           <>
             <DropdownMenuSeparator />
@@ -191,31 +192,11 @@ export function PhoneMoreSheet({
           >
             {hostsLabel}
           </DropdownMenuSubTrigger>
-        ) : (
-          <DropdownMenuItem
-            testID="sidebar-hosts-trigger"
-            leading={hostsLeading}
-            onSelect={openHosts}
-          >
-            {hostsLabel}
-          </DropdownMenuItem>
-        )}
+        ) : null}
         <DropdownMenuSubTrigger id={HELP_PAGE_ID} testID="sidebar-help" leading={helpLeading}>
           {helpLabel}
         </DropdownMenuSubTrigger>
       </DropdownMenuContent>
-      {/* Outside the sheet, so it opens as the sheet closes. */}
-      {isRustDaemonAdapterBuild ? null : (
-        <SidebarHostPicker
-          label={hostsLabel}
-          open={hostsOpen}
-          onOpenChange={setHostsOpen}
-          anchorRef={triggerRef}
-          onAddHost={onAddHost}
-          onManageHosts={onManageHosts}
-          onOpenHostSettings={onOpenHostSettings}
-        />
-      )}
     </DropdownMenu>
   );
 }

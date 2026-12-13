@@ -144,8 +144,21 @@ function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void
   return null;
 }
 
+export function resolveNativeReplacementIndex(
+  previousAnchorKey: string | null | undefined,
+  rowIndexById: ReadonlyMap<string, number>,
+  readingRowReplacements: StreamRenderInput["readingRowReplacements"],
+): number | undefined {
+  if (!previousAnchorKey || rowIndexById.has(previousAnchorKey)) {
+    return undefined;
+  }
+  const replacementId = readingRowReplacements?.get(previousAnchorKey);
+  return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
+}
+
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
   const {
+    readingRowReplacements,
     agentId,
     segments,
     historyRowRevision,
@@ -248,6 +261,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     newRowEstimates.noteRows(nextRows);
     return nextRows;
   }, [newRowEstimates, historyRows, liveRows]);
+  const rowIndexById = useMemo(() => new Map(rows.map((item, index) => [item.id, index])), [rows]);
+  const lastReadingAnchorRef = useRef<{ key: string; offset: number } | null>(null);
+  const isEndPinnedRef = useRef(false);
   const getEstimatedItemSize = useStableEvent(
     (item: StreamItem) => newRowEstimates.estimate(item) ?? estimateInitialStreamItemHeight(item),
   );
@@ -472,6 +488,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const isEndHeld =
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
+  isEndPinnedRef.current = isEndPinned;
   const pinsEnd = isEndPinned && isListPlaced;
   const maintainVisibleContentPosition = useMemo(
     () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
@@ -599,6 +616,30 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     );
   });
 
+  useLayoutEffect(() => {
+    if (isEndPinned || !isListPlacedRef.current || disclosureHold.anchorRowId() !== null) {
+      lastReadingAnchorRef.current =
+        isEndPinned || !isListPlacedRef.current
+          ? null
+          : (listRef.current?.anchorVisibleContent({ hold: false }) ?? null);
+      return;
+    }
+    const previousAnchor = lastReadingAnchorRef.current;
+    const targetIndex = resolveNativeReplacementIndex(
+      previousAnchor?.key,
+      rowIndexById,
+      readingRowReplacements,
+    );
+    if (targetIndex !== undefined) {
+      void listRef.current?.scrollToIndex({
+        index: targetIndex,
+        animated: false,
+        viewPosition: 0,
+      });
+    }
+    lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
+  }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
+
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const previousOffsetY = scrollOffsetYRef.current;
@@ -617,6 +658,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
     const nearBottom = isScrollEventNearBottom(event);
     publishNearBottom();
+    if (!isEndPinnedRef.current && isListPlacedRef.current) {
+      lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
+    }
     onScrollSample?.({
       offsetY: contentOffset.y,
       contentHeight: contentSize.height,

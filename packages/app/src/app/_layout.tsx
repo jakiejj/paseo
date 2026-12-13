@@ -168,7 +168,7 @@ import {
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
@@ -744,7 +744,10 @@ function OfferLinkListener() {
       try {
         const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
         if (cancelled) return;
-        if (result.status === "connected") router.replace(buildOpenProjectRoute());
+        if (result.status === "connected") {
+          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
+        }
+        // FORK(connect-link-password): prompt for the daemon password. Upstream: none.
         else if (result.status === "password_required") {
           setPasswordRequired({ link: result.link, pairing: result.pairing });
         }
@@ -921,8 +924,7 @@ function AppShell() {
     isCompactLayout && hosts.length > 0 && isSettingsPathname(pathname);
   const shouldShowAppChrome =
     storeReady &&
-    (pathname === "/open-project" ||
-      pathname === "/new" ||
+    (pathname === "/new" ||
       pathname === "/schedules" ||
       isCompactSettingsRoute ||
       routeHasKnownHost);

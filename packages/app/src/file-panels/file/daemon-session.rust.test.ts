@@ -58,11 +58,11 @@ function adapterOnly(): Promise<never> {
 }
 
 function session(client: ReturnType<typeof createHost>["client"]) {
-  return createDaemonFileSession({
+  return createDaemonFileSession(
     client,
-    serverId: "srv",
-    features: { workspaceFileEditing: true, fileByteWrites: true },
-  });
+    { workspaceFileEditing: true, fileByteWrites: true },
+    { serverId: "srv" },
+  );
 }
 
 it("follows the file's fs.file topic and reports its deletion as missing", async () => {

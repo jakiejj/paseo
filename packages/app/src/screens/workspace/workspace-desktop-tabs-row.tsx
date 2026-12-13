@@ -227,6 +227,7 @@ interface WorkspaceNewTabButtonProps {
   host: PaneHost;
   launchPurpose: WorkspaceTabLaunchPurpose;
   serverId: string;
+  workspaceId?: string;
   paneId?: string;
   shortcutKeys: ShortcutKey[][] | null;
   placement: "inline" | "toolbar";
@@ -237,6 +238,7 @@ function WorkspaceNewTabButton({
   host,
   launchPurpose,
   serverId,
+  workspaceId,
   paneId,
   shortcutKeys,
   placement,
@@ -256,6 +258,7 @@ function WorkspaceNewTabButton({
       </ToolbarButton>
       <WorkspaceNewTabMenuContent
         serverId={serverId}
+        workspaceId={workspaceId}
         purpose={launchPurpose}
         host={host}
         panePanelKinds={panePanelKinds}
@@ -276,6 +279,7 @@ function WorkspacePaneToolbarActions({
   showMaximizeAction,
   paneMaximized,
   serverId,
+  workspaceId,
   paneId,
   newTabShortcutKeys,
   onSplitRight,
@@ -293,6 +297,7 @@ function WorkspacePaneToolbarActions({
   showMaximizeAction: boolean;
   paneMaximized: boolean;
   serverId: string;
+  workspaceId?: string;
   paneId?: string;
   newTabShortcutKeys: ShortcutKey[][] | null;
   onSplitRight?: () => void;
@@ -335,6 +340,7 @@ function WorkspacePaneToolbarActions({
           launchPurpose={launchPurpose}
           placement="toolbar"
           serverId={serverId}
+          workspaceId={workspaceId}
           paneId={paneId}
           shortcutKeys={newTabShortcutKeys}
         />
@@ -1571,6 +1577,7 @@ function ResolvedWorkspaceDesktopTabsRow({
               launchPurpose={launchPurpose}
               placement="inline"
               serverId={normalizedServerId}
+              workspaceId={normalizedWorkspaceId}
               paneId={paneId}
               shortcutKeys={newTabKeys}
             />
@@ -1593,6 +1600,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         showMaximizeAction={showPaneMaximizeAction}
         paneMaximized={paneMaximized}
         serverId={normalizedServerId}
+        workspaceId={normalizedWorkspaceId}
         paneId={paneId}
         newTabShortcutKeys={newTabKeys}
         onSplitRight={onSplitRight}

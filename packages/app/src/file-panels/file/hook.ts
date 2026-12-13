@@ -31,11 +31,11 @@ export function useFileHandle(input: {
       setHandle(null);
       return;
     }
-    const session = createDaemonFileSession({
+    const session = createDaemonFileSession(
       client,
-      serverId,
-      features: { workspaceFileEditing, fileByteWrites },
-    });
+      { workspaceFileEditing, fileByteWrites },
+      { serverId },
+    );
     const next = new FileHandle(session, { cwd, path }, absolutePath);
     setHandle({ key: `${cwd}:${path}`, handle: next });
     return () => next.dispose();

@@ -301,7 +301,7 @@ test("routed authority isolates simultaneous sessions and preserves ordinary per
     await direct.dispose();
     await directClient.close();
   });
-  const input = { source: { kind: "directory" as const, path: b.staticDir } };
+  const input = { source: { kind: "directory" as const, path: b.workDir } };
   const directError = (await direct.workspaces.create(input).catch((error: unknown) => error)) as {
     code: string;
   };
@@ -322,7 +322,7 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   const serverId = (await online(admin.paseo)).hosts[0]!.serverId!;
   const remote = await admin.paseo.hosts.client(serverId);
   const workspace = await remote.workspaces.create({
-    source: { kind: "directory", path: b.staticDir },
+    source: { kind: "directory", path: b.workDir },
   });
   const one = await workspace.terminals.create({
     command: process.execPath,
@@ -625,7 +625,7 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
   const { paseo, client } = await api(a);
   await paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
   const serverId = (await online(paseo)).hosts[0]!.serverId!;
-  const directory = join(a.staticDir, "host-plugin");
+  const directory = join(a.workDir, "host-plugin");
   await mkdir(directory);
   await writeFile(
     join(directory, "paseo-plugin.json"),
@@ -658,7 +658,7 @@ export default function contribute(server) {
   await client.installDirectoryPlugin(directory);
   const result = await client.invokePluginRpc("connected-host-test", "operate", {
     serverId,
-    path: b.staticDir,
+    path: b.workDir,
   });
   expect(result).toEqual({
     workspaceId: expect.stringMatching(/^wks_/),
@@ -782,7 +782,7 @@ test("resuming an A session with narrower grants terminates existing routes and 
   cleanup.push(() => restricted.close());
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
   await expect(
-    remote.workspaces.create({ source: { kind: "directory", path: b.staticDir } }),
+    remote.workspaces.create({ source: { kind: "directory", path: b.workDir } }),
   ).rejects.toMatchObject({ code: "access_denied" });
   expect((await remote.workspaces.list()).entries).toEqual([]);
   await remote.dispose();
@@ -1454,7 +1454,7 @@ test("a resumed physical link re-admits every logical session under its current 
     "workspace.read",
   ]);
   await expect(
-    scoped.workspaces.create({ source: { kind: "directory", path: b.staticDir } }),
+    scoped.workspaces.create({ source: { kind: "directory", path: b.workDir } }),
   ).rejects.toMatchObject({ code: "access_denied" });
   const restored = createHostClient(`127.0.0.1:${b.port}`, {
     clientId: "physical-grants",
@@ -1466,7 +1466,7 @@ test("a resumed physical link re-admits every logical session under its current 
   expect(logical.getLastServerInfoMessage()?.permissions).toContain("workspace.write");
   expect(recoveryCalls.length).toBeGreaterThanOrEqual(2);
   for (const call of recoveryCalls) expect(await call).toMatchObject({ entries: [] });
-  await scoped.workspaces.create({ source: { kind: "directory", path: b.staticDir } });
+  await scoped.workspaces.create({ source: { kind: "directory", path: b.workDir } });
 });
 
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./index.js";
@@ -1633,7 +1633,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     expect((await sibling.workspaces.list()).entries).toEqual([]);
     expect(await attempts()).toBe(before);
     const workspace = await sibling.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const terminal = await workspace.terminals.create({
       command: process.execPath,
@@ -1770,7 +1770,7 @@ test(
     await paseo.hosts.add({ connection: `127.0.0.1:${b.port}`, label: "Fleet B" });
     const directory = await online(paseo);
     const workspace = await paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
@@ -1796,7 +1796,7 @@ test(
     const destination = await call("create_workspace", {
       serverId,
       isolation: "local",
-      path: b.staticDir,
+      path: b.workDir,
       title: "Destination workspace",
     });
     expect(await call("list_workspaces", { serverId })).toMatchObject({
@@ -1808,12 +1808,12 @@ test(
     ).toMatchObject({
       serverId,
       workspaceId: destination.workspaceId,
-      cwd: b.staticDir,
+      cwd: b.workDir,
     });
     expect(await call("inspect_workspace", {})).toMatchObject({
       serverId: directory.self.serverId,
       workspaceId: workspace.id,
-      cwd: a.staticDir,
+      cwd: a.workDir,
     });
     const self = await call("create_agent", {
       title: "Self child",
@@ -1849,13 +1849,13 @@ test(
       agentId: String(remote.agentId),
       provider: "claude",
       model: "claude-test",
-      cwd: a.staticDir,
+      cwd: a.workDir,
       workspaceId: workspace.id,
       title: "Unrelated equal ID on A",
     });
     expect(await call("get_agent_status", { serverId, agentId: remote.agentId })).toMatchObject({
       serverId,
-      snapshot: { id: remote.agentId, title: "B child", cwd: b.staticDir },
+      snapshot: { id: remote.agentId, title: "B child", cwd: b.workDir },
     });
     expect(await call("get_agent_status", { agentId: remote.agentId })).toMatchObject({
       serverId: directory.self.serverId,
@@ -1883,7 +1883,7 @@ test(
     expect(await call("list_agents", { serverId })).toMatchObject({
       serverId,
       agents: expect.arrayContaining([
-        expect.objectContaining({ agentId: remote.agentId, title: "B child", cwd: b.staticDir }),
+        expect.objectContaining({ agentId: remote.agentId, title: "B child", cwd: b.workDir }),
       ]),
     });
     expect(await call("list_agents", {})).toMatchObject({
@@ -1892,7 +1892,7 @@ test(
         expect.objectContaining({
           agentId: remote.agentId,
           title: "Unrelated equal ID on A",
-          cwd: a.staticDir,
+          cwd: a.workDir,
         }),
       ]),
     });
@@ -1962,7 +1962,7 @@ test(
     await paseo.hosts.add({ connection: `127.0.0.1:${b.port}`, label: "Fleet B" });
     const directory = await online(paseo);
     const workspace = await paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test" },
@@ -1981,7 +1981,7 @@ test(
     const hidden = await call("create_workspace", {
       serverId,
       isolation: "local",
-      path: b.staticDir,
+      path: b.workDir,
       title: "Inherited workspace",
     });
     const helper = await call("create_agent", {
@@ -2056,10 +2056,10 @@ test(
     const aId = aDirectory.self.serverId;
     const bId = bDirectory.self.serverId;
     const aWorkspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const bWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await aWorkspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2221,7 +2221,7 @@ test(
     await origin.paseo.hosts.add({ connection: wire.connection });
     const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
     const workspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const agent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "default" },
@@ -2257,6 +2257,23 @@ test(
       "send_agent_message_request",
     ]);
     expect(requests[1]).not.toHaveProperty("sessionMode");
+    const queued = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId,
+        agentId: agent.id,
+        prompt: "Queued human task",
+        activeTurnBehavior: "queue",
+      },
+    });
+    expect(queued.isError).not.toBe(true);
+    expect(queued.structuredContent).toMatchObject({
+      success: true,
+      deliveryStatus: "queued",
+      guidance: expect.stringContaining(
+        "A separate steer or interrupt sends its own prompt and leaves this prompt queued.",
+      ),
+    });
   },
 );
 
@@ -2293,10 +2310,10 @@ test(
     const directory = await online(origin.paseo);
     const remoteId = directory.hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2362,10 +2379,10 @@ test(
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
     const directory = await online(origin.paseo);
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
@@ -2416,10 +2433,10 @@ test(
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
     const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "default" },
@@ -2485,10 +2502,10 @@ test(
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
     const directory = await online(origin.paseo);
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2561,10 +2578,10 @@ test(
     const directory = await online(origin.paseo);
     const serverId = directory.hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2626,10 +2643,10 @@ test.each(["removed", "disabled"] as const)(
     const directory = await online(origin.paseo);
     const serverId = directory.hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2693,7 +2710,7 @@ test(
     const destination = await api(b);
     const origin = await api(a);
     const workspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const agent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2726,7 +2743,7 @@ test("a host channel waits for its downstream consumer without blocking sibling 
   const b = await daemon();
   const destination = await api(b);
   const workspace = await destination.paseo.workspaces.create({
-    source: { kind: "directory", path: b.staticDir },
+    source: { kind: "directory", path: b.workDir },
   });
   const agent = await workspace.agents.create({
     config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -2948,10 +2965,10 @@ test.each([false, true])(
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
     const remoteId = (await online(origin.paseo)).hosts[0]!.serverId!;
     const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
@@ -3204,7 +3221,7 @@ test(
     await paseo.hosts.add({ connection: `127.0.0.1:${b.port}`, label: "ShortId B" });
     const serverId = (await online(paseo)).hosts[0]!.serverId!;
     const workspace = await paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+      source: { kind: "directory", path: a.workDir },
     });
     const parent = await workspace.agents.create({
       config: { provider: "claude/claude-test" },
@@ -3212,7 +3229,7 @@ test(
     });
     const destination = await api(b);
     const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
+      source: { kind: "directory", path: b.workDir },
     });
     const child = await remoteWorkspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },

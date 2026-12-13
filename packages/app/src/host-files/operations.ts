@@ -2,7 +2,11 @@
 // This file serves the TypeScript daemon through its client; `operations.rust.ts` serves the Rust
 // daemon over the subscription store's source (D10 stage 2).
 
-import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type {
+  ConditionalFileReadResult,
+  DaemonClient,
+  FileReadResult,
+} from "@getpaseo/client/internal/daemon-client";
 import type { FileWriteResult } from "@getpaseo/protocol/messages";
 
 type Result<Method extends keyof DaemonClient> = DaemonClient[Method] extends (
@@ -38,6 +42,18 @@ export function readHostFile(
   input: FileLocation & { maxBytes?: number; timeout?: number },
 ): Promise<FileReadResult> {
   return client.readFile(input.cwd, input.path, undefined, input.maxBytes, input.timeout);
+}
+
+/** The file's bytes, or `not_modified` when it still has `ifRevision`. */
+export function readHostFileConditional(
+  client: Pick<DaemonClient, "readFileConditional">,
+  input: FileLocation & { ifRevision?: string },
+): Promise<ConditionalFileReadResult> {
+  return client.readFileConditional(
+    input.cwd,
+    input.path,
+    input.ifRevision === undefined ? undefined : { ifRevision: input.ifRevision },
+  );
 }
 
 /** Writes over `expectedModifiedAt`; a newer file on disk is a `conflict`, not an error. */

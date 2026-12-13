@@ -11,7 +11,11 @@ import { subscriptions, type TopicState } from "@/subscriptions/store";
 import { fileTopic } from "@/subscriptions/topics";
 import type { WireFileContent } from "@/subscriptions/wire";
 import { toFileStat } from "@/view-models/file";
-import type { DaemonFileClient, DaemonFileFeatures } from "./daemon-session";
+import type {
+  DaemonFileClient,
+  DaemonFileFeatures,
+  DaemonFileSessionOptions,
+} from "./daemon-session";
 import type { FileObservation, FileSession, FileTarget } from "./handle";
 import { createFilePreviewUrl } from "./preview-url";
 
@@ -47,12 +51,13 @@ function sameObservation(a: FileObservation, b: FileObservation): boolean {
 }
 
 /** `features` are the TypeScript daemon's; the Rust daemon edits text and bytes. */
-export function createDaemonFileSession(input: {
-  client: DaemonFileClient;
-  serverId: string;
-  features: DaemonFileFeatures;
-}): FileSession {
-  const { client, serverId } = input;
+export function createDaemonFileSession(
+  client: DaemonFileClient,
+  _features: DaemonFileFeatures,
+  options?: Pick<DaemonFileSessionOptions, "serverId">,
+): FileSession {
+  const serverId = options?.serverId;
+  if (!serverId) throw new Error("The Rust file session needs the host's server ID.");
   return {
     async observe(target, onObservation) {
       const source = getTopicSource(client);
