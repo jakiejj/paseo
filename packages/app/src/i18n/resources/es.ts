@@ -4021,6 +4021,8 @@ export const es: TranslationResources = {
         update: "Actualizar",
         updating: "Actualizando...",
         updated: "Actualizado",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "Ya está actualizado · {{version}}",
         updateFailed: "No se pudo actualizar",
         outputTruncated: "Se descartó la salida anterior.",
         updatesFailed: "No se pudo comprobar si hay actualizaciones",

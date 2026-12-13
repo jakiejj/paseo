@@ -3982,6 +3982,8 @@ export const ja: TranslationResources = {
         update: "アップデート",
         updating: "アップデート中...",
         updated: "アップデート済み",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "すでに最新です · {{version}}",
         updateFailed: "アップデートに失敗しました",
         outputTruncated: "以前の出力は破棄されました。",
         updatesFailed: "アップデートを確認できませんでした",

@@ -3979,6 +3979,8 @@ export const ar: TranslationResources = {
         update: "تحديث",
         updating: "جارٍ التحديث...",
         updated: "تم التحديث",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "محدّث بالفعل · {{version}}",
         updateFailed: "فشل التحديث",
         outputTruncated: "تم حذف المخرجات السابقة.",
         updatesFailed: "تعذّر التحقق من التحديثات",

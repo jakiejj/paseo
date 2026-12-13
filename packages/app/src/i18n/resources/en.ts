@@ -4107,6 +4107,8 @@ export const en = {
         update: "Update",
         updating: "Updating...",
         updated: "Updated",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "Already up to date · {{version}}",
         updateFailed: "Update failed",
         outputTruncated: "Earlier output was dropped.",
         updatesFailed: "Couldn't check for updates",

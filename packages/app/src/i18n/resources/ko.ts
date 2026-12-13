@@ -4028,6 +4028,8 @@ export const ko: TranslationResources = {
         update: "업데이트",
         updating: "업데이트 중...",
         updated: "업데이트됨",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "이미 최신 버전 · {{version}}",
         updateFailed: "업데이트 실패",
         outputTruncated: "이전 출력이 삭제되었습니다.",
         updatesFailed: "업데이트를 확인할 수 없습니다",

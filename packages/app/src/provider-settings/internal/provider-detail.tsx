@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import type { TFunction } from "i18next";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
@@ -29,6 +30,16 @@ import { DiagnosticSheet } from "./diagnostic-sheet";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
+import {
+  finishUpdate,
+  idleUpdate,
+  observeRefresh,
+  readInstalledVersion,
+  readUpdateOutcome,
+  startUpdate,
+  type UpdateOutcome,
+  type UpdatePhase,
+} from "./update-outcome";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
 
 export interface ProviderDetailState {
@@ -140,6 +151,8 @@ export function ProviderDetail({
           serverId={serverId}
           provider={provider}
           onUpdated={handleRefresh}
+          installedVersion={readInstalledVersion(installation.state)}
+          refreshing={installation.refreshing}
         />
       ) : null}
       {sections.models ? (
@@ -166,22 +179,26 @@ function NativeProviderUpdate({
   serverId,
   provider,
   onUpdated,
+  installedVersion,
+  refreshing,
 }: {
   serverId: string;
   provider: "codex" | "claude";
   onUpdated: () => void;
+  installedVersion: string | null;
+  refreshing: boolean;
 }) {
   const { t } = useTranslation();
   const supported = useRustHostFeature(serverId, "providerCliUpdate");
   const source = useRustSource(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const [pending, setPending] = useState(false);
-  const [updated, setUpdated] = useState(false);
+  const [phase, setPhase] = useState<UpdatePhase>(idleUpdate);
   const [error, setError] = useState<string | null>(null);
   const run = useCallback(async () => {
     if (!source || !connected || pending) return;
     setPending(true);
-    setUpdated(false);
+    setPhase(startUpdate(installedVersion));
     setError(null);
     try {
       await source.call(
@@ -189,22 +206,24 @@ function NativeProviderUpdate({
         { provider },
         { timeoutMs: 185_000 },
       );
-      setUpdated(true);
+      setPhase(finishUpdate);
       onUpdated();
     } catch (failure) {
+      setPhase(idleUpdate);
       setError(toRustCallError(failure).message);
     } finally {
       setPending(false);
     }
-  }, [connected, onUpdated, pending, provider, source]);
+  }, [connected, installedVersion, onUpdated, pending, provider, source]);
+  useEffect(() => {
+    setPhase((current) => observeRefresh(current, { refreshing, version: installedVersion }));
+  }, [installedVersion, refreshing]);
   if (!supported) return null;
+  const hint = describeUpdatePhase(phase, provider, t);
   return (
     <SettingsSection title={t("settings.providers.installation.title")}>
       <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.installation.updates")}
-          hint={updated ? t("settings.providers.installation.updated") : `${provider} update`}
-        >
+        <SettingsRow label={t("settings.providers.installation.updates")} hint={hint}>
           <Button
             variant="outline"
             disabled={!connected}
@@ -225,6 +244,29 @@ function NativeProviderUpdate({
       ) : null}
     </SettingsSection>
   );
+}
+
+function describeUpdatePhase(phase: UpdatePhase, provider: string, t: TFunction): string {
+  const outcome = readUpdateOutcome(phase);
+  if (outcome) return describeUpdateOutcome(outcome, t);
+  if (phase.kind === "refreshing" || phase.kind === "done") {
+    return t("settings.providers.installation.updated");
+  }
+  return `${provider} update`;
+}
+
+function describeUpdateOutcome(outcome: UpdateOutcome, t: TFunction): string {
+  switch (outcome.kind) {
+    case "changed":
+      return t("settings.providers.installation.versionChanged", {
+        from: outcome.from,
+        to: outcome.to,
+      });
+    case "unchanged":
+      return t("settings.providers.installation.alreadyUpToDate", { version: outcome.version });
+    case "installed":
+      return outcome.version;
+  }
 }
 
 function AbsentProvider({ presence }: { presence: Exclude<DetailPresence, { kind: "found" }> }) {

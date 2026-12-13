@@ -3889,6 +3889,8 @@ export const zhCN: TranslationResources = {
         update: "更新",
         updating: "正在更新...",
         updated: "已更新",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "已是最新版本 · {{version}}",
         updateFailed: "更新失败",
         outputTruncated: "较早的输出已被丢弃。",
         updatesFailed: "无法检查更新",

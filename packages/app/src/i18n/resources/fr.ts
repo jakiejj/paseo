@@ -4033,6 +4033,8 @@ export const fr: TranslationResources = {
         update: "Mettre à jour",
         updating: "Mise à jour...",
         updated: "Mis à jour",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "Déjà à jour · {{version}}",
         updateFailed: "Échec de la mise à jour",
         outputTruncated: "La sortie précédente a été supprimée.",
         updatesFailed: "Impossible de vérifier les mises à jour",

@@ -4012,6 +4012,8 @@ export const ru: TranslationResources = {
         update: "Обновить",
         updating: "Обновление...",
         updated: "Обновлено",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "Уже обновлено · {{version}}",
         updateFailed: "Не удалось обновить",
         outputTruncated: "Более ранний вывод был отброшен.",
         updatesFailed: "Не удалось проверить обновления",

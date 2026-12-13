@@ -4005,6 +4005,8 @@ export const ptBR: TranslationResources = {
         update: "Atualizar",
         updating: "Atualizando...",
         updated: "Atualizado",
+        versionChanged: "{{from}} → {{to}}",
+        alreadyUpToDate: "Já está atualizado · {{version}}",
         updateFailed: "Falha na atualização",
         outputTruncated: "A saída anterior foi descartada.",
         updatesFailed: "Não foi possível verificar atualizações",
