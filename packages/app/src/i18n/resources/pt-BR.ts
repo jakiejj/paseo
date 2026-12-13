@@ -4009,6 +4009,7 @@ export const ptBR: TranslationResources = {
         outputTruncated: "A saída anterior foi descartada.",
         updatesFailed: "Não foi possível verificar atualizações",
         installInstructions: "Instruções de instalação",
+        verified: "Verificado com {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "Diagnóstico",

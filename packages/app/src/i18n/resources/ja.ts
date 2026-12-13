@@ -3986,6 +3986,7 @@ export const ja: TranslationResources = {
         outputTruncated: "以前の出力は破棄されました。",
         updatesFailed: "アップデートを確認できませんでした",
         installInstructions: "インストール手順",
+        verified: "{{cli}} · {{adapter}} で検証済み",
       },
       diagnostic: {
         title: "診断",

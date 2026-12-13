@@ -146,8 +146,19 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
     );
   }
   if (inspection?.status === "installed") {
+    const verified = installation?.verified;
     return (
-      <SettingsRow label={t("settings.providers.installation.version")}>
+      <SettingsRow
+        label={t("settings.providers.installation.version")}
+        hint={
+          verified
+            ? t("settings.providers.installation.verified", {
+                cli: verified.cli,
+                adapter: verified.adapter,
+              })
+            : undefined
+        }
+      >
         {inspection.version ? (
           <Text
             style={styles.version}

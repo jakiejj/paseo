@@ -4111,6 +4111,7 @@ export const en = {
         outputTruncated: "Earlier output was dropped.",
         updatesFailed: "Couldn't check for updates",
         installInstructions: "Install instructions",
+        verified: "Verified with {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "Diagnostic",

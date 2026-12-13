@@ -177,6 +177,34 @@ async fn provider_installation_inspect_is_a_client_method() -> anyhow::Result<()
     Ok(())
 }
 
+/// A built-in provider reports the adapter and CLI pair it was verified against.
+#[tokio::test]
+async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    for (provider, adapter) in [("claude", "claude-agent-acp"), ("codex", "codex-acp")] {
+        let answer = call_as(
+            &ctx,
+            &phone(),
+            "provider.installation.inspect.request",
+            json!({ "provider": provider }),
+        )
+        .await?;
+        let verified = &answer["verified"];
+        assert!(
+            verified["adapter"]
+                .as_str()
+                .is_some_and(|a| a.contains(adapter)),
+            "{answer}"
+        );
+        assert!(
+            verified["cli"].as_str().is_some_and(|c| !c.is_empty()),
+            "{answer}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn antigravity_older_than_1_5_1_is_unavailable() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_VERSION = \"1.5.0\"")?;

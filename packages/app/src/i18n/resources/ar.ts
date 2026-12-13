@@ -3983,6 +3983,7 @@ export const ar: TranslationResources = {
         outputTruncated: "تم حذف المخرجات السابقة.",
         updatesFailed: "تعذّر التحقق من التحديثات",
         installInstructions: "تعليمات التثبيت",
+        verified: "تم التحقق مع {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "التشخيص",

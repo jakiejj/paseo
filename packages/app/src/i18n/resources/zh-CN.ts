@@ -3893,6 +3893,7 @@ export const zhCN: TranslationResources = {
         outputTruncated: "较早的输出已被丢弃。",
         updatesFailed: "无法检查更新",
         installInstructions: "安装说明",
+        verified: "已在 {{cli}} · {{adapter}} 上验证",
       },
       diagnostic: {
         title: "诊断",

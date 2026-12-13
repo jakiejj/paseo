@@ -105,6 +105,37 @@ describe("install link visibility", () => {
   });
 });
 
+describe("verified versions", () => {
+  it("shows the pair the provider was verified against beside the installed version", async () => {
+    const section = mount(
+      ready({
+        status: "ready",
+        installation: {
+          inspection: { status: "installed", version: "2.1.346" },
+          verified: { adapter: "@agentclientprotocol/claude-agent-acp 0.113.0", cli: "2.1.332" },
+        },
+      }),
+    );
+    await expect
+      .element(
+        section.view.getByText(
+          "Verified with 2.1.332 · @agentclientprotocol/claude-agent-acp 0.113.0",
+        ),
+      )
+      .toBeVisible();
+  });
+
+  it("shows no verified line when the provider records none", () => {
+    const section = mount(
+      ready({
+        status: "ready",
+        installation: { inspection: { status: "installed", version: "1" } },
+      }),
+    );
+    expect(section.view.queryByText(/Verified with/)).toBeNull();
+  });
+});
+
 describe("update check", () => {
   const installed = ready({
     status: "ready",

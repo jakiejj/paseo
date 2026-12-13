@@ -6662,6 +6662,8 @@ export const ProviderInstallationSchema = z.object({
   inspection: ProviderInstallationInspectionSchema.optional(),
   /** True when the provider can run its own update through `provider.installation.update`. */
   canUpdate: z.boolean().optional(),
+  /** The adapter and CLI versions the provider was verified against; opaque strings. */
+  verified: z.object({ adapter: z.string(), cli: z.string() }).optional(),
 });
 
 export const ProviderInstallationInspectResponseMessageSchema = z.object({

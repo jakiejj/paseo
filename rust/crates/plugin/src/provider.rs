@@ -161,6 +161,16 @@ pub trait SessionRewind: Send + Sync {
     async fn fork_before_prompt(&self, fork: &RewindFork) -> anyhow::Result<String>;
 }
 
+/// The adapter and CLI versions a provider was last verified against. Nothing pins them: the
+/// host runs what it has installed, and the app shows the pair beside the installed version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedVersions {
+    /// The ACP adapter package and version, e.g. `@agentclientprotocol/codex-acp 2.12.1`.
+    pub adapter: String,
+    /// The provider CLI's version, e.g. `0.172.0`.
+    pub cli: String,
+}
+
 /// An ACP provider contributed by a plugin.
 #[async_trait]
 pub trait ProviderPlugin: Send + Sync {
@@ -257,6 +267,11 @@ pub trait ProviderPlugin: Send + Sync {
 
     /// Native rewind of this provider's sessions; none by default (the transcript seed is used).
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
+        None
+    }
+
+    /// The adapter and CLI versions this provider was verified against; none by default.
+    fn verified(&self) -> Option<VerifiedVersions> {
         None
     }
 }

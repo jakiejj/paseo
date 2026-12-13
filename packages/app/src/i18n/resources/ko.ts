@@ -4032,6 +4032,7 @@ export const ko: TranslationResources = {
         outputTruncated: "이전 출력이 삭제되었습니다.",
         updatesFailed: "업데이트를 확인할 수 없습니다",
         installInstructions: "설치 안내",
+        verified: "{{cli}} · {{adapter}}에서 검증됨",
       },
       diagnostic: {
         title: "진단",

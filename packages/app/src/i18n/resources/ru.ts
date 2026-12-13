@@ -4016,6 +4016,7 @@ export const ru: TranslationResources = {
         outputTruncated: "Более ранний вывод был отброшен.",
         updatesFailed: "Не удалось проверить обновления",
         installInstructions: "Инструкции по установке",
+        verified: "Проверено с {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "Диагностика",

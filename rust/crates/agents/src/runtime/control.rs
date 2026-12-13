@@ -54,10 +54,20 @@ pub(crate) enum CliInspection {
 
 /// `provider.installation.inspect.request`'s answer. `inspection` is null for a provider that
 /// reports no installation; `can_update` marks one `provider.installation.update.request` updates.
+/// `verified` is the adapter and CLI pair the provider was verified against, when it records one.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct ProviderInstallationInfo {
     pub inspection: Option<CliInspection>,
     pub can_update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Verified>,
+}
+
+/// [`paseo_plugin::VerifiedVersions`] on the wire.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct Verified {
+    pub adapter: String,
+    pub cli: String,
 }
 
 type CachedInspection = Option<(Instant, CliInspection)>;
@@ -140,10 +150,19 @@ impl Agents {
         provider: &str,
         refresh: bool,
     ) -> ProviderInstallationInfo {
+        let verified = self
+            .providers
+            .plugin(provider)
+            .and_then(|p| p.verified())
+            .map(|v| Verified {
+                adapter: v.adapter,
+                cli: v.cli,
+            });
         let Some((command, can_update)) = provider_cli(provider) else {
             return ProviderInstallationInfo {
                 inspection: None,
                 can_update: false,
+                verified,
             };
         };
         let executable = crate::acp::which(command);
@@ -151,6 +170,7 @@ impl Agents {
         ProviderInstallationInfo {
             inspection: Some(inspection),
             can_update,
+            verified,
         }
     }
 

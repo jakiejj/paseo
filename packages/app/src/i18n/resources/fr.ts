@@ -4037,6 +4037,7 @@ export const fr: TranslationResources = {
         outputTruncated: "La sortie précédente a été supprimée.",
         updatesFailed: "Impossible de vérifier les mises à jour",
         installInstructions: "Instructions d'installation",
+        verified: "Vérifié avec {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "Diagnostic",

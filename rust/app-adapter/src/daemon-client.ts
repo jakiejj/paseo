@@ -2083,11 +2083,15 @@ class AdapterDaemonClient {
   ): Promise<ProviderInstallationInspectResponseMessage["payload"]> {
     const requestId = this.requestId(options?.requestId);
     try {
-      const { inspection } = await this.call<{ inspection: ProviderInstallationInspection | null }>(
-        "provider.installation.inspect.request",
-        { provider, ...(options?.refresh ? { refresh: true } : {}) },
-      );
-      return { provider, installation: inspection ? { inspection } : null, error: null, requestId };
+      const { inspection, verified } = await this.call<{
+        inspection: ProviderInstallationInspection | null;
+        verified?: { adapter: string; cli: string };
+      }>("provider.installation.inspect.request", {
+        provider,
+        ...(options?.refresh ? { refresh: true } : {}),
+      });
+      const installation = inspection ? { inspection, ...(verified ? { verified } : {}) } : null;
+      return { provider, installation, error: null, requestId };
     } catch (error) {
       return { provider, installation: null, error: errorMessage(error), requestId };
     }

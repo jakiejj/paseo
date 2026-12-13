@@ -4025,6 +4025,7 @@ export const es: TranslationResources = {
         outputTruncated: "Se descartó la salida anterior.",
         updatesFailed: "No se pudo comprobar si hay actualizaciones",
         installInstructions: "Instrucciones de instalación",
+        verified: "Verificado con {{cli}} · {{adapter}}",
       },
       diagnostic: {
         title: "Diagnóstico",

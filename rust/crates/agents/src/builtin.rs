@@ -2,12 +2,10 @@
 //! here, in one place, and the daemon treats them like any plugin provider; everything that
 //! differs between them lives in their [`ProviderPlugin`] impls.
 //!
-//! Verified against (nothing pins these: each host runs the `claude-agent-acp` and `codex-acp` on
-//! its `PATH` with its installed CLI; update this when you verify a newer pair, and check it first
-//! when a provider breaks after an update):
-//!
-//! - Claude: `@agentclientprotocol/claude-agent-acp` 0.113.0 with Claude Code 2.1.332
-//! - Codex: `@agentclientprotocol/codex-acp` 2.12.1 with Codex CLI 0.172.0
+//! Each impl's [`ProviderPlugin::verified`] records the adapter and CLI pair it was verified
+//! against. Nothing pins these: each host runs the `claude-agent-acp` and `codex-acp` on its
+//! `PATH` with its installed CLI. Update the pair when you verify a newer one, and check it first
+//! when a provider breaks after an update.
 
 use std::sync::Arc;
 
@@ -15,8 +13,15 @@ use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
     BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
-    SessionRewind, SideConversations, Transcripts,
+    SessionRewind, SideConversations, Transcripts, VerifiedVersions,
 };
+
+fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
+    Some(VerifiedVersions {
+        adapter: adapter.into(),
+        cli: cli.into(),
+    })
+}
 
 /// A built-in provider: its plugin, and the native adapter it may run with
 /// instead of ACP (`[agents.providers.<id>] adapter = "native"`).
@@ -114,6 +119,10 @@ impl ProviderPlugin for Claude {
         Some(Arc::new(crate::background::claude::Claude))
     }
 
+    fn verified(&self) -> Option<VerifiedVersions> {
+        verified("@agentclientprotocol/claude-agent-acp 0.113.0", "2.1.332")
+    }
+
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
         Some(Arc::new(crate::rewind::ClaudeRewind))
     }
@@ -156,6 +165,10 @@ impl ProviderPlugin for Codex {
 
     fn background_tasks(&self) -> Option<Arc<dyn BackgroundTasks>> {
         Some(Arc::new(crate::background::codex::Codex))
+    }
+
+    fn verified(&self) -> Option<VerifiedVersions> {
+        verified("@agentclientprotocol/codex-acp 2.12.1", "0.172.0")
     }
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {

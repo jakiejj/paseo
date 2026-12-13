@@ -3369,7 +3369,11 @@ describe("provider installation", () => {
     let version = "1.0.0";
     daemon.methods.set("provider.installation.inspect.request", (params) => {
       if (params.provider === "codex") {
-        return { inspection: { status: "installed", version }, can_update: true };
+        return {
+          inspection: { status: "installed", version },
+          can_update: true,
+          verified: { adapter: "codex-acp 2.12.1", cli: "0.172.0" },
+        };
       }
       if (params.provider === "claude") {
         return { inspection: { status: "not_installed" }, can_update: true };
@@ -3388,6 +3392,7 @@ describe("provider installation", () => {
     });
     // canUpdate stays off: the RS update runs from the provider page's own button.
     expect(first.installation?.canUpdate).toBeUndefined();
+    expect(first.installation?.verified).toEqual({ adapter: "codex-acp 2.12.1", cli: "0.172.0" });
     expect(calls("provider.installation.inspect.request")[0]?.params).toEqual({
       provider: "codex",
     });

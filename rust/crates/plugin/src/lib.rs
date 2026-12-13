@@ -20,7 +20,7 @@ pub use async_trait::async_trait;
 pub use provider::{
     AutoAcceptMode, CommandKind, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
     ProviderPluginSource, ProviderPlugins, ProviderStatus, RewindFork, SessionRewind, ToolCall,
-    ToolCallContext, ToolCallPatch,
+    ToolCallContext, ToolCallPatch, VerifiedVersions,
 };
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};
