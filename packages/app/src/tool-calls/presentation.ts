@@ -89,6 +89,25 @@ export function buildToolCallPresentation(
   };
 }
 
+function hasAnswer(question: unknown): boolean {
+  return (
+    typeof question === "object" &&
+    question !== null &&
+    typeof (question as { answer?: unknown }).answer === "string"
+  );
+}
+
+/**
+ * The text of an answered question (each question with `→ answer`), shown in place of the call's
+ * row. The daemon records the answers on the call while it is still open, and the provider reports
+ * it completed later, so this does not wait for the call's status.
+ */
+export function answeredQuestionText(detail: ToolCallDetail | undefined): string | undefined {
+  if (detail?.type !== "plain_text" || !detail.text) return undefined;
+  const questions = (detail as { questions?: unknown }).questions;
+  return Array.isArray(questions) && questions.some(hasAnswer) ? detail.text : undefined;
+}
+
 /** An answered question's row reads as what the user chose (the daemon's `questions[].answer`). */
 function answeredSummary(detail: ToolCallDetail | undefined): string | undefined {
   const questions = (detail as { questions?: unknown } | undefined)?.questions;

@@ -1,7 +1,11 @@
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it } from "vitest";
 
-import { buildToolCallPresentation, type ToolCallPresentationIcon } from "./presentation";
+import {
+  answeredQuestionText,
+  buildToolCallPresentation,
+  type ToolCallPresentationIcon,
+} from "./presentation";
 
 const fakeIcons = {
   bot: (() => null) as ToolCallPresentationIcon,
@@ -62,6 +66,40 @@ describe("tool-call presentation", () => {
       resolveIcon: fakeResolveIcon,
     });
     expect(unanswered.summary).toBe("Asking for your input");
+  });
+
+  it("shows an answered question as soon as its answers are recorded, before the call ends", () => {
+    // The daemon records the answers on the asking call (agent.permission.respond) while the call
+    // is still open; the provider reports it completed later. Shape from a real Claude agent.
+    const question =
+      "FR-034's demo cases fail because the sample app's login cookie lasts 10 minutes. How should we fix it?";
+    const answered = {
+      type: "plain_text",
+      icon: "wrench",
+      label: "Asking for your input",
+      text: `${question}\n→ Run demo before showcase (Recommended)`,
+      questions: [
+        {
+          question,
+          header: "Session fix",
+          multiSelect: false,
+          options: [{ label: "Run demo before showcase (Recommended)" }, { label: "More workers" }],
+          answer: "Run demo before showcase (Recommended)",
+        },
+      ],
+    } as ToolCallDetail;
+    expect(answeredQuestionText(answered)).toBe(
+      `${question}\n→ Run demo before showcase (Recommended)`,
+    );
+
+    const unanswered = {
+      type: "plain_text",
+      label: "Asking for your input",
+      text: `${question}\n- Run demo before showcase (Recommended)`,
+      questions: [{ question, header: "Session fix", options: [] }],
+    } as ToolCallDetail;
+    expect(answeredQuestionText(unanswered)).toBeUndefined();
+    expect(answeredQuestionText({ type: "plain_text", text: "no questions" })).toBeUndefined();
   });
 
   it("builds badge, detail, icon, and file-open policy in one model", () => {

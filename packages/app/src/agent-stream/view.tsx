@@ -95,6 +95,7 @@ import {
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
+import { answeredQuestionText } from "@/tool-calls/presentation";
 import { IndentRail } from "@/components/indent-rail";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
@@ -945,17 +946,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         if (payload.source === "agent") {
           const data = payload.data;
 
-          const questions = (data.detail as { questions?: unknown }).questions;
-          if (
-            data.status === "completed" &&
-            data.detail.type === "plain_text" &&
-            data.detail.text &&
-            Array.isArray(questions) &&
-            questions.some((question) => typeof question?.answer === "string")
-          ) {
+          const answeredQuestion = answeredQuestionText(data.detail);
+          if (answeredQuestion) {
             return (
               <Text selectable style={stylesheet.answeredQuestion} testID="answered-question">
-                {data.detail.text}
+                {answeredQuestion}
               </Text>
             );
           }
