@@ -188,6 +188,7 @@ const TITLES = {
   moreArchivedAgents: "More archived agents",
   moreArchivedWorkspaces: "More archived workspaces",
   recentlyArchived: "Recently archived",
+  messages: "Messages",
 };
 
 function showAllRow(id: string): CommandCenterShowAllResult {

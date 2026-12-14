@@ -773,7 +773,7 @@ function OfferLinkListener() {
   const closePasswordPrompt = useCallback(() => setPasswordRequired(null), []);
   const openPairedHost = useCallback(() => {
     setPasswordRequired(null);
-    router.replace(buildOpenProjectRoute());
+    router.replace(buildNewWorkspaceRoute());
   }, [router]);
 
   if (!passwordRequired) return null;

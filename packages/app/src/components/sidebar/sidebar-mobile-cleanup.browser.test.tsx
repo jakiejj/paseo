@@ -141,7 +141,6 @@ function seedSidebarSession(): void {
     useSidebarCollapsedSectionsStore.setState({
       collapsedPinned: false,
       collapsedWorkspaces: false,
-      collapsedProjectKeys: new Set(),
     });
   });
 }
@@ -153,6 +152,7 @@ function SidebarListHarness() {
       workspaceGroups={model.workspaceGroups}
       projectIconTargets={model.projectIconTargets}
       pinnedGroups={model.pinnedGroups}
+      sections={model.sections}
       projects={model.projects}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={model.resolvedProjectFilters.length > 0}

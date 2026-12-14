@@ -23,6 +23,7 @@ function makeProject(input: {
 }): WorkspaceStructureProject {
   return {
     viewKey: input.viewKey,
+    aliases: [input.viewKey],
     projectKey: null,
     projectName: input.projectName,
     projectKind: "git",

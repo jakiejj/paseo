@@ -15,6 +15,7 @@ import {
 } from "@/archived-workspaces";
 import { createSearchSession, type SearchSession, type SearchSnapshot } from "@/search";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { timelineSearchAvailable } from "@/timeline-search/use-timeline-search";
 import type { CommandCenterInteraction } from "./interaction";
 import { availableCommandCenterTabs, resolveCommandCenterTab, type CommandCenterTab } from "./tabs";
 
@@ -187,7 +188,10 @@ function createCommandCenterSearch() {
 function readView(interaction: CommandCenterInteraction): View {
   const store = useKeyboardShortcutsStore.getState();
   return {
-    tab: resolveCommandCenterTab(store.commandCenterTab, availableCommandCenterTabs()),
+    tab: resolveCommandCenterTab(
+      store.commandCenterTab,
+      availableCommandCenterTabs({ hasTimelineSearch: timelineSearchAvailable }),
+    ),
     inSublist: store.commandCenterSublist !== null,
     query: interaction.getSnapshot().query,
   };
