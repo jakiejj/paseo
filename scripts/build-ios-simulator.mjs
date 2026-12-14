@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { buildRevision } from "./build-revision.mjs";
+import { buildRevision, buildStamp } from "./build-revision.mjs";
 
 if (process.platform !== "darwin") {
   throw new Error("The iOS simulator build needs macOS with Xcode.");
@@ -14,14 +14,17 @@ if (process.platform !== "darwin") {
 const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
 const ios = path.join(app, "ios");
-// Snapshot builds show the short commit hash after the version (in the app, not the bundle
-// version: iOS requires a numeric CFBundleShortVersionString).
+// Snapshot builds show `<stamp>-<revision>` in the app, not in the bundle version: iOS requires a
+// numeric CFBundleShortVersionString.
 const revision = buildRevision({ cwd: root });
+const stamp = buildStamp();
 const env = {
   ...process.env,
   APP_VARIANT: "rust",
   PASEO_BUILD_REVISION: revision,
+  PASEO_BUILD_STAMP: stamp,
   EXPO_PUBLIC_SNAPSHOT_REVISION: revision,
+  EXPO_PUBLIC_SNAPSHOT_STAMP: stamp,
 };
 
 function run(command, args, cwd) {

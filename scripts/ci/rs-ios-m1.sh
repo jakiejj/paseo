@@ -188,6 +188,8 @@ if [[ "$need_build" = 1 ]]; then
   }
 
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
+  # Both slots of one run show the same label (scripts/build-revision.mjs).
+  export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date +%y%m%d%H%M)}
   for slot in "${slots[@]}"; do
     build_number=$(next_build_number)
     # Reserve under ios.lock before building so even a failed attempt never reuses a number.

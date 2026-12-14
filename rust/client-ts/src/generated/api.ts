@@ -675,6 +675,16 @@ export interface Methods {
     params: T.RefreshProviderCatalogParams;
     result: T.ProviderInfo[];
   };
+  /** The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation */
+  "provider.installation.inspect.request": {
+    params: T.InspectProviderCliParams;
+    result: T.ProviderInstallationInfo;
+  };
+  /** Run the installed provider CLI's own updater */
+  "provider.installation.update.request": {
+    params: T.UpdateProviderCliParams;
+    result: null;
+  };
   /** Agent providers with availability and last-seen models and modes */
   "provider.list": {
     params: T.ProviderListParams;
@@ -1303,6 +1313,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "project.trust": { perm: "client", mcp: false, doc: "Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget)" },
   "project.trust.status": { perm: "client", mcp: false, doc: "Whether the project's gated .paseo/config.toml sections are trusted" },
   "provider.catalog.refresh": { perm: "client", mcp: false, doc: "Probe providers for their current models and modes" },
+  "provider.installation.inspect.request": { perm: "client", mcp: false, doc: "The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation" },
+  "provider.installation.update.request": { perm: "client", mcp: false, doc: "Run the installed provider CLI's own updater" },
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
   "provider.profiles.delete": { perm: "client", mcp: false, doc: "Delete a provider profile" },
   "provider.profiles.list": { perm: "agent", mcp: false, doc: "Provider profiles (named model, mode and options), by provider and name" },

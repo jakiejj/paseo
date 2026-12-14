@@ -16,20 +16,22 @@ function toVersionOrNull(value: unknown): string | null {
 }
 
 /**
- * The version shown to people: snapshot builds (not releases) append the short commit hash the
- * build scripts pass as EXPO_PUBLIC_SNAPSHOT_REVISION. Compare versions with resolveAppVersion.
+ * The version shown to people: snapshot builds (not releases) show `<stamp>-<revision>` from the
+ * EXPO_PUBLIC_SNAPSHOT_STAMP and EXPO_PUBLIC_SNAPSHOT_REVISION the build scripts pass. Compare
+ * versions with resolveAppVersion.
  */
 export function resolveAppVersionLabel(): string | null {
   const version = resolveAppVersion();
   const revision = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_REVISION);
+  const stamp = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_STAMP);
   const iosSlot = toVersionOrNull(process.env.EXPO_PUBLIC_IOS_SLOT);
   return version
-    ? `${buildVersionLabel(version, revision)}${iosSlot ? ` (${iosSlot})` : ""}`
+    ? `${buildVersionLabel(version, revision, stamp)}${iosSlot ? ` (${iosSlot})` : ""}`
     : null;
 }
 
 /**
- * The version a daemon shows people: its own label (`0.1.0-<revision>`, from host.info), or the
+ * The version a daemon shows people: its own label (`<stamp>-<revision>`, from host.info), or the
  * plain version when the daemon predates the label. Never compare this; use the plain version.
  */
 export function resolveDaemonVersionLabel(

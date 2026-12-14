@@ -76,6 +76,8 @@ export function useHostVersionLabel(serverId: string): string | null {
   const entries = useClusterHostEntries(useLocalDaemonServerId());
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
   const member = entries.get(serverId);
-  const clusterLabel = member?.version ? buildVersionLabel(member.version, member.revision) : null;
+  const clusterLabel =
+    member?.versionLabel ??
+    (member?.version ? buildVersionLabel(member.version, member.revision) : null);
   return resolveDaemonVersionLabel(serverInfo) ?? clusterLabel;
 }

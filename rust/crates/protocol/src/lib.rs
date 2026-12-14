@@ -27,14 +27,20 @@ pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The short commit the build came from (build.rs), or empty when unknown.
 pub const BUILD_REVISION: &str = env!("PASEO_BUILD_REVISION");
 
-/// The one version string shown to people: `0.1.0-<revision>`, or the plain version when the
-/// build has no revision. Every display (CLI, `host.info`, `daemon.status`, logs) reads this;
-/// comparisons keep using [`BUILD_VERSION`] because `-suffix` sorts as a prerelease.
-pub fn version_label(version: &str, revision: &str) -> String {
-    if revision.is_empty() {
-        version.to_string()
-    } else {
-        format!("{version}-{revision}")
+/// When the build ran, Pacific time `YYMMDDHHMM` (build.rs, or PASEO_BUILD_STAMP from the build
+/// script).
+pub const BUILD_STAMP: &str = env!("PASEO_BUILD_STAMP");
+
+/// The one version string shown to people: `<stamp>-<first 8 of revision>` (e.g.
+/// `2612140748-c8c76e54`: built 2026-12-14 07:48 Pacific from c8c76e54f) for a build with a
+/// revision, else the plain version (a release). Every display (CLI, `host.info`, `daemon.status`,
+/// logs) reads this. Never compare it or key on it: comparisons use [`BUILD_VERSION`] and keys use
+/// the full revision. To split it, the first 10 characters are the stamp.
+pub fn version_label(version: &str, stamp: &str, revision: &str) -> String {
+    match (revision.is_empty(), stamp.is_empty()) {
+        (true, _) => version.to_string(),
+        (false, true) => format!("{version}-{revision}"),
+        (false, false) => format!("{stamp}-{}", revision.get(..8).unwrap_or(revision)),
     }
 }
 
@@ -45,7 +51,7 @@ pub fn build_revision() -> Option<&'static str> {
 
 /// [`version_label`] for this binary.
 pub fn build_label() -> String {
-    version_label(BUILD_VERSION, BUILD_REVISION)
+    version_label(BUILD_VERSION, BUILD_STAMP, BUILD_REVISION)
 }
 
 /// Order two versions like semver: dotted numbers compare numerically, a
@@ -102,7 +108,11 @@ mod version_tests {
 
     #[test]
     fn version_label_appends_revision_only_when_known() {
-        assert_eq!(version_label("0.1.0", "abc123def"), "0.1.0-abc123def");
-        assert_eq!(version_label("0.1.0", ""), "0.1.0");
+        assert_eq!(
+            version_label("0.1.0", "2612140748", "c8c76e54f"),
+            "2612140748-c8c76e54"
+        );
+        assert_eq!(version_label("0.1.0", "", "abc123def"), "0.1.0-abc123def");
+        assert_eq!(version_label("0.1.0", "2612140748", ""), "0.1.0");
     }
 }

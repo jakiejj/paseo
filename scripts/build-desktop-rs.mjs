@@ -9,7 +9,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildRevision } from "./build-revision.mjs";
+import { buildRevision, buildStamp } from "./build-revision.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const rustDir = path.join(root, "rust");
@@ -17,11 +17,14 @@ const appDir = path.join(root, "packages/app");
 const desktopDir = path.join(root, "packages/desktop");
 const builderArgs = process.argv.slice(2);
 
-// One revision per build: the app shows it, and cargo embeds it in the daemon (build.rs).
+// One revision and stamp per build: the app shows them, and cargo embeds them in the daemon
+// (build.rs), so both show the same label.
 const revision = buildRevision({ cwd: fileURLToPath(new URL("..", import.meta.url)) });
+const stamp = buildStamp();
 const env = {
   ...process.env,
   PASEO_BUILD_REVISION: revision,
+  PASEO_BUILD_STAMP: stamp,
   // rustup installs cargo here; it is often missing from non-login shells.
   PATH: [path.join(os.homedir(), ".cargo", "bin"), process.env.PATH].join(path.delimiter),
 };
@@ -99,12 +102,13 @@ if (process.env.PASEO_RS_SKIP_APP_DEPS !== "1") {
 }
 if (process.env.PASEO_RS_SKIP_WEB !== "1") {
   phase("web export", () => {
-    // Snapshot builds (not the release config) show the revision after the version.
+    // Snapshot builds (not the release config) show `<stamp>-<revision>` instead of the version.
     const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
     run("npx", ["expo", "export", "--platform", "web"], appDir, {
       PASEO_WEB_PLATFORM: "electron",
       APP_VARIANT: "rust",
       EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
+      EXPO_PUBLIC_SNAPSHOT_STAMP: snapshotRevision ? stamp : "",
     });
     // FORK(rs-icon): the export copies the black PWA icons from packages/app/public; swap in the blue ones.
     run("node", ["scripts/apply-rs-web-icons.mjs", path.join(appDir, "dist")], root);

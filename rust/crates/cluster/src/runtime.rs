@@ -98,10 +98,14 @@ pub struct HostStatus {
     /// The version the host runs, when known (it gossips it with its links).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The build revision the host runs, when known. Display only: shown after the version as
-    /// `<version>-<revision>`, never compared (update checks use `version`).
+    /// The build revision the host runs, when known. Display only, never compared (update
+    /// checks use `version`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// What to show people for the host's build (`2612140748-c8c76e54`), when known.
+    /// Absent from hosts that predate it; clients then format `version` and `revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_label: Option<String>,
     /// The host runs an older version than the newest one in the cluster:
     /// it needs `daemon.update.apply` (or `cluster.update`). Such a host
     /// stays linked and routable; the app shows it as "update required".
@@ -125,6 +129,9 @@ pub struct LinkReport {
     /// The build revision `host` runs (display only, see [`HostStatus::revision`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// The build label `host` runs (display only, see [`HostStatus::version_label`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_label: Option<String>,
 }
 
 /// One half of a link to a neighbour. The outbound half is this host's own
@@ -633,6 +640,7 @@ impl Cluster {
                 up,
                 version: Some(self.ctx.version.clone()),
                 revision: paseo_protocol::build_revision().map(String::from),
+                version_label: Some(self.ctx.version_label.clone()),
             };
             known.insert(report.host.clone(), report.clone());
             report
@@ -816,15 +824,24 @@ impl Cluster {
             error: None,
             version: Some(self.ctx.version.clone()),
             revision: paseo_protocol::build_revision().map(String::from),
+            version_label: Some(self.ctx.version_label.clone()),
             update_required: false,
         }];
         if state.cluster().is_none() {
             return out;
         }
-        // Each member's gossiped (version, revision).
-        let gossiped: HashMap<String, (Option<String>, Option<String>)> = lock(&self.reports)
+        // Each member's gossiped build: (version, revision, label).
+        type Build = (Option<String>, Option<String>, Option<String>);
+        let gossiped: HashMap<String, Build> = lock(&self.reports)
             .values()
-            .map(|r| (r.host.clone(), (r.version.clone(), r.revision.clone())))
+            .map(|r| {
+                let build = (
+                    r.version.clone(),
+                    r.revision.clone(),
+                    r.version_label.clone(),
+                );
+                (r.host.clone(), build)
+            })
             .collect();
         let routes = self.routes(&state);
         let slots = lock(&self.links).clone();
@@ -842,7 +859,8 @@ impl Cluster {
                 .or_else(|| reverse.get(&m.host_id))
                 .filter(|_| route.is_none())
                 .and_then(|s| lock(&s.error).clone());
-            let (version, revision) = gossiped.get(&m.host_id).cloned().unzip();
+            let (version, revision, version_label) =
+                gossiped.get(&m.host_id).cloned().unwrap_or_default();
             out.push(HostStatus {
                 info: HostInfo {
                     id: m.host_id,
@@ -852,8 +870,9 @@ impl Cluster {
                     hops: route.map(|r| r.0),
                 },
                 error,
-                version: version.flatten(),
-                revision: revision.flatten(),
+                version,
+                revision,
+                version_label,
                 update_required: false,
             });
         }

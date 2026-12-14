@@ -553,6 +553,20 @@ export interface ClearResult {
   cleared: number;
 }
 
+/** A provider CLI's installed state, shaped as the protocol's `ProviderInstallationInspection`. */
+export type CliInspection =
+  | {
+    status: "installed";
+    version?: string;
+  }
+  | {
+    status: "not_installed";
+  }
+  | {
+    message: string;
+    status: "error";
+  };
+
 /** One connected client, as `daemon.clients.list` lists it. Display strings are cleaned. */
 export interface ClientSession {
   appKind?: string;
@@ -1195,8 +1209,8 @@ export interface HostStatus {
   /** Reachable from this host right now (directly or by hops). */
   reachable: boolean;
   /**
-   * The build revision the host runs, when known. Display only: shown after the version as
-   * `<version>-<revision>`, never compared (update checks use `version`).
+   * The build revision the host runs, when known. Display only, never compared (update
+   * checks use `version`).
    */
   revision?: string;
   /**
@@ -1207,6 +1221,11 @@ export interface HostStatus {
   update_required: boolean;
   /** The version the host runs, when known (it gossips it with its links). */
   version?: string;
+  /**
+   * What to show people for the host's build (`2612140748-c8c76e54`), when known.
+   * Absent from hosts that predate it; clients then format `version` and `revision`.
+   */
+  version_label?: string;
 }
 
 /**
@@ -1253,6 +1272,12 @@ export interface InputParams {
   /** UTF-8 text sent as typed; may contain escapes (`\r` for Enter, `\u0003` for Ctrl-C). */
   data: string;
   id: string;
+}
+
+export interface InspectProviderCliParams {
+  provider: string;
+  /** Skip the cached read and run `<cli> --version` again. */
+  refresh?: boolean;
 }
 
 export interface InviteResult {
@@ -2133,6 +2158,17 @@ export interface ProviderInfo {
   models: Choice[];
   modes: Choice[];
   name: string;
+}
+
+/**
+ * `provider.installation.inspect.request`'s answer. `inspection` is null for a provider that
+ * reports no installation; `can_update` marks one `provider.installation.update.request` updates.
+ * `verified` is the adapter and CLI pair the provider was verified against, when it records one.
+ */
+export interface ProviderInstallationInfo {
+  can_update: boolean;
+  inspection: CliInspection | null;
+  verified?: Verified;
 }
 
 export interface ProviderListParams {
@@ -3232,6 +3268,10 @@ export interface UpdateParams {
   id: string;
 }
 
+export interface UpdateProviderCliParams {
+  provider: string;
+}
+
 export type UpgradeOutcome =
   | "preflight" | "draining" | "trial"
   /** The candidate passed and is installed. */
@@ -3377,6 +3417,12 @@ export interface UsageListParams {
   force?: boolean;
   /** Only these report ids (from an earlier listing); nothing is discovered. */
   ids?: string[] | null;
+}
+
+/** [`paseo_plugin::VerifiedVersions`] on the wire. */
+export interface Verified {
+  adapter: string;
+  cli: string;
 }
 
 export interface VoiceStartParams {

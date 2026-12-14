@@ -993,6 +993,7 @@ fn stale_report(host: &str) -> LinkReport {
         up: vec![],
         version: None,
         revision: None,
+        version_label: None,
     }
 }
 
@@ -1036,6 +1037,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             up: vec![c.id()],
             version: None,
             revision: None,
+            version_label: None,
         }],
         &c.id(),
     );
@@ -1259,6 +1261,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             up: vec![],
             version: None,
             revision: None,
+            version_label: None,
         }],
         "hst_0000000000000000",
     );
@@ -1271,6 +1274,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             up: vec!["x".into()],
             version: None,
             revision: None,
+            version_label: None,
         }],
         "hst_0000000000000000",
     );
@@ -1363,6 +1367,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         up: vec![b.id()],
         version: None,
         revision: None,
+        version_label: None,
     };
     let params = json!({"reports": [report], "full": false});
     let as_caller = |caller: Caller, p: Value| {
@@ -1491,6 +1496,10 @@ async fn host_list_carries_each_members_revision() -> anyhow::Result<()> {
     // C is not a direct neighbour of A: its revision arrives through a gossiped report.
     let gossiped = host_entry(&a, &c.id()).await;
     assert_eq!(gossiped["revision"].as_str().map(String::from), expected);
+    assert_eq!(
+        gossiped["version_label"],
+        json!(paseo_protocol::build_label())
+    );
     assert_eq!(gossiped["version"], json!(BUILD_VERSION));
     Ok(())
 }

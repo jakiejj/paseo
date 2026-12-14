@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRevision } from "./build-revision.mjs";
+import { buildRevision, buildStamp } from "./build-revision.mjs";
 
 test("an explicit PASEO_BUILD_REVISION wins and is shortened to nine characters", () => {
   assert.equal(
@@ -12,4 +12,19 @@ test("an explicit PASEO_BUILD_REVISION wins and is shortened to nine characters"
 test("without an explicit revision it reads a checkout, and never throws", () => {
   const revision = buildRevision({ cwd: process.cwd(), env: {} });
   assert.match(revision, /^([0-9a-f]{9,})?$/);
+});
+
+test("the build stamp is Pacific YYMMDDHHMM whatever the machine's zone", () => {
+  const at = (iso) => buildStamp({ env: {}, now: new Date(iso) });
+  assert.equal(at("2026-12-14T15:48:59Z"), "2612140748"); // PST
+  assert.equal(at("2026-07-01T12:00:00Z"), "2607010500"); // PDT
+  assert.equal(at("2026-03-08T09:59:00Z"), "2603080159");
+  assert.equal(at("2026-03-08T10:00:00Z"), "2603080300");
+  assert.equal(at("2026-11-01T08:59:00Z"), "2611010159");
+  assert.equal(at("2026-11-01T09:00:00Z"), "2611010100");
+  assert.equal(at("2026-12-15T07:30:00Z"), "2612142330"); // the Pacific day, not the UTC one
+});
+
+test("an explicit PASEO_BUILD_STAMP wins", () => {
+  assert.equal(buildStamp({ env: { PASEO_BUILD_STAMP: " 2601020304 " } }), "2601020304");
 });

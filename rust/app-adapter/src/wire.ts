@@ -280,6 +280,8 @@ export interface HostInfo {
   /** host.list entries also carry the version and build revision a member gossips. */
   version?: string;
   revision?: string;
+  /** The member's build label, e.g. `2612140748-c8c76e54`; absent from older hosts. */
+  version_label?: string;
 }
 
 export interface HostInfoResult {
@@ -287,6 +289,8 @@ export interface HostInfoResult {
   name: string;
   version: string;
   revision?: string;
+  /** What to show people for this build, e.g. `2612140748-c8c76e54`. */
+  version_label?: string;
   protocol: number;
   capabilities: string[];
   cluster?: string;
@@ -318,6 +322,7 @@ export interface DaemonStatus {
   host_name: string;
   version: string;
   revision?: string;
+  version_label?: string;
   uptime_secs: number;
   pid: number;
   home: string;

@@ -69,6 +69,7 @@ const ClusterHostsSchema = z.object({
       status: z.string(),
       version: z.string().nullish(),
       revision: z.string().nullish(),
+      versionLabel: z.string().nullish(),
     }),
   ),
 });

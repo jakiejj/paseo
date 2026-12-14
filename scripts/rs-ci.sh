@@ -189,8 +189,8 @@ for line in sys.stdin:
 get() { cat "$STATE/$1" 2>/dev/null; }
 put() { printf '%s\n' "$2" > "$STATE/$1.tmp" && mv "$STATE/$1.tmp" "$STATE/$1"; }
 
-# LABEL is the build's version label (`0.1.0-<revision>`, from the binary's --version), set once the
-# deploy wrapper has built it. A verdict names the commit and the label it was for.
+# LABEL is the build's version label (`<YYMMDDHHMM>-<revision>`, from the binary's --version), set
+# once the deploy wrapper has built it. Display only: state stays keyed by the commit. A verdict names the commit and the label it was for.
 record() { # commit verdict detail
   put last "$1 $2 ${LABEL:--} $(date +%s) $3"
   put "verdict.$1" "$2 ${LABEL:--} $(date +%s) $3"

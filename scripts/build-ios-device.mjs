@@ -16,7 +16,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { buildRevision } from "./build-revision.mjs";
+import { buildRevision, buildStamp } from "./build-revision.mjs";
 
 if (process.platform !== "darwin") {
   throw new Error("The iOS device build needs macOS with Xcode.");
@@ -35,15 +35,18 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
 const ios = path.join(app, "ios");
 const revision = buildRevision({ cwd: root });
+const stamp = buildStamp();
 const env = {
   ...process.env,
   APP_VARIANT: "rust",
   ...(slot ? { PASEO_RS_SLOT: slot, EXPO_PUBLIC_IOS_SLOT: slot } : {}),
   PASEO_BUILD_REVISION: revision,
+  PASEO_BUILD_STAMP: stamp,
   // CocoaPods crashes (Encoding::CompatibilityError) under a non-UTF-8 locale.
   LANG: "en_US.UTF-8",
   LC_ALL: "en_US.UTF-8",
   EXPO_PUBLIC_SNAPSHOT_REVISION: revision,
+  EXPO_PUBLIC_SNAPSHOT_STAMP: stamp,
 };
 
 function run(command, args, cwd) {
@@ -115,6 +118,7 @@ writeFileSync(
     "export APP_VARIANT=rust",
     "export PASEO_RS_ADAPTER=1",
     `export EXPO_PUBLIC_SNAPSHOT_REVISION='${revision.replaceAll("'", "'\\''")}'`,
+    `export EXPO_PUBLIC_SNAPSHOT_STAMP='${stamp.replaceAll("'", "'\\''")}'`,
     ...(slot ? [`export EXPO_PUBLIC_IOS_SLOT=${slot}`] : []),
     "",
   ].join("\n"),

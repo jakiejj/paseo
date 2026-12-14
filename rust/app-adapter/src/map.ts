@@ -467,9 +467,11 @@ export function toHostDirectory(
         registrationId: h.id,
         serverId: h.id,
         label: h.name,
-        // What the member reports about itself; the app labels it with buildVersionLabel.
+        // What the member reports about itself; the app shows versionLabel, or formats version and
+        // revision with buildVersionLabel for members that predate the label.
         version: h.version ?? null,
         revision: h.revision ?? null,
+        versionLabel: h.version_label ?? null,
         source: { id: "cluster", key: h.id },
         metadata: {},
         enabled: true,

@@ -258,6 +258,22 @@ describe("connection", () => {
     expect(info.versionLabel).toBe("0.1.0-8ca0ae2b8");
   });
 
+  it("shows the host's own build label when host.info carries one", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.1.0",
+      revision: "c8c76e54f",
+      version_label: "2612140748-c8c76e54",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()!.versionLabel).toBe("2612140748-c8c76e54");
+  });
+
   it("labels the entry host with the plain version when the build has no revision", async () => {
     daemon.methods.set("host.info", () => ({
       id: "host-a",

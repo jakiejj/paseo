@@ -60,8 +60,10 @@ exec 3>&1 1>>"$LOG"
 
 git -C "$REPO" fetch -q fork
 C=$(git -C "$REPO" rev-parse --short=9 "${1:-fork/main}")
-# The build names itself with this revision: build.rs and the web app read it.
+# The build names itself with this revision and stamp: build.rs and the web app read them, so the
+# daemon and the web bundle show one label (scripts/build-revision.mjs).
 export PASEO_BUILD_REVISION="$C"
+export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date +%y%m%d%H%M)}
 log "deploy $C: building"
 cd "$SRC"
 git fetch -q "$REPO" "$C" 2>/dev/null || git fetch -q fork
@@ -110,6 +112,7 @@ else
   mkdir -p "$H/upgrade/web-cache"
   rm -rf "$WEB_CACHE.tmp"
   (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
+    EXPO_PUBLIC_SNAPSHOT_STAMP="$PASEO_BUILD_STAMP" \
     npx expo export --platform web --output-dir "$WEB_CACHE.tmp")
   node scripts/apply-rs-web-icons.mjs "$WEB_CACHE.tmp" # FORK(rs-icon): blue PWA icons
   mv "$WEB_CACHE.tmp" "$WEB_CACHE"

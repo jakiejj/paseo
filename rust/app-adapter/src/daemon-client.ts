@@ -935,7 +935,7 @@ class AdapterDaemonClient {
       serverId: info.id,
       hostname: info.name,
       version: info.version,
-      versionLabel: buildVersionLabel(info.version, info.revision),
+      versionLabel: info.version_label || buildVersionLabel(info.version, info.revision),
       capabilities: {
         voice: {
           dictation: {
@@ -2838,7 +2838,7 @@ class AdapterDaemonClient {
     const count = (n: number | null) => (n === null ? "unknown" : String(n));
     const lines: [string, string][] = [
       ["Host", `${st.host_name} (${st.host_id})`],
-      ["Version", buildVersionLabel(st.version, st.revision)],
+      ["Version", st.version_label || buildVersionLabel(st.version, st.revision)],
       ["PID", String(st.pid)],
       ["Uptime", `${st.uptime_secs}s`],
       ["Home", st.home],
