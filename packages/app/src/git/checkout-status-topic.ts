@@ -23,11 +23,14 @@ function valueOf<T>(state: TopicState<T>): T | null {
   return state.status === "loading" ? null : state.value;
 }
 
-/** The daemon closes `jj.status` with `bad_request` outside a jj repo. */
+/**
+ * The daemon refuses `jj.status` with `failed_precondition` for a directory that is not a jj
+ * workspace, including one `jj workspace forget` removed. Waiting would never get a status.
+ */
 function isNotRepo(state: TopicState<WorkspaceJj>): boolean {
   if (state.status === "live" || !state.error) return false;
   const code = Reflect.get(state.error, "code");
-  return code === "bad_request" || code === "not_found";
+  return code === "failed_precondition" || code === "bad_request" || code === "not_found";
 }
 
 export interface CheckoutStatusWatch {

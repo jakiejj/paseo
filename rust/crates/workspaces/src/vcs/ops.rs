@@ -404,7 +404,7 @@ fn changed(a: &HashMap<String, String>, b: &HashMap<String, String>) -> Vec<Stri
     out
 }
 
-fn stderr(e: &ApiError) -> &str {
+pub(crate) fn stderr(e: &ApiError) -> &str {
     e.data
         .as_ref()
         .and_then(|d| d.get("stderr"))
