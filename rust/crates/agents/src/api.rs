@@ -1011,7 +1011,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::client("Run the installed provider CLI's own updater"),
         move |_req, p: UpdateProviderCliParams| {
             let a = a.clone();
-            async move { a.update_provider_cli(&p.provider).await }
+            async move {
+                a.update_provider_cli(&p.provider)
+                    .await
+                    .map(|()| paseo_core::Done::ok())
+            }
         },
     );
     let a = agents.clone();
