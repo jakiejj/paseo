@@ -78,6 +78,7 @@ So:
 - **Files.** Keep `watch.rs`'s `notify` tree, minus the `.git` index and refs watches. A file change triggers the debounced snapshot above; if the snapshot recorded anything, the op-heads watch fires and does the refresh. A file change never computes status directly.
 - **Colocated git.** jj imports git refs at the start of each command in a colocated repo. A user who runs `git` outside Paseo gets picked up at the next snapshot, so watch `.git/HEAD` and `.git/refs` in the Main workspace and treat a change there like a file change.
 - **Stale workspaces.** When an operation from another workspace rewrites this workspace's `@` (for example, a rebase from the Main workspace), jj marks it stale. `jj.status` reports `stale: true`, and the daemon runs `jj workspace update-stale` under the lock on the next snapshot.
+- **Vanished workspaces.** At start and every 5 minutes (the TS daemon's workspace reconciliation), the daemon archives an active workspace whose checkout is gone: its directory no longer exists, or jj lists no workspace by its name or root. jj forgets a workspace on `jj workspace forget` and on a `jj op restore` to an operation from before the workspace was added; its directory and `.jj` stay, and every jj command in it fails with "doesn't have a working-copy commit" (`jj.status` answers `failed_precondition`). A forgotten workspace's directory is kept, since nothing recorded the edits in it after the forget, and `workspace.unarchive` refuses it (`jj_workspace_forgotten`) until jj knows it again. A workspace whose directory is gone comes back on its recorded change. Projects whose root is missing are skipped, and a workspace with an agent in a turn waits for a later pass (`workspaces/src/reconcile.rs`).
 
 ## Workspace creation
 
@@ -322,6 +323,8 @@ The `jj` shim:
 The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through.
 
 The shims are guidance, not a sandbox: an agent can call `/usr/bin/git`. They exist so the easy path is the right one, and so jj commands in one working copy never overlap.
+
+The links point at the installed binary (`upgrade::Process::exe`, the `--exe` an upgrade passes), never at the running one. An upgrade candidate runs from `<install>.candidate`, which is renamed into place or deleted when the upgrade ends, so links to it dangle. `launch_env` reads a dangling link as no shim and leaves `PATH` alone, and agents then run the real jj: no lock, the user's name in the op log, and nothing refused. In December 2026 that let an agent cleaning up after itself run `jj workspace forget` on 27 other agents' workspaces. An agent op attributed to the OS user rather than an agent id means the shims are off; the daemon log says so at the agent's launch.
 
 ### Shared working copies
 

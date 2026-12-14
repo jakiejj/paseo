@@ -576,7 +576,7 @@ async fn op_log(
 
 /// Agents of the workspace that are in a turn, through the agent interface;
 /// a build without agents has none.
-async fn running_agents(ctx: &Ctx, workspace_id: &str) -> ApiResult<Vec<String>> {
+pub(crate) async fn running_agents(ctx: &Ctx, workspace_id: &str) -> ApiResult<Vec<String>> {
     use paseo_core::agent_api::AgentApi;
     match ctx
         .agent_list(&Caller::Internal, Some(workspace_id), Some(false))

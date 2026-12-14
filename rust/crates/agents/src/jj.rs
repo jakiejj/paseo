@@ -129,8 +129,13 @@ impl JjAgents {
             env.insert(ENV_GIT.into(), git.path.to_string_lossy().into_owned());
         }
         let shim = if cfg!(windows) { "jj.exe" } else { "jj" };
+        // `exists` follows the link: one to a binary that's gone counts as missing.
         if self.shims.join(shim).exists() {
             prepend_path(env, &self.shims);
+        } else {
+            // Without the shims the agent's jj runs unlocked, as the user,
+            // and may run the commands Paseo owns (`jj workspace forget`).
+            tracing::warn!(agent_id, shims = %self.shims.display(), "no working jj shim; the agent runs jj directly");
         }
     }
 
