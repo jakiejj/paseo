@@ -136,6 +136,8 @@ export const wireAgent = parses<Agent>()(
     last_turn_at: z.number().optional(),
     // Set only when the user sends a prompt; the "last prompt" sort reads it.
     last_user_message_at: z.number().optional(),
+    // Background tasks the live session runs (agent.tasks); absent when none.
+    background_tasks: z.number().optional(),
   }),
 );
 export type WireAgent = z.infer<typeof wireAgent>;

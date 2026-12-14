@@ -93,6 +93,18 @@ describe("toAgent", () => {
     expect(agent.lastUserMessageAt).toEqual(new Date(1_500));
   });
 
+  it("carries the live background task count, as TS's backgroundWork summary", () => {
+    const extras = { pendingPermissions: [] };
+    const running = toAgent(wireAgent({ background_tasks: 2 }), { serverId: "h1", extras });
+    expect(running.backgroundWork).toEqual({ count: 2 });
+    expect(toAgent(wireAgent({}), { serverId: "h1", extras }).backgroundWork).toBeUndefined();
+    const archived = toAgent(wireAgent({ background_tasks: 1, archived: true }), {
+      serverId: "h1",
+      extras,
+    });
+    expect(archived.backgroundWork).toBeUndefined();
+  });
+
   it("splits a model[effort] id and turns other options into controls", () => {
     const agent = toAgent(wireAgent({ model: "gpt-6[high]" }), {
       serverId: "h1",

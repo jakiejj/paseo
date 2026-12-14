@@ -333,6 +333,11 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     attentionReason: attention?.reason ?? null,
     attentionTimestamp: attention?.at ?? null,
     archivedAt: agent.archived ? updatedAt : null,
+    // As TS: the live count, left out for archived agents. It drives the waiting state and
+    // the background work pill before agent.tasks answers.
+    ...(agent.background_tasks && !agent.archived
+      ? { backgroundWork: { count: agent.background_tasks } }
+      : {}),
     background: false,
     parentAgentId: parent?.agentId ?? null,
     parentServerId: parent && parent.serverId !== ctx.serverId ? parent.serverId : null,
