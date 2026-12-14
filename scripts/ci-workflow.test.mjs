@@ -18,6 +18,8 @@ import { runInNewContext } from "node:vm";
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
+// Ruby parses the workflow YAML and runs the Fastlane tests; hosts without it skip those checks.
+const hasRuby = spawnSync("ruby", ["--version"]).status === 0;
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
 const dockerfilePath = new URL("docker/base/Dockerfile", repoRoot);
@@ -189,12 +191,14 @@ test("published npm packages declare and ship the repository license", () => {
   assert.match(rootManifest.scripts["release:ship"], /^npm run release:push$/);
   assert.match(rootManifest.scripts["release:ship:beta"], /^npm run release:push$/);
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
-  const packed = JSON.parse(
+  const packOutput = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
       cwd: repoRoot,
       encoding: "utf8",
     }),
   );
+  // npm 10 prints an array of packages; newer npm (12 here) an object keyed by package name.
+  const packed = Array.isArray(packOutput) ? packOutput : Object.values(packOutput);
   const manifests = new Map(
     rootManifest.workspaces.map((workspace) => {
       const directory = new URL(`${workspace}/`, repoRoot);
@@ -558,7 +562,7 @@ test("stable iOS releases upload once and distribute to external testers before 
   assert.match(review, /bundle exec fastlane ios submit_review/);
 });
 
-test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and tested", () => {
+test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and tested", (t) => {
   const resubmit = readFileSync(
     new URL("packages/app/.eas/workflows/resubmit-ios-review.yml", repoRoot),
     "utf8",
@@ -585,6 +589,10 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
   assert.match(cancel, /export EXPECTED_VERSION="\$\{\{ inputs\.expected_version \}\}"/);
   assert.match(cancel, /bundle exec fastlane ios cancel_review/);
 
+  if (!hasRuby) {
+    t.skip("ruby is not installed");
+    return;
+  }
   // Validate all EAS workflow YAML files with Ruby's built-in Psych YAML parser,
   // check Ruby syntax on Fastlane files, and run the Ruby unit test suite.
   const yamlCheck = spawnSync(
@@ -637,7 +645,8 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
+  // 24 upstream jobs plus the fork's `rust` job.
+  assert.equal(jobs.size, 25);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -1471,103 +1480,106 @@ test("update-nix.sh --check reports the exact expected hash when stale without m
   }
 });
 
-test("gpui-experimental is manual-only and publishes timestamped prereleases via draft staging", async (t) => {
-  const parsed = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'data = YAML.safe_load_file(".github/workflows/gpui-nightly.yml"); puts JSON.generate(data)',
-      ],
-      { cwd: repoRoot, encoding: "utf8" },
-    ),
-  );
-  assert.equal(parsed.name, "GPUI Experimental");
-  const trigger = parsed.true ?? parsed.on;
-  assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
-  assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
-  assert.deepEqual(parsed.permissions, { contents: "read" });
-  const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
-    (step) => step.name === "Install Linux GPUI build dependencies",
-  );
-  assert.ok(linuxDepsStep, "linux deps step exists");
-  assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
-  assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
-
-  for (const [jobName, platformDir, buildStepName] of [
-    ["build-macos", "macos", "Build macOS GPUI app bundle"],
-    ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
-  ]) {
-    const steps = parsed.jobs[jobName].steps;
-    const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
-    assert.ok(cacheStep, `${jobName} cache step exists`);
-    assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
-    const clearCmakeStep = steps.find(
-      (step) => step.name === "Clear restored CMake cache before configure",
+test(
+  "gpui-experimental is manual-only and publishes timestamped prereleases via draft staging",
+  { skip: !hasRuby && "ruby is not installed" },
+  async (t) => {
+    const parsed = JSON.parse(
+      execFileSync(
+        "ruby",
+        [
+          "-ryaml",
+          "-rjson",
+          "-e",
+          'data = YAML.safe_load_file(".github/workflows/gpui-nightly.yml"); puts JSON.generate(data)',
+        ],
+        { cwd: repoRoot, encoding: "utf8" },
+      ),
     );
-    assert.ok(clearCmakeStep, `${jobName} clears restored CMakeCache.txt`);
-    const buildStep = steps.find((step) => step.name === buildStepName);
-    assert.equal(
-      buildStep?.env?.RN_GPUI_NATIVE_DEPS_CACHE,
-      `\${{ github.workspace }}/.artifacts/gpui/${platformDir}/native-deps`,
+    assert.equal(parsed.name, "GPUI Experimental");
+    const trigger = parsed.true ?? parsed.on;
+    assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
+    assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
+    assert.deepEqual(parsed.permissions, { contents: "read" });
+    const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
+      (step) => step.name === "Install Linux GPUI build dependencies",
     );
-  }
+    assert.ok(linuxDepsStep, "linux deps step exists");
+    assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
+    assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
 
-  const publishJob = parsed.jobs.publish;
-  assert.deepEqual(publishJob.permissions, { contents: "write" });
-  assert.deepEqual(publishJob.concurrency, {
-    group: "gpui-experimental-release",
-    "cancel-in-progress": false,
-  });
-
-  const publishStep = publishJob.steps.find(
-    (step) => step.name === "Publish gpui-experimental prerelease",
-  );
-  assert.ok(publishStep, "publish step exists");
-
-  const script = publishStep.run.replaceAll("${{ github.repository }}", "getpaseo/paseo");
-
-  const runPublishScript = (initialState) => {
-    const directory = mkdtempSync(join(tmpdir(), "gpui-experimental-test-"));
-    try {
-      const binDir = join(directory, "bin");
-      const runnerTemp = join(directory, "runner-temp");
-      const assetsDir = join(runnerTemp, "experimental-assets");
-      const scriptsDir = join(directory, "scripts");
-      const statePath = join(directory, "state.json");
-
-      mkdirSync(binDir, { recursive: true });
-      mkdirSync(assetsDir, { recursive: true });
-      mkdirSync(scriptsDir, { recursive: true });
-
-      writeFileSync(
-        join(scriptsDir, "upload-release-assets.mjs"),
-        readFileSync(new URL("scripts/upload-release-assets.mjs", repoRoot), "utf8"),
+    for (const [jobName, platformDir, buildStepName] of [
+      ["build-macos", "macos", "Build macOS GPUI app bundle"],
+      ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
+    ]) {
+      const steps = parsed.jobs[jobName].steps;
+      const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
+      assert.ok(cacheStep, `${jobName} cache step exists`);
+      assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
+      const clearCmakeStep = steps.find(
+        (step) => step.name === "Clear restored CMake cache before configure",
       );
-      writeFileSync(
-        join(scriptsDir, "is-main-module.mjs"),
-        readFileSync(new URL("scripts/is-main-module.mjs", repoRoot), "utf8"),
+      assert.ok(clearCmakeStep, `${jobName} clears restored CMakeCache.txt`);
+      const buildStep = steps.find((step) => step.name === buildStepName);
+      assert.equal(
+        buildStep?.env?.RN_GPUI_NATIVE_DEPS_CACHE,
+        `\${{ github.workspace }}/.artifacts/gpui/${platformDir}/native-deps`,
       );
+    }
 
-      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), "dmg");
-      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.zip"), "zip");
-      writeFileSync(join(assetsDir, "paseo-gpui-experimental-linux-x64.tar.gz"), "tgz");
-      writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
-        "aaa  Paseo-GPUI-experimental-macos-arm64.dmg\nbbb  Paseo-GPUI-experimental-macos-arm64.zip\n",
-      );
-      writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
-        "ccc  paseo-gpui-experimental-linux-x64.tar.gz\n",
-      );
+    const publishJob = parsed.jobs.publish;
+    assert.deepEqual(publishJob.permissions, { contents: "write" });
+    assert.deepEqual(publishJob.concurrency, {
+      group: "gpui-experimental-release",
+      "cancel-in-progress": false,
+    });
 
-      writeFileSync(statePath, JSON.stringify({ ...initialState, calls: [] }));
+    const publishStep = publishJob.steps.find(
+      (step) => step.name === "Publish gpui-experimental prerelease",
+    );
+    assert.ok(publishStep, "publish step exists");
 
-      writeFileSync(
-        join(binDir, "gh"),
-        `#!/usr/bin/env node
+    const script = publishStep.run.replaceAll("${{ github.repository }}", "getpaseo/paseo");
+
+    const runPublishScript = (initialState) => {
+      const directory = mkdtempSync(join(tmpdir(), "gpui-experimental-test-"));
+      try {
+        const binDir = join(directory, "bin");
+        const runnerTemp = join(directory, "runner-temp");
+        const assetsDir = join(runnerTemp, "experimental-assets");
+        const scriptsDir = join(directory, "scripts");
+        const statePath = join(directory, "state.json");
+
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(assetsDir, { recursive: true });
+        mkdirSync(scriptsDir, { recursive: true });
+
+        writeFileSync(
+          join(scriptsDir, "upload-release-assets.mjs"),
+          readFileSync(new URL("scripts/upload-release-assets.mjs", repoRoot), "utf8"),
+        );
+        writeFileSync(
+          join(scriptsDir, "is-main-module.mjs"),
+          readFileSync(new URL("scripts/is-main-module.mjs", repoRoot), "utf8"),
+        );
+
+        writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), "dmg");
+        writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.zip"), "zip");
+        writeFileSync(join(assetsDir, "paseo-gpui-experimental-linux-x64.tar.gz"), "tgz");
+        writeFileSync(
+          join(assetsDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
+          "aaa  Paseo-GPUI-experimental-macos-arm64.dmg\nbbb  Paseo-GPUI-experimental-macos-arm64.zip\n",
+        );
+        writeFileSync(
+          join(assetsDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
+          "ccc  paseo-gpui-experimental-linux-x64.tar.gz\n",
+        );
+
+        writeFileSync(statePath, JSON.stringify({ ...initialState, calls: [] }));
+
+        writeFileSync(
+          join(binDir, "gh"),
+          `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -1731,103 +1743,104 @@ save();
 process.stderr.write("Unexpected gh call: " + args.join(" ") + "\\n");
 process.exit(1);
 `,
-        { mode: 0o755 },
-      );
+          { mode: 0o755 },
+        );
 
-      const sha = "1234567890abcdef1234567890abcdef12345678";
-      const result = spawnSync("bash", ["-c", script], {
-        cwd: directory,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PATH: `${binDir}:${process.env.PATH}`,
-          RUNNER_TEMP: runnerTemp,
-          GITHUB_SHA: sha,
-          GITHUB_RUN_ID: "42",
-          GITHUB_RUN_ATTEMPT: "1",
-          GH_TOKEN: "test-token",
-          GH_TEST_STATE: statePath,
-        },
-        timeout: 10000,
+        const sha = "1234567890abcdef1234567890abcdef12345678";
+        const result = spawnSync("bash", ["-c", script], {
+          cwd: directory,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH}`,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_SHA: sha,
+            GITHUB_RUN_ID: "42",
+            GITHUB_RUN_ATTEMPT: "1",
+            GH_TOKEN: "test-token",
+            GH_TEST_STATE: statePath,
+          },
+          timeout: 10000,
+        });
+
+        return {
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          state: JSON.parse(readFileSync(statePath, "utf8")),
+        };
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    };
+
+    const expectedBodyPattern = new RegExp(
+      [
+        "^This build is the native desktop app for Paseo\\. It runs on GPUI instead of Electron\\.",
+        "",
+        "It is under heavy development and is not ready for daily use\\. It is not a Paseo beta\\.",
+        "",
+        "If you want to use Paseo normally, download the \\[latest release\\]\\(https://github\\.com/getpaseo/paseo/releases/latest\\)\\.",
+        "",
+        "This app connects to a running Paseo daemon\\. It does not bundle the daemon\\.",
+        "",
+        "- Commit: `1234567890abcdef1234567890abcdef12345678` \\(`123456789`\\)",
+        "- Built: `\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC`",
+        "",
+        "### SHA-256 Checksums",
+        "",
+        "```",
+        "ccc  paseo-gpui-experimental-linux-x64\\.tar\\.gz",
+        "aaa  Paseo-GPUI-experimental-macos-arm64\\.dmg",
+        "bbb  Paseo-GPUI-experimental-macos-arm64\\.zip",
+        "```\\n$",
+      ].join("\\n"),
+    );
+
+    await t.test(
+      "stages draft, verifies assets, tags timestamped release, and promotes prerelease",
+      () => {
+        const res = runPublishScript({ releases: {} });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        const created = res.state.releases[500];
+        assert.ok(created, "release created");
+        assert.match(created.tag_name, /^gpui-experimental-\d{2}-\d{2}-\d{4}-\d{4}$/);
+        assert.equal(created.draft, false);
+        assert.equal(created.prerelease, true);
+        assert.equal(created.make_latest, "false");
+        assert.match(created.name, /^Paseo GPUI Experimental \d{2}-\d{2}-\d{4} \d{2}:\d{2} UTC$/);
+        assert.match(created.body, expectedBodyPattern);
+        assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
+        assert.deepEqual(created.assets.map((a) => a.name).sort(), [
+          "Paseo-GPUI-experimental-macos-arm64.dmg",
+          "Paseo-GPUI-experimental-macos-arm64.zip",
+          "SHA256SUMS-gpui-experimental.txt",
+          "paseo-gpui-experimental-linux-x64.tar.gz",
+        ]);
+      },
+    );
+
+    await t.test("cleans up staging draft if asset verification fails", () => {
+      const res = runPublishScript({
+        releases: {},
+        omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
       });
-
-      return {
-        status: result.status,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        state: JSON.parse(readFileSync(statePath, "utf8")),
-      };
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  };
-
-  const expectedBodyPattern = new RegExp(
-    [
-      "^This build is the native desktop app for Paseo\\. It runs on GPUI instead of Electron\\.",
-      "",
-      "It is under heavy development and is not ready for daily use\\. It is not a Paseo beta\\.",
-      "",
-      "If you want to use Paseo normally, download the \\[latest release\\]\\(https://github\\.com/getpaseo/paseo/releases/latest\\)\\.",
-      "",
-      "This app connects to a running Paseo daemon\\. It does not bundle the daemon\\.",
-      "",
-      "- Commit: `1234567890abcdef1234567890abcdef12345678` \\(`123456789`\\)",
-      "- Built: `\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC`",
-      "",
-      "### SHA-256 Checksums",
-      "",
-      "```",
-      "ccc  paseo-gpui-experimental-linux-x64\\.tar\\.gz",
-      "aaa  Paseo-GPUI-experimental-macos-arm64\\.dmg",
-      "bbb  Paseo-GPUI-experimental-macos-arm64\\.zip",
-      "```\\n$",
-    ].join("\\n"),
-  );
-
-  await t.test(
-    "stages draft, verifies assets, tags timestamped release, and promotes prerelease",
-    () => {
-      const res = runPublishScript({ releases: {} });
-      assert.equal(res.status, 0, res.stdout + res.stderr);
-      const created = res.state.releases[500];
-      assert.ok(created, "release created");
-      assert.match(created.tag_name, /^gpui-experimental-\d{2}-\d{2}-\d{4}-\d{4}$/);
-      assert.equal(created.draft, false);
-      assert.equal(created.prerelease, true);
-      assert.equal(created.make_latest, "false");
-      assert.match(created.name, /^Paseo GPUI Experimental \d{2}-\d{2}-\d{4} \d{2}:\d{2} UTC$/);
-      assert.match(created.body, expectedBodyPattern);
-      assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
-      assert.deepEqual(created.assets.map((a) => a.name).sort(), [
-        "Paseo-GPUI-experimental-macos-arm64.dmg",
-        "Paseo-GPUI-experimental-macos-arm64.zip",
-        "SHA256SUMS-gpui-experimental.txt",
-        "paseo-gpui-experimental-linux-x64.tar.gz",
-      ]);
-    },
-  );
-
-  await t.test("cleans up staging draft if asset verification fails", () => {
-    const res = runPublishScript({
-      releases: {},
-      omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
+      assert.notEqual(res.status, 0);
+      assert.deepEqual(res.state.releases, {});
+      assert.equal(res.state.tagSha, undefined);
     });
-    assert.notEqual(res.status, 0);
-    assert.deepEqual(res.state.releases, {});
-    assert.equal(res.state.tagSha, undefined);
-  });
 
-  await t.test("cleans up staging draft and newly created tag if promotion fails", () => {
-    const res = runPublishScript({
-      releases: {},
-      failPromote: true,
+    await t.test("cleans up staging draft and newly created tag if promotion fails", () => {
+      const res = runPublishScript({
+        releases: {},
+        failPromote: true,
+      });
+      assert.notEqual(res.status, 0);
+      assert.deepEqual(res.state.releases, {});
+      assert.equal(res.state.tagSha, undefined);
     });
-    assert.notEqual(res.status, 0);
-    assert.deepEqual(res.state.releases, {});
-    assert.equal(res.state.tagSha, undefined);
-  });
-});
+  },
+);
 
 test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
