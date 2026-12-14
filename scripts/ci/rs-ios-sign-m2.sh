@@ -13,6 +13,7 @@ DRY_RUN=0
 for arg in "$@"; do [[ "$arg" = "--dry-run" ]] && DRY_RUN=1; done
 
 BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
+BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
 UDID_IFIRST=${RS_CI_IOS_UDID_IFIRST:-00008110-00163D522E13601E}
 TEAM_ID=${RS_CI_IOS_TEAM_ID:-82HNL64J77}
@@ -227,7 +228,7 @@ case "$COMMAND" in
       exit 0
     fi
     if [[ "$COMMAND" = ifirst-a ]]; then slot=A; else slot=$(inactive_slot); fi
-    meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+    meta=$(ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
       "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta") || {
       echo "cannot read bakery metadata for slot $slot" >&2; exit 1;
     }

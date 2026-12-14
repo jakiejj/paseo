@@ -37,6 +37,30 @@ log() { echo "$(date '+%F %T') [$ROLE] $*" | tee -a "$LOG" >&2; }
 BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
 BUNDLES=.paseo-rs/ci/bundles
 KEEP_BUNDLES=2
+# Every ssh to bakery fails fast on a dead link instead of hanging the run (it hung for hours twice).
+BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+bssh() { ssh "${BAKERY_SSH_OPTS[@]}" "$@"; }
+FETCH_CAP=${RS_CI_FETCH_CAP:-600}     # wall-clock seconds for one bundle download
+FETCH_TRIES=${RS_CI_FETCH_TRIES:-3}
+
+# Run a command with a wall-clock cap (macOS has no timeout(1)). Returns 124 when it was killed.
+with_deadline() { # seconds cmd...
+  local secs=$1 p w rc flag; shift
+  flag=$(mktemp "${TMPDIR:-/tmp}/rs-ci-deadline.XXXXXX")
+  "$@" & p=$!
+  # The command may be a function, so $p can be a subshell: signal its children (the ssh) too.
+  ( sleep "$secs"; echo fired > "$flag"
+    pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; sleep 5
+    pkill -KILL -P "$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null ) 2>/dev/null & w=$!
+  wait "$p"; rc=$?
+  # Stop the watchdog before its sleep, or the woken watchdog would mark the run as timed out.
+  local kids; kids=$(pgrep -P "$w" 2>/dev/null)
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  [ -n "$kids" ] && kill $kids 2>/dev/null
+  [ -s "$flag" ] && rc=124
+  rm -f "$flag"
+  return "$rc"
+}
 
 # M2: after a pass, put the installed bundle on bakery. The M1 never sees a partial file: the
 # upload goes to a temp name, bakery checks its sha256, and only then is it renamed into place.
@@ -48,7 +72,7 @@ publish_bundle() { # commit
   sha=$(shasum -a 256 "$z" | cut -d' ' -f1) || { rm -f "$z"; return 1; }
   tmp="bundle.zip.part.$$"
   for attempt in 1 2 3; do
-    ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$BAKERY" \
+    bssh "$BAKERY" \
       "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/$tmp" < "$z" 2>>"$LOG"
     rc=$?
     [ "$rc" = 0 ] && break
@@ -58,13 +82,13 @@ publish_bundle() { # commit
     sleep "$((attempt * 5))"
   done
   if [ "$rc" != 0 ]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+    bssh "$BAKERY" \
       "rm -f \$HOME/$BUNDLES/$c/$tmp" 2>>"$LOG" || true
     log "upload of $c failed; nothing published"
     rm -f "$z"
     return 1
   fi
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" 2>>"$LOG" \
+  bssh "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" 2>>"$LOG" \
     || { log "bakery did not verify the upload of $c; nothing published"; rm -f "$z"; return 1; }
   rm -f "$z"
   log "published $c ($sha) to bakery"
@@ -74,17 +98,26 @@ publish_bundle() { # commit
 # installed bundle and 3 for a skipped bundle. Retry a checksum mismatch once.
 pull_bundle() {
   local c sha dir attempt
-  c=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
+  c=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
   [ -n "$c" ] || return 1
   [ "$c" = "$(get pulled)" ] && return 2
   [ -e "$STATE/skipped.$c" ] && return 3
-  sha=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
+  sha=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
   dir="$STATE/pull-$c"; rm -rf "$dir"; mkdir -p "$dir"
+  local mismatches=0 try rc
   for attempt in 1 2; do
-    ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip" || return 1
+    for try in $(seq 1 "$FETCH_TRIES"); do
+      with_deadline "$FETCH_CAP" bssh "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip"
+      rc=$?
+      [ "$rc" = 0 ] && break
+      log "download of $c failed (try $try/$FETCH_TRIES, rc=$rc$([ "$rc" = 124 ] && echo ", over ${FETCH_CAP}s"))"
+      [ "$try" = "$FETCH_TRIES" ] && return 1
+      sleep "$((try * 10))"
+    done
     [ "$(shasum -a 256 "$dir/bundle.zip" | cut -d' ' -f1)" = "$sha" ] && break
+    mismatches=$((mismatches + 1))
     log "sha256 mismatch for $c (download $attempt)"
-    [ "$attempt" = 2 ] && { put "skipped.$c" "sha256 mismatch twice"; return 1; }
+    [ "$mismatches" = 2 ] && { put "skipped.$c" "sha256 mismatch twice"; return 1; }
   done
   ditto -x -k "$dir/bundle.zip" "$dir/x" || return 1
   local bin="$dir/x/Paseo RS.app/Contents/Resources/bin/paseo"
@@ -218,9 +251,23 @@ fi
 
 # ---- run ----
 # One run at a time. The lock records the owner's pid; a lock whose pid is gone (a killed run) is reclaimed.
+# A live owner older than STALE_AFTER is assumed hung: kill it (and its process group) and go on.
+STALE_AFTER=${RS_CI_STALE_AFTER:-2700}
 if ! mkdir "$STATE/lock" 2>/dev/null; then
   owner=$(cat "$STATE/lock/pid" 2>/dev/null)
-  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then exit 0; fi
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    since=$(stat -c %Y "$STATE/lock/pid" 2>/dev/null || stat -f %m "$STATE/lock/pid" 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - since ))
+    [ "$age" -lt "$STALE_AFTER" ] && exit 0
+    log "killing stale run pid $owner (lock ${age}s old, cap ${STALE_AFTER}s)"
+    pgid=$(ps -o pgid= -p "$owner" 2>/dev/null | tr -d ' ')
+    if [ -n "$pgid" ] && [ "$pgid" = "$owner" ] && [ "$pgid" != "$(ps -o pgid= -p $$ | tr -d ' ')" ]; then
+      kill -TERM -- "-$pgid" 2>/dev/null
+    else
+      pkill -TERM -P "$owner" 2>/dev/null; kill -TERM "$owner" 2>/dev/null
+    fi
+    sleep 3; kill -0 "$owner" 2>/dev/null && kill -KILL "$owner" 2>/dev/null
+  fi
   log "reclaiming a lock left by pid ${owner:-unknown}"
   rm -rf "$STATE/lock"; mkdir "$STATE/lock" || exit 0
 fi
@@ -246,7 +293,7 @@ if [ "$ROLE" = m1 ]; then
   if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
   if [ $rc = 3 ]; then log "newest bundle was skipped before"; exit 0; fi
   if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
-  c=$(ssh -o BatchMode=yes "$BAKERY" "cat \$HOME/$BUNDLES/latest")
+  c=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/latest")
   # An inconclusive trial is tried again once the gap has passed.
   if [ "$(get "verdict.$c" | cut -d' ' -f1)" = inconclusive ] \
     && [ $(( $(date +%s) - $(get last_deploy_at || echo 0) )) -lt "$MIN_GAP" ]; then

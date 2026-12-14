@@ -5,6 +5,8 @@ set -euo pipefail
 REPO=${1:?repository path required}
 STATE=${2:?CI state path required}
 BAKERY=${3:?bakery ssh target required}
+# Fail fast on a dead link instead of hanging the job.
+BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 M2_PASEO_HOST=${RS_CI_M2_PASEO_HOST:-hst_c68851c209d1acc6}
 PASEO_CLI=${RS_CI_PASEO_CLI:-}
 SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
@@ -101,13 +103,13 @@ fi
 
 need_build=0
 for slot in "${slots[@]}"; do
-  remote_meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+  remote_meta=$(ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
     "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta" 2>/dev/null || true)
   remote_slot=$(sed -n 's/^slot=//p' <<<"$remote_meta" | head -1)
   remote_revision=$(sed -n 's/^revision=//p' <<<"$remote_meta" | head -1)
   remote_build=$(sed -n 's/^build_number=//p' <<<"$remote_meta" | head -1)
   remote_sha=$(sed -n 's/^sha256=//p' <<<"$remote_meta" | head -1)
-  archive_sha=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+  archive_sha=$(ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
     "sha256sum \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)
   if [[ "$remote_slot" != "$slot" || "$remote_revision" != "$TARGET" || \
     ! "$remote_build" =~ ^[1-9][0-9]{0,8}$ || ! "$remote_sha" =~ ^[A-Fa-f0-9]{64}$ || "$remote_sha" != "$archive_sha" ]]; then
@@ -187,7 +189,7 @@ if [[ "$need_build" = 1 ]]; then
     log "ET SDK revision lacks SSHBootstrap.swift"; exit 1;
   }
 
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
+  ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" "mkdir -p \$HOME/$XFER_DIR"
   # Both slots of one run show the same label (scripts/build-revision.mjs).
   export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date +%y%m%d%H%M)}
   for slot in "${slots[@]}"; do
@@ -216,12 +218,12 @@ if [[ "$need_build" = 1 ]]; then
     (cd "$products" && tar -s ",^$app,PaseoRS.app," -czf "$tmp" "$app")
     local_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
     remote_part="$XFER_DIR/PaseoRS-$slot.app.tgz.part.$TARGET"
-    scp -q "$tmp" "$BAKERY:$remote_part"
-    ssh -o BatchMode=yes "$BAKERY" "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz"
+    scp -q "${BAKERY_SSH_OPTS[@]}" "$tmp" "$BAKERY:$remote_part"
+    ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" "mv \$HOME/$remote_part \$HOME/$XFER_DIR/PaseoRS-$slot.app.tgz"
     meta="$tmp.meta"
     printf 'slot=%s\nrevision=%s\nbuild_number=%s\nsha256=%s\n' "$slot" "$TARGET" "$build_number" "$local_sha" > "$meta"
-    scp -q "$meta" "$BAKERY:$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET"
-    ssh -o BatchMode=yes "$BAKERY" \
+    scp -q "${BAKERY_SSH_OPTS[@]}" "$meta" "$BAKERY:$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET"
+    ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
       "mv \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta.part.$TARGET \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta"
     rm -f "$tmp" "$meta"
     tmp=""
