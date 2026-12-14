@@ -3289,6 +3289,113 @@ async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() 
     Ok(())
 }
 
+/// A Claude turn ends while background subagents it launched still run in the
+/// adapter (AIR `backgroundSubagents`). The idle sweep must not stop that
+/// adapter, and the transcript writes it makes between turns are its own, not
+/// a session continued outside Paseo: either would kill the subagents (TS
+/// `canStopRuntime` counts a live background agent).
+#[tokio::test]
+async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    let claude_dir = home.join("claude");
+    std::fs::create_dir_all(&repo)?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\nidle_stop_secs = 1\n\n[agents.providers.claude]\ncommand = {:?}\nenv = {{ FAKE_ACP_LOG = {:?}, CLAUDE_CONFIG_DIR = {:?} }}\n",
+            env!("CARGO_BIN_EXE_paseo-fake-acp"),
+            home.join("acp.log").to_string_lossy(),
+            claude_dir.to_string_lossy()
+        ),
+    )?;
+    let cwd = std::fs::canonicalize(&repo)?;
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcript = claude_dir.join("projects").join(folder).join("old-1.jsonl");
+    let subs = transcript.with_extension("").join("subagents");
+    std::fs::create_dir_all(&subs)?;
+    let lines = |v: &[Value]| -> String { v.iter().map(|l| format!("{l}\n")).collect() };
+    std::fs::write(
+        &transcript,
+        lines(&[
+            json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                   "message": {"role": "user", "content": "research in the background"}}),
+            json!({"type": "assistant", "sessionId": "old-1", "cwd": cwd,
+                   "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_bg", "name": "Agent",
+                     "input": {"subagent_type": "Explore", "description": "dig", "prompt": "dig", "run_in_background": true}}]}}),
+            json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                   "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Async agent launched"}]}}),
+        ]),
+    )?;
+    std::fs::write(
+        subs.join("agent-a1.jsonl"),
+        lines(&[json!({"type": "user", "isSidechain": true,
+                       "message": {"role": "user", "content": "dig"}})]),
+    )?;
+    std::fs::write(
+        subs.join("agent-a1.meta.json"),
+        json!({"agentType": "Explore", "toolUseId": "toolu_bg"}).to_string(),
+    )?;
+    let e = Env {
+        ctx: boot(home, Db::open_in_memory()?).await?,
+        dir,
+    };
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider": "claude", "session_id": "old-1", "workspace_id": WS}),
+        )
+        .await?,
+    )?;
+    let list = e.call("agent.subagents", json!({"id": a.id})).await?;
+    assert_eq!(list["subagents"][0]["status"], "running", "{list}");
+    let procs = || -> i64 {
+        e.ctx
+            .db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM agent_processes", [], |r| r.get(0))?))
+            .unwrap_or(-1)
+    };
+    assert_eq!(procs(), 1);
+    // Past the idle timeout (1s) and the runtime's OWN_WRITE_GRACE (3s), the
+    // adapter writes a subagent's notification to the parent transcript.
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    assert_eq!(
+        procs(),
+        1,
+        "the idle sweep stopped an adapter with running subagents"
+    );
+    let mut f = std::fs::OpenOptions::new().append(true).open(&transcript)?;
+    std::io::Write::write_all(
+        &mut f,
+        lines(&[json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                       "message": {"role": "user", "content": "subagent progress"}})])
+        .as_bytes(),
+    )?;
+    drop(f);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(procs(), 1, "the adapter's own write stopped it");
+    assert!(
+        !e.items(&a.id)
+            .await?
+            .iter()
+            .any(|i| i.data["text"] == "subagent progress"),
+        "the adapter's own write was imported as an outside turn"
+    );
+
+    // Once the subagent finishes, the adapter idles out as usual.
+    std::fs::write(
+        subs.join("agent-a1.meta.json"),
+        json!({"agentType": "Explore", "toolUseId": "toolu_bg", "finished": true}).to_string(),
+    )?;
+    until("idle adapter stopped", || procs() == 0).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn modes_models_and_provider_list() -> anyhow::Result<()> {
     let e = env().await?;

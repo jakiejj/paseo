@@ -4790,6 +4790,9 @@ impl Agents {
             if self.ctx.cancel.is_cancelled() {
                 return;
             }
+            if self.subagents_running(&rt).await {
+                continue;
+            }
             if let Some(conn) = rt.stop_process(Some(idle_for)).await
                 && hook.is_some()
             {

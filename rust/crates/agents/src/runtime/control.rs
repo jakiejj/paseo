@@ -544,8 +544,14 @@ impl Agents {
         Ok((side, open, rt.subscribe()))
     }
 
+    /// Whether Paseo drives the session ([`AgentRt::driving`]). An
+    /// adapter whose background subagents still run writes their results to
+    /// the transcript between turns: those writes are its own too.
     pub(crate) async fn driving(&self, id: &str) -> bool {
-        self.runtime(id).await.is_ok_and(|rt| rt.driving())
+        let Ok(rt) = self.runtime(id).await else {
+            return false;
+        };
+        rt.driving() || self.subagents_running(&rt).await
     }
 
     pub(crate) async fn append_external(
@@ -553,7 +559,12 @@ impl Agents {
         id: &str,
         items: Vec<(TimelineKind, Value)>,
     ) -> ApiResult<bool> {
-        Ok(self.runtime(id).await?.append_external(items).await)
+        let rt = self.runtime(id).await?;
+        // Stopping the adapter would kill its running subagents.
+        if self.subagents_running(&rt).await {
+            return Ok(false);
+        }
+        Ok(rt.append_external(items).await)
     }
 
     pub(crate) async fn subscribe_agents(

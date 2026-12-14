@@ -105,6 +105,25 @@ impl Agents {
         Ok(subagents::SubagentList { subagents, active })
     }
 
+    /// The adapter runs and its session has subagents still running (TS
+    /// `canStopRuntime`: a live background agent keeps the runtime). They
+    /// live in the adapter's process, so stopping it ends them.
+    pub(super) async fn subagents_running(&self, rt: &AgentRt) -> bool {
+        if !rt.adapter_running() {
+            return false;
+        }
+        let Ok(Some(s)) = self.subagent_session(&rt.agent()).await else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            subagents::list(&s)
+                .iter()
+                .any(|s| s.status == subagents::SubagentStatus::Running)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(crate) async fn subagent_timeline(
         &self,
         agent: &Agent,
