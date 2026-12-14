@@ -33,6 +33,18 @@ esac
 DEPLOY=${RS_CI_DEPLOY:-$DEPLOY}
 
 log() { echo "$(date '+%F %T') [$ROLE] $*" | tee -a "$LOG" >&2; }
+# The deploy wrappers (rust/scripts/paseo-rs-deploy-*) send build output here, not to stderr, so a
+# build error is only in this file. rs-ci.log holds just the wrappers' own progress lines.
+DEPLOY_LOG=${RS_CI_DEPLOY_LOG:-${PASEO_RS_HOME:-$HOME/.paseo-rs}/deploy.log}
+deploy_log_size() { wc -c < "$DEPLOY_LOG" 2>/dev/null | tr -d ' ' || echo 0; }
+# The first error lines this deploy appended to the deploy log (the cause, not the cascade after
+# it); rs-ci.log's tail when the deploy log has none.
+failure_summary() { # deploy-log size before the deploy
+  local ends
+  ends=$(tail -c +"$(( ${1:-0} + 1 ))" "$DEPLOY_LOG" 2>/dev/null | grep -iE "error|failed" | head -3)
+  [ -n "$ends" ] || ends=$(tail -40 "$LOG" | grep -iE "error|failed" | tail -3)
+  tr '\n' ' ' <<<"$ends" | cut -c1-300
+}
 
 BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
 BUNDLES=.paseo-rs/ci/bundles
@@ -371,6 +383,7 @@ if ! WHY=$(holder_upgrade_test "$TARGET"); then
 fi
 
 log "building $TARGET"
+DEPLOY_LOG_AT=$(deploy_log_size)
 OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); rc=$?
 if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
   log "skipping previously failed candidate $TARGET: $WHY"
@@ -390,9 +403,9 @@ if [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
   exit 1
 fi
 if [ $rc != 0 ]; then
-  log "deploy wrapper failed; see $LOG"
+  log "deploy wrapper failed; see $DEPLOY_LOG"
   # The deploy wrapper builds, then starts the upgrade. A build failure ends here.
-  ENDS=$(tail -40 "$LOG" | grep -iE "error|failed" | tail -3 | tr '\n' ' ' | cut -c1-300)
+  ENDS=$(failure_summary "$DEPLOY_LOG_AT")
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
   echo "$TARGET" >> "$STATE/skipped"
   record "$TARGET" build-failed "$ENDS"

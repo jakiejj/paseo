@@ -2063,3 +2063,51 @@ test("M2 installs a daily slot A profile check in the Aqua session without --for
   assert.match(m2, /sh\.paseo\.rs\.ios-profile-m2\.plist/);
   assert.match(m2, /launchctl bootstrap "gui\/\$\(id -u\)" "\$PROFILE_PLIST"/);
 });
+
+test("rs-ci reports a failed build with the error from the deploy log", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-rs-ci-build-fail-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const home = join(root, "home");
+  const state = join(root, "state");
+  const deploy = join(root, "deploy");
+  mkdirSync(home);
+  writeFileSync(join(home, "deploy.log"), "error: an older deploy's failure\n");
+  // Like rust/scripts/paseo-rs-deploy-*: progress to stderr, build output to the deploy log.
+  writeFileSync(
+    deploy,
+    `#!/bin/bash
+echo "deploy $1: building" >&2
+{ echo "   Compiling paseo-daemon"; echo "error[E0425]: cannot find value \\\`x\\\` in this scope"; echo "error: could not compile \\\`paseo-daemon\\\`"; } >> "$PASEO_RS_HOME/deploy.log"
+exit 101
+`,
+    { mode: 0o755 },
+  );
+  const driveCi = `
+git() { return 0; }
+jj() { echo testcommit; }
+export -f git jj
+bash "$1" bakery run
+`;
+  try {
+    const run = spawnSync("bash", ["-c", driveCi, "test", ci.pathname], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PASEO_RS_HOME: home,
+        RS_CI_DEPLOY: deploy,
+        RS_CI_NTFY: "",
+        RS_CI_PASEO: "/bin/false",
+        RS_CI_REPO: root,
+        RS_CI_STATE: state,
+      },
+    });
+    assert.equal(run.status, 1, run.stderr);
+    const recorded = readFileSync(join(state, "verdict.testcommit"), "utf8");
+    assert.match(recorded, /^build-failed /);
+    assert.match(recorded, /error\[E0425\]: cannot find value `x` in this scope/);
+    assert.doesNotMatch(recorded, /older deploy/);
+    assert.doesNotMatch(recorded, /deploy wrapper failed/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
