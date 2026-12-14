@@ -1,7 +1,8 @@
-// Embeds the short build revision (the commit the binary was built from) and the build stamp (when
-// the build ran, Pacific time `YYMMDDHHMM`) so every surface that shows a version can show
+// Embeds the short build revision (the commit the binary was built from) and the build stamp (that
+// commit's committer time, Pacific `YYMMDDHHMM`) so every surface that shows a version can show
 // `<stamp>-<revision>`. The JS build scripts pass the same values in PASEO_BUILD_REVISION and
-// PASEO_BUILD_STAMP (scripts/build-revision.mjs), so there is one answer per build.
+// PASEO_BUILD_STAMP (scripts/build-revision.mjs), so there is one answer per build, and one per
+// commit: rebuilding a commit on any host gives the same label.
 //
 // Order matches scripts/build-revision.mjs: an explicit PASEO_BUILD_REVISION, then the jj
 // working-copy parent, then git.
@@ -86,30 +87,32 @@ fn pacific_stamp(utc_secs: i64) -> String {
     )
 }
 
-fn stamp_now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    pacific_stamp(secs)
-}
-
-/// A local build keeps the stamp of the first build of its revision. A new stamp on every jj
-/// snapshot would change this crate's env and recompile every crate above it.
-fn local_stamp(revision: &str) -> String {
-    let memo = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("stamp");
-    if let Some((rev, stamp)) = std::fs::read_to_string(&memo).ok().and_then(|t| {
-        t.trim()
-            .split_once(' ')
-            .map(|(r, s)| (r.to_string(), s.to_string()))
-    }) && rev == revision
-    {
-        return stamp;
+/// The committer time of `revision`, jj first, then git, as Pacific `YYMMDDHHMM`. Empty when
+/// neither knows the revision.
+fn commit_stamp(revision: &str) -> String {
+    if revision.is_empty() {
+        return String::new();
     }
-    check_stamps();
-    let stamp = stamp_now();
-    let _ = std::fs::write(&memo, format!("{revision} {stamp}"));
-    stamp
+    let template = "committer.timestamp().format(\"%s\")";
+    let jj_args = [
+        "log",
+        "-r",
+        revision,
+        "--no-graph",
+        "--ignore-working-copy",
+        "-T",
+        template,
+    ];
+    let secs = run("jj", &jj_args)
+        .filter(|s| s.parse::<i64>().is_ok())
+        .or_else(|| run("git", &["show", "-s", "--format=%ct", revision]));
+    match secs.and_then(|s| s.parse::<i64>().ok()) {
+        Some(secs) => {
+            check_stamps();
+            pacific_stamp(secs)
+        }
+        None => String::new(),
+    }
 }
 
 fn main() {
@@ -130,7 +133,7 @@ fn main() {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| local_stamp(&revision));
+        .unwrap_or_else(|| commit_stamp(&revision));
     println!("cargo:rustc-env=PASEO_BUILD_STAMP={stamp}");
 }
 

@@ -27,12 +27,12 @@ pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The short commit the build came from (build.rs), or empty when unknown.
 pub const BUILD_REVISION: &str = env!("PASEO_BUILD_REVISION");
 
-/// When the build ran, Pacific time `YYMMDDHHMM` (build.rs, or PASEO_BUILD_STAMP from the build
-/// script).
+/// The committer time of [`BUILD_REVISION`], Pacific `YYMMDDHHMM` (build.rs, or PASEO_BUILD_STAMP
+/// from the build script). Empty when unknown.
 pub const BUILD_STAMP: &str = env!("PASEO_BUILD_STAMP");
 
 /// The one version string shown to people: `<stamp>-<first 8 of revision>` (e.g.
-/// `2612140748-c8c76e54`: built 2026-12-14 07:48 Pacific from c8c76e54f) for a build with a
+/// `2612140733-c8c76e54`: c8c76e54f, committed 2026-12-14 07:33 Pacific) for a build with a
 /// revision, else the plain version (a release). Every display (CLI, `host.info`, `daemon.status`,
 /// logs) reads this. Never compare it or key on it: comparisons use [`BUILD_VERSION`] and keys use
 /// the full revision. To split it, the first 10 characters are the stamp.

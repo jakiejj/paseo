@@ -75,8 +75,6 @@ else
   git -C "$REPO" fetch -q fork
   C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
   export PASEO_BUILD_REVISION="$C"
-  # One stamp for the daemon and the app (scripts/build-desktop-rs.mjs keeps an explicit one).
-  export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date +%y%m%d%H%M)}
   SRC="$WORK/src"
   # The source worktree is rebuilt whenever it is missing or its git link is broken (its .git
   # file points into the repo's worktree metadata, which a removed checkout can take with it).

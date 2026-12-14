@@ -24,7 +24,7 @@ const env = {
   ...process.env,
   APP_VARIANT: appVariant,
   PASEO_BUILD_REVISION: revision,
-  PASEO_BUILD_STAMP: buildStamp(),
+  PASEO_BUILD_STAMP: buildStamp({ cwd: root, revision }),
   PASEO_WATCHDOG_BUILD: "1",
   PASEO_DIAGNOSTIC_BUILD_TIME: new Date().toISOString(),
   PASEO_DIAGNOSTIC_REVISION: revision,

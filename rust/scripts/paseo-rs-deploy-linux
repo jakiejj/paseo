@@ -63,7 +63,8 @@ C=$(git -C "$REPO" rev-parse --short=9 "${1:-fork/main}")
 # The build names itself with this revision and stamp: build.rs and the web app read them, so the
 # daemon and the web bundle show one label (scripts/build-revision.mjs).
 export PASEO_BUILD_REVISION="$C"
-export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date +%y%m%d%H%M)}
+# The stamp is the commit time of $C in Pacific time, so every rebuild of $C gets the same label.
+export PASEO_BUILD_STAMP=${PASEO_BUILD_STAMP:-$(TZ=America/Los_Angeles date -d "@$(git -C "$REPO" show -s --format=%ct "$C")" +%y%m%d%H%M)}
 log "deploy $C: building"
 cd "$SRC"
 git fetch -q "$REPO" "$C" 2>/dev/null || git fetch -q fork

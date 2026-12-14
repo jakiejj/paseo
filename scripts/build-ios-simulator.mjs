@@ -17,7 +17,7 @@ const ios = path.join(app, "ios");
 // Snapshot builds show `<stamp>-<revision>` in the app, not in the bundle version: iOS requires a
 // numeric CFBundleShortVersionString.
 const revision = buildRevision({ cwd: root });
-const stamp = buildStamp();
+const stamp = buildStamp({ cwd: root, revision });
 const env = {
   ...process.env,
   APP_VARIANT: "rust",
