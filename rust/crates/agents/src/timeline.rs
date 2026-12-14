@@ -762,6 +762,17 @@ pub fn tool_detail(data: &Value) -> Value {
         d["questions"] = Value::Array(list);
         return d;
     }
+    // A call that launched a typed subagent is the subagent's card, as TS's: a launch marker
+    // labeled with its type and task. The child's activity lives in the subagents track.
+    if let Some(agent_type) = read_str(input, &["subagent_type"]) {
+        return compact(json!({
+            "type": "sub_agent",
+            "sub_agent_type": agent_type,
+            "description": read_str(input, &["description"]),
+            // COMPAT(subagent-log): apps before v0.14.1 require `log`; remove after 2027-04-30.
+            "log": "",
+        }));
+    }
     if (kind == "switch_mode" || tool_name == Some("ExitPlanMode"))
         && let Some(plan) = read_str(input, &["plan"])
     {
@@ -1300,7 +1311,7 @@ mod tests {
         })]);
         assert_eq!(
             task,
-            json!({"type": "plain_text", "label": "Explore", "icon": "brain", "text": "find x"})
+            json!({"type": "sub_agent", "sub_agent_type": "Explore", "description": "Explore", "log": ""})
         );
 
         let thinking = detail_of(&[

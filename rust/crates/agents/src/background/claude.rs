@@ -43,12 +43,21 @@ impl BackgroundTasks for Claude {
         let transcript = crate::sessions::Claude
             .state_dir(&env)
             .and_then(|dir| crate::sessions::Claude.path(&dir, &session.cwd, &session.session_id));
-        let mut tail = transcript.map(Tail::at_end);
+        // Replay what the session already wrote: a watch that starts after a task did (a
+        // daemon restart, a reloaded or re-adopted session) still lists it.
+        let (reducer, mut tail) = match transcript {
+            Some(path) => tokio::task::spawn_blocking(move || replay(path))
+                .await
+                .map(|(r, t)| (r, Some(t)))
+                .unwrap_or_default(),
+            None => (Reducer::default(), None),
+        };
+        let initial = reducer.tasks.clone();
         let shared = Arc::new(Mutex::new(Shared {
-            reducer: Reducer::default(),
+            reducer,
             sink: sink.clone(),
         }));
-        sink(Vec::new());
+        sink(initial);
         let poll_shared = shared.clone();
         let poll = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -100,6 +109,62 @@ impl BackgroundTasks for Claude {
             poll,
         })))
     }
+}
+
+/// Folds a transcript's existing rows into a reducer and returns it with a tail at the end of
+/// the rows read. Tasks started there are kept only while their output file is still held: a
+/// task that ended without a notification (its Claude process exited) leaves none, and a monitor
+/// (no output file) from an earlier process cannot be checked.
+fn replay(path: PathBuf) -> (Reducer, Tail) {
+    use std::io::BufRead;
+    let mut reducer = Reducer::default();
+    let mut offset = 0u64;
+    if let Ok(file) = std::fs::File::open(&path) {
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if line.last() != Some(&b'\n') {
+                        break; // a row still being written: the tail reads it whole
+                    }
+                    offset += n as u64;
+                    if replay_relevant(&line)
+                        && let Ok(row) = serde_json::from_slice::<Value>(&line)
+                    {
+                        reducer.apply(&row);
+                    }
+                }
+            }
+        }
+    }
+    reducer.drop_missing_outputs();
+    reducer.drop_unheld(Duration::ZERO, |p| is_held(p));
+    reducer.tasks.retain(|t| t.output_path.is_some());
+    reducer.forget_dropped();
+    (
+        reducer,
+        Tail {
+            path,
+            offset,
+            partial: Vec::new(),
+        },
+    )
+}
+
+/// Rows that can start or end a task; the rest of a long transcript is not parsed.
+fn replay_relevant(line: &[u8]) -> bool {
+    const MARKS: [&[u8]; 6] = [
+        b"\"tool_use\"",
+        b"backgroundTaskId",
+        b"Monitor started",
+        b"task-notification",
+        b"\"task_id\"",
+        b"\"shell_id\"",
+    ];
+    MARKS.iter().any(|m| line.windows(m.len()).any(|w| w == *m))
 }
 
 /// The `tool_use` a result answers.
@@ -506,9 +571,11 @@ fn current_uid() -> String {
         .unwrap_or_else(|| "0".into())
 }
 
-/// Some process holds `path` open.
+/// Some process holds `path` open. When the holders cannot be listed (no `lsof`), the task is
+/// taken as still running: dropping a live task hides it, keeping a finished one shows it until
+/// its notification arrives.
 pub(crate) fn is_held(path: &Path) -> bool {
-    path.exists() && !holders(&crate::sessions::canonical(path)).is_empty()
+    path.exists() && holders(&crate::sessions::canonical(path)).is_none_or(|pids| !pids.is_empty())
 }
 
 /// Sends SIGTERM to each process group holding `path` open, except the daemon's own group.
@@ -516,6 +583,7 @@ fn signal_holders(path: &Path) {
     let path = crate::sessions::canonical(path);
     let own = pgid_of(std::process::id());
     let groups: std::collections::BTreeSet<u32> = holders(&path)
+        .unwrap_or_default()
         .into_iter()
         .filter_map(pgid_of)
         .filter(|g| *g > 1 && Some(*g) != own)
@@ -525,13 +593,11 @@ fn signal_holders(path: &Path) {
     }
 }
 
-/// Pids with `path` open.
+/// Pids with `path` open; `None` when they cannot be listed.
 #[cfg(target_os = "linux")]
-fn holders(path: &Path) -> Vec<u32> {
+fn holders(path: &Path) -> Option<Vec<u32>> {
     let mut pids = Vec::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
+    let procs = std::fs::read_dir("/proc").ok()?;
     for entry in procs.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -550,23 +616,30 @@ fn holders(path: &Path) -> Vec<u32> {
             pids.push(pid);
         }
     }
-    pids
+    Some(pids)
 }
 
-/// Pids with `path` open.
+/// Pids with `path` open; `None` when they cannot be listed. `lsof` lives in `/usr/sbin` on
+/// macOS, which a launchd service's PATH can lack.
 #[cfg(not(target_os = "linux"))]
-fn holders(path: &Path) -> Vec<u32> {
-    std::process::Command::new("lsof")
-        .arg("-t")
-        .arg(path)
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter_map(|l| l.trim().parse().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+fn holders(path: &Path) -> Option<Vec<u32>> {
+    let out = ["/usr/sbin/lsof", "lsof"].iter().find_map(|bin| {
+        std::process::Command::new(bin)
+            .arg("-t")
+            .arg(path)
+            .output()
+            .ok()
+    })?;
+    // `lsof` exits 1 both when nothing holds the file and on errors; errors print to stderr.
+    if !out.status.success() && !out.stderr.is_empty() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect(),
+    )
 }
 
 /// The process group of `pid`.
@@ -737,6 +810,81 @@ mod tests {
         let ids: Vec<_> = r.tasks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["bheld"]);
         assert!(!r.drop_unheld(Duration::ZERO, held));
+    }
+
+    /// A command Claude moved to the background when it outran its Bash timeout (the `du` that
+    /// hit 180s) carries `backgroundTaskId` like a `run_in_background` call; its call has no
+    /// `run_in_background`.
+    #[test]
+    fn a_command_moved_to_the_background_on_timeout_is_a_shell_task() {
+        let mut r = Reducer::default();
+        r.apply(&json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "toolu_du", "name": "Bash",
+            "input": {"command": "du -sh ~/Library/Caches", "description": "Size caches", "timeout": 180000}
+        }]}}));
+        let out = output_path("b267wv3hr");
+        assert!(r.apply(&json!({"type": "user", "timestamp": "2026-12-14T01:53:17.000Z",
+            "toolUseResult": {"stdout": "", "backgroundTaskId": "b267wv3hr", "timedOutAfterMs": 180000},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_du",
+                "content": format!("Command did not complete within its 180s timeout and was moved to the background (ID: b267wv3hr). Output is being written to: {out}. You will be notified when it completes.")}]}})));
+        assert_eq!(r.tasks[0].id, "b267wv3hr");
+        assert_eq!(
+            r.tasks[0].command.as_deref(),
+            Some("du -sh ~/Library/Caches")
+        );
+        assert_eq!(r.tasks[0].output_path.as_deref(), Some(out.as_str()));
+    }
+
+    /// A watch that starts after a task did (daemon restart, reloaded session) finds it in the
+    /// transcript; tasks that ended, or whose output nobody holds any more, are not listed, and
+    /// the tail goes on from the end of the rows read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replay_lists_the_tasks_still_running() {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let live = dir.path().join("blive.output");
+        let gone = dir.path().join("bgone.output");
+        let done = dir.path().join("bdone.output");
+        let file = std::fs::File::create(&live).expect("test fixture");
+        std::fs::File::create(&gone).expect("test fixture");
+        std::fs::File::create(&done).expect("test fixture");
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(std::process::Stdio::from(file))
+            .spawn()
+            .expect("test fixture");
+        let mut rows = Vec::new();
+        for (call, task, out) in [
+            ("toolu_1", "blive", &live),
+            ("toolu_2", "bgone", &gone),
+            ("toolu_3", "bdone", &done),
+        ] {
+            rows.push(bash_call(call, "sleep 300", "Wait"));
+            rows.push(bash_start(call, task, &out.to_string_lossy()));
+        }
+        rows.push(enqueue("bdone"));
+        rows.push(
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+        );
+        let transcript = dir.path().join("session.jsonl");
+        let mut body: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        let complete = body.len() as u64;
+        body.push_str("{\"type\": \"user\""); // a row still being written
+        std::fs::write(&transcript, body).expect("test fixture");
+
+        let (r, tail) = replay(transcript);
+        let _ = child.kill();
+        let _ = child.wait();
+        let ids: Vec<_> = r.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["blive"]);
+        assert_eq!(tail.offset, complete);
+    }
+
+    #[test]
+    fn replay_of_a_missing_transcript_lists_nothing() {
+        let (r, tail) = replay(PathBuf::from("/nonexistent/transcript.jsonl"));
+        assert!(r.tasks.is_empty());
+        assert_eq!(tail.offset, 0);
     }
 
     #[cfg(target_os = "linux")]
