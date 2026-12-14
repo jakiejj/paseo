@@ -618,7 +618,7 @@ async fn passes() -> anyhow::Result<()> {
     // The new daemon ran from `.candidate`, which the pass renamed away: its
     // agents' jj and git shims still have to reach a binary.
     for shim in ["jj", "git"] {
-        let link = h.home.join("shims").join(shim);
+        let link = h.home.join(paseo_jj::agents::SHIM_DIR).join(shim);
         let target = std::fs::read_link(&link).with_context(|| link.display().to_string())?;
         if std::fs::canonicalize(&link).ok() != Some(std::fs::canonicalize(&h.bin)?) {
             bail!(

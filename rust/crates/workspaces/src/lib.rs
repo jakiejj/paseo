@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 
 pub use clone::CloneProgress;
 pub use files::{Entry, FileContent};
+pub use reconcile::start;
 pub use remote::normalize as normalize_remote;
 pub use setup::{SetupCommand, SetupState, SetupSummary, WorkspaceSetup};
 pub use slug::slugify;
@@ -898,27 +899,12 @@ pub(crate) async fn unique_bookmark(
 /// workspace, the change to recreate it on, so `workspace.unarchive` can undo
 /// it. Archiving an archived workspace is a no-op, unless its daemon-made
 /// directory is still on disk (an earlier archive failed to remove it): then
-/// the cleanup runs again.
-async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
-    archive_workspace_with(ctx, id, Files::Remove).await
-}
-
-/// What an archive does with a daemon-made workspace's directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Files {
-    /// Run the teardown, make jj forget the workspace and delete the directory.
-    Remove,
-    /// Leave it as it is: jj forgot the workspace outside Paseo, so nothing
-    /// recorded the edits in it ([`reconcile`]).
-    Keep,
-}
-
-pub(crate) async fn archive_workspace_with(
-    ctx: &Ctx,
-    id: &str,
-    files: Files,
-) -> ApiResult<Workspace> {
+/// the cleanup runs again. The first archive of a workspace jj forgot outside
+/// Paseo leaves its directory, which may hold the only copy of the edits made
+/// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
+pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
+    let first = !before.archived;
     let leftover = before.kind == WorkspaceKind::Added
         && before.created_by_daemon
         && Path::new(&before.path).exists();
@@ -961,18 +947,31 @@ pub(crate) async fn archive_workspace_with(
     }
     vcs::ops::forget_workspace(ctx, id).await;
     let project = store::project(ctx, &w.project_id).await?;
-    if w.kind == WorkspaceKind::Added && w.created_by_daemon && files == Files::Remove {
-        let dir = PathBuf::from(&w.path);
-        if dir.exists() {
-            run_teardown(ctx, &project, &w.id, &dir).await;
+    if w.kind == WorkspaceKind::Added && w.created_by_daemon {
+        if first && forgotten(&project, &w).await? {
+            tracing::info!(workspace_id = %id, path = %w.path, "jj forgot the workspace outside Paseo; its directory stays until it is archived again");
+        } else {
+            let dir = PathBuf::from(&w.path);
+            if dir.exists() {
+                run_teardown(ctx, &project, &w.id, &dir).await;
+            }
+            remove_added(ctx, &project, &w, &dir).await?;
         }
-        remove_added(ctx, &project, &w, &dir).await?;
     }
     tracing::info!(workspace_id = %id, "workspace archived");
     // Lifecycle hooks (`workspace_archived`) listen for this.
     ctx.events
         .emit("workspace.archived", json!({ "workspace_id": id }));
     Ok(w)
+}
+
+/// Whether jj no longer lists `w`'s workspace. `false` when jj can't say.
+async fn forgotten(project: &Project, w: &Workspace) -> ApiResult<bool> {
+    if w.jj.is_none() {
+        return Ok(false);
+    }
+    let known = reconcile::jj_workspaces(project).await?;
+    Ok(reconcile::forgotten(known.as_deref(), w))
 }
 
 /// The ids of the workspace's live agents, wherever this host's agents run.
@@ -1101,9 +1100,8 @@ async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Ap
             ),
         });
     }
-    if let Some(wjj) = &w.jj
-        && forgotten(ctx, w, &wjj.name).await?
-    {
+    let project = store::project(ctx, &w.project_id).await?;
+    if forgotten(&project, w).await? {
         return Ok(Recovery::Blocked {
             reason: "jj_workspace_forgotten",
             message: format!(
@@ -1113,21 +1111,6 @@ async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Ap
         });
     }
     Ok(Recovery::InPlace)
-}
-
-/// Whether the repo no longer lists jj workspace `name` (nor one at `w`'s
-/// directory). `false` when the project can't be read.
-async fn forgotten(ctx: &Ctx, w: &Workspace, name: &str) -> ApiResult<bool> {
-    let project = store::project(ctx, &w.project_id).await?;
-    let main = Path::new(&project.path);
-    if project.jj.is_none() || !main.is_dir() {
-        return Ok(false);
-    }
-    let jj = vcs::host_jj().await?;
-    let Ok(known) = repo::workspaces(&jj, main).await else {
-        return Ok(false);
-    };
-    Ok(!repo::lists(&known, name, Path::new(&w.path)))
 }
 
 async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceRecoveryInspection> {
@@ -1738,12 +1721,6 @@ fn collection_topic(reg: &mut Registry, name: &'static str, doc: &'static str, s
 
 fn to_json<T: Serialize>(v: T) -> ApiResult<Value> {
     serde_json::to_value(v).map_err(internal)
-}
-
-/// Background work once every service is up: archiving workspaces whose
-/// checkout is gone, which takes their agents and terminals down.
-pub fn start(ctx: &Ctx) {
-    reconcile::start(ctx);
 }
 
 /// Create tables, register methods and topics, store services.

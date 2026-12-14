@@ -933,7 +933,8 @@ async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Re
 /// The reconciliation pass archives a workspace whose checkout is gone: its directory was
 /// deleted, or jj forgot it (`jj workspace forget`, or a `jj op restore` to before it
 /// existed). A forgotten workspace keeps its directory, which may hold the only copy of
-/// unsnapshotted edits. A workspace with an agent in a turn waits for a later pass.
+/// unsnapshotted edits, until it is archived a second time. A workspace with an agent in a turn waits for
+/// a later pass.
 #[tokio::test]
 async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Result<()> {
     let agents = FakeAgents::default();
@@ -966,10 +967,9 @@ async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Resul
 
     crate::reconcile::pass(&e.ctx).await?;
 
-    let archived = |name: &str| {
-        let id = ids[name]["id"].as_str().unwrap_or_default().to_string();
-        let ctx = e.ctx.clone();
-        async move { store::workspace(&ctx, &id).await.map(|w| w.archived) }
+    let archived = async |name: &str| {
+        let id = ids[name]["id"].as_str().unwrap_or_default();
+        store::workspace(&e.ctx, id).await.map(|w| w.archived)
     };
     assert!(archived("deleted").await?);
     assert!(
@@ -1003,6 +1003,19 @@ async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Resul
         .await?;
     assert_eq!(back["archived"], json!(false));
     assert!(path("deleted").join("a.txt").exists());
+
+    // An archive by hand before a pass got to it keeps the directory too.
+    std::fs::write(path("busy").join("work.txt"), "unsnapshotted\n")?;
+    e.call("workspace.archive", json!({"id": ids["busy"]["id"]}))
+        .await?;
+    assert!(archived("busy").await?);
+    assert!(path("busy").join("work.txt").exists());
+    // Archiving the archived row again is the cleanup.
+    for name in ["forgotten", "busy"] {
+        e.call("workspace.archive", json!({"id": ids[name]["id"]}))
+            .await?;
+        assert!(!path(name).exists(), "{name}");
+    }
     Ok(())
 }
 
