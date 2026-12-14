@@ -1928,3 +1928,80 @@ bash "$1" m1 run
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("M2 renews an expiring iOS profile with a throwaway project, without iFirst if needed", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ios-renew-"));
+  const signer = new URL("scripts/ci/rs-ios-sign-m2.sh", repoRoot);
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const expiry = join(root, "expiry");
+  const calls = join(root, "calls");
+  mkdirSync(bin);
+  mkdirSync(home);
+  const finder = join(root, "finder.py");
+  writeFileSync(
+    finder,
+    `import json, os\nprint(json.dumps({"uuid": "u-" + open(os.environ["T_EXPIRY"]).read().strip(), "expirationEpoch": int(open(os.environ["T_EXPIRY"]).read())}))\n`,
+  );
+  writeFileSync(
+    join(bin, "xcrun"),
+    `#!/bin/bash\necho "xcrun $*" >> "$T_CALLS"\n[ "$T_DEVICE" = up ]\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "xcodebuild"),
+    `#!/bin/bash
+echo "xcodebuild $* pwd=$PWD" >> "$T_CALLS"
+grep -q "PRODUCT_BUNDLE_IDENTIFIER = sh.paseo.rs;" R.xcodeproj/project.pbxproj || exit 3
+grep -q "DEVELOPMENT_TEAM = 82HNL64J77;" R.xcodeproj/project.pbxproj || exit 3
+if [ "$T_ACCOUNT" = none ]; then echo "error: No Accounts: Add a new account in Accounts settings."; exit 65; fi
+echo $(( $(date +%s) + 600000 )) > "$T_EXPIRY"
+`,
+    { mode: 0o755 },
+  );
+  const run = (device, account) => {
+    writeFileSync(expiry, String(Math.floor(Date.now() / 1000) + 3600));
+    writeFileSync(calls, "");
+    return spawnSync("bash", [signer.pathname, "renew-profile", "A"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: home,
+        TMPDIR: root,
+        PATH: `${bin}:${process.env.PATH}`,
+        RS_CI_PROFILE_FINDER: finder,
+        T_EXPIRY: expiry,
+        T_CALLS: calls,
+        T_DEVICE: device,
+        T_ACCOUNT: account,
+      },
+    });
+  };
+  try {
+    for (const [device, destination] of [
+      ["up", "-destination id=00008110-00163D522E13601E"],
+      ["down", "-destination generic/platform=iOS"],
+    ]) {
+      const result = run(device, "ok");
+      assert.equal(result.status, 0, result.stderr);
+      const log = readFileSync(calls, "utf8");
+      assert.ok(log.includes(destination), log);
+      assert.ok(log.includes("-allowProvisioningUpdates -allowProvisioningDeviceRegistration"), log);
+      assert.match(result.stdout, /renewed: u-\d+/);
+      assert.deepEqual(
+        readdirSync(root).filter((name) => name.startsWith("paseo-rs-profile.")),
+        [],
+      );
+    }
+    const failed = run("down", "none");
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /no usable Apple ID.*Settings > Accounts/);
+    assert.match(failed.stderr, /could not refresh the profile for sh\.paseo\.rs/);
+    assert.deepEqual(
+      readdirSync(root).filter((name) => name.startsWith("paseo-rs-profile.")),
+      [],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
