@@ -106,44 +106,79 @@ EOF
 EOF
 }
 
-# Xcode renews a development profile when it builds any app with that bundle ID for the team.
+# Xcode renews a development profile when it builds an app with that bundle ID for the team,
+# but automatic signing reuses any valid installed profile. Move the current profiles for the
+# bundle aside first so Xcode must fetch a fresh one; put them back if no later one appears.
 # Prefer the cabled device; the M2 can see iFirst even when it is attached to the M1. Without
 # it, a generic iOS build still renews the profile with every device registered to the team.
+# Summary lines go to $LOG; raw xcodebuild output goes to $XCODE_LOG (previous run kept as .1).
+XCODE_LOG="$HOME/.ios-xfer/profile-renew-xcodebuild.log"
+rlog() { log "$*"; mkdir -p "$(dirname "$LOG")"; log "$*" >> "$LOG"; }
 renew_profile() {
-  local slot=$1 bundle dir destination status=0
+  local slot=$1 bundle dir destination status=0 old old_uuid old_expiry backup found path n=0 new new_uuid new_expiry
   bundle=$(bundle_id "$slot")
+  mkdir -p "$(dirname "$LOG")"
+  # Keep the summary log small; older runs once wrote raw xcodebuild output here.
+  if [[ -f "$LOG" ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv "$LOG" "$LOG.old"; fi
+  old=$(profile_for_slot "$slot" 2>/dev/null || true)
+  old_uuid=none; old_expiry=0
+  if [[ -n "$old" ]]; then
+    old_uuid=$(profile="$old" profile_field uuid); old_expiry=$(profile="$old" profile_field expirationEpoch)
+  fi
   dir=$(mktemp -d "${TMPDIR:-/tmp}/paseo-rs-profile.XXXXXX")
   write_renewal_project "$dir" "$bundle"
   if DEVELOPER_DIR="$DEVELOPER_DIR" xcrun devicectl device info details --device "$UDID_IFIRST" >/dev/null 2>&1; then
     destination="id=$UDID_IFIRST"
   else
-    log "iFirst ($UDID_IFIRST) is not reachable; renewing with a generic iOS destination"
+    rlog "iFirst ($UDID_IFIRST) is not reachable; renewing with a generic iOS destination"
     destination="generic/platform=iOS"
   fi
   if [[ "$DRY_RUN" = 1 ]]; then
-    log "DRY RUN: would build $dir/R.xcodeproj ($bundle, team $TEAM_ID) for $destination"
+    log "DRY RUN: would move profile $old_uuid aside and build $dir/R.xcodeproj ($bundle, team $TEAM_ID) for $destination"
     rm -rf "$dir"
     return 0
   fi
-  log "renewing profile for $bundle with a throwaway project, destination $destination"
-  mkdir -p "$(dirname "$LOG")"
+  backup="$HOME/.ios-xfer/profile-backup/$bundle.$(date +%Y%m%d%H%M%S).$$"
+  mkdir -p "$backup"
+  while (( n < 20 )) && found=$(profile_for_slot "$slot" 2>/dev/null) && [[ -n "$found" ]]; do
+    path=$(profile="$found" profile_field path)
+    mv "$path" "$backup/" || break
+    printf '%s\n' "$path" >> "$backup/origins"
+    n=$((n + 1))
+  done
+  rlog "renewing $bundle: moved $n profile(s) (current $old_uuid, expires $(date -r "$old_expiry" '+%F %T %Z' 2>/dev/null || echo "$old_expiry")) to $backup; building throwaway project for $destination"
+  [[ -f "$XCODE_LOG" ]] && mv "$XCODE_LOG" "$XCODE_LOG.1"
   (cd "$dir" && DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -project R.xcodeproj -scheme R \
     -configuration Debug -destination "$destination" -derivedDataPath "$dir/dd" \
-    -allowProvisioningUpdates -allowProvisioningDeviceRegistration build) >>"$LOG" 2>&1 || status=$?
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration build) >"$XCODE_LOG" 2>&1 || status=$?
   rm -rf "$dir"
-  if (( status != 0 )); then
-    tail -40 "$LOG" >&2
-    if tail -200 "$LOG" | grep -Eqi 'no account|sign in with your apple id|no accounts|account.*(expired|not signed)'; then
-      echo "Xcode on this Mac has no usable Apple ID for team $TEAM_ID. In the M2 GUI session open $DEVELOPER_DIR, Settings > Accounts, sign in to the Apple ID for team $TEAM_ID, then rerun: $0 renew-profile $slot" >&2
-    fi
-    echo "Xcode could not refresh the profile for $bundle (log: $LOG)" >&2
-    return 1
+  new=$(profile_for_slot "$slot" 2>/dev/null || true)
+  new_uuid=none; new_expiry=0
+  if [[ -n "$new" ]]; then
+    new_uuid=$(profile="$new" profile_field uuid); new_expiry=$(profile="$new" profile_field expirationEpoch)
   fi
+  if (( status == 0 && new_expiry > old_expiry )); then
+    rlog "renewed $bundle: $old_uuid (expires $old_expiry) -> $new_uuid (expires $(date -r "$new_expiry" '+%F %T %Z' 2>/dev/null || echo "$new_expiry"), epoch $new_expiry); backup kept in $backup"
+    return 0
+  fi
+  if [[ -f "$backup/origins" ]]; then
+    while IFS= read -r path; do mv "$backup/$(basename "$path")" "$path"; done < "$backup/origins"
+    rm -f "$backup/origins"
+  fi
+  rmdir "$backup" 2>/dev/null || true
+  tail -40 "$XCODE_LOG" >&2
+  if (( status != 0 )) && grep -Eqi 'no account|sign in with your apple id|no accounts|account.*(expired|not signed)' "$XCODE_LOG"; then
+    echo "Xcode on this Mac has no usable Apple ID for team $TEAM_ID. In the M2 GUI session open $DEVELOPER_DIR, Settings > Accounts, sign in to the Apple ID for team $TEAM_ID, then rerun: $0 renew-profile $slot" >&2
+  fi
+  rlog "renewal of $bundle FAILED (xcodebuild exit $status, newest profile $new_uuid expires $new_expiry, not later than $old_expiry); restored $old_uuid. xcodebuild output: $XCODE_LOG"
+  echo "Xcode could not refresh the profile for $bundle (log: $LOG)" >&2
+  return 1
 }
 
-# Sets profile and profile_uuid for the slot, renewing first when fewer than 48 hours remain.
+# Sets profile and profile_uuid for the slot, renewing first when fewer than 48 hours remain
+# (or always, with force=1).
 renew_profile_if_needed() {
-  local slot=$1 expiry
+  local slot=$1 force=${2:-0} expiry
   profile=$(profile_for_slot "$slot" 2>/dev/null || true)
   if [[ -z "$profile" ]]; then
     echo "no iOS development profile covers $(bundle_id "$slot") and iFirst. Register that bundle ID and create/install a team profile containing iFirst's UDID." >&2
@@ -151,16 +186,15 @@ renew_profile_if_needed() {
   fi
   expiry=$(profile_field expirationEpoch)
   profile_uuid=$(profile_field uuid)
-  if (( expiry >= $(date +%s) + 172800 )); then return 0; fi
-  log "profile $profile_uuid for $(bundle_id "$slot") expires within 48 hours; refreshing it"
+  if [[ "$force" != 1 ]] && (( expiry >= $(date +%s) + 172800 )); then return 0; fi
+  [[ "$force" = 1 ]] || rlog "profile $profile_uuid for $(bundle_id "$slot") expires within 48 hours; refreshing it"
   renew_profile "$slot" || exit 1
   [[ "$DRY_RUN" != 1 ]] || return 0
   profile=$(profile_for_slot "$slot" 2>/dev/null || true)
   if [[ -z "$profile" ]]; then echo "refreshed profile for $(bundle_id "$slot") was not found" >&2; exit 1; fi
   expiry=$(profile_field expirationEpoch)
   profile_uuid=$(profile_field uuid)
-  if (( expiry < $(date +%s) + 172800 )); then echo "refreshed profile $profile_uuid still expires within 48 hours" >&2; exit 1; fi
-  log "profile for $(bundle_id "$slot") renewed: $profile_uuid"
+  if (( expiry < $(date +%s) + 172800 )); then rlog "refreshed profile $profile_uuid still expires within 48 hours"; echo "refreshed profile $profile_uuid still expires within 48 hours" >&2; exit 1; fi
 }
 
 case "$COMMAND" in
@@ -258,13 +292,10 @@ EOF
     slot=${2:-A}
     is_slot "$slot" || { echo "usage: $0 renew-profile <A|B> [--dry-run] [--force]" >&2; exit 2; }
     [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
-    if [[ " $* " = *" --force "* ]]; then
-      renew_profile "$slot" || exit 1
-      [[ "$DRY_RUN" = 1 ]] || { renew_profile_if_needed "$slot"; log "profile for $(bundle_id "$slot"): $profile_uuid"; }
-    else
-      renew_profile_if_needed "$slot"
-      log "profile for $(bundle_id "$slot"): $profile_uuid"
-    fi
+    force=0
+    [[ " $* " = *" --force "* ]] && force=1
+    renew_profile_if_needed "$slot" "$force"
+    log "profile for $(bundle_id "$slot"): $profile_uuid"
     ;;
   mark-good)
     slot=${2:-}

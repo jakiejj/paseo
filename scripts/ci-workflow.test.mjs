@@ -1929,40 +1929,54 @@ bash "$1" m1 run
   }
 });
 
-test("M2 renews an expiring iOS profile with a throwaway project, without iFirst if needed", () => {
+test("M2 renews an iOS profile with a throwaway project and restores it when none appears", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-ios-renew-"));
   const signer = new URL("scripts/ci/rs-ios-sign-m2.sh", repoRoot);
   const bin = join(root, "bin");
   const home = join(root, "home");
-  const expiry = join(root, "expiry");
+  const profiles = join(root, "profiles");
   const calls = join(root, "calls");
   mkdirSync(bin);
   mkdirSync(home);
+  // Each profile file holds its expiry epoch; the stub finder returns the latest one.
   const finder = join(root, "finder.py");
   writeFileSync(
     finder,
-    `import json, os\nprint(json.dumps({"uuid": "u-" + open(os.environ["T_EXPIRY"]).read().strip(), "expirationEpoch": int(open(os.environ["T_EXPIRY"]).read())}))\n`,
+    `import glob, json, os, sys
+items = [(int(open(p).read()), p) for p in glob.glob(os.path.join(os.environ["T_PROFILES"], "*.mobileprovision"))]
+if not items: sys.exit(1)
+e, p = max(items)
+print(json.dumps({"uuid": os.path.basename(p).split(".")[0], "expirationEpoch": e, "path": p}))
+`,
   );
   writeFileSync(
     join(bin, "xcrun"),
     `#!/bin/bash\necho "xcrun $*" >> "$T_CALLS"\n[ "$T_DEVICE" = up ]\n`,
     { mode: 0o755 },
   );
+  // ok: a fresh profile appears; reuse: Xcode succeeds without fetching; none: no Apple ID.
   writeFileSync(
     join(bin, "xcodebuild"),
     `#!/bin/bash
 echo "xcodebuild $* pwd=$PWD" >> "$T_CALLS"
 grep -q "PRODUCT_BUNDLE_IDENTIFIER = sh.paseo.rs;" R.xcodeproj/project.pbxproj || exit 3
 grep -q "DEVELOPMENT_TEAM = 82HNL64J77;" R.xcodeproj/project.pbxproj || exit 3
-if [ "$T_ACCOUNT" = none ]; then echo "error: No Accounts: Add a new account in Accounts settings."; exit 65; fi
-echo $(( $(date +%s) + 600000 )) > "$T_EXPIRY"
+ls "$T_PROFILES" | grep -q . && { echo "old profile was not moved aside"; exit 4; }
+case "$T_ACCOUNT" in
+  none) echo "error: No Accounts: Add a new account in Accounts settings."; exit 65 ;;
+  ok) echo $(( $(date +%s) + 600000 )) > "$T_PROFILES/fresh.mobileprovision" ;;
+esac
+echo "BUILD SUCCEEDED"
 `,
     { mode: 0o755 },
   );
-  const run = (device, account) => {
-    writeFileSync(expiry, String(Math.floor(Date.now() / 1000) + 3600));
+  const now = Math.floor(Date.now() / 1000);
+  const run = (args, device, account, oldExpiry) => {
+    rmSync(profiles, { recursive: true, force: true });
+    mkdirSync(profiles);
+    writeFileSync(join(profiles, "old.mobileprovision"), String(oldExpiry));
     writeFileSync(calls, "");
-    return spawnSync("bash", [signer.pathname, "renew-profile", "A"], {
+    return spawnSync("bash", [signer.pathname, "renew-profile", "A", ...args], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -1970,37 +1984,46 @@ echo $(( $(date +%s) + 600000 )) > "$T_EXPIRY"
         TMPDIR: root,
         PATH: `${bin}:${process.env.PATH}`,
         RS_CI_PROFILE_FINDER: finder,
-        T_EXPIRY: expiry,
+        T_PROFILES: profiles,
         T_CALLS: calls,
         T_DEVICE: device,
         T_ACCOUNT: account,
       },
     });
   };
+  const summary = join(home, ".ios-xfer/profile-renew.log");
+  const leftovers = () => readdirSync(root).filter((name) => name.startsWith("paseo-rs-profile."));
   try {
-    for (const [device, destination] of [
-      ["up", "-destination id=00008110-00163D522E13601E"],
-      ["down", "-destination generic/platform=iOS"],
+    for (const [args, device, oldExpiry, destination] of [
+      [[], "up", now + 3600, "-destination id=00008110-00163D522E13601E"],
+      [["--force"], "down", now + 500000, "-destination generic/platform=iOS"],
     ]) {
-      const result = run(device, "ok");
+      const result = run(args, device, "ok", oldExpiry);
       assert.equal(result.status, 0, result.stderr);
       const log = readFileSync(calls, "utf8");
       assert.ok(log.includes(destination), log);
       assert.ok(log.includes("-allowProvisioningUpdates -allowProvisioningDeviceRegistration"), log);
-      assert.match(result.stdout, /renewed: u-\d+/);
-      assert.deepEqual(
-        readdirSync(root).filter((name) => name.startsWith("paseo-rs-profile.")),
-        [],
+      assert.deepEqual(readdirSync(profiles), ["fresh.mobileprovision"]);
+      assert.match(readFileSync(summary, "utf8"), /renewed sh\.paseo\.rs: old \(expires \d+\) -> fresh/);
+      assert.doesNotMatch(readFileSync(summary, "utf8"), /BUILD SUCCEEDED/);
+      assert.match(
+        readFileSync(join(home, ".ios-xfer/profile-renew-xcodebuild.log"), "utf8"),
+        /BUILD SUCCEEDED/,
       );
+      assert.deepEqual(leftovers(), []);
     }
-    const failed = run("down", "none");
+    // A valid profile with no newer replacement is put back where it was.
+    const reused = run(["--force"], "up", "reuse", now + 500000);
+    assert.equal(reused.status, 1);
+    assert.deepEqual(readdirSync(profiles), ["old.mobileprovision"]);
+    assert.match(readFileSync(summary, "utf8"), /renewal of sh\.paseo\.rs FAILED.*restored old/);
+
+    const failed = run([], "down", "none", now + 3600);
     assert.equal(failed.status, 1);
+    assert.deepEqual(readdirSync(profiles), ["old.mobileprovision"]);
     assert.match(failed.stderr, /no usable Apple ID.*Settings > Accounts/);
     assert.match(failed.stderr, /could not refresh the profile for sh\.paseo\.rs/);
-    assert.deepEqual(
-      readdirSync(root).filter((name) => name.startsWith("paseo-rs-profile.")),
-      [],
-    );
+    assert.deepEqual(leftovers(), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
