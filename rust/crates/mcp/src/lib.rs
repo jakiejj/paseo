@@ -310,6 +310,11 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
     if method == "agent.wait" {
         cap_wait(&mut args);
     }
+    if method == "terminal.input"
+        && let Some(Value::String(data)) = args.get_mut("data")
+    {
+        *data = decode_terminal_escapes(data);
+    }
     Ok(
         match ctx.call(caller, host.as_deref(), &method, args).await {
             Ok(v) => {
@@ -325,6 +330,48 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
             }
         },
     )
+}
+
+/// Decode the escapes `terminal_input` documents for models, which write `\r`
+/// as two characters: `\r`, `\n`, `\t`, `\\`, `\xHH` and `\uHHHH`. A
+/// backslash before anything else stays as typed. Only the MCP tool decodes:
+/// clients send keystrokes through `terminal.input` as raw bytes, where `\r`
+/// typed in a shell must stay `\r`.
+fn decode_terminal_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let hex = |n: usize| {
+            after
+                .get(1..1 + n)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .and_then(char::from_u32)
+        };
+        let (c, used) = match after.chars().next() {
+            Some('r') => (Some('\r'), 1),
+            Some('n') => (Some('\n'), 1),
+            Some('t') => (Some('\t'), 1),
+            Some('\\') => (Some('\\'), 1),
+            Some('x') => (hex(2), 3),
+            Some('u') => (hex(4), 5),
+            _ => (None, 0),
+        };
+        match c {
+            Some(c) => {
+                out.push(c);
+                rest = &after[used..];
+            }
+            None => {
+                out.push('\\');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Clamp `timeout_ms` to [`MAX_WAIT_MS`], filling it in when missing so the
@@ -397,6 +444,30 @@ mod tests {
         // A method with its own `host` field keeps it as is.
         let own = json!({"type": "object", "properties": {"host": {"type": "integer"}}});
         assert_eq!(tool_schema(&own)["properties"]["host"]["type"], "integer");
+    }
+
+    #[test]
+    fn terminal_input_escapes() {
+        let cases = [
+            (r"ls\r", "ls\r"),
+            (r"a\nb", "a\nb"),
+            (r"\t", "\t"),
+            (r"\u0003", "\u{3}"),
+            (r"\u000d", "\r"),
+            (r"\x0d", "\r"),
+            (r"\x1b[A", "\u{1b}[A"),
+            (r"C:\\dir", r"C:\dir"),
+            (r"\\r", r"\r"),
+            // Plain text, and a backslash before anything else, stays as typed.
+            ("hello world", "hello world"),
+            (r"grep -E 'a\|b' \d \w", r"grep -E 'a\|b' \d \w"),
+            (r"\xZZ \u12 \u{41} \", r"\xZZ \u12 \u{41} \"),
+            // A control character that already arrived decoded stays one.
+            ("ls\r", "ls\r"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(decode_terminal_escapes(input), want, "{input:?}");
+        }
     }
 
     #[test]
