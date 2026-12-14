@@ -2012,6 +2012,13 @@ echo "BUILD SUCCEEDED"
       );
       assert.deepEqual(leftovers(), []);
     }
+    // The daily check leaves a profile with more than 48 hours alone and says so.
+    const idle = run([], "up", "ok", now + 500000);
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.equal(readFileSync(calls, "utf8"), "");
+    assert.deepEqual(readdirSync(profiles), ["old.mobileprovision"]);
+    assert.match(readFileSync(summary, "utf8"), /no renewal needed for sh\.paseo\.rs: old expires/);
+
     // A valid profile with no newer replacement is put back where it was.
     const reused = run(["--force"], "up", "reuse", now + 500000);
     assert.equal(reused.status, 1);
@@ -2027,4 +2034,19 @@ echo "BUILD SUCCEEDED"
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("M2 installs a daily slot A profile check in the Aqua session without --force", () => {
+  const plist = readFileSync(new URL("scripts/ci/sh.paseo.rs.ios-profile-m2.plist", repoRoot), "utf8");
+  const args = [...plist.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]);
+  assert.ok(args.includes("__HOME__/.local/bin/paseo-rs-ios-sign-m2"));
+  assert.ok(args.includes("renew-profile") && args.includes("A"));
+  assert.ok(!plist.includes("--force") && !args.includes("B"));
+  assert.match(plist, /<key>LimitLoadToSessionType<\/key><string>Aqua<\/string>/);
+  assert.match(plist, /<key>StartCalendarInterval<\/key>\s*<dict>\s*<key>Hour<\/key>/);
+  assert.doesNotMatch(plist, /StartInterval|RunAtLoad/);
+  const install = readFileSync(new URL("scripts/ci/install.sh", repoRoot), "utf8");
+  const m2 = install.slice(install.indexOf("  m2)"), install.indexOf("  m1)"));
+  assert.match(m2, /sh\.paseo\.rs\.ios-profile-m2\.plist/);
+  assert.match(m2, /launchctl bootstrap "gui\/\$\(id -u\)" "\$PROFILE_PLIST"/);
 });

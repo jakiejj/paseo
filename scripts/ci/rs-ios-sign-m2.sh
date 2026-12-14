@@ -295,8 +295,13 @@ EOF
     [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
     force=0
     [[ " $* " = *" --force "* ]] && force=1
+    before=$(profile_for_slot "$slot" 2>/dev/null || true)
     renew_profile_if_needed "$slot" "$force"
-    log "profile for $(bundle_id "$slot"): $profile_uuid"
+    if [[ "$force" != 1 && "$profile" = "$before" ]]; then
+      rlog "no renewal needed for $(bundle_id "$slot"): $profile_uuid expires $(date -r "$(profile_field expirationEpoch)" '+%F %T %Z' 2>/dev/null || profile_field expirationEpoch)"
+    else
+      log "profile for $(bundle_id "$slot"): $profile_uuid"
+    fi
     ;;
   mark-good)
     slot=${2:-}
