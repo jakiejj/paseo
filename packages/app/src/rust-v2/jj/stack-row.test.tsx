@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Change } from "../wire";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { StackRow } from "./stack-row";
 
 vi.mock("react-i18next", () => ({
@@ -53,8 +54,9 @@ function change(overrides: Partial<Change> = {}): Change {
 
 const ROW = "jj-stack-row-wprnvpnzzooylvwuuvuwvqkzkmrzsrxt";
 
+// The row's menu registers keys while open, which needs the app's registries.
 function render(element: React.ReactElement) {
-  act(() => root?.render(element));
+  act(() => root?.render(<CoreRegistriesProvider>{element}</CoreRegistriesProvider>));
 }
 
 function byTestId(id: string): HTMLElement | null {

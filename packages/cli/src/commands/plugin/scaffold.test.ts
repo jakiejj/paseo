@@ -184,6 +184,7 @@ export async function hashFile(filePath: string) {
     },
   );
 
+  // FORK(test-timeouts): a full tsc run; 20s is too tight on a loaded 4-core host.
   it("typechecks client and server Paseo API access", async () => {
     const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
     directories.push(parent);
@@ -335,8 +336,9 @@ export default function contribute(server: PluginServerContext) {
     ]);
 
     await expect(typecheckPlugin(directory)).resolves.toBeUndefined();
-  }, 20_000);
+  }, 120_000);
 
+  // FORK(test-timeouts): a full tsc run; 20s is too tight on a loaded 4-core host.
   it("reports TypeScript errors for the old composer pill shape and cleanup", async () => {
     const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
     directories.push(parent);
@@ -368,7 +370,7 @@ export default function contribute(client: PluginClientContext) {
     );
     await expect(check).rejects.toThrow("Property 'button' is missing");
     await expect(check).rejects.toThrow("has no call signatures");
-  }, 20_000);
+  }, 120_000);
 
   it("refuses to write into a non-empty directory", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-scaffold-"));

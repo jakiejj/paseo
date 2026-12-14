@@ -9,6 +9,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hostClient = vi.hoisted(() => ({ invokePluginRpc: async () => null }));
 const selectedHost = vi.hoisted(() => ({ client: null as DaemonClient | null }));
+// FORK(host-display-names): host names read the local daemon id and the cluster's host list
+// through React Query; these renders have no QueryClient, so neither is known.
+vi.mock("@/hooks/use-is-local-daemon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-is-local-daemon")>()),
+  useLocalDaemonServerId: () => null,
+}));
+vi.mock("@/rust-v2/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/rust-v2/hooks")>()),
+  useClusterHosts: () => ({ data: undefined }),
+}));
 vi.mock("@/runtime/host-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/runtime/host-runtime")>()),
   useHostRuntimeClient: () => selectedHost.client ?? (hostClient as unknown as DaemonClient),

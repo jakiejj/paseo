@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AgentTracks } from "./agent-tracks";
 import { PaneProvider, type PaneContextValue } from "./pane-context";
 
@@ -143,16 +144,19 @@ describe("AgentTracks on the Rust daemon", () => {
     await act(async () => {
       root?.render(
         <QueryClientProvider client={queryClient}>
-          <ToastApiProvider api={TOAST_API}>
-            <PaneProvider value={PANE}>
-              <AgentTracks
-                serverId={SERVER_ID}
-                workspaceId="wsp_1"
-                agentId={AGENT_ID}
-                parentAddress={null}
-              />
-            </PaneProvider>
-          </ToastApiProvider>
+          {/* The track row's menu registers keys while open, which needs the app's registries. */}
+          <CoreRegistriesProvider>
+            <ToastApiProvider api={TOAST_API}>
+              <PaneProvider value={PANE}>
+                <AgentTracks
+                  serverId={SERVER_ID}
+                  workspaceId="wsp_1"
+                  agentId={AGENT_ID}
+                  parentAddress={null}
+                />
+              </PaneProvider>
+            </ToastApiProvider>
+          </CoreRegistriesProvider>
         </QueryClientProvider>,
       );
     });

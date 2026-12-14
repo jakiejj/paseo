@@ -30,6 +30,17 @@ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 
+// FORK(host-display-names): host names read the local daemon id and the cluster's host list
+// through React Query; most of these renders have no QueryClient, so neither is known.
+vi.mock("@/hooks/use-is-local-daemon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-is-local-daemon")>()),
+  useLocalDaemonServerId: () => null,
+}));
+vi.mock("@/rust-v2/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/rust-v2/hooks")>()),
+  useClusterHosts: () => ({ data: undefined }),
+}));
+
 void i18n;
 registerPanel(pluginPanelRegistration);
 registerPanel(filePanelRegistration);

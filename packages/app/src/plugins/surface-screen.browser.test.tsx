@@ -21,6 +21,17 @@ import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 
+// FORK(host-display-names): host names read the local daemon id and the cluster's host list
+// through React Query; these renders have no QueryClient, so neither is known.
+vi.mock("@/hooks/use-is-local-daemon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-is-local-daemon")>()),
+  useLocalDaemonServerId: () => null,
+}));
+vi.mock("@/rust-v2/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/rust-v2/hooks")>()),
+  useClusterHosts: () => ({ data: undefined }),
+}));
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
 

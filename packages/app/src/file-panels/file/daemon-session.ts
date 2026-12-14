@@ -20,7 +20,6 @@ import {
   type WorkspaceFileCache,
 } from "@/attachments/workspace-file-cache";
 import type { FileKind, FileObservation, FileSession } from "./handle";
-import { createFilePreviewUrl } from "./preview-url";
 
 export interface DaemonFileFeatures {
   // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.

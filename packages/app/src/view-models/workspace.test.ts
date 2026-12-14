@@ -6,7 +6,7 @@ import type {
   WireTerminal,
   WireWorkspace,
 } from "@/subscriptions/wire";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { workspaceLandingTab, toWorkspaceDirectory, workspaceStatus } from "./workspace";
 
 const project: WireProject = {
@@ -280,7 +280,7 @@ describe("cross-host project grouping", () => {
     expect(bakery.projects.get("p-bakery")?.projectKey).toBe("remote:github.com/acme/repo");
     expect(bakery.projects.get("p-notes")?.projectKey).toBe("p-notes");
 
-    const grouped = buildWorkspaceStructureProjects({
+    const grouped = buildWorkspaceStructure({
       sessions: [
         {
           serverId: "bakery",
@@ -293,7 +293,7 @@ describe("cross-host project grouping", () => {
           workspaces: m2max.workspaces.values(),
         },
       ],
-    });
+    }).projects;
     const repo = grouped.find((p) => p.projectKey === "remote:github.com/acme/repo");
     expect(repo?.hosts.map((h) => [h.serverId, h.projectId])).toEqual([
       ["bakery", "p-bakery"],
@@ -336,7 +336,7 @@ describe("cross-host project grouping", () => {
         root_commit: "def456",
       },
     ]);
-    const grouped = buildWorkspaceStructureProjects({
+    const grouped = buildWorkspaceStructure({
       sessions: [
         {
           serverId: "bakery",
@@ -349,7 +349,7 @@ describe("cross-host project grouping", () => {
           workspaces: m2max.workspaces.values(),
         },
       ],
-    });
+    }).projects;
     expect(grouped).toHaveLength(2);
     const paseo = grouped.find((p) => p.projectKey === "root:abc123");
     expect(paseo?.hosts.map((h) => [h.serverId, h.projectId])).toEqual([

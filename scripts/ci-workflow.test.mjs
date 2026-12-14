@@ -202,7 +202,9 @@ test("published npm packages declare and ship the repository license", () => {
       return [manifest.name, { directory, manifest }];
     }),
   );
-  const licenses = packed.map(({ name, files }) => ({
+  // npm 12 keys the report by package name; older npm returns an array.
+  const packs = Array.isArray(packed) ? packed : Object.values(packed);
+  const licenses = packs.map(({ name, files }) => ({
     name,
     license: manifests.get(name).manifest.license,
     files: files.filter((file) => file.path === "LICENSE").map((file) => file.path),
@@ -216,7 +218,7 @@ test("published npm packages declare and ship the repository license", () => {
     })),
   );
   const repositoryLicense = readFileSync(new URL("LICENSE", repoRoot), "utf8");
-  for (const { name } of packed) {
+  for (const { name } of packs) {
     const { directory } = manifests.get(name);
     assert.equal(readFileSync(new URL("LICENSE", directory), "utf8"), repositoryLicense, name);
   }
@@ -455,6 +457,29 @@ test("Docker image installs the daemon closure traced from the lockfile tree", (
   assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
 });
 
+test("Docker checks build every published platform on a native runner without publishing", () => {
+  const source = readFileSync(dockerWorkflowPath, "utf8");
+  const jobs = jobBlocks(source);
+  const build = jobs.get("build").join("\n");
+  const publish = jobs.get("publish").join("\n");
+  const platforms = /^  PLATFORMS: (.+)$/m.exec(source)[1].split(",");
+  const targets = [...build.matchAll(/- platform: (\S+)\s+runner: (\S+)/g)];
+  assert.deepEqual(
+    targets.map(([, platform]) => platform),
+    platforms,
+  );
+  for (const [, platform, runner] of targets) {
+    assert.equal(runner.endsWith("-arm"), platform === "linux/arm64");
+  }
+  assert.match(build, /runs-on: \$\{\{ matrix.runner \}\}/);
+  assert.match(build, /platforms: \$\{\{ matrix.platform \}\}/);
+  assert.match(build, /fail-fast: false/);
+  assert.match(build, /push: false/);
+  assert.doesNotMatch(build, /setup-qemu|packages: write|push: true/);
+  assert.match(publish, /platforms: \$\{\{ env.PLATFORMS \}\}/);
+  assert.match(publish, /push: true/);
+});
+
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
@@ -637,7 +662,8 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
+  // FORK(rs-ci): the fork adds a `rust` job.
+  assert.equal(jobs.size, 25);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(

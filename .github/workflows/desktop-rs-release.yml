@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
           sparse-checkout: scripts
@@ -83,13 +83,13 @@ jobs:
       contents: write
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
           fetch-depth: 0
 
       - name: Checkout pinned ET SDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: jakiejj/et-tunnel-sdk
           ref: ${{ env.ET_TUNNEL_SDK_REV }}
@@ -102,7 +102,7 @@ jobs:
       - name: Set desktop package version from tag
         run: node -e 'const fs=require("node:fs"); const p="packages/desktop/package.json"; const pkg=JSON.parse(fs.readFileSync(p,"utf8")); pkg.version=process.env.DESKTOP_VERSION; fs.writeFileSync(p,`${JSON.stringify(pkg,null,2)}\n`);'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -115,7 +115,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build Paseo RS Linux packages
         run: |
@@ -139,7 +139,7 @@ jobs:
           cp "packages/desktop/release-rs/${RELEASE_CHANNEL}-linux.yml" update-manifests/
 
       - name: Upload Linux desktop update manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rs-desktop-manifest-${{ matrix.target }}
           path: update-manifests
@@ -151,7 +151,7 @@ jobs:
           cp rust/target/release/paseo "update-binaries/${{ matrix.target }}/paseo"
 
       - name: Upload Linux update binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rs-update-${{ matrix.target }}
           path: update-binaries
@@ -175,13 +175,13 @@ jobs:
       contents: write
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
           fetch-depth: 0
 
       - name: Checkout pinned ET SDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: jakiejj/et-tunnel-sdk
           ref: ${{ env.ET_TUNNEL_SDK_REV }}
@@ -194,7 +194,7 @@ jobs:
       - name: Set desktop package version from tag
         run: node -e 'const fs=require("node:fs"); const p="packages/desktop/package.json"; const pkg=JSON.parse(fs.readFileSync(p,"utf8")); pkg.version=process.env.DESKTOP_VERSION; fs.writeFileSync(p,`${JSON.stringify(pkg,null,2)}\n`);'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -207,7 +207,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Require Apple Developer signing secrets
         env:
@@ -250,7 +250,7 @@ jobs:
           cp "packages/desktop/release-rs/${RELEASE_CHANNEL}-mac.yml" update-manifests/
 
       - name: Upload macOS desktop update manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rs-desktop-manifest-aarch64-apple-darwin
           path: update-manifests
@@ -260,7 +260,7 @@ jobs:
         run: test -x update-binaries/aarch64-apple-darwin/paseo
 
       - name: Upload macOS update binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rs-update-aarch64-apple-darwin
           path: update-binaries
@@ -283,11 +283,11 @@ jobs:
       contents: write
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -304,14 +304,14 @@ jobs:
 
       - name: Download target binaries
         if: ${{ vars.PASEO_RS_UPDATE_PUBLIC_KEY != '' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rs-update-*
           path: update-binaries
           merge-multiple: true
 
       - name: Download desktop update manifests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rs-desktop-manifest-*
           path: desktop-update-manifests

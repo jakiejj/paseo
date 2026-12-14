@@ -126,7 +126,11 @@ import {
 import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
+import {
+  type AppReleaseChannel,
+  installAppUpdateOnQuit,
+  startAppUpdatePacing,
+} from "./features/auto-updater.js";
 import { isRustDesktopDaemon } from "./daemon/daemon-flavor.js";
 import {
   createRustDaemonCommandHandlers,
@@ -1372,7 +1376,7 @@ const quitLifecycle = createQuitLifecycle({
     }),
   installAppUpdateOnQuit: async (signal) => {
     if (isRustDesktopDaemon) return false;
-    let releaseChannel: "stable" | "beta" = "stable";
+    let releaseChannel: AppReleaseChannel = "stable";
     try {
       releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;
     } catch (error) {

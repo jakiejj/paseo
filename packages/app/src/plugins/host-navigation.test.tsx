@@ -12,6 +12,7 @@ vi.mock("@/utils/navigate-to-agent", () => ({
 }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   navigateToWorkspace: vi.fn(),
+  navigateToLastWorkspace: vi.fn(),
 }));
 
 const navigateToAgentMock = vi.mocked(navigateToAgent);

@@ -133,14 +133,17 @@ function groupByProject(
 ): SidebarSectionGroup[] {
   const groups = new Map<string, SidebarSectionGroup>();
   for (const workspace of workspaces) {
-    const group = groups.get(workspace.projectViewKey) ?? {
-      projectViewKey: workspace.projectViewKey,
+    // Sections are built from project groups, so every row here has a project.
+    const projectViewKey = workspace.projectViewKey;
+    if (projectViewKey === null) continue;
+    const group = groups.get(projectViewKey) ?? {
+      projectViewKey,
       projectAliases: workspace.projectAliases,
-      projectName: projectNames.get(workspace.projectViewKey) ?? workspace.projectName,
+      projectName: projectNames.get(projectViewKey) ?? workspace.projectName ?? projectViewKey,
       workspaces: [],
     };
     group.workspaces.push(workspace);
-    groups.set(workspace.projectViewKey, group);
+    groups.set(projectViewKey, group);
   }
   for (const group of groups.values()) {
     group.workspaces.sort((left, right) =>
