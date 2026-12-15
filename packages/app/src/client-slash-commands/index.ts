@@ -52,12 +52,13 @@ export const SIDE_CHAT_SLASH_COMMAND: ClientSlashCommand = {
   execution: "insert",
 };
 
-/** The question of a `/btw <question>` message, or null when the text is not one. */
+/** An empty question toggles the existing panel. Null leaves the message alone. */
 export function resolveSideChatQuestion(input: {
   text: string;
   hasAttachments: boolean;
 }): string | null {
   if (input.hasAttachments) return null;
+  if (input.text.trim() === "/btw") return "";
   const match = /^\/btw\s+([\s\S]+)$/.exec(input.text.trim());
   const question = match?.[1]?.trim();
   return question ? question : null;

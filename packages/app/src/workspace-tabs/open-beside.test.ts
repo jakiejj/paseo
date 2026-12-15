@@ -17,6 +17,7 @@ import {
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import {
+  toggleSideChatPanel,
   openPreferredWorkspacePreview,
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
@@ -158,6 +159,20 @@ describe("opening beside", () => {
     const sidePaneId = useWorkspaceLayoutStore.getState().sidePaneIdByWorkspace[WORKSPACE_KEY];
     expect(sidePaneId).toEqual(expect.any(String));
     expect(paneIdHolding(tabId)).toBe(sidePaneId);
+  });
+
+  it("toggles the side chat panel without closing its conversations or another agent's panel", () => {
+    const input = { workspaceKey: WORKSPACE_KEY, serverId: "host-a", agentId: "agent-1" };
+    const first = toggleSideChatPanel(input);
+    expect(paneIdHolding(first)).toBe(
+      useWorkspaceLayoutStore.getState().sidePaneIdByWorkspace[WORKSPACE_KEY],
+    );
+    const other = toggleSideChatPanel({ ...input, agentId: "agent-2" });
+    expect(toggleSideChatPanel(input)).toBe(first);
+    expect(toggleSideChatPanel(input)).toBeNull();
+    expect(paneIdHolding(first)).toBeUndefined();
+    expect(paneIdHolding(other)).toBeDefined();
+    expect(toggleSideChatPanel(input)).toBeTruthy();
   });
 
   it("opens an agent's side chat in the side pane, and a second open reuses its tab", () => {

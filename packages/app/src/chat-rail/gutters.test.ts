@@ -1,3 +1,4 @@
+import { chatWidth, toggleChatWidth } from "./width";
 import { describe, expect, it } from "vitest";
 import { CHAT_OUTLINE_GUTTER_INSET } from "@/agent-stream/chat-outline/geometry";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "./gutters";
@@ -74,4 +75,15 @@ describe("native and web chat-rail boundaries", () => {
     expect(WEB_CHAT_COLUMN_RAIL_DATASET).toEqual({ chatRailLane: "true" });
     expect(Object.isFrozen(WEB_CHAT_COLUMN_RAIL_DATASET)).toBe(true);
   });
+});
+
+it("expands just one chat and returns to its configured reading width", () => {
+  const initial = { retained: true };
+  const full = toggleChatWidth(initial, 1200);
+  expect(chatWidth(full, 1200)).toBeUndefined();
+  expect(chatWidth(initial, 1200)).toBe(1200);
+  expect(toggleChatWidth(full, 1200)).toEqual(initial);
+  const narrow = toggleChatWidth(undefined, undefined);
+  expect(chatWidth(narrow, undefined)).toBe(820);
+  expect(chatWidth(toggleChatWidth(narrow, undefined), undefined)).toBeUndefined();
 });

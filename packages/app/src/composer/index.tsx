@@ -1578,12 +1578,13 @@ function ComposerContentImpl({
     (text: string, hasAttachments: boolean): boolean => {
       if (!sideChat.available) return false;
       const question = resolveSideChatQuestion({ text, hasAttachments });
-      if (!question) return false;
+      if (question === null) return false;
       clearDraft("sent");
       replaceUserInput("");
       resetSuppression();
       setSendError(null);
-      sideChat.ask(question);
+      if (question) sideChat.ask(question);
+      else sideChat.toggle();
       return true;
     },
     [clearDraft, replaceUserInput, resetSuppression, sideChat],

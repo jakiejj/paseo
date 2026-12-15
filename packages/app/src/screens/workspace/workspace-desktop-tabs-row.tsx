@@ -16,6 +16,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
+import MessageCircle from "lucide-react-native/icons/message-circle";
 import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
 import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
@@ -96,8 +97,11 @@ import {
 } from "@/components/ui/horizontal-scroll-boundary";
 import { useSessionStore } from "@/stores/session-store";
 import { usePostUnarchiveRevealHold } from "@/screens/workspace/post-unarchive-reveal-holds";
-import { useSettings } from "@/hooks/use-settings";
-import type { WorkspaceTabWidthMode } from "@/screens/workspace/workspace-tab-layout";
+import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
+import { chatWidth, toggleChatWidth } from "@/chat-rail/width";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useRustSideChat } from "@/rust-v2/side-chat";
 
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
@@ -109,7 +113,7 @@ const PANE_SPLIT_ACTIONS_RESERVED_WIDTH =
   PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING * 2 +
   PANE_SPLIT_ACTIONS_OUTER_MARGIN;
 const PANE_MAXIMIZE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + 1;
-const TAB_WIDTH_TOGGLE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + 1;
+const CHAT_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + 1;
 const EXIT_FOCUS_MODE_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false) + SPACING[0.5] * 2 + 1;
 // Chip geometry. `layoutMetrics` measures tabs from these same numbers, so a chip that changes
 // shape without changing them mis-measures and drops the row into the overflow-scroll fallback at
@@ -146,6 +150,7 @@ const ThemedRows2 = withUnistyles(Rows2);
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const ThemedMaximize = withUnistyles(Maximize);
 const ThemedMinimize = withUnistyles(Minimize);
+const ThemedMessageCircle = withUnistyles(MessageCircle);
 const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -285,9 +290,10 @@ function WorkspacePaneToolbarActions({
   onSplitRight,
   onSplitDown,
   onTogglePaneMaximized,
-  showTabWidthToggle,
-  tabWidthFill,
-  onToggleTabWidth,
+  onToggleSideChat,
+  showChatWidthToggle,
+  chatWidthFill,
+  onToggleChatWidth,
 }: {
   panePanelKinds: PanePanelKinds;
   host: PaneHost;
@@ -303,9 +309,10 @@ function WorkspacePaneToolbarActions({
   onSplitRight?: () => void;
   onSplitDown?: () => void;
   onTogglePaneMaximized?: () => void;
-  showTabWidthToggle: boolean;
-  tabWidthFill: boolean;
-  onToggleTabWidth: () => void;
+  onToggleSideChat?: () => void;
+  showChatWidthToggle: boolean;
+  chatWidthFill: boolean;
+  onToggleChatWidth: () => void;
 }) {
   const { t } = useTranslation();
   const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
@@ -328,7 +335,15 @@ function WorkspacePaneToolbarActions({
     [splitDownKeys],
   );
   const maximizeActionVisible = showMaximizeAction && Boolean(onTogglePaneMaximized);
-  if (!showNewTabButton && !splitActionsVisible && !maximizeActionVisible && !showTabWidthToggle)
+  if (
+    ![
+      showNewTabButton,
+      splitActionsVisible,
+      maximizeActionVisible,
+      showChatWidthToggle,
+      onToggleSideChat,
+    ].some(Boolean)
+  )
     return null;
 
   return (
@@ -345,16 +360,25 @@ function WorkspacePaneToolbarActions({
           shortcutKeys={newTabShortcutKeys}
         />
       ) : null}
-      {showTabWidthToggle ? (
+      {onToggleSideChat ? (
+        <ToolbarButton
+          label={t("rustV2.sideChat.title")}
+          testID="workspace-side-chat-toggle"
+          onPress={onToggleSideChat}
+        >
+          <ThemedMessageCircle size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />
+        </ToolbarButton>
+      ) : null}
+      {showChatWidthToggle ? (
         <ToolbarButton
           label={t(
-            tabWidthFill
-              ? "workspace.tabs.actions.capTabWidth"
-              : "workspace.tabs.actions.fillTabRow",
+            chatWidthFill
+              ? "workspace.tabs.actions.capChatWidth"
+              : "workspace.tabs.actions.fillChatWidth",
           )}
-          selected={tabWidthFill}
-          testID="workspace-tab-width-toggle"
-          onPress={onToggleTabWidth}
+          selected={chatWidthFill}
+          testID="workspace-chat-width-toggle"
+          onPress={onToggleChatWidth}
         >
           <ThemedArrowLeftRight size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />
         </ToolbarButton>
@@ -1059,22 +1083,6 @@ export function useWorkspaceNewTabKeyboardAction({
   useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
 }
 
-/**
- * The fill toggle is a desktop pane control. Compact layouts never fill, and the explorer sidebar's
- * rail stays capped so it does not compete with the pane rails for width.
- */
-function useWorkspaceTabWidthToggle(input: { compact: boolean; host: PaneHost }) {
-  const savedWidthMode = useSettings((settings) => settings.workspaceTabWidth);
-  const { updateSettings } = useSettings();
-  const visible = !input.compact && input.host !== "explorer";
-  const fill = visible && savedWidthMode === "fill";
-  const widthMode: WorkspaceTabWidthMode = fill ? "fill" : "capped";
-  const toggle = useCallback(() => {
-    void updateSettings({ workspaceTabWidth: fill ? "capped" : "fill" });
-  }, [fill, updateSettings]);
-  return { visible, fill, widthMode, toggle };
-}
-
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
@@ -1143,7 +1151,8 @@ function buildWorkspaceTabLayoutMetrics(input: {
   focusModeEnabled: boolean;
   showPaneSplitActions: boolean;
   showPaneMaximizeAction: boolean;
-  tabWidthToggleVisible: boolean;
+  showSideChatToggle: boolean;
+  chatWidthToggleVisible: boolean;
 }) {
   return {
     rowHorizontalInset: 0,
@@ -1153,7 +1162,8 @@ function buildWorkspaceTabLayoutMetrics(input: {
         (input.focusModeEnabled ? EXIT_FOCUS_MODE_RESERVED_WIDTH : 0) +
         (input.showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
         (input.showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0) +
-        (input.tabWidthToggleVisible ? TAB_WIDTH_TOGGLE_ACTION_RESERVED_WIDTH : 0),
+        (input.showSideChatToggle ? CHAT_ACTION_RESERVED_WIDTH : 0) +
+        (input.chatWidthToggleVisible ? CHAT_ACTION_RESERVED_WIDTH : 0),
     ),
     rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
     tabGap: TAB_CHIP_GAP,
@@ -1266,6 +1276,46 @@ function useTabRailWidth(availableWidth: number | undefined): number {
   return availableWidth ?? centerChrome.tabRailWidth;
 }
 
+function useChatPaneControls({
+  tabs,
+  isCompact,
+  host,
+  normalizedServerId,
+  normalizedWorkspaceId,
+}: {
+  tabs: WorkspaceDesktopTabRowItem[];
+  isCompact: boolean;
+  host: PaneHost;
+  normalizedServerId: string;
+  normalizedWorkspaceId: string;
+}) {
+  const activeChat = tabs.find(({ isActive }) => isActive)?.tab;
+  const agentId = activeChat?.target.kind === "agent" ? activeChat.target.agentId : null;
+  const preferredWidth = useSettings(resolveContentMaxWidth);
+  const chatWidthToggleVisible = isWeb && !isCompact && host === "main" && Boolean(agentId);
+  const chatWidthFill = chatWidth(activeChat?.state, preferredWidth) === undefined;
+  const handleToggleChatWidth = useCallback(() => {
+    if (activeChat?.target.kind !== "agent") return;
+    const key = buildWorkspaceTabPersistenceKey({
+      serverId: normalizedServerId,
+      workspaceId: normalizedWorkspaceId,
+    });
+    if (!key) return;
+    useWorkspaceLayoutStore
+      .getState()
+      .setTabState(key, activeChat.tabId, toggleChatWidth(activeChat.state, preferredWidth));
+  }, [activeChat, normalizedServerId, normalizedWorkspaceId, preferredWidth]);
+  const sideChat = useRustSideChat(normalizedServerId, agentId, normalizedWorkspaceId);
+  const showSideChatToggle = !isCompact && host === "main" && sideChat.available;
+  return {
+    chatWidthToggleVisible,
+    chatWidthFill,
+    handleToggleChatWidth,
+    showSideChatToggle,
+    onToggleSideChat: showSideChatToggle ? sideChat.toggle : undefined,
+  };
+}
+
 function ResolvedWorkspaceDesktopTabsRow({
   host = "main",
   launchPurpose = "primary",
@@ -1307,11 +1357,12 @@ function ResolvedWorkspaceDesktopTabsRow({
   const tabsContainerWidth = useTabRailWidth(availableWidth);
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const {
-    visible: tabWidthToggleVisible,
-    fill: tabWidthFill,
-    widthMode: tabWidthMode,
-    toggle: handleToggleTabWidth,
-  } = useWorkspaceTabWidthToggle({ compact: isCompact, host });
+    chatWidthToggleVisible,
+    chatWidthFill,
+    handleToggleChatWidth,
+    onToggleSideChat,
+    showSideChatToggle,
+  } = useChatPaneControls({ tabs, isCompact, host, normalizedServerId, normalizedWorkspaceId });
   const tabScrollBoundary = useHorizontalScrollBoundary();
   const { labelMeasurements, handleTabLabelLayout } = useTabLabelMeasurements(expectedTabKeys);
 
@@ -1321,9 +1372,16 @@ function ResolvedWorkspaceDesktopTabsRow({
         focusModeEnabled,
         showPaneSplitActions,
         showPaneMaximizeAction,
-        tabWidthToggleVisible,
+        showSideChatToggle,
+        chatWidthToggleVisible,
       }),
-    [focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions, tabWidthToggleVisible],
+    [
+      focusModeEnabled,
+      showPaneMaximizeAction,
+      showPaneSplitActions,
+      showSideChatToggle,
+      chatWidthToggleVisible,
+    ],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1397,7 +1455,6 @@ function ResolvedWorkspaceDesktopTabsRow({
     viewportWidthOverride: tabsContainerWidth > 0 ? tabsContainerWidth : null,
     metrics: layoutMetrics,
     compact: isCompact,
-    widthMode: tabWidthMode,
   });
   const activeTabKey = useMemo(() => {
     const activeTab = displayedTabs.find((item) => item.isActive);
@@ -1606,9 +1663,10 @@ function ResolvedWorkspaceDesktopTabsRow({
         onSplitRight={onSplitRight}
         onSplitDown={onSplitDown}
         onTogglePaneMaximized={onTogglePaneMaximized}
-        showTabWidthToggle={tabWidthToggleVisible}
-        tabWidthFill={tabWidthFill}
-        onToggleTabWidth={handleToggleTabWidth}
+        onToggleSideChat={onToggleSideChat}
+        showChatWidthToggle={chatWidthToggleVisible}
+        chatWidthFill={chatWidthFill}
+        onToggleChatWidth={handleToggleChatWidth}
       />
     </View>
   );

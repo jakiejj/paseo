@@ -22,7 +22,7 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { TopicSource } from "@/subscriptions/source";
 import { sideChatTarget } from "@/panels/side-chat-panel";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { openWorkspaceTargetBeside } from "@/workspace-tabs/open-beside";
+import { openWorkspaceTargetBeside, toggleSideChatPanel } from "@/workspace-tabs/open-beside";
 import { useRustAgentRecord } from "./hooks";
 import {
   answeredSideChat,
@@ -69,6 +69,7 @@ function agentKey(serverId: string, agentId: string): string {
 export interface SideChatControls {
   /** The agent's provider can fork a side chat. */
   available: boolean;
+  toggle: () => void;
   /** Open a new side chat with this question. */
   ask: (question: string) => void;
 }
@@ -111,7 +112,12 @@ export function useRustSideChat(
     },
     [agentId, serverId, source, t, toast, update, workspaceId],
   );
-  return useMemo(() => ({ available, ask }), [available, ask]);
+  const toggle = useCallback(() => {
+    if (!available || !workspaceId || !agentId) return;
+    const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+    if (workspaceKey) toggleSideChatPanel({ workspaceKey, serverId, agentId });
+  }, [available, workspaceId, agentId, serverId]);
+  return useMemo(() => ({ available, ask, toggle }), [available, ask, toggle]);
 }
 
 interface RustDaemonSideChatProps {
@@ -120,11 +126,11 @@ interface RustDaemonSideChatProps {
 }
 
 /**
- * The agent's side chats above the composer, one card each, oldest first. Renders nothing when
- * none is open. Each time the host connects (a reload, a reconnect) it asks the daemon which side
+ * The agent's side chats in the panel, one card each, oldest first. Each time the host connects (a reload, a reconnect) it asks the daemon which side
  * chats are still open, so they come back after the app forgot them.
  */
 export function RustDaemonSideChat({ serverId, agentId }: RustDaemonSideChatProps) {
+  const { t } = useTranslation();
   const source = useRustSource(serverId);
   const agent = useRustAgentRecord(serverId, source, agentId);
   const available = agent?.capabilities?.includes(SIDE_CHAT_CAPABILITY) ?? false;
@@ -146,7 +152,13 @@ export function RustDaemonSideChat({ serverId, agentId }: RustDaemonSideChatProp
       cancelled = true;
     };
   }, [agentId, available, connected, key, source, update]);
-  if (!source || cards.ids.length === 0) return null;
+  if (!source) return null;
+  if (cards.ids.length === 0)
+    return (
+      <View style={styles.card}>
+        <Text style={styles.hint}>/btw … — {t("composer.clientCommands.sideChat")}</Text>
+      </View>
+    );
   return (
     <View style={styles.stack} testID="rust-side-chats">
       {cards.ids.map((sideId) => (

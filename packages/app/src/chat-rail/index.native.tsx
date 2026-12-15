@@ -6,6 +6,7 @@ export interface ChatColumnRailSurfaceProps {
 }
 
 export interface ChatOutlineRailState {
+  readonly column?: { contentMaxWidth: number | undefined };
   /** Whether the chat outline feature is enabled for this pane (independent of pane width). */
   readonly enabled: boolean;
   /** Left gutter inset currently reserved for the outline rail (`0` or `44` on web). */

@@ -485,7 +485,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { t } = useTranslation();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
-    const contentMaxWidth = useSettings(resolveContentMaxWidth);
+    const preferredWidth = useSettings(resolveContentMaxWidth);
     const viewportRef = useRef<StreamViewportHandle | null>(null);
     const pendingClientMessageIds = useMemo(
       () => new Set(pendingMessageSubmissions.map((submission) => submission.clientMessageId)),
@@ -804,6 +804,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       };
     }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
     const outlineRail = useChatOutlineRail();
+    const contentMaxWidth = resolveStreamWidth(outlineRail.column, preferredWidth);
     const outlineInset = outlineRail.inset;
     const chatOutline = useChatOutline({
       agentId,
@@ -2248,4 +2249,11 @@ function StreamItemWrapper({ gapBelow, turnIndent, children }: StreamItemWrapper
         </View>
       );
   }
+}
+
+function resolveStreamWidth(
+  column: { contentMaxWidth: number | undefined } | undefined,
+  preferred: number | undefined,
+) {
+  return column ? column.contentMaxWidth : preferred;
 }

@@ -214,3 +214,22 @@ export function openWorkspaceTargetBeside(input: OpenWorkspaceTargetInput): stri
     }),
   );
 }
+
+/** Hide the panel without closing its daemon-side chats. Reveal a background tab first. */
+export function toggleSideChatPanel(input: {
+  workspaceKey: string;
+  serverId: string;
+  agentId: string;
+}): string | null {
+  const { workspaceKey, serverId, agentId } = input;
+  const target = { kind: "side_chat", serverId, agentId } as const;
+  const store = useWorkspaceLayoutStore.getState();
+  const root = store.layoutByWorkspace[workspaceKey]?.root;
+  const tab = root && collectAllTabs(root).find((t) => workspaceTabTargetsEqual(t.target, target));
+  const pane = root && tab && findPaneContainingTab(root, tab.tabId);
+  if (pane && !pane.hidden && pane.focusedTabId === tab?.tabId && tab) {
+    store.closeTab(workspaceKey, tab.tabId);
+    return null;
+  }
+  return openWorkspaceTargetAtLocation({ workspaceKey, target, location: "side" });
+}

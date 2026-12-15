@@ -12,6 +12,8 @@ import {
   CHAT_OUTLINE_MIN_PANEL_WIDTH,
 } from "@/agent-stream/chat-outline/geometry";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
+import { usePaneContext } from "@/panels/pane-context";
+import { chatWidth } from "./width";
 import { useSessionStore } from "@/stores/session-store";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "./gutters";
 import type { ChatColumnRailSurfaceProps, ChatOutlineRailState } from "./index";
@@ -70,7 +72,7 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [isBelow, setIsBelow] = useState(true);
   const chatOutlineEnabled = useSettings((settings) => settings.chatOutlineEnabled);
-  const contentMaxWidth = useSettings(resolveContentMaxWidth);
+  const contentMaxWidth = chatWidth(usePaneContext().state, useSettings(resolveContentMaxWidth));
   const supportsChatOutline = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentTimelinePromptIndex === true,
   );
@@ -105,21 +107,25 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
   }, [inset]);
 
   const outlineRail = useMemo<ChatOutlineRailState>(
-    () => (enabled ? { enabled, inset } : DISABLED_CHAT_OUTLINE_RAIL),
-    [enabled, inset],
+    () => ({ enabled, inset, column: { contentMaxWidth } }),
+    [enabled, inset, contentMaxWidth],
   );
 
   const surfaceStyle = useMemo((): CSSProperties => {
-    if (inset === 0) {
-      return BASE_SURFACE_STYLE;
-    }
+    // Scope the Unistyles theme.contentMaxWidth token to this tab. The timeline,
+    // composer and callouts all inherit the same cap.
+    const column = {
+      ...BASE_SURFACE_STYLE,
+      "--content-max-width": contentMaxWidth === undefined ? "100%" : cssLength(contentMaxWidth),
+    };
+    if (inset === 0) return column;
     const gutters = resolveChatColumnGutters({
       gutter: CHAT_COLUMN_BASE_GUTTER,
       outlineInset: inset,
       contentMaxWidth,
     });
     return {
-      ...BASE_SURFACE_STYLE,
+      ...column,
       "--paseo-chat-rail-left": cssLength(gutters.paddingLeft),
       "--paseo-chat-rail-right": cssLength(gutters.paddingRight),
     } as CSSProperties;
