@@ -40,10 +40,10 @@ rather than commit hashes.
   manages those. Ask the user instead."#;
 
 /// Sent on the next prompt while another agent shares the working copy.
-pub const SHARED_ADDENDUM: &str = r#"Another agent is working in this same directory. Its edits are in the working copy too.
+pub const SHARED_ADDENDUM: &str = r#"Other agent sessions share this directory. Their edits may be in the working copy.
 - Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
-- Do not run `jj new`, `jj edit`, `jj abandon @` or `jj rebase` on @; they move the working
-  copy for both of you. The jj command refuses them while you share.
+- Check `jj st` and `jj diff` before moving @. Preserve other agents' edits and coordinate
+  if a move would disrupt their work. The shim blocks `jj abandon @` while sharing.
 - Your jj commands wait for the other agent's to finish; that is expected."#;
 
 /// The workspace's `.jj` root, when it is a jj workspace.

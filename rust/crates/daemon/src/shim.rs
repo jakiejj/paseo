@@ -3,8 +3,8 @@
 //! before anything else starts.
 //!
 //! - `jj` takes the working-copy lock (`.jj/paseo.lock`), refuses the
-//!   commands Paseo owns, and in a shared working copy the ones that move or
-//!   swallow `@` for everyone. Then it becomes the real jj (`exec`), with the
+//!   commands Paseo owns, and in a shared working copy commands that discard or
+//!   consume everyone’s edits. Then it becomes the real jj (`exec`), with the
 //!   agent as `operation.username` and the real git as
 //!   `git.executable-path`, still holding the lock.
 //! - `git` runs read-only commands with the real git and refuses the rest
@@ -346,8 +346,7 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
         return Ok(());
     }
     let at = |v: &str| v.trim() == "@";
-    let moves_at = match cmd {
-        "new" | "edit" | "next" | "prev" => true,
+    let takes_all = match cmd {
         // Default revision: @.
         "abandon" => {
             let revs: Vec<&str> = args
@@ -358,19 +357,6 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
                 .collect();
             revs.is_empty() || revs.into_iter().any(at)
         }
-        // Default: `-b @`.
-        "rebase" => {
-            let revs = args.values(&[
-                "-r",
-                "--revision",
-                "--revisions",
-                "-s",
-                "--source",
-                "-b",
-                "--branch",
-            ]);
-            revs.is_empty() || revs.into_iter().any(at)
-        }
         "commit" => args.rest().is_empty(),
         "squash" | "split" => {
             let src = args.values(&["-r", "--revision", "--from", "-f"]);
@@ -379,12 +365,14 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
         }
         _ => false,
     };
-    if moves_at {
+    if takes_all {
+        let reason = if cmd == "abandon" {
+            "abandoning @ can discard another agent's work"
+        } else {
+            "name the paths you changed to preserve other agents' edits"
+        };
         return Err(format!(
-            "Paseo refused `jj {cmd}`: another agent works in this same working copy, and this \
-             would move or take @ for both of you. Pass the paths you changed \
-             (`jj commit -m \"...\" <paths>`, `jj squash <paths>`), or ask the user for a \
-             workspace of your own. (Shared while .jj/{AGENTS_FILE} lists more than one agent.)"
+            "Paseo refused `jj {cmd}` in a shared working copy (.jj/{AGENTS_FILE}): {reason}."
         ));
     }
     Ok(())
@@ -650,19 +638,11 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_working_copy_refuses_what_moves_at() {
+    fn sharing_protects_edits_and_allows_navigation_and_rebase() {
         for line in [
-            "new",
-            "new -m next",
-            "edit abc",
-            "next",
-            "prev",
             "abandon",
             "abandon @",
             "abandon -r @",
-            "rebase -o trunk()",
-            "rebase -b @ -o main",
-            "rebase -r=@ -d main",
             "commit -m wip",
             "ci -m wip",
             "squash",
@@ -674,6 +654,14 @@ mod tests {
             assert!(jj(line, false).is_ok(), "{line} is fine alone");
         }
         for line in [
+            "new",
+            "new -m next",
+            "edit abc",
+            "next",
+            "prev",
+            "rebase -o trunk()",
+            "rebase -b @ -o main",
+            "rebase -r=@ -d main",
             "commit -m wip src/a.rs",
             "commit -mwip src/a.rs",
             "squash src/a.rs",

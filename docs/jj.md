@@ -318,7 +318,7 @@ The `jj` shim:
 2. Take `.jj/paseo.lock`. If it waits more than 2 s, print "Waiting for another jj command in this workspace..." to stderr. Give up at 5 minutes.
 3. Run the real jj with `--config operation.username=<agent id> --config git.executable-path=<real git>` ahead of the agent's args. Without the second option, jj's own fetch and push would hit the git shim.
 4. Refuse, with a message saying to ask the user, these commands that Paseo owns: `jj op restore`, `jj op abandon`, `jj util gc`, `jj workspace add|forget|rename|update-stale`, `jj git init|clone`. Allow `jj undo` only when the newest operation's `username` is this agent.
-5. In a shared working copy (below), also refuse the commands that move or swallow `@` for everyone: `jj new`, `jj edit`, `jj next`/`prev`, `jj abandon` of `@`, `jj rebase` of `@`, and `jj commit`, `jj squash` or `jj split` without paths.
+5. In a shared working copy, refuse abandoning `@` and taking all its edits with a pathless commit, squash or split. Allow navigation and rebases because idle sessions can stay registered long after their last edit.
 
 The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through.
 
@@ -366,10 +366,10 @@ rather than commit hashes.
 Shared addendum, sent while `.jj/paseo-agents` lists more than one agent:
 
 ```text
-Another agent is working in this same directory. Its edits are in the working copy too.
+Other agent sessions share this directory. Their edits may be in the working copy.
 - Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
-- Do not run `jj new`, `jj edit`, `jj abandon @` or `jj rebase` on @; they move the working
-  copy for both of you. The jj command refuses them while you share.
+- Check `jj st` and `jj diff` before moving @. Preserve other agents' edits and coordinate
+  if a move would disrupt their work. The shim blocks `jj abandon @` while sharing.
 - Your jj commands wait for the other agent's to finish; that is expected.
 ```
 

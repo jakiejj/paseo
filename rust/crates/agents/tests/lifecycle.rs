@@ -7819,7 +7819,11 @@ async fn a_second_agent_in_the_working_copy_turns_on_shared_mode() -> anyhow::Re
     };
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     let e = Env { dir, ctx };
-    let shared = |texts: &[String]| texts.iter().any(|t| t.contains("Another agent is working"));
+    let shared = |texts: &[String]| {
+        texts
+            .iter()
+            .any(|t| t.contains("Other agent sessions share this directory"))
+    };
 
     let a = e.create(Some("a1")).await?;
     e.wait(&a.id).await?;

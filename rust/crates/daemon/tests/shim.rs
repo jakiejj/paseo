@@ -182,7 +182,10 @@ fn the_shims_refuse_what_paseo_owns_and_what_shared_copies_cannot_do() -> anyhow
 
     // Shared while `.jj/paseo-agents` lists two agents, and only then.
     write_agents(&e.repo, &["agt_a".into(), "agt_b".into()])?;
-    assert!(refused(&e.agent("agt_a", "jj", &["new"])));
+    let shared = e.agent("agt_a", "jj", &["new"]);
+    assert!(shared.status.success(), "{}", stderr(&shared));
+    let rebased = e.agent("agt_a", "jj", &["rebase", "-r", "@", "-o", "root()"]);
+    assert!(rebased.status.success(), "{}", stderr(&rebased));
     assert!(refused(&e.agent("agt_a", "jj", &["commit", "-m", "all"])));
     std::fs::write(e.repo.join("a.txt"), "a\n")?;
     let mine = e.agent("agt_a", "jj", &["commit", "-m", "mine", "a.txt"]);
