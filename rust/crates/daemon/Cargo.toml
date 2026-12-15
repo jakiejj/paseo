@@ -61,6 +61,7 @@ async-trait.workspace = true
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+paseo-build = { path = "../build-pool" }
 # Safe wrappers: raw mode and window size for `terminal attach`, SIGTERM for `daemon stop`.
 rustix = { version = "1", features = ["termios", "process", "stdio", "net", "fs"] }
 

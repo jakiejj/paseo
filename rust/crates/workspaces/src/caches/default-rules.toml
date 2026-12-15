@@ -19,11 +19,13 @@ keys = ["package-lock.json"]
 name = "bun"
 when = ["bun.lock", "bun.lockb"]
 path = "node_modules"
+keys = ["bun.lock?", "bun.lockb?"]
 
 [[rules]]
 name = "pnpm"
 when = "pnpm-lock.yaml"
 path = "node_modules"
+keys = ["pnpm-lock.yaml"]
 
 [[rules]]
 name = "cocoapods"

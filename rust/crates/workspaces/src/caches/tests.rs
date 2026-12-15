@@ -142,6 +142,29 @@ fn rules_reject_paths_outside_the_workspace() {
 }
 
 #[test]
+fn optional_keys_are_validated_and_require_at_least_one_match() {
+    let project = layer(
+        r#"
+        [[rules]]
+        name = "npm"
+        keys = ["..?/"]
+        [[rules]]
+        name = "cargo"
+        keys = ["optional?"]
+    "#,
+    );
+    let rules = merged(Some((Layer::Project, project))).rules;
+    assert!(only(&rules, "npm").is_empty());
+
+    let (_root, donor, dest) = dirs();
+    write(&donor.join("Cargo.lock"), "lock");
+    write(&donor.join("target/deps"), "donor");
+    let out = run_one(&donor, &dest, &rules, cow());
+    assert_eq!(out[0].reason.as_deref(), Some("no matching key files"));
+    assert!(!dest.join("target").exists());
+}
+
+#[test]
 fn key_mismatch_skips_then_clones() {
     let (_root, donor, dest) = dirs();
     write(&donor.join("package-lock.json"), "A");
@@ -165,6 +188,77 @@ fn key_mismatch_skips_then_clones() {
     assert_eq!(
         fs::read_to_string(dest.join("node_modules/pkg/index.js")).unwrap(),
         "x"
+    );
+}
+
+#[test]
+fn dependency_caches_require_the_same_lockfile_at_each_root() {
+    for (name, lock) in [
+        ("bun", "bun.lock"),
+        ("bun", "bun.lockb"),
+        ("pnpm", "pnpm-lock.yaml"),
+    ] {
+        let (_root, donor, dest) = dirs();
+        let key = Path::new("packages/tool").join(lock);
+        let modules = Path::new("packages/tool/node_modules/pkg/index.js");
+        fs::create_dir_all(donor.join("packages/tool")).unwrap();
+        fs::write(donor.join(&key), b"\0\xff").unwrap();
+        write(&donor.join(modules), "from donor");
+        let rules = only(&merged(None).rules, name);
+
+        for contents in [None, Some("different")] {
+            if let Some(contents) = contents {
+                write(&dest.join(&key), contents);
+            }
+            let out = run_one(&donor, &dest, &rules, cow());
+            assert_eq!(out[0].reason, Some(format!("keys differ: {lock}")));
+            assert!(!dest.join(modules).exists());
+        }
+
+        fs::write(dest.join(&key), b"\0\xff").unwrap();
+        let out = run_one(&donor, &dest, &rules, cow());
+        assert_eq!(out[0].status, CacheStatus::Cloned);
+        assert_eq!(
+            fs::read_to_string(dest.join(modules)).unwrap(),
+            "from donor"
+        );
+    }
+}
+
+#[test]
+fn bun_checks_both_formats_even_when_one_matches() {
+    let (_root, donor, dest) = dirs();
+    let rules = only(&merged(None).rules, "bun");
+    write(&donor.join("node_modules/pkg"), "donor");
+    for root in [&donor, &dest] {
+        write(&root.join("bun.lockb"), "same");
+    }
+    write(&dest.join("bun.lock"), "new format");
+    let out = run_one(&donor, &dest, &rules, cow());
+    assert_eq!(out[0].reason.as_deref(), Some("keys differ: bun.lock"));
+    write(&donor.join("bun.lock"), "other");
+    let out = run_one(&donor, &dest, &rules, cow());
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].reason.as_deref(), Some("keys differ: bun.lock"));
+    assert!(!dest.join("node_modules").exists());
+}
+
+#[test]
+fn stale_populated_cache_is_reported_and_left_untouched() {
+    let (_root, donor, dest) = dirs();
+    let rules = only(&merged(None).rules, "pnpm");
+    write(&donor.join("pnpm-lock.yaml"), "old");
+    write(&dest.join("pnpm-lock.yaml"), "new");
+    write(&donor.join("node_modules/pkg"), "donor");
+    write(&dest.join("node_modules/pkg"), "populated");
+    let out = run_one(&donor, &dest, &rules, cow());
+    assert_eq!(
+        out[0].reason.as_deref(),
+        Some("already present, keys differ: pnpm-lock.yaml")
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join("node_modules/pkg")).unwrap(),
+        "populated"
     );
 }
 

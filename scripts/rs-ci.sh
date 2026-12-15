@@ -11,6 +11,16 @@
 #   rollback  `paseo daemon upgrade --rollback` on this host (the previous build, same trial).
 set -uo pipefail
 
+# Installed independently on each host. Let paseo-build validate nested permits.
+build_phase() {
+  if [ -x "$HOME/.local/bin/paseo-build" ]; then
+    "$HOME/.local/bin/paseo-build" exec -- "$@"
+  else
+    "$@"
+  fi
+}
+
+
 ROLE=${1:?role: m2 | bakery | m1}
 CMD=${2:-run}
 REPO=${RS_CI_REPO:-$HOME/github/paseo}
@@ -212,7 +222,7 @@ holder_upgrade_test() { # commit
   [ -d "$dir/src/.git" ] || git clone -q --no-checkout "$REPO" "$dir/src" || { echo "clone failed"; return 1; }
   git -C "$dir/src" fetch -q "$REPO" "$c" 2>/dev/null || git -C "$dir/src" fetch -q origin || { echo "fetch failed"; return 1; }
   git -C "$dir/src" checkout -q --detach "$c" || { echo "checkout failed"; return 1; }
-  bin=$(cd "$dir/src/rust" && CARGO_TARGET_DIR="$dir/target" nice cargo test -p paseo-daemon --test upgrade \
+  bin=$(cd "$dir/src/rust" && CARGO_TARGET_DIR="$dir/target" build_phase nice cargo test -p paseo-daemon --test upgrade \
     --no-run --message-format=json 2>>"$LOG" | python3 -I -c '
 import json, sys
 for line in sys.stdin:

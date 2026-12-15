@@ -69,131 +69,90 @@ Rules:
 - The M2 signs iOS apps with identity `403AF9D5998C138C86448DB4F54F9E2029ED3D1C`. It selects a personal-team profile by team, slot bundle ID and iFirst's `ProvisionedDevices` entry; it refreshes a matching profile when fewer than 48 hours remain. The known profile `56709a32-0a92-4020-802d-d9a7281bfeff` covers A (`sh.paseo.rs`) only. Before the first B install, create and install a profile for `sh.paseo.rs.b` containing iFirst.
 - Profile refresh uses `DEVELOPER_DIR=/Applications/Xcode-16.2.0.app`, which has the iOS platform needed by iFirst. Do not use Xcode 16.4 for profile refresh on this host. The signer does not build the real app for this: its packages need newer Swift tools than Xcode 16.2 has. It generates a one-file project with the slot's bundle ID in a temp dir, builds it for iFirst (or `generic/platform=iOS` when iFirst is unreachable), then deletes it. Automatic signing reuses any valid installed profile, so the signer first moves the bundle's profiles to `~/.ios-xfer/profile-backup/` and restores them if no later-expiring profile appears. `~/.ios-xfer/profile-renew.log` has one summary line per run (old and new UUID and expiry); raw xcodebuild output is in `profile-renew-xcodebuild.log`. Xcode 16.2 must be signed in to the team's Apple ID (Settings > Accounts). Personal-team profiles last 7 days, and installs alone may not come often enough, so the `sh.paseo.rs.ios-profile-m2` launch agent runs `renew-profile A` daily at 09:17 in the Aqua session and renews only when under 48 hours remain; each run logs `no renewal needed` or the renewal result. Run `paseo-rs-ios-sign-m2 renew-profile A [--force] [--dry-run]` to renew by hand.
 
-## Concurrent builds (proposed)
+## Concurrent builds
 
-Use one pool per host for deploys, holder checks, upstream sync and agent builds.
-The existing per-host deploy lock still serializes publication and trials. A pool slot
-is a private build directory, unrelated to the two iOS installation slots or a user's
-[jj workspace](workspace-caches.md). Never borrow or clean an agent's checkout.
+Use `paseo-build` for local checks on Linux and macOS. The RS CLI exposes the
+same commands under `paseo build`. Both use the same host pool across projects.
+The scheduler runs in the calling processes so daemon upgrades leave leases intact.
 
-### Capacity and scheduling
+### Working with several agents
 
-Start with these limits. Count the existing dedicated build directories against them
-as each host migrates. Create slots lazily and queue excess requests.
+Assign independent edits and focused tests to agents. Send ready checks to the
+pool immediately and keep reviewing while they queue. Have one agent run the
+integrated checks after the edits converge. A result only covers the revision
+in the job log. If someone edited the checkout during the run, check the new
+revision before shipping.
 
-| Host   | Maximum build worktrees | Heavy phases at once | Preferred reuse                          |
-| ------ | ----------------------: | -------------------: | ---------------------------------------- |
-| Bakery |                       2 |                    1 | Linux deploy, then sync and verification |
-| M2     |                       2 |                    1 | Mac deploy, then verification            |
-| M1     |                       1 |                    1 | Both unsigned iOS variants in sequence   |
+```bash
+paseo-build list
+paseo-build run rust-check
+paseo-build run lint --revision <commit>
+paseo-build exec -- npm run typecheck --workspace=@getpaseo/app
+paseo-build status
+```
 
-Keep the pool on one Btrfs volume on Bakery and one APFS volume per Mac, outside
-watched projects. Give each slot a stable path so path-sensitive compilers stay warm.
-When idle, a slot can serve any compatible job. Prefer the closest dependency and
-target match. Run different hosts independently.
+- Use `run` in a trusted checkout with a `paseo.json` recipe. It snapshots jj
+  changes before queueing. A Git-only checkout needs a clean tree or an explicit
+  commit. The job receives tracked files from Git archive, so ignored files,
+  repository metadata and local services are unavailable. Keep any steps that
+  need each other's outputs together.
+- Use `exec --` for non-interactive builds that must write to an existing checkout.
+  It reserves heavy capacity and leaves that directory alone afterward. Avoid
+  overlapping writes in the same checkout. Deploys, holder tests, upstream sync,
+  and setup scripts use this mode when the standalone binary is installed.
+  Their dedicated directories and publication locks stay separate.
+- Run inexpensive reads and small independent tests directly. For a lightweight
+  snapshot check set `light: true` and omit installs. Each light job takes one
+  slot. A regular recipe takes one slot and one heavy permit. Nested `exec`
+  calls inherit the heavy permit. Keep daemons, services, signing sessions and
+  detached work outside the pool. Children share a process group that is stopped
+  when the build ends.
 
-A host supervisor owns the queue, leases and resource budget. A job submits its
-immutable source snapshot, build target, settings and requested checks. Include
-unpublished jj changes in the snapshot. Pin the exact tree and commit metadata
-before queueing. Never follow a moving bookmark during a build.
+### Capacity and installation
 
-- Combine identical requests and return the result to every waiter. Cancel shared
-  work only when the last waiter leaves. Replace obsolete queued deploys with the
-  newest main revision. Keep explicitly requested revisions and merge checks.
-- Schedule ready jobs by age, giving the next free slot to a waiting deploy after at
-  most one intervening verification job. Prefer a short verification between deploys
-  when main keeps moving. Never interrupt an active build to reclaim its slot.
-- Charge npm installs, dependency builds, Rust compilation, typechecking, browser
-  suites, Metro, packaging and Xcode to the same heavy-phase budget. Independent
-  fetches and small tests may overlap. A parent reserves once and passes the budget
-  to nested scripts, including Cargo and the provider gate. Bound their worker counts
-  and serialize nested heavy steps. On Bakery start at two compiler workers and one
-  browser worker.
-- Before admission, reserve the phase's measured peak memory and expected disk growth
-  plus headroom for the daemon and agents. Use conservative cold estimates until
-  measurements exist. Hold new heavy work during sustained swap growth or OS memory
-  pressure. Start with 4 GiB memory headroom on Bakery and 20 GiB free disk per host.
-  If eviction cannot meet the disk floor, report the shortage and leave work queued.
-  Raise concurrency only after representative overlapping builds fit.
+Build with `cd rust && cargo build --release -p paseo-build`. Install the executable
+from the Cargo target directory at `~/.local/bin/paseo-build` on each host.
+Without it, installed scripts use their original serial commands. Put
+`~/.paseo-rs/build-pool` on Btrfs or APFS outside any watched project. You can
+override the root with an absolute `PASEO_BUILD_HOME`. Set `limits.json` there
+when the pool is idle. Defaults are
 
-For example, suppose a sync and two agent checks arrive on Bakery with the same
-dependency key. The sync fills slot 1 and installs once. The checks wait for the
-snapshot. Slot 2 can then clone the dependencies and run a small test while slot 1
-compiles. The third job gets the first clean slot. If the two checks have identical
-inputs and targets, both callers receive the same test result.
+```json
+{ "slots": 2, "heavy": 1, "freeDiskGib": 20, "freeMemoryMib": 4096, "generations": 2 }
+```
 
-### What survives a build
+Use one slot on M1. Each host schedules independently. The slot limit covers
+temporary build trees. It leaves agent editing workspaces and iOS installation
+slots alone. Jobs wait in arrival order within each class. Low disk space pauses
+admission and low available memory holds heavy work. Check `status` for capacity
+and the waiting count before raising concurrency. Commands outside the pool can
+still consume resources.
 
-| Data                          | Reuse boundary                                                                                                                                                                                                                   |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source objects and downloads  | Share a host-local object store and tool-managed npm, Cargo, browser and SDK download caches. Pin versions and respect each tool's locks.                                                                                        |
-| Installed npm dependencies    | Publish a verified snapshot of root **and nested** `node_modules`. Give each slot a writable copy-on-write clone.                                                                                                                |
-| Compiled dependencies         | Cache each package's outputs against its source, settings, toolchain and direct dependency keys. Include generated inputs. Keep the renderer's adapter input separate as described above.                                        |
-| Rust and native intermediates | Keep Cargo targets and Xcode DerivedData private to a stable slot, partitioned by toolchain, target, SDK, flags and profile. Reuse only tool-validated intermediates. Seed new slots from a quiescent snapshot when relocatable. |
-| Final artifacts and reports   | Publish by exact source, target, configuration and embedded version. Keep the manifest, checksums, logs and verdict outside the slot. Use the existing host handoff for compatible artifacts.                                    |
-| Job state                     | Discard source edits, temporary homes, sockets, test databases, screenshots, local settings, build products and unpublished cache entries. Keep signing state, deployment history and iOS counters outside the pool.             |
+### Reuse and cleanup
 
-For npm, hash the lockfile, all workspace manifests, effective install options,
-platform, architecture, Node ABI, Node and npm versions, patches and install scripts
-including their inputs. Recreate workspace links against the receiving checkout and
-run checkout-specific setup there. Reject links back to another slot. Verify patched
-packages, native modules and workspace resolution before reuse. A changed input or
-unknown install side effect requires a clean install. Keep a cold `npm ci` verification
-path for the [sync checks](upstream-sync.md#continuous-parity) and periodically compare
-cold and warm outputs before allowing cache hits to replace that check.
+Define recipes in `buildPool.recipes` in the project's `paseo.json`. Each step
+has a relative `dir` and a `cmd` argument array. Enable `share` only for repeatable
+checks without published files. Overlapping requests for the same project,
+revision, recipe and environment can share a success. If the first run fails or
+is cancelled, another waiter runs its own check. A later independent request
+always runs again.
 
-Elect one producer per missing key **before** allocating worktrees to its waiters.
-The producer uses a pool slot, builds privately, validates the result, then atomically
-renames it into the cache on the same volume. Waiters hold neither a slot nor a build
-permit. On failure discard the partial entry and elect one retry. Separate trusted
-release inputs from experimental builds. Only verified trusted producers may populate
-the release cache.
-
-Keep a slot's source and dependency paths stable. Apply only the source delta between
-snapshots. Avoid a recursive delete or copy across the checkout after every build.
-On Btrfs, use a read-only subvolume snapshot and a writable child for a whole cache
-when the layout permits it. Use the existing [workspace clone](workspace-caches.md)
-for individual trees, including APFS clones on the Macs.
-Reuse a dependency tree in place only if its contents and links still match the
-published manifest. Otherwise restore from the snapshot using Btrfs reflinks or APFS
-clones. Never hard-link mutable files between slots. Without clone support, reuse
-verified local dependencies or install privately from the download cache.
-
-### Release and recovery
-
-1. Lease a slot exclusively with a host lock and a unique generation. Record the job,
-   owner process identity, boot ID, process group and source revision. Give the job
-   private output paths and temporary state.
-2. After success, stage artifacts outside the slot and verify them before releasing
-   the lease. Check that a deploy is still current before handing it off. Signing,
-   uploading and waiting for a trial do not occupy a build slot.
-3. On every exit, drain job-owned children, remove job state and restore the managed
-   source tree to its clean baseline. Check tracked, untracked and ignored paths
-   against an explicit cache allowlist. Return the slot only after validation.
-4. After a crash, reconcile locks, generations and surviving children before reuse.
-   A stale heartbeat alone cannot authorize cleanup. Quarantine ambiguous slots
-   within the cap. Rebuild a damaged slot from verified snapshots once ownership
-   is clear.
-5. Evict least-recently-used, unleased cache generations under disk pressure.
-   Measure reclaimed space on the volume because clones share blocks. Protect
-   in-flight artifacts, rollback versions and known-good device builds.
-
-### Rollout and acceptance
-
-Start on Bakery with sync and agent builds. Route holder checks and deploys through
-the same supervisor before enabling parallel admission. Replace the independent
-Cargo build gate with inherited permits to avoid double acquisition. Migrate M2,
-then M1 after measuring disk headroom. Keep the existing serial wrappers available
-for rollback, with pooled admission paused and leases drained.
-
-Record queue time, cache hit or miss reason, install count, peak memory, swap growth,
-disk change, cleanup time and artifact identity. Test three simultaneous requests
-against a two-slot pool, including two requests for the same cold install. Expect
-one install, no third worktree and no concurrent heavy phases. Change a patch without
-changing the lockfile and verify a miss. Kill a producer during publication, reboot
-with a lease outstanding, and verify that the next job sees no partial cache or
-previous job files. Compare clean and warm builds of the same revision, including
-provider parity, version labels and normalized package contents.
+- `installs` names each package root and manager (npm, Bun or pnpm). Include
+  extra files that affect installation in `inputs` relative to the project root.
+  Use `private: true` if install scripts write required files outside
+  `node_modules` or depend on machine state the cache cannot identify.
+  A writer publishes a completed install atomically. Other jobs receive private
+  copy-on-write clones. If cloning fails, the job installs privately.
+  See [workspace caches](workspace-caches.md) for interactive checkouts.
+- Keep Cargo targets private to the slot and project. Turbo uses its own cache
+  keys within a project and step directory. Tests that must run every time
+  should bypass Turbo's result cache.
+- Declare individual files in `outputs` to publish a result directory on success.
+  The caller owns published results. Source and scratch files disappear on exit.
+  A killed supervisor leaves the slot unavailable while its process group is
+  alive. The next lease clears leftover job files before unpacking a new tree.
+  Only dependency snapshots rotate automatically. Reclaim old results and
+  compiler caches while idle if the disk floor blocks new jobs.
 
 ## Daemon rollback
 

@@ -55,6 +55,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run a local build in the host pool, independently of the daemon.
+    #[cfg(unix)]
+    Build(paseo_build::Args),
     /// Run, stop, inspect or install the daemon.
     Daemon {
         #[command(subcommand)]
@@ -1137,6 +1140,8 @@ async fn real_main() -> anyhow::Result<i32> {
     // Commands that work without a running daemon.
     let local = match &cli.cmd {
         #[cfg(unix)]
+        Cmd::Build(args) => return paseo_build::run(args).await,
+        #[cfg(unix)]
         Cmd::Daemon {
             cmd: DaemonCmd::HolderRestart { wait, force },
         } => Some(restart_holder_cli(&cli, &config, wait.unwrap_or(0), *force).await?),
@@ -1865,6 +1870,8 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 None => anyhow::bail!("the daemon closed the connection"),
             }
         }
+        #[cfg(unix)]
+        Cmd::Build(_) => Output::Done,
         // Handled before connecting, or rewritten to `agent` commands.
         Cmd::Daemon { .. }
         | Cmd::Pair { .. }

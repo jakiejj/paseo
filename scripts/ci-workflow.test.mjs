@@ -2157,6 +2157,43 @@ exit 47`,
         assert.equal(readFileSync(captured, "utf8"), version, result.stderr);
       }
       assert.equal(readFileSync(env.TEST_GATE, "utf8"), "linux\nmac\n");
+      // A host can install the standalone pool after the wrappers. Reuse the same checkout
+      // to exercise warm dependency stamps. Stop at Cargo as above.
+      mkdirSync(join(root, ".local/bin"), { recursive: true });
+      const pool = join(root, ".local/bin/paseo-build");
+      const phases = join(root, "phases");
+      writeFileSync(
+        pool,
+        `#!/bin/sh
+set -eu
+[ "$1 $2" = "exec --" ] || exit 91
+shift 2
+echo "$*" >> "$TEST_PHASES"
+exec "$@"
+`,
+        { mode: 0o755 },
+      );
+      const wrapper = fileURLToPath(new URL("rust/scripts/paseo-rs-deploy-linux", repoRoot));
+      const build = () =>
+        spawnSync("bash", [wrapper], {
+          cwd: root,
+          env: { ...env, TEST_VERSION: "pooled", TEST_PHASES: phases },
+          encoding: "utf8",
+        });
+      const pooled = build();
+      assert.equal(pooled.status, 47, pooled.stderr);
+      assert.equal(readFileSync(captured, "utf8"), "pooled");
+      assert.deepEqual(readFileSync(phases, "utf8").trim().split("\n"), [
+        "bash scripts/ci/provider-parity.sh deploy",
+        "npm run build:claude-worker --workspace=@getpaseo/server",
+        "nice cargo build --profile deploy -j2 -p paseo-daemon",
+      ]);
+
+      // A pool failure must never rerun the command without a permit.
+      writeFileSync(pool, "#!/bin/sh\nexit 93\n");
+      rmSync(join(root, ".paseo-app-highlight.key"));
+      assert.equal(build().status, 93);
+      assert.equal(existsSync(join(root, ".paseo-app-highlight.key")), false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2184,6 +2221,9 @@ test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", (
   mkdirSync(join(live, "Contents/Resources/bin"), { recursive: true });
   mkdirSync(join(candidate, "Contents/Resources/bin"), { recursive: true });
   mkdirSync(sandboxHome);
+  // This host consumes a prebuilt bundle. Trying to take a build permit would block activation.
+  mkdirSync(join(root, ".local/bin"), { recursive: true });
+  writeFileSync(join(root, ".local/bin/paseo-build"), "#!/bin/sh\nexit 94\n", { mode: 0o755 });
   writeFileSync(
     liveBin,
     `#!/bin/bash
@@ -2242,6 +2282,7 @@ bash "$1" m1 run
       const calls = join(root, `${verdict}.calls`);
       const env = {
         ...process.env,
+        HOME: root,
         CI_TEST_CALLS: calls,
         CI_TEST_CANDIDATE: candidate,
         CI_TEST_REFUSAL: reason,

@@ -254,7 +254,10 @@ fn finish(name: &str, p: &Partial) -> Option<Rule> {
         .as_deref()
         .unwrap_or_default()
         .iter()
-        .map(|k| rel_path(k))
+        .map(|k| match k.trim().trim_end_matches('/').strip_suffix('?') {
+            Some(key) => rel_path(key).map(|k| format!("{k}?")),
+            None => rel_path(k),
+        })
         .collect::<Option<Vec<_>>>()
     {
         Some(k) => k,
@@ -436,21 +439,37 @@ pub fn run(
 /// One cache, in the order the safety checks run. `Err` is the skip reason.
 fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), String> {
     let dst = step.dest.join(cache);
-    if fs::symlink_metadata(&dst).is_ok() {
-        return Err("already present".into());
-    }
-    if !step.donor.join(cache).is_dir() {
+    let present = fs::symlink_metadata(&dst).is_ok();
+    if !present && !step.donor.join(cache).is_dir() {
         return Err("no source".into());
     }
-    for key in &rule.keys {
+    // Populate can copy ignored files before jj restores a different tracked
+    // lockfile. Report that mismatch without replacing an existing install.
+    let mut matched = rule.keys.is_empty();
+    for raw in &rule.keys {
+        let optional = raw.strip_suffix('?');
+        let key = optional.unwrap_or(raw);
         let k = dir.join(key);
-        let same = matches!(
-            (fs::read(step.donor.join(&k)), fs::read(step.dest.join(&k))),
-            (Ok(a), Ok(b)) if a == b
-        );
-        if !same {
-            return Err(format!("keys differ: {key}"));
+        match (fs::read(step.donor.join(&k)), fs::read(step.dest.join(&k))) {
+            (Ok(a), Ok(b)) if a == b => matched = true,
+            (Err(a), Err(b))
+                if optional.is_some()
+                    && a.kind() == io::ErrorKind::NotFound
+                    && b.kind() == io::ErrorKind::NotFound =>
+            {
+                continue;
+            }
+            _ => {
+                let prefix = if present { "already present, " } else { "" };
+                return Err(format!("{prefix}keys differ: {key}"));
+            }
         }
+    }
+    if !matched {
+        return Err("no matching key files".into());
+    }
+    if present {
+        return Err("already present".into());
     }
     if let Some(b) = &rule.busy
         && busy(&step.donor.join(dir).join(b))

@@ -1,12 +1,14 @@
 # Workspace caches
 
-`workspace.create` clones build caches (`target/`, `node_modules/`, `Pods/`, …) from the project's main checkout into the new workspace, copy-on-write. The new workspace starts built and shares disk blocks with the source. Which caches, and when, is data: rules in layers.
+`workspace.create` clones build caches (`target/`, `node_modules/`, `Pods/`, …) from the project's main checkout into the new workspace, copy-on-write. Clones share disk blocks with the source. Use the create report to see which caches were copied or skipped.
 
 Populate ([jj.md](jj.md#workspace-creation)) runs first. This doc owns the rules and the clone step after it.
 
 ## What populate already does
 
-On a copy-on-write filesystem, populate clones every top-level entry of the source except `.jj` and `.git`, ignored files included. A normal create already has its caches, and this step finds nothing to do. It matters in two cases:
+On a copy-on-write filesystem, populate clones every top-level entry of the source except `.jj` and `.git`, ignored files included. After jj restores the requested revision, those ignored directories may belong to a different lockfile. The cache step checks the configured keys and reports mismatches even for existing directories. It leaves those directories untouched because they can contain work inherited from the source workspace. Run a frozen install in the affected project before using stale dependencies.
+
+The cache step can fill missing directories in two cases:
 
 - **Sparse creates** (`workspace.create {sparse}`) clone only the sparse paths.
 - **`[workspaces] populate_exclude`** leaves paths out on purpose.
@@ -24,7 +26,9 @@ Without copy-on-write, populate and this step both skip. Caches are never byte-c
 | `busy`    | A marker, relative to the trigger's directory, in the main checkout. Held by another process means busy.                                             |
 | `enabled` | Default `true`.                                                                                                                                      |
 
-Example: a trigger at `packages/app/ios/Podfile.lock` with `path = "Pods"` clones `packages/app/ios/Pods`.
+A trigger at `packages/app/ios/Podfile.lock` with `path = "Pods"` clones `packages/app/ios/Pods`.
+
+A trailing `?` on a key allows the file to be absent from both trees. If you list keys, at least one must exist in both. Bun uses `["bun.lock?", "bun.lockb?"]` to support both formats. A switch between formats or a change to either file skips the clone. pnpm requires `pnpm-lock.yaml`.
 
 Built-in rules are in `rust/crates/workspaces/src/caches/default-rules.toml`: cargo, npm, bun, pnpm, CocoaPods, and two Gradle rules.
 
@@ -54,15 +58,16 @@ The project layer uses `paseo.json` because a repo keeps one Paseo config file, 
 
 ## Safety
 
-The clone step checks, per trigger, in this order. The first failure is the skip reason:
+For an existing directory, `already present` means that the configured keys matched or the rule had no keys. A mismatch reports `already present, keys differ: <file>`. Neither result validates the installed contents, toolchain or platform. Treat these copies as a starting point for development. Build jobs need their own verified dependency snapshots.
 
-1. **Present**: the cache already exists in the new workspace (populate cloned it). `already present`.
-2. **Source**: the main checkout has no such folder. `no source`.
-3. **Keys**: a key file is missing in either tree, or the bytes differ. `keys differ: <file>`.
-4. **Busy**: the main checkout's marker is locked by another process. `busy`. An existing but unlocked marker does not block: cargo leaves `.cargo-lock` behind after each build, so existence alone is not a lock.
-5. **Budget**: the step's time budget (`budgetMs`, default 5000) is spent. `time budget`. Checked before each clone, not during one.
-6. **Copy-on-write**: the platform's clone call is unavailable for this pair of filesystems. `no copy-on-write`.
-7. **Clone**: the populate cloner runs on the folder. On failure the partial folder is removed and the cache is skipped with the error.
+For a missing directory, the first failure determines the skip reason.
+
+1. **Source**: the main checkout has no such folder. `no source`.
+2. **Keys**: a required file is missing, a file exists in only one tree, or the bytes differ. `keys differ: <file>`. If all listed keys are optional and missing, the reason is `no matching key files`.
+3. **Busy**: the main checkout's marker is locked by another process. `busy`. An existing but unlocked marker does not block: cargo leaves `.cargo-lock` behind after each build, so existence alone is not a lock.
+4. **Budget**: the step's time budget (`budgetMs`, default 5000) is spent. `time budget`. Checked before each clone, not during one.
+5. **Copy-on-write**: the platform's clone call is unavailable for this pair of filesystems. `no copy-on-write`.
+6. **Clone**: the populate cloner runs on the folder. On failure the partial folder is removed and the cache is skipped with the error.
 
 A skip never fails the create. Detection walks the main checkout once, without `.gitignore` filtering. It skips `.jj`, `.git`, and any directory named as a rule's cache, so a cache is never searched for triggers. It stops at depth 8 and 100,000 entries. Two rules that name the same folder clone it once, with the earlier rule winning.
 

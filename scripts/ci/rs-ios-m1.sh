@@ -2,6 +2,16 @@
 # Build unsigned Paseo RS A and B apps for each new fork/main revision and publish both to bakery.
 set -euo pipefail
 
+# Installed independently on each host. Let paseo-build validate nested permits.
+build_phase() {
+  if [ -x "$HOME/.local/bin/paseo-build" ]; then
+    "$HOME/.local/bin/paseo-build" exec -- "$@"
+  else
+    "$@"
+  fi
+}
+
+
 REPO=${1:?repository path required}
 STATE=${2:?CI state path required}
 BAKERY=${3:?bakery ssh target required}
@@ -142,7 +152,7 @@ if [[ "$need_build" = 1 ]]; then
   lock_sha=$(shasum -a 256 "$BUILD_REPO/package-lock.json" | awk '{print $1}')
   lock_state="$STATE/ios-npm-lock-sha256"
   if [[ ! -x "$BUILD_REPO/node_modules/.bin/expo" || "$(cat "$lock_state" 2>/dev/null || true)" != "$lock_sha" ]]; then
-    (cd "$BUILD_REPO" && npm ci)
+    (cd "$BUILD_REPO" && build_phase npm ci)
     printf '%s\n' "$lock_sha" > "$lock_state.tmp"
     mv "$lock_state.tmp" "$lock_state"
   fi
@@ -179,7 +189,7 @@ if [[ "$need_build" = 1 ]]; then
     [[ -n "$sodium" ]] || { log "cargo fetch did not provide libsodium-sys-0.2.7.crate"; exit 1; }
     (
       cd "$SDK_ROOT"
-      ET_EMBEDDED_SSH=1 mobile/swift/scripts/build-xcframework.sh "$sodium"
+      ET_EMBEDDED_SSH=1 build_phase mobile/swift/scripts/build-xcframework.sh "$sodium"
     )
   fi
   [[ -s "$device_lib" && -s "$sim_lib" ]] || {
@@ -199,7 +209,7 @@ if [[ "$need_build" = 1 ]]; then
     (
       cd "$BUILD_REPO"
       ET_TUNNEL_SDK="$SDK_ROOT" PASEO_BUILD_REVISION="$TARGET" PASEO_RS_SLOT="$slot" \
-        PASEO_RS_IOS_BUILD_NUMBER="$build_number" IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 npm run build:ios-device:rs
+        PASEO_RS_IOS_BUILD_NUMBER="$build_number" IOS_UNSIGNED=1 IOS_PERSONAL_TEAM=1 build_phase npm run build:ios-device:rs
     )
     products="$BUILD_REPO/packages/app/ios/build/Build/Products/Release-iphoneos"
     app="PaseoRS$slot.app"

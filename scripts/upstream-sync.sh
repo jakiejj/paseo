@@ -9,6 +9,16 @@
 # 3 a check failed, 4 gave up after push races. Nothing is pushed unless every check passes.
 set -euo pipefail
 
+# Installed independently on each host. Let paseo-build validate nested permits.
+build_phase() {
+  if [ -x "$HOME/.local/bin/paseo-build" ]; then
+    "$HOME/.local/bin/paseo-build" exec -- "$@"
+  else
+    "$@"
+  fi
+}
+
+
 UPSTREAM_REMOTE="${UPSTREAM_REMOTE:-origin}"
 FORK_REMOTE="${FORK_REMOTE:-fork}"
 DRY_RUN=0
@@ -29,7 +39,7 @@ say() { printf '%s\n' "upstream-sync: $*"; }
 # Runs one check in the merge worktree; keeps its output in logdir and stops the run on failure.
 check() {
   local name="$1"; shift
-  if ( cd "$work" && "$@" ) > "$logdir/$name.log" 2>&1; then
+  if ( cd "$work" && build_phase "$@" ) > "$logdir/$name.log" 2>&1; then
     say "check ok: $name"
   else
     say "check FAILED: $name (log: $logdir/$name.log)"

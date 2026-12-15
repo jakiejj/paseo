@@ -1,0 +1,25 @@
+[package]
+name = "paseo-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+hex.workspace = true
+rustix = { workspace = true, features = ["fs","process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tar = "0.4"
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

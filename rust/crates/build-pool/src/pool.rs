@@ -1,0 +1,274 @@
+//! The lease lives in the invoking process. An upgrade cannot drop its locks.
+use anyhow::{Context, Result, ensure};
+use rustix::process::{Pid, test_kill_process_group};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Limits {
+    pub slots: usize,
+    pub heavy: usize,
+    pub free_disk_gib: u64,
+    pub free_memory_mib: u64,
+    pub generations: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            slots: 2,
+            heavy: 1,
+            free_disk_gib: 20,
+            free_memory_mib: 4096,
+            generations: 2,
+        }
+    }
+}
+
+pub struct Pool {
+    pub root: PathBuf,
+    pub limits: Limits,
+}
+pub struct Lease {
+    pub path: PathBuf,
+    pub nonce: String,
+    _lock: File,
+}
+pub fn lock(path: &Path) -> Result<Option<File>> {
+    let f = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+pub fn stamp() -> u128 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+fn memory_mib() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string("/proc/meminfo")
+            .ok()?
+            .lines()
+            .find(|l| l.starts_with("MemAvailable:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<u64>()
+            .ok()
+            .map(|x| x / 1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let info = std::process::Command::new("/usr/bin/vm_stat")
+            .output()
+            .ok()?;
+        let s = std::str::from_utf8(&info.stdout).ok()?;
+        let pagesize = s
+            .lines()
+            .next()?
+            .split_whitespace()
+            .find_map(|w| w.parse::<u64>().ok())?;
+        let pages: u64 = s
+            .lines()
+            .filter(|l| {
+                l.starts_with("Pages free:")
+                    || l.starts_with("Pages inactive:")
+                    || l.starts_with("Pages speculative:")
+            })
+            .filter_map(|l| {
+                l.split_whitespace()
+                    .last()?
+                    .trim_end_matches('.')
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum();
+        Some(pages * pagesize / 1048576)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+pub fn active(path: &Path) -> Result<bool> {
+    let text = match fs::read_to_string(path.join("pgid")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    let id = text.trim().parse::<i32>()?;
+    ensure!(id > 1, "invalid build group");
+    let pid = Pid::from_raw(id).context("invalid pid")?;
+    Ok(!matches!(
+        test_kill_process_group(pid),
+        Err(rustix::io::Errno::SRCH)
+    ))
+}
+
+impl Pool {
+    pub fn open() -> Result<Self> {
+        let home = dirs::home_dir().context("no home directory")?;
+        let root = std::env::var_os("PASEO_BUILD_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".paseo-rs/build-pool"));
+        ensure!(root.is_absolute(), "use an absolute PASEO_BUILD_HOME");
+        for dir in ["queue", "jobs", "cache", "results"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        let limits: Limits = match fs::read(root.join("limits.json")) {
+            Ok(s) => serde_json::from_slice(&s)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Limits::default(),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            (1..=32).contains(&limits.slots)
+                && (1..=limits.slots).contains(&limits.heavy)
+                && limits.generations > 0,
+            "invalid pool limits"
+        );
+        Ok(Self {
+            root: root.canonicalize()?,
+            limits,
+        })
+    }
+    fn capacity(&self) -> Result<(u64, Option<u64>)> {
+        let v = rustix::fs::statvfs(&self.root)?;
+        Ok((v.f_bavail.saturating_mul(v.f_frsize) >> 30, memory_mib()))
+    }
+    pub fn status(&self) -> Result<()> {
+        let mut busy = Vec::new();
+        for (kind, n) in [("slot", self.limits.slots), ("heavy", self.limits.heavy)] {
+            for i in 0..n {
+                let name = format!("{kind}-{i}");
+                let p = self.root.join(&name);
+                if p.exists() && (lock(&p.join("lock"))?.is_none() || active(&p)?) {
+                    busy.push(name);
+                }
+            }
+        }
+        let (disk, memory) = self.capacity()?;
+        println!(
+            "{}",
+            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len()})
+        );
+        Ok(())
+    }
+    fn waiters(&self) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(self.root.join("queue"))? {
+            let p = e?.path();
+            if !p.is_file() {
+                continue;
+            }
+            if let Ok(f) = File::open(&p) {
+                if f.try_lock().is_ok() {
+                    let _ = fs::remove_file(&p);
+                } else {
+                    out.push(p)
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+    fn try_lease(&self, kind: &str, n: usize) -> Result<Option<Lease>> {
+        for i in 0..n {
+            let path = self.root.join(format!("{kind}-{i}"));
+            fs::create_dir_all(&path)?;
+            if let Some(file) = lock(&path.join("lock"))? {
+                // A previously killed supervisor can leave a live process group.
+                if active(&path)? {
+                    continue;
+                }
+                let nonce = format!("{}-{}", std::process::id(), stamp());
+                fs::write(path.join("owner"), &nonce)?;
+                return Ok(Some(Lease {
+                    path,
+                    nonce,
+                    _lock: file,
+                }));
+            }
+        }
+        Ok(None)
+    }
+    pub async fn acquire(&self, slot: bool, heavy: bool) -> Result<Vec<Lease>> {
+        let kind = if heavy { "heavy" } else { "light" };
+        let ticket = tempfile::NamedTempFile::new_in(&self.root)?;
+        ticket.as_file().lock()?;
+        let path =
+            self.root
+                .join("queue")
+                .join(format!("{:030}-{kind}-{}", stamp(), std::process::id()));
+        let _ticket = ticket.persist_noclobber(&path)?;
+        let _remove = Ticket(path.clone());
+        let mut reason = String::new();
+        loop {
+            let (disk, memory) = self.capacity()?;
+            let why = if disk < self.limits.free_disk_gib {
+                "disk floor"
+            } else if heavy && memory.is_some_and(|m| m < self.limits.free_memory_mib) {
+                "memory floor"
+            } else if self.waiters()?.iter().any(|p| {
+                p < &path
+                    && p.file_name()
+                        .is_some_and(|f| f.to_string_lossy().contains(kind))
+            }) {
+                "queued"
+            } else {
+                let mut leases = Vec::new();
+                if heavy && let Some(l) = self.try_lease("heavy", self.limits.heavy)? {
+                    leases.push(l)
+                }
+                if !heavy || !leases.is_empty() {
+                    if !slot {
+                        return Ok(leases);
+                    }
+                    if let Some(l) = self.try_lease("slot", self.limits.slots)? {
+                        leases.push(l);
+                        return Ok(leases);
+                    }
+                }
+                "busy"
+            };
+            if reason != why {
+                eprintln!("build pool: waiting ({why}, {disk} GiB free, {memory:?} MiB available)");
+                reason = why.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+}
+struct Ticket(PathBuf);
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+pub async fn lock_wait(path: &Path) -> Result<File> {
+    let mut waiting = false;
+    loop {
+        if let Some(file) = lock(path)? {
+            return Ok(file);
+        }
+        if !waiting {
+            eprintln!("build pool: waiting for {}", path.display());
+            waiting = true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}

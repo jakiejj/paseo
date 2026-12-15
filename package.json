@@ -50,7 +50,7 @@
     "test:e2e:composer-keyboard:android": "./packages/app/e2e/mobile/composer-keyboard/android.sh",
     "dev:website": "npm run dev --workspace=@getpaseo/website",
     "postinstall": "node scripts/postinstall-patches.mjs",
-    "prepare": "lefthook install --force",
+    "prepare": "node -e \"if (process.env.PASEO_BUILD_POOL !== '1') require('node:child_process').execSync('lefthook install --force', {stdio:'inherit'})\"",
     "build": "npm run build --workspaces --if-present",
     "build:apk": "node scripts/build-apk.mjs",
     "build:apk:arm64": "node scripts/build-apk.mjs arm64",

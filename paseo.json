@@ -1,11 +1,11 @@
 {
   "worktree": {
     "setup": [
-      "npm ci",
+      "bash scripts/build-phase.sh npm ci",
       "node ./scripts/seed-ios-native-cache.mjs",
       "node ./scripts/seed-worktree-dev-state.mjs",
-      "npm run build:server",
-      "npm run build --workspace=@getpaseo/expo-two-way-audio"
+      "bash scripts/build-phase.sh npm run build:server",
+      "bash scripts/build-phase.sh npm run build --workspace=@getpaseo/expo-two-way-audio"
     ]
   },
   "scripts": {
@@ -26,7 +26,79 @@
       "command": "PASEO_DEV_MANAGED_HOME=1 PASEO_DEV_ROOT=\"$PWD\" PASEO_HOME=\"$PWD/.dev/paseo-home\" PASEO_LISTEN=0.0.0.0:${PASEO_SERVICE_DAEMON_PORT} PASEO_DEV_DAEMON_ENDPOINT=localhost:${PASEO_SERVICE_DAEMON_PORT} ./scripts/paseo-ios-simulator-service.sh"
     },
     "typecheck": {
-      "command": "npm run typecheck"
+      "command": "bash scripts/build-phase.sh npm run typecheck"
+    }
+  },
+  "buildPool": {
+    "recipes": {
+      "rust-check": {
+        "share": true,
+        "steps": [
+          {
+            "dir": "rust",
+            "cmd": ["cargo", "check", "-p", "paseo-daemon"]
+          }
+        ]
+      },
+      "pool-tests": {
+        "steps": [
+          {
+            "dir": "rust",
+            "cmd": ["cargo", "test", "-p", "paseo-build", "--test", "pool"]
+          }
+        ]
+      },
+      "lint": {
+        "installs": [
+          {
+            "dir": ".",
+            "manager": "npm",
+            "inputs": ["scripts/postinstall-patches.mjs"]
+          }
+        ],
+        "steps": [
+          {
+            "dir": ".",
+            "cmd": ["npm", "run", "lint"]
+          }
+        ],
+        "share": true
+      },
+      "typecheck": {
+        "installs": [
+          {
+            "dir": ".",
+            "manager": "npm",
+            "inputs": ["scripts/postinstall-patches.mjs"]
+          }
+        ],
+        "steps": [
+          {
+            "dir": ".",
+            "cmd": ["npm", "run", "build:server"]
+          },
+          {
+            "dir": ".",
+            "cmd": ["npm", "run", "typecheck"]
+          }
+        ],
+        "share": true
+      },
+      "provider-parity": {
+        "installs": [
+          {
+            "dir": ".",
+            "manager": "npm",
+            "inputs": ["scripts/postinstall-patches.mjs"]
+          }
+        ],
+        "steps": [
+          {
+            "dir": ".",
+            "cmd": ["bash", "scripts/ci/provider-parity.sh", "sync"]
+          }
+        ]
+      }
     }
   }
 }
