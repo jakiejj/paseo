@@ -1895,6 +1895,24 @@ test(
       const stub = (name, source) =>
         writeFileSync(join(root, name), "#!/bin/bash\nset -eu\n" + source, { mode: 0o755 });
       stub("git", 'if [ "$1" = hash-object ]; then cat; else echo "$KEY"; fi');
+      const testResults = Object.entries({
+        "claude/agent.sub-agent-replay": [""],
+        "claude/background-work": [""],
+        "claude/runtime-safety": [""],
+        "claude/rs-worker": [
+          "records Claude interrupted approval and in-flight resume for RS parity",
+        ],
+        "codex-interrupted-turn-terminals": [""],
+        "codex-app-server-agent": [
+          "records Codex runtime safety with loaded child threads for RS parity",
+          "records plan approval and compaction for RS parity",
+          "records Codex conversation for RS parity",
+          "rewinds a legacy conversation with a bounded fork on Codex without thread/rollback for RS parity",
+        ],
+      }).map(([name, tests]) => ({
+        name: `/providers/${name}.test.ts`,
+        assertionResults: tests.map((title) => ({ status: "passed", title })),
+      }));
       stub(
         "npm",
         `echo ts >> "$LOG"
@@ -1905,20 +1923,26 @@ for arg in "$@"; do
     if [ "$FAIL" = empty-ts ]; then
       echo '{"testResults":[]}' > "\${arg#*=}"
     else
-      echo '${JSON.stringify({ testResults: ["claude/agent.sub-agent-replay", "claude/background-work", "claude/runtime-safety", "codex-interrupted-turn-terminals", "codex-app-server-agent"].map((name) => ({ name: `/providers/${name}.test.ts`, assertionResults: [{ status: "passed" }] })) })}' > "\${arg#*=}"
+      echo '${JSON.stringify({ testResults })}' > "\${arg#*=}"
     fi
   fi
 done`,
       );
       stub(
         "cargo",
-        `echo rs >> "$LOG"
+        `if [[ "$*" = *"--test codex_native"* ]]; then
+  for name in plan_compaction conversation conversation_rewind; do
+    if [ "$FAIL" != "codex_$name" ]; then echo "test codex_provider_parity_$name ... ok"; fi
+  done
+  exit 0
+fi
+echo rs >> "$LOG"
 [[ "$*" = *provider_parity* && "$CARGO_TERM_COLOR" = never ]]
 [ "$FAIL" != rs ]
 for name in tasks subagents runtime_safety events wakeups; do
   if [ "$FAIL" != "$name" ]; then echo "test fixture::claude_provider_parity_$name ... ok"; fi
 done
-for name in interrupted_terminals runtime_safety; do
+for name in interrupted_terminals runtime_safety child_compaction; do
   if [ "$FAIL" != "codex_$name" ]; then echo "test fixture::codex_provider_parity_$name ... ok"; fi
 done`,
       );
@@ -1946,6 +1970,10 @@ done`,
         "runtime_safety",
         "codex_interrupted_terminals",
         "codex_runtime_safety",
+        "codex_plan_compaction",
+        "codex_conversation",
+        "codex_conversation_rewind",
+        "codex_child_compaction",
       ]) {
         assert.notEqual(run("one", failure).status, 0);
       }
@@ -1956,7 +1984,7 @@ done`,
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
         "ts",
         "ts",
-        ...Array(8).fill(["ts", "rs"]).flat(),
+        ...Array(12).fill(["ts", "rs"]).flat(),
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -215,7 +215,7 @@ async fn a_turn_streams_into_the_timeline() -> anyhow::Result<()> {
     assert_eq!(turn[0]["params"]["threadId"], "thread-1");
     assert_eq!(
         turn[0]["params"]["input"],
-        json!([{"type": "text", "text": "hello"}])
+        json!([{"type": "text", "text": "hello", "text_elements": []}])
     );
     assert_eq!(turn[0]["params"]["sandboxPolicy"]["type"], "workspaceWrite");
     Ok(())
@@ -843,8 +843,52 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn native_rewind_forks_the_thread_and_reverts_it_before_the_rewound_turn()
--> anyhow::Result<()> {
+async fn codex_provider_parity_conversation() -> anyhow::Result<()> {
+    let expected: Value = serde_json::from_str(include_str!("fixtures/codex-conversation.jsonl"))?;
+    let e = env().await?;
+    let a = e.call("agent.create",json!({"workspace_id":WS,"provider":"codex","model":"gpt-big","prompt":"hang conversation"})).await?;
+    let id = a["id"].as_str().expect("agent id");
+    turn_started(&e).await?;
+    e.call("agent.steer", json!({"id":id,"text":"nudge"}))
+        .await?;
+    for (index, choice) in ["accept", "submit"].into_iter().enumerate() {
+        assert_eq!(e.wait(id).await?.status, AgentStatus::Blocked);
+        let items = e.items(id).await?;
+        let p = &of_kind(&items, TimelineKind::Permission)[index].data;
+        let mut answer = json!({"id":id,"request_id":p["request_id"],"option_id":choice});
+        if index == 1 {
+            answer["answers"] = json!({"Which color?":"blue","Your name?":"Mo"});
+        }
+        e.call("agent.permission.respond", answer).await?;
+        if index == 0 {
+            until("command decision", || {
+                e.log().iter().any(|m| m["result"]["decision"].is_string())
+            })
+            .await?;
+        }
+    }
+    assert_eq!(e.wait(id).await?.status, AgentStatus::Idle);
+    let log = e.log();
+    let start = &sent(&log, "turn/start")[0]["params"];
+    let reply = |key: &str| {
+        log.iter()
+            .find(|m| !m["result"][key].is_null())
+            .map(|m| m["result"].clone())
+    };
+    assert_eq!(
+        json!({
+            "model":start["model"],"effort":start["effort"],
+            "steer":sent(&log,"turn/steer")[0]["params"],
+            "text":texts(&e.items(id).await?,TimelineKind::AssistantMessage).join(""),
+            "decision":reply("decision"),"answers":reply("answers")
+        }),
+        expected
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_provider_parity_conversation_rewind() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("first").await?;
     e.wait(&a.id).await?;
@@ -868,18 +912,13 @@ async fn native_rewind_forks_the_thread_and_reverts_it_before_the_rewound_turn()
         forks[0]["params"]["threadId"], "thread-1",
         "the original thread is forked"
     );
-    let reverts = sent(&log, "thread/revert");
-    assert_eq!(reverts.len(), 1, "{log:#?}");
-    assert_eq!(
-        reverts[0]["params"],
-        json!({"threadId": "thread-1-fork", "beforeTurnId": "turn-b"})
-    );
-    // The original thread is never reverted.
-    assert!(
-        reverts
-            .iter()
-            .all(|m| m["params"]["threadId"] != "thread-1")
-    );
+    let expected: Value = serde_json::from_str(include_str!("fixtures/codex-rewind.jsonl"))?;
+    let params = &forks[0]["params"];
+    for (key, value) in expected.as_object().expect("recorded fork") {
+        assert_eq!(&params[key], value, "{key}");
+    }
+    assert_eq!(sent(&log, "thread/turns/list").len(), 2);
+    assert!(sent(&log, "thread/revert").is_empty());
     Ok(())
 }
 
@@ -942,5 +981,92 @@ async fn a_steer_with_a_skill_mention_waits_for_the_next_turn() -> anyhow::Resul
     let starts = sent(&log, "turn/start");
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[1]["params"]["input"][0]["name"], "deploy");
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_provider_parity_plan_compaction() -> anyhow::Result<()> {
+    for line in include_str!("fixtures/codex-plan-compaction.jsonl").lines() {
+        let case: Value = serde_json::from_str(line)?;
+        let name = case["name"].as_str().unwrap();
+        let e = env().await?;
+        let params = json!({
+            "workspace_id":WS, "provider":"codex", "prompt":format!("replay:{name}"),
+            "options":{"plan_mode":"true","service_tier":"priority"}
+        });
+        let a: Agent = serde_json::from_value(e.call("agent.create", params).await?)?;
+        e.wait(&a.id).await?;
+        let items = e.items(&a.id).await?;
+        let permissions = of_kind(&items, TimelineKind::Permission);
+        assert_eq!(
+            permissions.len(),
+            usize::from(!case["proposal"].is_null()),
+            "{name}"
+        );
+        if let Some(perm) = permissions.first() {
+            assert_eq!(perm.data["detail"]["text"], case["proposal"]["plan"]);
+            let actions: Vec<_> = perm.data["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["id"].clone())
+                .collect();
+            assert_eq!(json!(actions), case["proposal"]["actions"]);
+            assert_eq!(of_kind(&items, TimelineKind::Plan).len(), 0);
+            let response = json!({
+                "id":a.id, "request_id":perm.data["request_id"], "option_id":case["decision"]
+            });
+            e.call("agent.permission.respond", response).await?;
+            e.wait(&a.id).await?;
+            // An old Implement tap after dismissal or approval cannot start another turn.
+            let stale =
+                json!({"id":a.id,"request_id":perm.data["request_id"],"option_id":"implement"});
+            assert!(e.call("agent.permission.respond", stale).await.is_err());
+            let history = e.items(&a.id).await?;
+            let cards: Vec<_> = of_kind(&history, TimelineKind::ToolCall)
+                .into_iter()
+                .filter(|item| item.data["detail"]["type"] == "plan")
+                .collect();
+            assert_eq!(cards.len(), 1, "{name}");
+            assert!(cards[0].done);
+            assert_eq!(
+                cards[0].data["output"]["approved"],
+                case["decision"] == "implement"
+            );
+        }
+        let log = e.log();
+        let turns = sent(&log, "turn/start");
+        assert_eq!(
+            turns[0]["params"]["collaborationMode"]["mode"], "plan",
+            "{name}"
+        );
+        if let Some(prompt) = case["followUp"].as_str() {
+            assert_eq!(turns.len(), 2);
+            assert_eq!(turns[1]["params"]["collaborationMode"]["mode"], "default");
+            assert_eq!(turns[1]["params"]["serviceTier"], "priority");
+            assert_eq!(turns[1]["params"]["input"][0]["text"], prompt);
+        } else {
+            assert_eq!(turns.len(), 1);
+        }
+        let options = e.call("agent.options.list", json!({"id":a.id})).await?;
+        let plan = options["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == "plan_mode")
+            .unwrap();
+        assert_eq!(plan["current"], case["planMode"].to_string());
+        let expected = case["compactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["thread"] == "test-thread" && e["status"] == "completed")
+            .count();
+        let notices: Vec<_> = texts(&items, TimelineKind::System)
+            .into_iter()
+            .filter(|s| s.to_lowercase().contains("compact"))
+            .collect();
+        assert_eq!(notices, vec!["Context compacted"; expected], "{name}");
+    }
     Ok(())
 }

@@ -219,6 +219,52 @@ impl Prompt {
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
 
+    // isLeadingSlashCommand in protocol/timeline-turn.ts.
+    fn is_command(&self) -> bool {
+        self.source.is_none()
+            && self
+                .text
+                .split_whitespace()
+                .next()
+                .and_then(|word| word.strip_prefix('/'))
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    }
+
+    fn user_data(&self, images: bool) -> Value {
+        let mut data = json!({"text": self.text, "sender": self.sender});
+        if let Some(src) = &self.source {
+            data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+        }
+        if let Some(origin) = self.recorded_origin() {
+            data["origin"] = json!(origin);
+        }
+        if images && !self.images.is_empty() {
+            data["images"] = json!(self.images.len());
+        }
+        data
+    }
+
+    /// TS delivery.ts formatBatch: join plain messages with a blank line.
+    /// With attachments, interleave text and images in admission order.
+    fn blocks(&self, batch: &[Queued], images: bool) -> (Vec<Value>, bool) {
+        let rows = std::iter::once(self).chain(batch.iter().map(|q| &q.p));
+        let has_images = rows.clone().any(|p| !p.images.is_empty());
+        if !images || !has_images {
+            let text = rows.map(Prompt::wire_text).collect::<Vec<_>>().join("\n\n");
+            return (vec![json!({"type":"text","text":text})], has_images);
+        }
+        let mut blocks = Vec::new();
+        for row in rows {
+            blocks.push(json!({"type":"text","text":row.wire_text()}));
+            blocks.extend(
+                row.images
+                    .iter()
+                    .map(|i| json!({"type":"image","mimeType":i.mime,"data":i.base64})),
+            );
+        }
+        (blocks, false)
+    }
+
     /// The text the adapter receives.
     fn wire_text(&self) -> String {
         match &self.source {
@@ -384,6 +430,10 @@ struct Queued {
     /// Removing that message before dispatch leaves the earlier rows held.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     held: bool,
+    /// The remaining rows of a promoted dispatch. Keep each original
+    /// message with its id and attachments across in-flight recovery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    batch: Vec<Queued>,
 }
 
 impl Queued {
@@ -392,6 +442,24 @@ impl Queued {
             && self.p.origin.as_ref().is_none_or(|o| o.kind == "device")
             && !self.p.sender.starts_with("thread:")
             && !self.p.sender.starts_with("schedule:")
+    }
+
+    /// Take the first compatible dispatch group of a promoted FIFO prefix,
+    /// as TS delivery.ts dispatchGroups does. A command or a switch travels alone.
+    fn take_prefix(queue: &mut VecDeque<Arc<Self>>, target: usize) -> ApiResult<Self> {
+        let mut first = Arc::unwrap_or_clone(
+            queue
+                .pop_front()
+                .ok_or_else(|| ApiError::not_found("no queued prompt"))?,
+        );
+        let alone = |q: &Self| q.admitted || q.p.switch.is_some() || q.p.is_command();
+        if !alone(&first) {
+            let count = queue.iter().take(target).take_while(|q| !alone(q)).count();
+            first
+                .batch
+                .extend(queue.drain(..count).map(Arc::unwrap_or_clone));
+        }
+        Ok(first)
     }
 
     fn thread_post(&self) -> Option<&str> {
@@ -458,8 +526,7 @@ pub struct PromoteResult {
     /// the `steer` capability); it is then no longer queued.
     #[serde(default)]
     pub steered: bool,
-    /// The queue after the move (the promoted prompt first), empty when it
-    /// was sent right away.
+    /// The queue after promotion, excluding rows already dispatched.
     pub queue: Vec<QueuedPrompt>,
 }
 
@@ -1160,7 +1227,15 @@ impl AgentRt {
         p: Prompt,
         op: Option<&PromptOp<'_>>,
     ) -> ApiResult<PromptResult> {
-        let mut st = self.st.lock().await;
+        self.prompt_locked(self.st.lock().await, p, op).await
+    }
+
+    async fn prompt_locked(
+        self: &Arc<Self>,
+        mut st: tokio::sync::MutexGuard<'_, State>,
+        p: Prompt,
+        op: Option<&PromptOp<'_>>,
+    ) -> ApiResult<PromptResult> {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
@@ -1171,6 +1246,7 @@ impl AgentRt {
             steer: false,
             admitted: false,
             held: false,
+            batch: Vec::new(),
             p,
         };
         let id = q.id.clone();
@@ -1226,16 +1302,9 @@ impl AgentRt {
         }
         q.admitted = true;
         let q = Arc::new(q);
-        // Match isLeadingSlashCommand in protocol/timeline-turn.ts. A
-        // command runs without releasing the messages paused by Stop.
-        let command =
-            q.p.text
-                .split_whitespace()
-                .next()
-                .and_then(|word| word.strip_prefix('/'))
-                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+        // A command runs without releasing the messages paused by Stop.
         let mut waiting = st.queue.clone();
-        if !command {
+        if !q.p.is_command() {
             let len = waiting.len();
             release_queue(&mut waiting, len);
         }
@@ -1367,6 +1436,7 @@ impl AgentRt {
                     steer: false,
                     admitted: false,
                     held: false,
+                    batch: Vec::new(),
                     p,
                 }),
             );
@@ -1397,6 +1467,7 @@ impl AgentRt {
                     steer: false,
                     admitted: false,
                     held: false,
+                    batch: Vec::new(),
                     p,
                 };
                 let id = q.id.clone();
@@ -1502,6 +1573,7 @@ impl AgentRt {
                             steer: false,
                             admitted: false,
                             held: false,
+                            batch: Vec::new(),
                             p,
                         },
                     };
@@ -1753,6 +1825,7 @@ impl AgentRt {
             .unwrap_or_default();
         let fork = paseo_plugin::RewindFork {
             session_id: session,
+            model: agent.model.clone(),
             cwd: Self::run_dir(agent, &ws.path).into(),
             state_dir,
             launch,
@@ -1914,23 +1987,21 @@ impl AgentRt {
     /// prefix and its first in-flight prompt in the same transaction.
     async fn take_queued(&self, st: &mut State, promote: Option<usize>) -> ApiResult<Prompt> {
         let mut queue = st.queue.clone();
-        let index = match promote {
+        let target = promote.or_else(|| {
+            let id = st.promoted.as_deref()?;
+            queue.iter().position(|q| q.id == id)
+        });
+        let mut q = match target {
             Some(i) if queue_held(&queue) => {
                 release_queue(&mut queue, i + 1);
-                0
+                Queued::take_prefix(&mut queue, 0)?
             }
-            Some(i) => i,
-            None => 0,
+            Some(i) => Queued::take_prefix(&mut queue, i)?,
+            None => Queued::take_prefix(&mut queue, 0)?,
         };
-        let mut q = Arc::unwrap_or_clone(
-            queue
-                .remove(index)
-                .ok_or_else(|| ApiError::not_found("no queued prompt"))?,
-        );
         // Keep queued posts individually addressable until dispatch. Save the batch as one
         // in-flight prompt so recovery retains every post if the adapter has yet to receive it.
-        if promote.is_none()
-            && st.promoted.as_deref() != Some(q.id.as_str())
+        if target.is_none()
             && let Some(thread) = q.thread_post()
         {
             let following_posts = queue
@@ -1983,10 +2054,8 @@ impl AgentRt {
         self.queue_tx.subscribe()
     }
 
-    /// Move a queued prompt to the front and cancel the running turn, keeping
-    /// the rest of the queue: the promoted prompt runs as soon as the turn
-    /// ends. `by` is recorded as the turn's `cancelled_by`. [`AgentRt::promote`]
-    /// steers instead when it can.
+    /// Interrupt once, then deliver the first group through the requested
+    /// prompt in queue order. See also [`AgentRt::promote`] for steering.
     async fn promote_by_cancel(&self, prompt: &str, by: &str) -> ApiResult<PromoteResult> {
         let mut st = self.st.lock().await;
         let i = st
@@ -2014,17 +2083,11 @@ impl AgentRt {
                 queue,
             });
         }
-        let mut queue = st.queue.clone();
-        if queue_held(&queue) {
-            // Stop is settling. Release in FIFO order through the target,
-            // matching TS promoteInQueue, even before the turn goes idle.
+        if queue_held(&st.queue) {
+            let mut queue = st.queue.clone();
             release_queue(&mut queue, i + 1);
-        } else {
-            // Behind a prompt still in flight from before a restart.
-            let first = queue.iter().take_while(|q| q.admitted).count();
-            queue.make_contiguous()[first..=i].rotate_right(1);
+            self.replace_queue(&mut st, queue, None).await?;
         }
-        self.replace_queue(&mut st, queue, None).await?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, by, "queued prompt promoted");
         st.promoted = Some(prompt.to_string());
@@ -2124,30 +2187,22 @@ impl AgentRt {
         st.promoted = None;
         st.turn += 1;
         st.last_active = Instant::now();
-        let mut data = json!({"text": p.text, "sender": p.sender});
-        if let Some(src) = &p.source {
-            data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
-        }
-        if let Some(origin) = p.recorded_origin() {
-            data["origin"] = json!(origin);
-        }
-        if !p.images.is_empty() {
-            data["images"] = json!(p.images.len());
-        }
-        let prompt_id = st.inflight.as_ref().map(|q| q.id.clone());
-        // A prompt admitted before a restart, or sent back to the queue by a
-        // failed switch, may already show its message.
-        let shown = match &prompt_id {
-            Some(id) => store::user_message_shown(&self.ctx, &st.agent.id, id)
-                .await
-                .unwrap_or(false),
-            None => false,
-        };
-        if let Some(id) = prompt_id {
-            data["prompt"] = json!(id);
-        }
-        if !shown {
-            self.push(st, TimelineKind::UserMessage, data).await;
+        if let Some(q) = st.inflight.clone() {
+            // Recovery can replay an admitted batch after some of its
+            // user messages were written. De-duplicate each id separately.
+            for row in std::iter::once(q.as_ref()).chain(&q.batch) {
+                if !store::user_message_shown(&self.ctx, &st.agent.id, &row.id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    let mut data = row.p.user_data(true);
+                    data["prompt"] = json!(row.id);
+                    self.push(st, TimelineKind::UserMessage, data).await;
+                }
+            }
+        } else {
+            self.push(st, TimelineKind::UserMessage, p.user_data(true))
+                .await;
         }
         let prompted_at = Some(now_ms());
         self.update(st, |a| {
@@ -2386,7 +2441,7 @@ impl AgentRt {
     /// One prompt round trip. Returns the stop reason.
     async fn run_turn(self: &Arc<Self>, p: &Prompt, turn: u64) -> ApiResult<String> {
         let live = self.ensure_live(SessionStart::Prompt(turn)).await?;
-        {
+        let (mut blocks, images_dropped) = {
             let mut st = self.st.lock().await;
             if st.turn != turn {
                 return Ok("cancelled".into());
@@ -2395,8 +2450,11 @@ impl AgentRt {
                 self.update(&mut st, |a| a.status = AgentStatus::Running)
                     .await;
             }
-        }
-        let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
+            p.blocks(
+                st.inflight.as_ref().map_or(&[], |q| q.batch.as_slice()),
+                live.images,
+            )
+        };
         // ACP has no portable system-role message. Send the profile context
         // and, in a jj workspace, the jj instructions on the first prompt of
         // this adapter connection; the shared-working-copy addendum on the
@@ -2456,21 +2514,13 @@ impl AgentRt {
             st.skip_replay = false;
             let effects = st.tl.finish_open();
             self.apply(&mut st, effects).await;
-            if !p.images.is_empty() {
-                if live.images {
-                    blocks.extend(
-                        p.images.iter().map(
-                            |i| json!({"type": "image", "mimeType": i.mime, "data": i.base64}),
-                        ),
-                    );
-                } else {
-                    self.push(
-                        &mut st,
-                        TimelineKind::System,
-                        text("This agent does not accept images; they were not sent."),
-                    )
-                    .await;
-                }
+            if images_dropped {
+                self.push(
+                    &mut st,
+                    TimelineKind::System,
+                    text("This agent does not accept images; they were not sent."),
+                )
+                .await;
             }
         }
         if let Some(worker) = live.worker() {
@@ -2495,6 +2545,19 @@ impl AgentRt {
             crate::seed::sent(&self.ctx, &seed_of).await;
         }
         let res = reply.await.map_err(provider_error)?;
+        // Only the native adapter can propose a plan. This is an async
+        // permission, so the proposing turn ends and a new prompt can
+        // dismiss it. Never run it through unattended tool approval.
+        if live.native_codex
+            && let Some(text) = res["codexProposal"].as_str()
+        {
+            self.open_permission(
+                &crate::codex::plans::request(text),
+                Some(json!({"async":true,"codex_plan":true})),
+                CancellationToken::new(),
+            )
+            .await;
+        }
         let reason = res
             .get("stopReason")
             .and_then(Value::as_str)
@@ -3098,13 +3161,15 @@ impl AgentRt {
         items.sort_by_key(|i| i.index);
         let effects = items
             .into_iter()
-            .map(|mut i| {
+            .flat_map(|mut i| {
                 i.data["answer"] = json!(answer);
                 if let Some(by) = by {
                     i.data["answered_by"] = json!(by);
                 }
                 i.done = true;
-                Effect::both(i)
+                let mut effects = Self::finish_plan(st, &i);
+                effects.push(Effect::both(i));
+                effects
             })
             .collect();
         self.apply(st, effects).await;
@@ -3144,7 +3209,7 @@ impl AgentRt {
     /// Answer a permission request. A question item (`data.question`) takes
     /// `submit` with `answers` keyed by question text, or `dismiss`.
     pub async fn respond(
-        &self,
+        self: &Arc<Self>,
         request_id: &str,
         option_id: &str,
         answers: Option<&BTreeMap<String, String>>,
@@ -3189,6 +3254,19 @@ impl AgentRt {
         } else {
             json!({"outcome": "selected", "optionId": option_id})
         };
+        let implement = item.data["codex_plan"] == true && option_id == "implement";
+        if implement {
+            // An option RPC can deliver notifications. Drop the state lock
+            // and recheck that neither dismissal nor a competing reply won.
+            drop(st);
+            self.set_option("plan_mode", "false").await?;
+            st = self.st.lock().await;
+            if !st.perm_items.contains_key(request_id) || st.agent.archived {
+                return Err(ApiError::not_found(format!(
+                    "no pending permission {request_id}"
+                )));
+            }
+        }
         st.perm_items.remove(request_id);
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, request = request_id, option = option_id, by, "permission answered");
@@ -3197,6 +3275,7 @@ impl AgentRt {
         item.data["answered_by"] = json!(by);
         item.done = true;
         let mut effects = vec![Effect::both(item.clone())];
+        effects.extend(Self::finish_plan(&mut st, &item));
         // The asking tool call keeps the answers, so its history shows them.
         if let (Some(answers), Some(call)) = (answers, item.data["tool_call_id"].as_str())
             && item.data["answers"].is_object()
@@ -3209,7 +3288,26 @@ impl AgentRt {
             let _ = tx.send(reply);
         }
         self.settle_permissions(&mut st).await;
+        if implement && let Some(text) = item.data["input"]["plan"].as_str() {
+            let prompt = Prompt {
+                text: crate::codex::plans::follow_up(text),
+                images: Vec::new(),
+                sender: by.to_owned(),
+                source: None,
+                switch: None,
+                origin: None,
+            };
+            self.prompt_locked(st, prompt, None).await?;
+        }
         Ok(item)
+    }
+
+    fn finish_plan(st: &mut State, item: &TimelineItem) -> Vec<Effect> {
+        if item.data["codex_plan"] != true {
+            return vec![];
+        }
+        let approved = item.data["answer"] == "implement";
+        st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":item.data["tool_call_id"],"status":"completed","rawOutput":{"approved":approved}}),Instant::now())
     }
 
     async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {
@@ -3321,6 +3419,10 @@ impl AgentRt {
                 for (k, v) in extra {
                     data[k] = v;
                 }
+            }
+            if data["codex_plan"] == true {
+                let effects = st.tl.apply(tool, Instant::now());
+                self.apply(&mut st, effects).await;
             }
             let blocks = st.busy && data["async"] != true;
             paseo_core::lock(&self.perms).insert(request_id.clone(), (tx, withdrawn));
@@ -3445,6 +3547,7 @@ impl AgentRt {
                 let _ = tx.send(json!({"action": "decline"}));
             }
             item.data["answer"] = json!(elicitation::DISMISS);
+            effects.extend(Self::finish_plan(st, &item));
             item.done = true;
             effects.push(Effect::both(item));
         }
@@ -3730,7 +3833,10 @@ impl AgentRt {
 
     /// This agent only; [`Agents::archive`] also archives its children.
     async fn archive(&self) -> ApiResult<Agent> {
-        let mut st = self.st.lock().await;
+        self.archive_locked(self.st.lock().await).await
+    }
+
+    async fn archive_locked(&self, mut st: tokio::sync::MutexGuard<'_, State>) -> ApiResult<Agent> {
         self.clear_queue(&mut st).await?;
         st.epoch += 1;
         st.cancelled = true;
@@ -4143,12 +4249,11 @@ impl AgentRt {
 
     /// Leave the parent: the agent becomes a root agent and its open-tab
     /// marks go (closing its tab now archives it).
-    pub async fn detach(&self) -> ApiResult<Agent> {
-        let mut st = self.st.lock().await;
+    async fn detach_locked(&self, st: &mut State) -> ApiResult<Agent> {
         if st.deleted {
             return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
         }
-        self.update(&mut st, |a| {
+        self.update(st, |a| {
             a.parent = None;
             a.open_tabs.clear();
         })
@@ -4201,7 +4306,8 @@ impl AgentRt {
         };
         let idle = |st: &State| {
             st.live.as_ref().is_some_and(|l| {
-                !st.busy
+                st.perm_items.is_empty()
+                    && !st.busy
                     && st.provider_turn.is_none()
                     && l.load_session
                     && !l.worker().is_some_and(|worker| worker.busy())
@@ -5186,7 +5292,7 @@ impl Agents {
     }
 
     /// Archive an agent and, recursively, its live children on this host in
-    /// the same workspace (spec 2.1). Children elsewhere are left alone.
+    /// the same workspace. Open tabs and children in other workspaces become roots.
     pub(crate) async fn archive(&self, id: &str) -> ApiResult<Agent> {
         self.archive_runtime(&self.runtime(id).await?).await
     }
@@ -5197,16 +5303,26 @@ impl Agents {
         while let Some(parent) = stack.pop() {
             let me = agent_ref(&self.ctx.host_id, &parent.id);
             for child in store::children(&self.ctx, &me).await? {
-                if child.workspace_id != parent.workspace_id {
+                let c = match self.runtime(&child.id).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!("archiving child {}: {e}", child.id);
+                        continue;
+                    }
+                };
+                // TS cascadeArchiveChildren rechecks ownership under the child's
+                // lifecycle lock. A tab can open or the child can detach after listing.
+                let mut st = c.st.lock().await;
+                if st.deleted
+                    || st.agent.archived
+                    || st.agent.parent.as_deref() != Some(me.as_str())
+                {
                     continue;
                 }
-                match self.runtime(&child.id).await {
-                    // Open in a tab: the user is using it, so it stays as a root agent.
-                    Ok(c) if !child.open_tabs.is_empty() => {
-                        c.detach().await?;
-                    }
-                    Ok(c) => stack.push(c.archive().await?),
-                    Err(e) => tracing::warn!("archiving child {}: {e}", child.id),
+                if st.agent.workspace_id != parent.workspace_id || !st.agent.open_tabs.is_empty() {
+                    c.detach_locked(&mut st).await?;
+                } else {
+                    stack.push(c.archive_locked(st).await?);
                 }
             }
         }
@@ -6234,6 +6350,7 @@ mod queued_persistence_tests {
             steer: true,
             admitted: false,
             held: false,
+            batch: Vec::new(),
         };
         let mut old = serde_json::to_value(vec![row]).expect("serialize");
         old[0].as_object_mut().expect("object").remove("steer");

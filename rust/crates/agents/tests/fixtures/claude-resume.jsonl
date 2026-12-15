@@ -1,0 +1,5 @@
+{"events":["turn_started","pending"],"pending":1,"tasks":["resumed-shell"]}
+{"events":["deny","turn_canceled"],"pending":0,"tasks":["resumed-shell"]}
+{"events":["turn_started","pending"],"pending":1,"tasks":["resumed-shell"]}
+{"events":["allow","worker-smoke-reply","turn_completed"],"pending":0,"tasks":["resumed-shell"]}
+{"events":["turn_started","worker-smoke-reply","turn_completed"],"pending":0,"tasks":[]}

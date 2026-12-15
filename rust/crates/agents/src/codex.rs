@@ -8,7 +8,9 @@
 //! One app-server process serves one session (thread). The ACP session id
 //! is the Codex thread id, so `session/load` resumes the thread.
 
+mod compaction;
 pub(crate) mod items;
+pub(crate) mod plans;
 mod skills;
 mod terminals;
 
@@ -71,6 +73,8 @@ struct St {
     effort: Option<String>,
     service_tier: Option<String>,
     supports_flex: bool,
+    modes: plans::Modes,
+    compactions: compaction::Compactions,
     /// `model/list`, for the config options.
     models: Vec<Value>,
     /// The `session/prompt` being answered.
@@ -139,6 +143,7 @@ struct Turn {
     cancel: bool,
     /// An `error` notification Codex will not retry.
     error: Option<String>,
+    proposal: Option<String>,
 }
 
 impl Inner {
@@ -167,6 +172,9 @@ impl Inner {
             st.model.as_deref(),
             st.effort.as_deref(),
         );
+        if let (Some(opts), Some(plan)) = (options.as_array_mut(), st.modes.config()) {
+            opts.push(plan);
+        }
         let tiers = st.speed_tiers();
         if !tiers.is_empty()
             && let Some(opts) = options.as_array_mut()
@@ -380,6 +388,9 @@ impl Inner {
     /// The model catalog; empty when Codex cannot list it.
     async fn load_models(&self) {
         let Ok(app) = self.app() else { return };
+        if let Ok(response) = app.request("collaborationMode/list", json!({})).await {
+            self.st().modes = plans::Modes::from_list(&response);
+        }
         match paged(app, "model/list", json!({})).await {
             Ok(list) => {
                 let models = list.into_iter().filter(|m| m["hidden"] != true).collect();
@@ -484,6 +495,7 @@ impl Inner {
                 done: tx,
                 cancel: false,
                 error: None,
+                proposal: None,
             });
             st.fg_items.clear();
             st.fg_procs.clear();
@@ -493,6 +505,9 @@ impl Inner {
                 "serviceTier": st.service_tier.as_deref().unwrap_or("default"),
                 "approvalPolicy": approval, "sandboxPolicy": sandbox,
             });
+            if let Some(profile) = st.collaboration() {
+                req["collaborationMode"] = profile;
+            }
             if let Some(m) = &st.model {
                 req["model"] = json!(m);
             }
@@ -585,6 +600,9 @@ impl Inner {
         let res = match turn["status"].as_str() {
             Some("interrupted") => Ok(json!({"stopReason": "cancelled"})),
             Some("failed") => Err(failed_turn(&turn["error"], t.error)),
+            Some("completed") if !t.cancel && self.st().modes.enabled => {
+                Ok(json!({"stopReason":"end_turn","codexProposal":t.proposal}))
+            }
             _ => Ok(json!({"stopReason": "end_turn"})),
         };
         let _ = t.done.send(res);
@@ -615,6 +633,9 @@ impl Inner {
                         st.model = Some(value.to_string());
                     }
                     st.service_tier = st.service_tier.as_deref().and_then(|v| st.resolve_speed(v));
+                }
+                "plan_mode" if st.modes.available() => {
+                    st.modes.enabled = value.parse().map_err(|_| invalid("invalid plan_mode"))?;
                 }
                 "service_tier" => {
                     st.service_tier = Some(st.resolve_speed(value).ok_or_else(|| {
@@ -747,6 +768,16 @@ impl Handler for AppSide {
         {
             i.terminals.observe(app, method, &params);
         }
+        if i.st().proposal(method, &params) {
+            return;
+        }
+        let compactions = i.st().compactions.observe(method, &params);
+        if let Some(updates) = compactions {
+            for update in updates {
+                i.update(update).await;
+            }
+            return;
+        }
         let may_change_tasks = may_change_tasks(method, &params);
         match method {
             "turn/started" => {
@@ -755,7 +786,13 @@ impl Handler for AppSide {
                     i.turn_named(thread, id);
                 }
             }
-            "turn/completed" => i.turn_done(&params["turn"]),
+            "turn/completed" => {
+                let updates = i.st().compactions.finish();
+                for update in updates {
+                    i.update(update).await;
+                }
+                i.turn_done(&params["turn"]);
+            }
             "error" => {
                 if params["willRetry"] != true
                     && let Some(msg) = params["error"]["message"].as_str()

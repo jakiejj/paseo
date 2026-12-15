@@ -133,6 +133,21 @@ impl Fake {
             "turn/started",
             json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}}),
         );
+        for line in include_str!("codex-plan-compaction.jsonl").lines() {
+            let case: Value = serde_json::from_str(line).unwrap();
+            if !text.contains(&format!("replay:{}", case["name"].as_str().unwrap())) {
+                continue;
+            }
+            for input in case["input"].as_array().unwrap() {
+                let mut p = input["params"].clone();
+                if p["threadId"] == "test-thread" {
+                    p["threadId"] = json!(th);
+                }
+                notify(input["method"].as_str().unwrap(), p);
+            }
+            self.complete(&turn, case["status"].as_str().unwrap(), Value::Null);
+            return;
+        }
         if std::env::var_os("FAKE_CODEX_USAGE_LIMIT").is_some() {
             let error = json!({"message": "You've hit your usage limit.",
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": null});
@@ -200,6 +215,15 @@ impl Fake {
                             &format!("steered: {s}"),
                             true,
                         );
+                        if text == "hang conversation" {
+                            self.ask("item/commandExecution/requestApproval",json!({"threadId": th,"turnId":turn,"itemId":"cmd-perm","command":"rm -rf build","cwd":"/tmp","reason":"clean"}));
+                            self.ask("item/tool/requestUserInput",json!({"threadId":th,"turnId":turn,"itemId":"q-1","questions":[
+                                {"id":"color","header":"Color","question":"Which color?","options":[{"label":"red"},{"label":"blue"}]},
+                                {"id":"name","header":"Name","question":"Your name?"}
+                            ]}));
+                            self.complete(&turn, "completed", Value::Null);
+                            return;
+                        }
                         if s.contains("finish") {
                             self.complete(&turn, "completed", Value::Null);
                             return;
@@ -292,6 +316,13 @@ impl Fake {
         let p = &m["params"];
         match m["method"].as_str() {
             Some("initialize") => reply(&id, json!({"userAgent": "fake-codex/0.0.0"})),
+            Some("collaborationMode/list") => reply(
+                &id,
+                json!({"data":[
+                    {"name":"Plan","mode":"plan","model":null,"reasoning_effort":null},
+                    {"name":"Default","mode":"default","model":null,"reasoning_effort":null}
+                ]}),
+            ),
             Some("model/list") => {
                 if p["cursor"].is_null() {
                     reply(
@@ -324,8 +355,6 @@ impl Fake {
                     "reasoningEffort": "medium", "cwd": p["cwd"]}),
                 );
             }
-            // A rewind forks the thread (the original is left as it was), lists its turns,
-            // and reverts the fork before the rewound turn.
             Some("thread/fork") => {
                 let fork = format!("{}-fork", p["threadId"].as_str().unwrap_or_default());
                 reply(
@@ -334,13 +363,16 @@ impl Fake {
                     "reasoningEffort": "medium", "cwd": p["cwd"]}),
                 );
             }
-            Some("thread/turns/list") => reply(
-                &id,
-                json!({"data": [{"id": "turn-a", "items": [], "status": "completed"},
-                    {"id": "turn-b", "items": [], "status": "completed"}]}),
-            ),
-            Some("thread/revert") => {
-                reply(&id, json!({"thread": {"id": p["threadId"], "turns": []}}))
+            Some("thread/turns/list") => {
+                let (turn, text, next) = if p["cursor"] == "next" {
+                    ("turn-second", "second", None)
+                } else {
+                    ("turn-first", "first", Some("next"))
+                };
+                reply(
+                    &id,
+                    json!({"data":[{"id":turn,"items":[{"type":"userMessage","content":[{"type":"text","text":text}]}],"status":"completed"}],"nextCursor":next}),
+                )
             }
             Some("thread/resume") if std::path::Path::new("fail-resume").exists() => {
                 send(

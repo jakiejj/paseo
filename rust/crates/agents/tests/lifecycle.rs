@@ -1422,11 +1422,13 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
         .call("agent.steer", json!({"id": a.id, "text": "nudge"}))
         .await?;
     assert_eq!(r, json!({"steered": true}));
-    let q = e
-        .call("agent.prompt", json!({"id": a.id, "text": "second"}))
+    e.call("agent.prompt", json!({"id": a.id, "text": "second"}))
         .await?;
     let finish = e
         .call("agent.prompt", json!({"id": a.id, "text": "please finish"}))
+        .await?;
+    let tail = e
+        .call("agent.prompt", json!({"id": a.id, "text": "tail"}))
         .await?;
     let r = e
         .call(
@@ -1436,8 +1438,8 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
         .await?;
     assert_eq!(r["steered"], true);
     assert_eq!(r["cancelled"], false);
-    assert_eq!(queue_texts(&r["queue"]), ["second"]);
-    assert_eq!(r["queue"][0]["id"], q["prompt"]);
+    assert_eq!(queue_texts(&r["queue"]), ["tail"]);
+    assert_eq!(r["queue"][0]["id"], tail["prompt"]);
 
     let done = e.wait(&a.id).await?;
     assert_eq!(done.status, AgentStatus::Idle);
@@ -1452,8 +1454,9 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
         [
             (json!("hang first"), false),
             (json!("nudge"), true),
+            (json!("second"), true),
             (json!("please finish"), true),
-            (json!("second"), false),
+            (json!("tail"), false),
         ]
     );
     let ends = of_kind(&items, TimelineKind::TurnEnd);
@@ -1468,6 +1471,10 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
         .filter(|m| m["method"] == "_session/steering")
         .collect();
     assert_eq!(steers.len(), 2);
+    assert_eq!(
+        steers[1]["params"]["prompt"][0]["text"],
+        "second\n\nplease finish"
+    );
     assert_eq!(
         steers[0]["params"]["_meta"]["steering"]["idleBehavior"],
         "promptRequired"
@@ -1486,6 +1493,63 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
         .last()
         .map(|i| i.data["text"].clone());
     assert_eq!(last, Some(json!("later")));
+    Ok(())
+}
+
+/// Explicit interrupt skips steering even when available. Attachments
+/// keep their place in the promoted group, and a command travels alone.
+#[tokio::test]
+async fn interrupt_promotes_fifo_through_the_first_command_boundary() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(dir.path(), ", FAKE_ACP_STEERING = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let a = e.create(Some("hang first")).await?;
+    until("prompt sent", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let mut ids = Vec::new();
+    for text in ["diagram", "describe it", "/help", "last"] {
+        let mut params = json!({"id":a.id, "text":text});
+        if text == "diagram" {
+            params["images"] = json!([{"mime":"image/png", "base64":RED_PNG}]);
+        }
+        let receipt = e.call("agent.prompt", params).await?;
+        ids.push(receipt["prompt"].clone());
+    }
+    let result = e
+        .call(
+            "agent.queue.promote",
+            json!({"id":a.id, "prompt":ids[3], "behavior":"interrupt"}),
+        )
+        .await?;
+    assert_eq!(result["cancelled"], true);
+    assert_eq!(result["steered"], false);
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let log = e.log();
+    assert!(!log.iter().any(|m| m["method"] == "_session/steering"));
+    let prompts: Vec<_> = log
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| &m["params"]["prompt"])
+        .collect();
+    assert_eq!(prompts.len(), 4);
+    assert_eq!(prompts[1][0]["text"], "diagram");
+    assert_eq!(prompts[1][1]["data"], RED_PNG);
+    assert_eq!(prompts[1][2]["text"], "describe it");
+    assert_eq!(prompts[2][0]["text"], "/help");
+    assert_eq!(prompts[3][0]["text"], "last");
+    let items = e.items(&a.id).await?;
+    let users = of_kind(&items, TimelineKind::UserMessage);
+    assert_eq!(users[1].data["images"], 1);
+    assert!(users[2].data.get("images").is_none());
+    let delivered: Vec<_> = users
+        .iter()
+        .skip(1)
+        .map(|item| item.data["prompt"].clone())
+        .collect();
+    assert_eq!(delivered, ids);
     Ok(())
 }
 
@@ -1589,7 +1653,7 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
         .call("agent.queue.promote", json!({"id": a.id, "prompt": ids[2]}))
         .await?;
     assert_eq!(r["cancelled"], true);
-    assert_eq!(queue_texts(&r["queue"]), ["fourth", "second"]);
+    assert_eq!(queue_texts(&r["queue"]), ["second", "fourth"]);
 
     let done = e.wait(&a.id).await?;
     assert_eq!(done.status, AgentStatus::Idle);
@@ -1600,16 +1664,22 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
         .collect();
     assert_eq!(
         users,
-        [json!("hang first"), json!("fourth"), json!("second")]
+        [json!("hang first"), json!("second"), json!("fourth")]
     );
     let ends = of_kind(&items, TimelineKind::TurnEnd);
-    assert_eq!(ends.len(), 3);
+    assert_eq!(ends.len(), 2);
     assert_eq!(ends[0].data["reason"], "cancelled");
     assert_eq!(ends[0].data["cancelled_by"], "phone");
     assert_eq!(ends[0].data["promoted"], ids[2].as_str());
     // Only the first turn was cancelled.
     assert_ne!(ends[1].data["reason"], "cancelled");
-    assert_ne!(ends[2].data["reason"], "cancelled");
+    let log = e.log();
+    let last = log
+        .iter()
+        .rev()
+        .find(|m| m["method"] == "session/prompt")
+        .expect("promoted prompt sent");
+    assert_eq!(last["params"]["prompt"][0]["text"], "second\n\nfourth");
     let cancels = e
         .log()
         .iter()
@@ -4125,6 +4195,10 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     let live = e.call("agent.list", json!({"archived": false})).await?;
     assert_eq!(live.as_array().map(Vec::len), Some(1));
     assert_eq!(live[0]["id"], json!(far.id));
+    assert!(
+        live[0]["parent"].is_null(),
+        "a cross-workspace child must become a root"
+    );
     let child: Agent = serde_json::from_value(e.call("agent.get", json!({"id": child.id})).await?)?;
     assert!(child.archived);
 
@@ -6930,6 +7004,106 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Compare the same protocol boundaries as the direct SDK session in rs-worker.test.ts.
+// A resolved permission updates its original row, so compare cumulative events.
+#[cfg(unix)]
+async fn claude_worker_resume(e: &Env) -> anyhow::Result<()> {
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id":WS,"provider":"claude","prompt":"worker-approval"}),
+        )
+        .await?,
+    )?;
+    let params = json!({"id":a.id});
+    let mut session_id = None;
+    let mut expected = vec![];
+    let recording = include_str!("fixtures/claude-resume.jsonl");
+    assert_eq!(recording.lines().count(), 5);
+    for (step, line) in recording.lines().enumerate() {
+        let row: Value = serde_json::from_str(line)?;
+        expected.extend_from_slice(row["events"].as_array().unwrap());
+        let state: Agent = serde_json::from_value(
+            e.call("agent.wait", json!({"id":a.id,"timeout_ms":30_000}))
+                .await?,
+        )?;
+        let items = e.items(&a.id).await?;
+        let id = state.session_id.as_ref().expect("Claude session id");
+        assert_eq!(session_id.get_or_insert_with(|| id.clone()), id);
+        let permissions = e.call("agent.permissions", params.clone()).await?;
+        let tasks = e.call("agent.tasks", params.clone()).await?;
+        let ids: Vec<_> = tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect();
+        let mut actual = vec![];
+        for item in &items {
+            match item.kind {
+                TimelineKind::UserMessage => actual.push(json!("turn_started")),
+                TimelineKind::Permission => {
+                    actual.push(json!("pending"));
+                    if item.done {
+                        actual.push(match item.data["answer"].as_str() {
+                            Some("allow_once") => json!("allow"),
+                            Some("cancelled") => json!("deny"),
+                            _ => item.data["answer"].clone(),
+                        });
+                    }
+                }
+                TimelineKind::AssistantMessage => actual.push(item.data["text"].clone()),
+                TimelineKind::TurnEnd => actual.push(match item.data["reason"].as_str() {
+                    Some("cancelled") => json!("turn_canceled"),
+                    Some("end_turn") => json!("turn_completed"),
+                    _ => item.data["reason"].clone(),
+                }),
+                _ => {}
+            }
+        }
+        assert_eq!(actual, expected, "step {step}: {items:?}");
+        assert_eq!(row["pending"], permissions.as_array().unwrap().len());
+        assert_eq!(row["tasks"], json!(ids), "step {step}");
+        assert_eq!(
+            state.status,
+            if row["pending"] == 1 {
+                AgentStatus::Blocked
+            } else {
+                AgentStatus::Idle
+            }
+        );
+        match step {
+            0 => {
+                e.call("agent.cancel", params.clone()).await?;
+            }
+            1 => {
+                e.call("agent.session.reload", params.clone()).await?;
+                e.call("agent.prompt", json!({"id":a.id,"text":"worker-approval"}))
+                    .await?;
+            }
+            2 => {
+                e.call(
+                    "agent.permission.respond",
+                    json!({
+                        "id": a.id,
+                        "request_id": permissions[0]["request_id"],
+                        "option_id": "allow_once"
+                    }),
+                )
+                .await?;
+            }
+            3 => {
+                assert_idle_holder_busy(e, &state).await?;
+                e.call("agent.prompt", json!({"id":a.id,"text":"finish"}))
+                    .await?;
+            }
+            4 => {}
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
 // Exercise the real process launcher without changing PATH in the parent test suite.
 #[cfg(unix)]
 #[tokio::test]
@@ -7017,11 +7191,10 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     };
-    let prompt = if mode == "smoke" {
-        "hello"
-    } else {
-        "active inventory"
-    };
+    if mode == "smoke" {
+        return claude_worker_resume(&e).await;
+    }
+    let prompt = "active inventory";
     let created = e
         .call(
             "agent.create",
@@ -7046,13 +7219,6 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
         return Ok(());
     }
     assert_eq!(idle.status, AgentStatus::Idle, "{items:?}");
-    if mode == "smoke" {
-        assert!(
-            items.iter().any(|i| i.data["text"] == "worker-smoke-reply"),
-            "{items:?}"
-        );
-        return Ok(());
-    }
     assert_eq!(idle.background_tasks, 1);
     let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
     assert_eq!(tasks["tasks"][0]["can_stop"], false);

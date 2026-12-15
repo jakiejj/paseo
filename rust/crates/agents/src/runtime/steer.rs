@@ -45,12 +45,6 @@ impl AgentRt {
                 )));
             }
         }
-        if self.try_steer(&p).await? {
-            return Ok(SteerResult {
-                steered: true,
-                prompt: None,
-            });
-        }
         let q = Queued {
             id: new_id("prm"),
             created_at: now_ms(),
@@ -58,7 +52,14 @@ impl AgentRt {
             steer: true,
             admitted: false,
             held: false,
+            batch: Vec::new(),
         };
+        if self.try_steer(&q).await? {
+            return Ok(SteerResult {
+                steered: true,
+                prompt: None,
+            });
+        }
         let r = self.run_next(q).await?;
         Ok(SteerResult {
             steered: false,
@@ -66,16 +67,14 @@ impl AgentRt {
         })
     }
 
-    /// `agent.queue.promote`: steer the prompt into the running turn when the
-    /// agent can steer, else (or when the turn ended meanwhile) move it to the
-    /// front and cancel the turn ([`AgentRt::promote_by_cancel`]).
+    /// Steer a compatible group from the front of the queue or interrupt
+    /// the current turn once, always keeping older prompts ahead of later ones.
     pub async fn promote(
         self: &Arc<Self>,
         prompt: &str,
         by: &str,
         behavior: PromoteBehavior,
     ) -> ApiResult<PromoteResult> {
-        // `interrupt` skips steering: the prompt goes to the front and the turn is cancelled.
         if behavior == PromoteBehavior::Interrupt {
             return self.promote_by_cancel(prompt, by).await;
         }
@@ -90,19 +89,20 @@ impl AgentRt {
                     .position(|q| q.id == prompt && !q.admitted)
                     .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
                 // A provider switch cannot go into the running turn.
-                if st.queue[i].p.switch.is_some() {
+                if st.queue[0].p.switch.is_some() || st.queue[0].admitted {
                     None
                 } else {
-                    Some(Arc::unwrap_or_clone(
-                        self.remove_queue_at(&mut st, i).await?,
-                    ))
+                    let mut queue = st.queue.clone();
+                    let group = Queued::take_prefix(&mut queue, i)?;
+                    self.replace_queue(&mut st, queue, None).await?;
+                    Some(group)
                 }
             }
         };
         let Some(q) = q else {
             return self.promote_by_cancel(prompt, by).await;
         };
-        match self.try_steer(&q.p).await {
+        match self.try_steer(&q).await {
             Ok(true) => {
                 tracing::info!(agent = %self.agent().id, by, "queued prompt steered into the turn");
                 return Ok(PromoteResult {
@@ -114,7 +114,7 @@ impl AgentRt {
             Ok(false) => {}
             Err(e) => tracing::warn!(agent = %self.agent().id, "steering a promoted prompt: {e}"),
         }
-        let id = q.id.clone();
+        let id = q.batch.last().unwrap_or(&q).id.clone();
         if !self.run_next(q).await?.queued {
             // No turn left to cancel: it runs now.
             return Ok(PromoteResult {
@@ -135,7 +135,7 @@ impl AgentRt {
     }
 
     /// Put `q` first in the queue while a turn runs, else start it now.
-    async fn run_next(self: &Arc<Self>, q: Queued) -> ApiResult<PromptResult> {
+    async fn run_next(self: &Arc<Self>, mut q: Queued) -> ApiResult<PromptResult> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
@@ -145,7 +145,13 @@ impl AgentRt {
             let mut queue = st.queue.clone();
             // Steers that fell back earlier stay in front of this one, so the
             // queue runs them in the order they were sent.
-            let at = queue.iter().take_while(|q| q.steer || q.admitted).count();
+            let at = queue
+                .iter()
+                .take_while(|row| row.admitted || (q.steer && row.steer))
+                .count();
+            for row in std::mem::take(&mut q.batch).into_iter().rev() {
+                queue.insert(at, Arc::new(row));
+            }
             queue.insert(at, Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;
             return Ok(PromptResult {
@@ -168,7 +174,7 @@ impl AgentRt {
     /// Inject `p` into the running turn. `Ok(false)`: no turn to steer
     /// (none running, cancelled, not yet sent to the adapter, or the adapter
     /// says it already ended); the caller sends it as a prompt instead.
-    async fn try_steer(&self, p: &Prompt) -> ApiResult<bool> {
+    async fn try_steer(&self, q: &Queued) -> ApiResult<bool> {
         // A turn's prompt is written under the gate: steer after it.
         let gate = self.send_gate.lock().await;
         let live = {
@@ -186,15 +192,7 @@ impl AgentRt {
             self.apply(&mut st, effects).await;
             live
         };
-        let mut blocks = vec![json!({"type": "text", "text": p.wire_text()})];
-        let images_dropped = !p.images.is_empty() && !live.images;
-        if live.images {
-            blocks.extend(
-                p.images
-                    .iter()
-                    .map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.base64})),
-            );
-        }
+        let (blocks, images_dropped) = q.p.blocks(&q.batch, live.images);
         let reply = live
             .conn
             .send_request(STEER_METHOD, steer_params(&live.session_id, blocks))
@@ -207,17 +205,12 @@ impl AgentRt {
             return Ok(false);
         }
         let mut st = self.st.lock().await;
-        let mut data = json!({"text": p.text, "sender": p.sender, "steered": true});
-        if let Some(src) = &p.source {
-            data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+        for row in std::iter::once(q).chain(&q.batch) {
+            let mut data = row.p.user_data(live.images);
+            data["steered"] = json!(true);
+            data["prompt"] = json!(row.id);
+            self.push(&mut st, TimelineKind::UserMessage, data).await;
         }
-        if let Some(origin) = p.recorded_origin() {
-            data["origin"] = json!(origin);
-        }
-        if !p.images.is_empty() && live.images {
-            data["images"] = json!(p.images.len());
-        }
-        self.push(&mut st, TimelineKind::UserMessage, data).await;
         if images_dropped {
             self.push(
                 &mut st,

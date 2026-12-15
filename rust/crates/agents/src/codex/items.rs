@@ -213,7 +213,9 @@ pub fn user_input(blocks: &[Value]) -> Vec<Value> {
     let mut out = vec![];
     for b in blocks {
         match b["type"].as_str() {
-            Some("text") => out.push(json!({"type": "text", "text": b["text"]})),
+            Some("text") => {
+                out.push(json!({"type": "text", "text": b["text"], "text_elements": []}))
+            }
             Some("image") => {
                 let mime = b["mimeType"].as_str().unwrap_or("image/png");
                 let data = b["data"].as_str().unwrap_or_default();
@@ -223,11 +225,11 @@ pub fn user_input(blocks: &[Value]) -> Vec<Value> {
                 let r = &b["resource"];
                 let uri = r["uri"].as_str().unwrap_or_default();
                 let body = r["text"].as_str().unwrap_or_default();
-                out.push(json!({"type": "text", "text": format!("<context uri=\"{uri}\">\n{body}\n</context>")}));
+                out.push(json!({"type": "text", "text": format!("<context uri=\"{uri}\">\n{body}\n</context>"), "text_elements": []}));
             }
             Some("resource_link") => {
                 let uri = b["uri"].as_str().unwrap_or_default();
-                out.push(json!({"type": "text", "text": uri}));
+                out.push(json!({"type": "text", "text": uri, "text_elements": []}));
             }
             _ => {}
         }
@@ -421,7 +423,7 @@ fn efforts(model: &Value) -> Vec<&str> {
 }
 
 /// The base id and optional effort from an ACP model choice (`model[effort]`).
-fn split_model_choice(value: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_model_choice(value: &str) -> (&str, Option<&str>) {
     match value.strip_suffix(']').and_then(|v| v.rsplit_once('[')) {
         Some((model, effort)) if !model.is_empty() && !effort.is_empty() => (model, Some(effort)),
         _ => (value, None),

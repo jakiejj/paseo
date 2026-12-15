@@ -502,6 +502,103 @@ describe("Codex denied command and file-change approvals", () => {
   });
 });
 
+test("records Codex conversation for RS parity", async () => {
+  const server = createFakeCodexAppServer({
+    "turn/steer": () => ({ turnId: "turn-1" }),
+    "model/list": () => ({
+      data: [
+        {
+          id: "gpt-big",
+          isDefault: true,
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: [{ reasoningEffort: "high", description: "high" }],
+        },
+      ],
+    }),
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig({ model: "gpt-big", cwd: "/workspace/project" }),
+    null,
+    createTestLogger(),
+    async () => server.child,
+  );
+  const messages: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "timeline" && event.item.type === "assistant_message")
+      messages.push(event.item.text);
+  });
+  try {
+    const active = { threadId: "thread-1", turnId: "turn-1" };
+    const { turnId } = await session.startTurn("hang first");
+    await server.waitForTurnStart();
+    server.startsTurn(active);
+    await expect(session.steerActiveTurn("nudge", { expectedTurnId: turnId })).resolves.toEqual({
+      status: "accepted",
+    });
+    server.says({
+      threadId: active.threadId,
+      itemId: "m-steer-1",
+      text: "steered: nudge",
+      chunks: ["steered", ": nudge"],
+    });
+    const approval = waitForNextPermission(session);
+    server.requestCommandApproval({
+      ...active,
+      itemId: "cmd-perm",
+      command: "rm -rf build",
+      cwd: "/tmp",
+      reason: "clean",
+    });
+    await session.respondToPermission((await approval).request.id, { behavior: "allow" });
+    const decision = await server.waitForApprovalDecision("cmd-perm");
+    const input = waitForNextPermission(session);
+    server.requestUserInput({
+      ...active,
+      itemId: "q-1",
+      questions: [
+        {
+          id: "color",
+          header: "Color",
+          question: "Which color?",
+          options: [{ label: "red" }, { label: "blue" }],
+        },
+        { id: "name", header: "Name", question: "Your name?" },
+      ],
+    });
+    await session.respondToPermission((await input).request.id, {
+      behavior: "allow",
+      updatedInput: { answers: { Color: "blue", Name: "Mo" } },
+    });
+    const answers = await server.waitForApprovalDecision("q-1");
+    expect(answers).toEqual({
+      answers: { color: { answers: ["blue"] }, name: { answers: ["Mo"] } },
+    });
+    const completed = waitForNextEvent(session, "turn_completed");
+    server.completeTurn({ threadId: active.threadId });
+    await completed;
+    const start = server.requests().find((r) => r.method === "turn/start")?.params as {
+      model: string;
+      effort: string;
+    };
+    const steer = server.requests().find((r) => r.method === "turn/steer")?.params;
+    server.assertNoErrors();
+    await expect(
+      JSON.stringify({
+        model: start.model,
+        effort: start.effort,
+        steer,
+        text: messages.join(""),
+        decision,
+        answers,
+      }) + "\n",
+    ).toMatchFileSnapshot(
+      "../../../../../../rust/crates/agents/tests/fixtures/codex-conversation.jsonl",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 describe("Codex active-turn steering admission", () => {
   test("steers an accepted turn whose native id arrives after startTurn returns", async () => {
     const appServer = createFakeCodexAppServer({
@@ -3745,7 +3842,7 @@ describe("Codex app-server provider", () => {
     await session.close();
   });
 
-  test("rewinds a legacy conversation with a bounded fork on Codex without thread/rollback", async () => {
+  test("rewinds a legacy conversation with a bounded fork on Codex without thread/rollback for RS parity", async () => {
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
       "thread/read": () => ({
@@ -3790,6 +3887,15 @@ describe("Codex app-server provider", () => {
       .requests()
       .filter((request) => request.method === "thread/fork")
       .map((request) => request.params);
+    const { threadId, beforeTurnId, excludeTurns, persistExtendedHistory } = forkRequests[0] as {
+      threadId: string;
+      beforeTurnId: string;
+      excludeTurns: boolean;
+      persistExtendedHistory: boolean;
+    };
+    await expect(
+      JSON.stringify({ threadId, beforeTurnId, excludeTurns, persistExtendedHistory }) + "\n",
+    ).toMatchFileSnapshot("../../../../../../rust/crates/agents/tests/fixtures/codex-rewind.jsonl");
     expect(forkRequests).toEqual([
       {
         threadId: "thread-1",
@@ -8562,6 +8668,123 @@ describe("Codex app-server provider", () => {
         },
       },
     });
+  });
+
+  test("records plan approval and compaction for RS parity", async () => {
+    const records: string[] = [];
+    const compact = (method: string, id: string, threadId = "test-thread") => ({
+      method,
+      params: { threadId, item: { type: "contextCompaction", id } },
+    });
+    const compacted = { method: "thread/compacted", params: { threadId: "test-thread" } };
+    const steps = {
+      method: "turn/plan/updated",
+      params: {
+        threadId: "test-thread",
+        plan: [
+          { step: "Inspect files", status: "completed" },
+          { step: "2. Verify", status: "pending" },
+        ],
+      },
+    };
+    const proposal = {
+      method: "item/completed",
+      params: {
+        threadId: "test-thread",
+        item: { type: "plan", id: "proposal", text: "- Check changes  \n- Verify" },
+      },
+    };
+    const children = ["child-a", "child-b"].flatMap((threadId) => [
+      {
+        method: "item/completed",
+        params: {
+          threadId: "test-thread",
+          item: {
+            type: "subAgentActivity",
+            id: "spawn-" + threadId,
+            kind: "started",
+            agentThreadId: threadId,
+            agentPath: "/root/" + threadId,
+          },
+        },
+      },
+      compact("item/started", threadId, threadId),
+    ]);
+    for (const { name, input, decision, status } of [
+      { name: "modern", input: [steps, proposal], decision: "implement" },
+      { name: "legacy", input: [steps], decision: "dismiss" },
+      { name: "cancelled", input: [proposal], status: "interrupted" },
+      { name: "failed", input: [proposal], status: "failed" },
+      {
+        name: "notification-first",
+        input: [compact("item/started", "a"), compacted, compact("item/completed", "a")],
+      },
+      {
+        name: "item-first",
+        input: [compact("item/started", "a"), compact("item/completed", "a"), compacted],
+      },
+      { name: "notification-only", input: [compacted, compacted] },
+      { name: "turn-end", input: [compact("item/started", "b"), compact("item/completed", "old")] },
+      {
+        name: "child",
+        input: [
+          ...children,
+          { method: "thread/compacted", params: { threadId: "child-a" } },
+          compact("item/completed", "child-a", "child-a"),
+          {
+            method: "turn/completed",
+            params: { threadId: "child-b", turn: { status: "completed" } },
+          },
+        ],
+      },
+    ]) {
+      const session = createSession({ providerOptions: { plan_mode: true, service_tier: "fast" } });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const handle = (method: string, params: Record<string, unknown>) =>
+        asInternals(session).handleNotification(method, params);
+      await handle("turn/started", { turn: { id: "turn-1" } });
+      for (const { method, params } of input) await handle(method, params);
+      await handle("turn/completed", { turn: { status: status ?? "completed", id: "turn-1" } });
+      const request = session.getPendingPermissions()[0];
+      const reply =
+        request && decision
+          ? await session.respondToPermission(
+              request.id,
+              decision === "implement"
+                ? { behavior: "allow", selectedActionId: decision }
+                : { behavior: "deny", selectedActionId: decision },
+            )
+          : undefined;
+      const compactions = events.flatMap((event) => {
+        if (event.type === "timeline" && event.item.type === "compaction")
+          return [{ thread: "test-thread", status: event.item.status }];
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "compaction"
+        )
+          return [{ thread: event.event.id, status: event.event.item.status }];
+        return [];
+      });
+      records.push(
+        JSON.stringify({
+          name,
+          input,
+          status: status ?? "completed",
+          decision,
+          proposal: request
+            ? { plan: request.input?.plan, actions: request.actions?.map((action) => action.id) }
+            : null,
+          followUp: reply?.followUpPrompt ?? null,
+          planMode: asInternals(session).planModeEnabled,
+          compactions,
+        }),
+      );
+    }
+    await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+      "../../../../../../rust/crates/agents/tests/fixtures/codex-plan-compaction.jsonl",
+    );
   });
 
   test("emits a synthetic plan approval permission after a successful Codex plan turn", async () => {

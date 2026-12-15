@@ -3020,13 +3020,22 @@ describe("QA fixes", () => {
     // The app's agent feed reads the options again after each change (rust-agent-extras.ts).
     const called: string[] = [];
     const off = c.rustTopicSource().onCalled((method) => called.push(method));
-    await c.setAgentOptions("a1", { effort: "high" });
+    await c.setAgentOptions("a1", { effort: "high", plan_mode: true });
+    await c.setAgentOptions("a1", { plan_mode: false });
     await c.setAgentThinkingOption("a1", "low");
     expect(calls("agent.set_option").map((m) => m.params)).toEqual([
       { id: "a1", key: "effort", value: "high" },
+      { id: "a1", key: "plan_mode", value: "true" },
+      { id: "a1", key: "plan_mode", value: "false" },
       { id: "a1", key: "thought_level", value: "low" },
     ]);
-    expect(called).toEqual(["agent.set_option", "agent.get", "agent.set_option"]);
+    expect(called).toEqual([
+      "agent.set_option",
+      "agent.set_option",
+      "agent.set_option",
+      "agent.get",
+      "agent.set_option",
+    ]);
     off();
     await expect(c.setAgentOptions("a1", { effort: null })).rejects.toThrow(/not supported/);
   });

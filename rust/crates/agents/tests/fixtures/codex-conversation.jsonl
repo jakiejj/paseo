@@ -1,0 +1,1 @@
+{"model":"gpt-big","effort":"high","steer":{"threadId":"thread-1","expectedTurnId":"turn-1","input":[{"type":"text","text":"nudge","text_elements":[]}]},"text":"steered: nudge","decision":{"decision":"accept"},"answers":{"answers":{"color":{"answers":["blue"]},"name":{"answers":["Mo"]}}}}

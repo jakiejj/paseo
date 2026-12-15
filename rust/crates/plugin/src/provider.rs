@@ -147,6 +147,8 @@ pub struct RewindFork {
     pub state_dir: Option<std::path::PathBuf>,
     /// The launch the agent's adapter runs with, for a provider that talks to its own process.
     pub launch: ProviderLaunch,
+    /// The selected model, for providers whose forks reset session configuration.
+    pub model: Option<String>,
     /// The rewound prompt's place among the session's prompts, 0-based.
     pub ordinal: usize,
     /// The rewound prompt's text. A provider that can check it does, and refuses on a mismatch.

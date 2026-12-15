@@ -2107,10 +2107,7 @@ export interface PromoteParams {
 export interface PromoteResult {
   /** True when a running turn was cancelled to make room for it. */
   cancelled: boolean;
-  /**
-   * The queue after the move (the promoted prompt first), empty when it
-   * was sent right away.
-   */
+  /** The queue after promotion, excluding rows already dispatched. */
   queue: QueuedPrompt[];
   /**
    * True when it was steered into the running turn instead (agents with

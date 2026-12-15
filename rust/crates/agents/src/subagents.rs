@@ -745,6 +745,38 @@ fn codex_descendant(
     None
 }
 
+// Child timelines are read from rollouts. An item and context_compacted
+// can both settle the same notice. The child's turn end also settles it.
+#[derive(Default)]
+struct ChildCompaction(Option<usize>);
+
+impl ChildCompaction {
+    fn observe(
+        &mut self,
+        event: &Value,
+        out: &mut Vec<(TimelineKind, Value)>,
+    ) -> Option<&'static str> {
+        let ty = event["type"].as_str()?;
+        let compact = matches!(
+            event["item"]["type"].as_str(),
+            Some("ContextCompaction" | "contextCompaction")
+        );
+        if ty == "item_started" && compact && self.0.is_none() {
+            self.0 = Some(out.len());
+            out.push((TimelineKind::System, message("Compacting context...")));
+            return Some("loading");
+        }
+        if ((ty == "item_completed" && compact)
+            || matches!(ty, "context_compacted" | "task_complete" | "turn_aborted"))
+            && let Some(index) = self.0.take()
+        {
+            out[index].1 = message("Context compacted");
+            return Some("completed");
+        }
+        None
+    }
+}
+
 pub(crate) fn codex_items(
     state_dir: &Path,
     _cwd: &Path,
@@ -756,8 +788,12 @@ pub(crate) fn codex_items(
     // (and the parent's) as `agent_message`/`agent_reasoning` events, which
     // `codex_record` reads. Items read here are dropped when both exist.
     let mut newer = HashSet::new();
+    let mut compaction = ChildCompaction::default();
     let items = stamped(sessions::records(&path).skip(summary.start), |v, out| {
         codex_record(v, out);
+        if v["type"] == "event_msg" {
+            compaction.observe(&v["payload"], out);
+        }
         let item = &v["payload"]["item"];
         if v["type"] != "event_msg" || v["payload"]["type"] != "item_completed" {
             return;
@@ -1064,6 +1100,42 @@ mod tests {
         assert_eq!(page.items[0].index, 1);
         assert!(page.has_older && page.has_newer);
         assert!(timeline(&s, "agent-1", "zz", Page::default()).is_none());
+    }
+
+    #[test]
+    fn codex_provider_parity_child_compaction() {
+        let case = include_str!("../tests/fixtures/codex-plan-compaction.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["name"] == "child")
+            .unwrap();
+        let mut children = HashMap::<String, (ChildCompaction, Vec<_>)>::new();
+        let mut actual = vec![];
+        for event in case["input"].as_array().unwrap() {
+            let p = &event["params"];
+            let thread = p["threadId"].as_str().unwrap();
+            if thread == "test-thread" {
+                continue;
+            }
+            let ty = match event["method"].as_str().unwrap() {
+                "item/started" => "item_started",
+                "item/completed" => "item_completed",
+                "thread/compacted" => "context_compacted",
+                "turn/completed" => "task_complete",
+                other => panic!("unexpected event {other}"),
+            };
+            let (state, items) = children.entry(thread.into()).or_default();
+            if let Some(status) = state.observe(&json!({"type":ty,"item":p["item"]}), items) {
+                actual.push(json!({"thread":thread,"status":status}));
+            }
+        }
+        assert_eq!(json!(actual), case["compactions"]);
+        for (_, items) in children.values() {
+            assert_eq!(
+                *items,
+                vec![(TimelineKind::System, message("Context compacted"))]
+            );
+        }
     }
 
     #[test]

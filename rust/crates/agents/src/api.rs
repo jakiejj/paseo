@@ -1221,7 +1221,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.queue.promote",
         MethodOpts::client(
-            "Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept",
+            "Run queued prompts through the selected row in order. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept",
         ),
         move |req, p: PromoteParams| {
             let a = a.clone();

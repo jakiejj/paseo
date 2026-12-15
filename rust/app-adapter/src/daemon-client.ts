@@ -1909,8 +1909,7 @@ class AdapterDaemonClient {
     patch: Record<string, unknown>,
     _guard?: ProviderGuard,
   ): Promise<null> {
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === null) throw notSupported("Resetting an agent option");
+    for (const [key, value] of Object.entries(checkedSessionOptions(patch))) {
       await this.call("agent.set_option", { id: agentId, key, value });
     }
     return null;
@@ -1952,13 +1951,7 @@ class AdapterDaemonClient {
       throw notSupported("Resetting the model or thinking option");
     }
     const rawOptions = { ...config.featureValues, ...config.options };
-    if (Object.values(rawOptions).some((value) => value === null)) {
-      throw notSupported("Resetting an agent option");
-    }
-    const settings = stringOptions(rawOptions);
-    if (Object.keys(settings).length !== Object.keys(rawOptions).length) {
-      throw notSupported("Setting a non-scalar agent option");
-    }
+    const settings = checkedSessionOptions(rawOptions);
     const currentModel = agent.model ? splitEffort(agent.model) : null;
     const model =
       config.modelId ??
@@ -3444,6 +3437,17 @@ function toProviderProfile(profile: AgentProfile): ProviderProfile {
     icon: profile.icon,
     color: profile.color,
   };
+}
+
+function checkedSessionOptions(rawOptions: Record<string, unknown>): Record<string, string> {
+  if (Object.values(rawOptions).some((value) => value === null)) {
+    throw notSupported("Resetting an agent option");
+  }
+  const settings = stringOptions(rawOptions);
+  if (Object.keys(settings).length !== Object.keys(rawOptions).length) {
+    throw notSupported("Setting a non-scalar agent option");
+  }
+  return settings;
 }
 
 function stringOptions(options: Record<string, unknown>): Record<string, string> {

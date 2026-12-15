@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PassThrough } from "node:stream";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -326,3 +330,89 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
     });
   },
 );
+
+// The packaged worker lifecycle test runs the same CLI with the Rust daemon.
+test("records Claude interrupted approval and in-flight resume for RS parity", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "claude-worker-parity-"));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const fixtures = "../../../../../../../rust/crates/agents/tests/fixtures/";
+  const binary = join(cwd, "claude.cjs");
+  await copyFile(new URL(fixtures + "claude-sdk-cli.cjs", import.meta.url), binary);
+  await chmod(binary, 0o755);
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    resolveBinary: async () => binary,
+    resolveVersion: async () => "2.1.346",
+  });
+  const config = { provider: "claude", cwd };
+  const sessionId = randomUUID();
+  const rows: string[] = [];
+  let tasks: string[] = [];
+  const events: string[] = [];
+  const observe = (event: AgentStreamEvent) => {
+    switch (event.type) {
+      case "permission_requested":
+        events.push("pending");
+        break;
+      case "permission_resolved":
+        events.push(event.resolution.behavior);
+        break;
+      case "timeline":
+        if (event.item.type === "assistant_message") events.push(event.item.text);
+        break;
+      case "turn_started":
+      case "turn_completed":
+      case "turn_failed":
+      case "turn_canceled":
+        events.push(event.type);
+        break;
+      case "background_work":
+        tasks = (event.items ?? []).map((item) => item.id);
+        break;
+    }
+  };
+  const checkpoint = (session: AgentSession) => {
+    expect(session.id).toBe(sessionId);
+    rows.push(
+      JSON.stringify({
+        events: events.splice(0),
+        pending: session.getPendingPermissions().length,
+        tasks,
+      }),
+    );
+  };
+  const run = async (session: AgentSession, resumed: boolean) => {
+    const stop = session.subscribe(observe);
+    try {
+      const turn = session.run("worker-approval");
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1), {
+        timeout: 5000,
+      });
+      const [approval] = session.getPendingPermissions();
+      checkpoint(session);
+      expect(tasks).toEqual(["resumed-shell"]);
+      if (resumed) {
+        await session.respondToPermission(approval!.id, {
+          behavior: "allow",
+          selectedActionId: "allow_once",
+        });
+      } else {
+        await session.interrupt();
+      }
+      await turn;
+      checkpoint(session);
+      expect(await session.canStopRuntime!()).toBe(false);
+      if (resumed) {
+        await session.run("finish");
+        checkpoint(session);
+      }
+      expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      stop();
+      await session.close();
+    }
+  };
+  await run(await client.createSession(config, undefined, { freshSessionId: sessionId }), false);
+  await run(await client.resumeSession({ provider: "claude", sessionId }, config), true);
+  await expect(rows.join("\n") + "\n").toMatchFileSnapshot(fixtures + "claude-resume.jsonl");
+}, 20000);

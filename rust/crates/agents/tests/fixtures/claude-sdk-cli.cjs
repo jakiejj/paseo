@@ -6,9 +6,12 @@ if (process.argv.includes("--version")) {
   process.exit();
 }
 const args = process.argv.slice(2);
-const value = (k) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
+const value = (k) =>
+  args.find((arg) => arg.startsWith(k + "="))?.slice(k.length + 1) ??
+  (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
 const session_id = value("--resume") || value("--session-id") || randomUUID();
 const send = (x) => console.log(JSON.stringify({ uuid: randomUUID(), session_id, ...x }));
+const permissionId = randomUUID();
 rl.on("line", (s) => {
   const x = JSON.parse(s);
   if (x.type === "control_request") {
@@ -46,55 +49,88 @@ rl.on("line", (s) => {
       skills: [],
       plugins: [],
     });
-    send({
-      type: "system",
-      subtype: "background_tasks_changed",
-      tasks: [
-        { task_id: "smoke-task", task_type: "local_bash", description: "private smoke task" },
-      ],
-    });
+    if (JSON.stringify(x.message.content).includes("worker-approval")) {
+      // The resumed CLI reannounces an outstanding job before it needs input.
+      send({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [{ task_id: "resumed-shell", task_type: "local_bash", description: "scan" }],
+      });
+      send({
+        type: "control_request",
+        request_id: permissionId,
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "pwd" },
+          tool_use_id: "test-tool",
+          permission_suggestions: [],
+        },
+      });
+      return;
+    }
+    if (!value("--resume")) {
+      send({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [
+          { task_id: "smoke-task", task_type: "local_bash", description: "private smoke task" },
+        ],
+      });
+    }
     send({ type: "system", subtype: "background_tasks_changed", tasks: [] });
     send({
       type: "system",
       subtype: "task_notification",
-      task_id: "smoke-task",
+      task_id: value("--resume") ? "resumed-shell" : "smoke-task",
       status: "completed",
       output_file: "/tmp/smoke-task",
       summary: "done",
     });
-    const usage = {
-      input_tokens: 2,
-      output_tokens: 3,
-      cache_creation_input_tokens: 0,
-      cache_read_input_tokens: 0,
-    };
-    send({
-      type: "assistant",
-      parent_tool_use_id: null,
-      message: {
-        type: "message",
-        id: randomUUID(),
-        model: "claude-sonnet-4-6",
-        role: "assistant",
-        content: [{ type: "text", text: "worker-smoke-reply" }],
-        stop_reason: "end_turn",
-        stop_sequence: null,
-        usage,
-      },
-    });
-    send({
-      type: "result",
-      subtype: "success",
-      is_error: false,
-      duration_ms: 1,
-      duration_api_ms: 1,
-      num_turns: 1,
-      result: "worker-smoke-reply",
-      stop_reason: "end_turn",
-      total_cost_usd: 0,
-      usage,
-      modelUsage: {},
-      permission_denials: [],
-    });
+    finish();
+  }
+  if (
+    x.type === "control_response" &&
+    x.response.request_id === permissionId &&
+    x.response.response?.behavior === "allow"
+  ) {
+    finish();
   }
 });
+
+function finish() {
+  const usage = {
+    input_tokens: 2,
+    output_tokens: 3,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  };
+  send({
+    type: "assistant",
+    parent_tool_use_id: null,
+    message: {
+      type: "message",
+      id: randomUUID(),
+      model: "claude-sonnet-4-6",
+      role: "assistant",
+      content: [{ type: "text", text: "worker-smoke-reply" }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage,
+    },
+  });
+  send({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    duration_ms: 1,
+    duration_api_ms: 1,
+    num_turns: 1,
+    result: "worker-smoke-reply",
+    stop_reason: "end_turn",
+    total_cost_usd: 0,
+    usage,
+    modelUsage: {},
+    permission_denials: [],
+  });
+}

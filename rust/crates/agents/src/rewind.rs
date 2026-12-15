@@ -4,8 +4,8 @@
 //!
 //! Claude: the CLI's transcript is a tree of messages linked by `parentUuid`. The fork keeps the
 //! chain from the rewound prompt's parent back to the root, under a new session id.
-//! Codex: `thread/fork` copies the thread, then `thread/revert` drops the turns from the rewound
-//! one on. Each provider checks the rewound prompt before it forks, and refuses on a mismatch.
+//! Codex: locate the user message in paged history and fork before its containing turn.
+//! Each provider checks the rewound prompt before it forks, and refuses on a mismatch.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -162,35 +162,75 @@ async fn codex_fork(conn: &Arc<Conn>, f: &RewindFork) -> anyhow::Result<String> 
     .await
     .map_err(rpc)?;
     conn.notify("initialized", json!({})).await.map_err(rpc)?;
+    let before = codex_target(conn, f).await?;
+    let model = f
+        .model
+        .as_deref()
+        .map(|m| crate::codex::items::split_model_choice(m).0);
+    // Match revertCodexConversation: no writes to the parent, no rollback
+    // on the copy. A full fork followed by revert is not a supported RPC.
     let forked = conn
         .request(
             "thread/fork",
-            json!({"threadId": f.session_id, "cwd": f.cwd, "excludeTurns": true}),
+            json!({
+                "threadId":f.session_id, "beforeTurnId":before, "cwd":f.cwd,
+                "model": model, "excludeTurns":true,"persistExtendedHistory":true,
+            }),
         )
         .await
         .map_err(rpc)?;
-    let thread = forked["thread"]["id"]
+    forked["thread"]["id"]
         .as_str()
-        .context("thread/fork returned no thread")?
-        .to_string();
-    let turns = conn
-        .request(
-            "thread/turns/list",
-            json!({"threadId": thread, "sortDirection": "asc"}),
-        )
-        .await
-        .map_err(rpc)?;
-    let turns = turns["data"].as_array().cloned().unwrap_or_default();
-    let Some(before) = turns.get(f.ordinal).and_then(|t| t["id"].as_str()) else {
-        bail!("the thread has no turn {} to rewind to", f.ordinal);
-    };
-    conn.request(
-        "thread/revert",
-        json!({"threadId": thread, "beforeTurnId": before}),
-    )
-    .await
-    .map_err(rpc)?;
-    Ok(thread)
+        .filter(|id| !id.is_empty() && *id != f.session_id)
+        .map(str::to_owned)
+        .context("thread/fork returned no new thread")
+}
+
+// A steer can add another user message to an existing turn. Count messages,
+// not turns, and reject a stale ordinal rather than cutting the wrong thread.
+async fn codex_target(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
+    let mut query =
+        json!({"threadId":f.session_id,"sortDirection":"asc","itemsView":"full","limit":32});
+    let mut seen = HashSet::new();
+    let mut ordinal = 0;
+    loop {
+        let page = conn
+            .request("thread/turns/list", query.clone())
+            .await
+            .map_err(|e| anyhow!("codex history: {e}"))?;
+        for turn in page["data"].as_array().context("missing turns")? {
+            for item in turn["items"].as_array().context("missing turn items")? {
+                if item["type"] != "userMessage" {
+                    continue;
+                }
+                if ordinal == f.ordinal {
+                    let text = item["content"]
+                        .as_array()
+                        .context("missing user content")?
+                        .iter()
+                        .filter_map(|block| block["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if text != f.prompt {
+                        bail!("Codex history differs at prompt {ordinal}");
+                    }
+                    return turn["id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                        .context("missing Codex turn id");
+                }
+                ordinal += 1;
+            }
+        }
+        let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+            bail!("the thread has no prompt {} to rewind to", f.ordinal);
+        };
+        if !seen.insert(cursor.to_owned()) {
+            bail!("repeated Codex history cursor");
+        }
+        query["cursor"] = json!(cursor);
+    }
 }
 
 /// The side of the one-shot app-server: it answers no requests and keeps no state.
@@ -309,6 +349,7 @@ mod tests {
         )?;
         let fork = RewindFork {
             session_id: "sess-1".into(),
+            model: None,
             cwd: cwd.clone(),
             state_dir: Some(state.clone()),
             launch: ProviderLaunch::default(),
