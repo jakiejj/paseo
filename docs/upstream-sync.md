@@ -6,49 +6,61 @@ Keep merges small. A merge that waits a week touches 40-odd conflicted files; th
 
 ## Cadence and mechanism
 
-Bakery's `upstream-sync` schedule (`sch_78e14859ecbf2a3c`) runs at 04:00 Pacific. It loads
-`scripts/upstream-sync.sh` from `fork/main` on every run. Put required checks in the script
-so the schedule picks them up. Inspect the job on Bakery with
-`paseo-rs call schedule.list '{}' | jq '.[] | select(.definition.name == "upstream-sync")'`.
+Bakery's `upstream-sync` schedule (`sch_78e14859ecbf2a3c`) runs at 04:00 Pacific.
+The scheduled agent owns the merge, the [parity review](#continuous-parity), the RS
+ports and their regression tests. Read this runbook from `main@fork` on every run.
+Work in an [independent jj clone](#jj). The shared workspace blocks Git writes,
+including the first fetch in `scripts/upstream-sync.sh`.
+
+Inspect the job with `paseo-rs call schedule.list '{}' | jq '.[] | select(.definition.name == "upstream-sync")'`.
+Check `paseo-rs call schedule.logs '{"id":"sch_78e14859ecbf2a3c"}'` and follow the agent
+ID in `detail`. A status of `sent` confirms dispatch only. Check the agent's result and
+pending permission requests before counting a run as complete.
 
 Bakery's GitHub token has the `workflow` scope, which pushing a merge that touches `.github/workflows/` needs. The M2's token does not, so the M2 cannot push that merge.
 
-The script runs in a detached worktree of fork main, so the checkout's branch and working tree stay untouched:
+### Daily run
 
-1. Fetch `origin` and `fork`. If fork main already contains upstream main, stop (exit 0).
-2. `git merge --no-ff` upstream main into the worktree.
-3. Run `npm ci`, typecheck, lint, `format:check`, `cargo check -p paseo-daemon`, the [parity check](#continuous-parity) and the RS desktop build (`PASEO_RS_CARGO_PROFILE=deploy`).
-4. Push `HEAD:main` to fork as a plain push. Nothing is forced.
-5. After a successful push, `scripts/upstream-triage.sh` appends an entry per upstream commit
-   touching the server, protocol or client to `~/paseo-rs-upstream-triage.md`
-   (`UPSTREAM_TRIAGE_FILE` overrides it). Include tests and fixtures. Exclude Markdown.
-   If the append fails, regenerate the range from the two merge parents.
+1. Fetch both heads and record their exact commit IDs. Check the last run for unfinished
+   work. If another run is active, coordinate before updating the ledger or publishing.
+2. [Inventory the range](#review-before-a-big-merge) and preview the merge. From the fork
+   revision, run `scripts/upstream-triage.sh <fork-head> <upstream-head> --dry-run`.
+   Review the incoming behavior before publishing. If a design decision blocks the merge,
+   record the proposed range separately and continue with independent backlog work on
+   clean fork main. Do the same backlog work when upstream is already merged.
+3. On the resolved candidate, run `npm ci`, `npm run typecheck`, `npm run lint`,
+   `npm run format:check`, `(cd rust && cargo check -p paseo-daemon)`,
+   `bash scripts/ci/provider-parity.sh sync` and
+   `PASEO_RS_CARGO_PROFILE=deploy npm run build:desktop:rs`.
+   Fix failures before publishing. Report any remaining failure with its log path.
+4. [Check for push races](#push-races). Verify the pushed revision on fork main.
+   Reconcile the preview with `~/paseo-rs-upstream-triage.md` by upstream commit ID.
+   Add missing rows once, preserve earlier decisions and keep unpublished proposals
+   separate. Recover missed ranges from the original merge parents.
+5. Report both heads, what landed, named checks, open counts before and after, and the
+   next action for each blocker. Include decisions needed even when checks passed.
 
-Exit codes:
+### Standalone Git checkout
 
-| Exit | Meaning                                    | What happens next                                                                                                                                                                            |
-| ---- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Up to date, or pushed                      | Review new entries under [Continuous parity](#continuous-parity).                                                                                                                            |
-| 2    | Merge conflicts                            | Nothing pushed. The script prints the conflicted files; the scheduled run reports them. Inventory, then resolve or ask for review ([Review before a big merge](#review-before-a-big-merge)). |
-| 3    | A check failed                             | Nothing pushed. The log path is printed.                                                                                                                                                     |
-| 4    | Fork main moved three times during the run | Nothing pushed. Run again.                                                                                                                                                                   |
-
-To list a range without the sync, run `scripts/upstream-triage.sh <fork-head> <upstream-head> --dry-run`.
-Run it by hand with `scripts/upstream-sync.sh --dry-run` to get merge and checks without a push. Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
+Outside jj, `scripts/upstream-sync.sh --dry-run` runs the merge and checks in a detached
+worktree. Without `--dry-run` it pushes clean merges and appends triage entries after
+publication. It cannot perform the scheduled agent's review. Exit 0 means up to date
+or successful, 2 means conflicts, 3 means a failed check and 4 means repeated push races.
+Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
 
 ## Continuous parity
 
 Use upstream TypeScript as the executable reference for day-to-day work and every sync.
 Run `bash scripts/ci/provider-parity.sh sync` from the candidate root after `npm ci`.
-The schedule runs it before pushing, including on a retry. Run it yourself after resolving
-conflicts in jj. Exit 3 with a `parity.log` from the sync means the merge is still unpublished.
+Run it on the final candidate after conflict resolution and again after a push race.
 
 The check compares TS recordings with Rust replays, exercises the packaged Claude worker
 and runs [shared scenarios](parity-scenarios.md) on isolated TS and RS daemons built from
 the candidate. A pass covers the recorded cases. New behavior can still arrive in a clean merge.
 
-For each sync, the person or agent handling the sync report owns the following review.
-Use the two parent revisions, even if main has moved since the run.
+Review each incoming range and work through older open entries every day. Prioritize
+lifecycle and provider regressions. Take the oldest independent group through verification
+even when a newer group is blocked. Use the original parent revisions if main has moved.
 
 1. Read the changed TS tests and implementation together. Group the triage entries by
    observable behavior. Check shared lifecycle, protocol and client changes even when no
@@ -57,7 +69,8 @@ Use the two parent revisions, even if main has moved since the run.
 2. For changed behavior, cite the upstream test or add a reproduction. Extend a shared
    scenario for lifecycle changes or a [recording](parity-scenarios.md#provider-recordings)
    for provider decisions. Compare intermediate states, including cancellation and recovery.
-   Inspect any changed TS expectation before refreshing it. Fix drift in RS and rerun the check.
+   Inspect any changed TS expectation before refreshing it. Implement missing RS behavior,
+   show the regression against the old implementation and rerun the check on the fix.
    Keep [transport decisions and live evidence](providers.md#paseo-rs-provider-transports)
    separate from scripted results.
 3. Record the upstream revision, behavior, named test and RS change ID or existing coverage.
@@ -79,7 +92,7 @@ A merge is big when any of these hold:
 
 For a big merge, stop before resolving. Send the user the inventory, the conflicted files grouped by area, and for each design conflict the choices and the one you recommend. Resolve after they decide. Small conflicts (imports, adjacent additions, renamed props) need no review: resolve them, run the checks and push.
 
-The scheduled run follows the same rule. On exit 2 it reports the inventory with the conflicts, and the merge waits for review when it is big.
+Keep the decision request with the proposed range. A later run must check for an answer before resolving the same design conflict.
 
 ## Push races
 
@@ -128,7 +141,7 @@ A generic fix made in the fork goes to `getpaseo/paseo` as a PR. Keep the fork c
 Before starting perf or infra work, check whether upstream already has it:
 
 ```bash
-git fetch origin && git log --oneline fork/main..origin/main | grep -i '<area>'
+jj git fetch --remote origin -b main && git log --oneline fork/main..origin/main | grep -i '<area>'
 ```
 
 In June, Mermaid lazy loading (upstream a923b4c4c, fork c5b8da37c) and cold-start module evaluation (upstream 1a5bd739a, fork 99e7cab34) landed on both sides. Keep one; the merge kept upstream's.
@@ -137,15 +150,22 @@ In June, Mermaid lazy loading (upstream a923b4c4c, fork c5b8da37c) and cold-star
 
 On bakery and in agent workspaces, jj is the working tool. Trunk is `main@fork`: `revset-aliases."trunk()" = "main@fork"`. Pushes go to `fork` (`git.push = "fork"`), fetches come from `fork` and `origin` (`git.fetch = ["fork", "origin"]`). Bookmarks under `origin` are immutable, so no jj command rewrites upstream history.
 
-An agent workspace cannot use `git worktree`. Do the merge in jj:
+Start from a fresh clone so moving `@` cannot overwrite another session's work.
+In a new clone, name the remotes explicitly. Capture the full IDs for triage before merging.
 
 ```bash
-jj git fetch                                   # fork and origin
+scratch=$(mktemp -d)
+jj git clone --colocate --remote fork https://github.com/jakiejj/paseo.git "$scratch/paseo"
+cd "$scratch/paseo"
+jj git remote add origin https://github.com/getpaseo/paseo.git
+jj git fetch --remote fork --remote origin -b main
+jj log -r 'main@fork | main@origin' --no-graph -T 'commit_id ++ " " ++ bookmarks ++ "\n"'
 jj new main@fork main@origin -m "Merge upstream getpaseo/paseo main into the fork"
-jj st                                          # conflicted files; resolve, then jj squash
-# Run the checks in Cadence and mechanism on the resolved merge before publishing.
-jj bookmark set main -r @                      # a merge that contains fork main: fast-forward
-jj git push -b main                           # plain push; never --force
+jj st
 ```
 
-Write the commit message with the attribution trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+Stop for [design review](#review-before-a-big-merge) where required. After the
+[daily checks](#daily-run), inspect `jj st` and `jj diff` and publish the reviewed change
+by ID with `jj bookmark set main -r <change-id>` and `jj git push --remote fork -b main`.
+Keep unpublished work identifiable for the next run. Clean up only your own disposable clone
+after verifying that no unique work remains.

@@ -53,16 +53,21 @@ area_of() {
   esac
 }
 
+# Process substitution hides Git failures from set -e. A failed read must not
+# look like an empty range or a commit with no relevant files.
+commits="$(git rev-list --reverse --no-merges "$from..$to" -- "${DAEMON_PATHS[@]}")"
 lines=""
 while read -r commit; do
   [ -n "$commit" ] || continue
   areas=""
   touches=0
+  # The jj agent shim permits git show for read-only history inspection.
+  files="$(git show --format= --name-only --no-renames --root "$commit")"
   while read -r file; do
     counts "$file" || continue
     touches=1
     areas="$areas $(area_of "$file")"
-  done < <(git diff-tree --no-commit-id --name-only -r --root "$commit")
+  done <<< "$files"
   [ "$touches" = 1 ] || continue
   area_list="$(printf '%s\n' $areas | sort -u | paste -sd, - | sed 's/,/, /g')"
   subject="$(git log -1 --format=%s "$commit")"
@@ -70,7 +75,7 @@ while read -r commit; do
     *-parity*) echo "Provider parity review needed for ${commit:0:9} ($area_list): $subject" >&2 ;;
   esac
   lines="${lines}- ${DATE} \`$(git rev-parse --short=9 "$commit")\` ${subject} — areas: ${area_list} — untriaged"$'\n'
-done < <(git rev-list --reverse --no-merges "$from..$to" -- "${DAEMON_PATHS[@]}")
+done <<< "$commits"
 
 if [ -z "$lines" ]; then
   echo "upstream-triage: no daemon commits in $from..$to"

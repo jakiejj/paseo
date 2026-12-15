@@ -1885,6 +1885,45 @@ test("Rust CI checks the packaged Claude worker and TS provider recordings", () 
 });
 
 test(
+  "upstream triage runs under the jj Git shim and fails closed on unreadable history",
+  { skip: process.platform === "win32" },
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo triage "));
+    try {
+      writeFileSync(
+        join(root, "git"),
+        `#!/bin/bash
+set -eu
+case "$1" in
+  rev-parse) if [[ "$2" = --show-toplevel ]]; then pwd; else echo abc123456; fi ;;
+  rev-list) [[ "$FAIL" != range ]] && echo abc123456 ;;
+  show) [[ "$FAIL" != files ]] && echo packages/server/src/server/agent/providers/claude/agent.test.ts ;;
+  log) echo "Claude test" ;;
+  *) exit 42 ;;
+esac`,
+        { mode: 0o755 },
+      );
+      const run = (fail) =>
+        spawnSync(
+          "bash",
+          [fileURLToPath(new URL("scripts/upstream-triage.sh", repoRoot)), "a", "b", "--dry-run"],
+          {
+            cwd: root,
+            encoding: "utf8",
+            env: { ...process.env, PATH: root + ":" + process.env.PATH, FAIL: fail },
+          },
+        );
+      const result = run("");
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /abc123456.*claude-parity.*untriaged/);
+      for (const failure of ["range", "files"]) assert.notEqual(run(failure).status, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "the provider deploy check caches passing replays and upstream sync checks both daemons before push",
   { skip: process.platform === "win32" },
   () => {
