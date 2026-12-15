@@ -16,10 +16,16 @@ events. Rust owns durable agent records, queues and lifecycle decisions. Keep th
 boundary limited to translating commands and structured events. Use transcripts for history.
 A transcript write alone cannot establish that a live session is safe to stop.
 
-The existing Claude ACP path remains the default during validation. Before switching the
-default, exercise create and resume, approvals, cancellation, background work between turns,
-unexpected exits and holder shutdown against the TypeScript reference. Verify the packaged
-worker on every deployment target. Keep live sessions on their original transport.
+For Codex, use the native Rust client for `codex app-server`. The
+[TypeScript provider](../packages/server/src/server/agent/providers/codex-app-server-agent.ts)
+uses the same service. Compare both clients against the same app-server events before
+changing their behavior. Reconsider using the TypeScript provider directly if keeping two
+implementations aligned would duplicate substantial provider logic.
+
+The session protocol inside RS still uses ACP-shaped messages. Neither built-in needs an
+external ACP adapter in a packaged build. A running holder keeps its existing transports
+until it can stop safely. See [build and install](../rust/README.md#build-and-install)
+for packaging and explicit overrides.
 
 ## Plugin providers
 

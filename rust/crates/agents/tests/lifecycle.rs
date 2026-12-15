@@ -182,7 +182,10 @@ async fn provider_installation_inspect_is_a_client_method() -> anyhow::Result<()
 async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
-    for (provider, adapter) in [("claude", "claude-agent-acp"), ("codex", "codex-acp")] {
+    for (provider, adapter) in [
+        ("claude", "claude-agent-acp"),
+        ("codex", "codex app-server"),
+    ] {
         let answer = call_as(
             &ctx,
             &phone(),
@@ -191,6 +194,11 @@ async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Re
         )
         .await?;
         let verified = &answer["verified"];
+        let adapter = if provider == "claude" && cfg!(bundled_claude_worker) {
+            "claude-agent-sdk"
+        } else {
+            adapter
+        };
         assert!(
             verified["adapter"]
                 .as_str()
@@ -4406,7 +4414,7 @@ async fn real_claude_turn() -> anyhow::Result<()> {
     .await
 }
 
-/// Needs `codex-acp` on `PATH` and a logged-in Codex CLI.
+/// Needs a logged-in Codex CLI on `PATH`.
 #[tokio::test]
 #[ignore = "talks to the real Codex adapter"]
 async fn real_codex_turn() -> anyhow::Result<()> {
@@ -6798,7 +6806,7 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
         std::fs::write(&worker, "")?;
         let mut cases = vec!["inventory", "missing", "mismatch"];
         let compiled = std::env::var_os("PASEO_TEST_CLAUDE_WORKER");
-        if compiled.is_some() {
+        if cfg!(bundled_claude_worker) || compiled.is_some() {
             cases.push("smoke");
         }
         symlink(env!("CARGO_BIN_EXE_paseo-fake-acp"), bin.join("node"))?;
@@ -6819,19 +6827,23 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                         bin.join("claude"),
                         std::fs::Permissions::from_mode(0o755),
                     )?;
-                    PathBuf::from(compiled.as_ref().unwrap())
+                    compiled.as_ref().map(PathBuf::from).unwrap_or_default()
                 }
                 "missing" => PathBuf::from("relative.js"),
                 _ => worker.clone(),
             };
-            let status = std::process::Command::new(std::env::current_exe()?)
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
                 .args(["--exact", "claude_sdk_worker", "--nocapture"])
                 .env_clear()
                 .env("PATH", &bin)
                 .env("HOME", home)
-                .env("PASEO_CLAUDE_SDK_WORKER", entry)
-                .env("PASEO_TEST_WORKER_CASE", case)
-                .status()?;
+                .env("PASEO_TEST_WORKER_CASE", case);
+            // The packaged worker must run with no checkout or runtime override.
+            if !entry.as_os_str().is_empty() {
+                child.env("PASEO_CLAUDE_SDK_WORKER", entry);
+            }
+            let status = child.status()?;
             assert!(status.success(), "{case} failed");
         }
         return Ok(());

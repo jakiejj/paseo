@@ -1,8 +1,6 @@
-//! `paseo-agents`: coding agents driven over ACP (Agent Client Protocol).
-//!
-//! Each agent runs an ACP adapter (`claude-agent-acp`, `codex-acp`, or one
-//! from `[agents.providers.<id>]`) as a child process in its workspace. The
-//! adapter's `session/update` stream becomes the agent's timeline.
+//! Coding agents share an internal session protocol. The Rust Codex client,
+//! the Claude SDK worker and external ACP adapters all publish session updates
+//! through that protocol for the runtime to record in the agent timeline.
 
 mod acp;
 mod api;

@@ -297,7 +297,7 @@ impl Fake {
                     reply(
                         &id,
                         json!({"data": [{"id": "gpt-fake", "model": "gpt-fake", "displayName": "GPT Fake",
-                        "description": "fast", "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium",
+                        "description": "fast", "serviceTiers":[{"id":"priority","name":"Fast","description":"Priority processing"}], "hidden": false, "isDefault": true, "defaultReasoningEffort": "medium",
                         "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": "l"}, {"reasoningEffort": "medium", "description": "m"}]}],
                         "nextCursor": "page2"}),
                     );
@@ -341,6 +341,11 @@ impl Fake {
             ),
             Some("thread/revert") => {
                 reply(&id, json!({"thread": {"id": p["threadId"], "turns": []}}))
+            }
+            Some("thread/resume") if std::path::Path::new("fail-resume").exists() => {
+                send(
+                    &json!({"id": id, "error": {"code": -32000, "message": "cannot read thread"}}),
+                );
             }
             Some("thread/resume") => {
                 self.thread = p["threadId"].as_str().map(String::from);

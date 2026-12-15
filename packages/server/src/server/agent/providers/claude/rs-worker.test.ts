@@ -13,12 +13,19 @@ async function open(resume?: string) {
   const output = new PassThrough({ objectMode: true });
   const close = vi.fn(() => output.end());
   const interrupt = vi.fn(async () => {});
+  const setPermissionMode = vi.fn(async () => {});
+  const applyFlagSettings = vi.fn(async () => {});
   const query = Object.assign(output[Symbol.asyncIterator](), {
     close,
     interrupt,
-    setPermissionMode: async () => {},
+    setPermissionMode,
+    applyFlagSettings,
+    supportedCommands: async () => [
+      { name: "check-docs", description: "Check docs", argumentHint: "directory" },
+    ],
     setModel: async () => {},
   }) as unknown as Query;
+  let messages!: AsyncIterator<SDKUserMessage>;
   let launch!: ClaudeOptions;
   let read!: (message: SDKUserMessage) => void;
   const input = new Promise<SDKUserMessage>((resolve) => {
@@ -31,9 +38,8 @@ async function open(resume?: string) {
     queryFactory: ({ prompt, options }) => {
       launch = options;
       if (typeof prompt === "string") throw new Error("Expected stream");
-      void prompt[Symbol.asyncIterator]()
-        .next()
-        .then((entry) => read(entry.value));
+      messages = prompt[Symbol.asyncIterator]();
+      void messages.next().then((entry) => read(entry.value));
       return query;
     },
   });
@@ -100,7 +106,20 @@ async function open(resume?: string) {
     });
     await completion;
   };
-  return { sessionId, frames, launch, worker, send, finish, close, interrupt };
+  return {
+    setPermissionMode,
+    applyFlagSettings,
+    messages,
+    output,
+    sessionId,
+    frames,
+    launch,
+    worker,
+    send,
+    finish,
+    close,
+    interrupt,
+  };
 }
 
 test("Claude worker reserves the native ID, carries MCP config and routes approval replies during a prompt", async () => {
@@ -173,4 +192,83 @@ test("Claude worker maps multi-select and custom answers by question text, decli
     }),
   ).toEqual({ behavior: "allow", updatedInput: { answers: { "Which?": "One, Two, Three" } } });
   expect(request.answer({ action: "cancel" })).toEqual({ behavior: "deny" });
+});
+
+test("Claude worker steers the live query and requests normal delivery when idle", async () => {
+  const { sessionId, frames, messages, output, send, finish, interrupt } = await open();
+  expect(frames[0]).toMatchObject({ result: { _meta: { steering: { supported: true } } } });
+  const steer = (id: number) =>
+    send(
+      "_session/steering",
+      {
+        sessionId,
+        prompt: [{ type: "text", text: "steer me" }],
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      },
+      id,
+    );
+  await steer(4);
+  expect(frames.find((frame) => frame.id === 4)).toMatchObject({ result: { outcome: "injected" } });
+  const { value } = await messages.next();
+  expect(value).toMatchObject({
+    priority: "next",
+    message: { content: [{ type: "text", text: "steer me" }] },
+  });
+  output.write({ type: "command_lifecycle", command_uuid: value.uuid, state: "started" });
+  await finish();
+  await steer(5);
+  expect(frames.find((frame) => frame.id === 5)).toMatchObject({
+    result: { outcome: "promptRequired" },
+  });
+  expect(interrupt).not.toHaveBeenCalled();
+});
+
+test("Claude worker publishes commands and re-applies persisted mode, effort and fast-mode on resume", async () => {
+  const { sessionId, frames, send, finish, setPermissionMode, applyFlagSettings } =
+    await open(randomUUID());
+  await vi.waitFor(() =>
+    expect(frames).toContainEqual(
+      expect.objectContaining({
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: expect.arrayContaining([
+              {
+                name: "check-docs",
+                description: "Check docs",
+                input: { hint: "directory" },
+                _meta: { kind: "skill" },
+              },
+            ]),
+          },
+        },
+      }),
+    ),
+  );
+  await send("session/set_mode", { sessionId, modeId: "acceptEdits" }, 4);
+  expect(setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+  await send("session/set_model", { sessionId, modelId: "claude-opus-5" }, 5);
+  await send("session/set_config_option", { sessionId, configId: "effort", value: "high" }, 6);
+  await send("session/set_config_option", { sessionId, configId: "fast-mode", value: "on" }, 7);
+  expect(applyFlagSettings).toHaveBeenCalledWith({ fastMode: true });
+  expect(frames.find((frame) => frame.id === 7)).toMatchObject({
+    result: {
+      configOptions: [
+        { id: "effort", category: "thought_level", currentValue: "high" },
+        { id: "fast-mode", currentValue: "on" },
+      ],
+    },
+  });
+  await send("session/set_model", { sessionId, modelId: "claude-haiku-4-5" }, 8);
+  expect(frames.find((frame) => frame.id === 8)).toMatchObject({
+    result: {
+      configOptions: [
+        { id: "effort", currentValue: "high" },
+        { id: "fast-mode", currentValue: "off" },
+      ],
+    },
+  });
+  expect(applyFlagSettings).toHaveBeenCalledWith({ fastMode: false });
+  await finish();
 });

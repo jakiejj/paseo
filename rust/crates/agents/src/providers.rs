@@ -53,7 +53,7 @@ pub struct ProviderConfig {
     /// replaces the command; without it `env` and `name` apply on top.
     #[serde(default)]
     pub command: Option<String>,
-    /// `acp` (default) or, for a built-in provider that has one, `native`:
+    /// `acp` (default for custom commands) or, for a built-in provider that has one, `native`:
     /// its native adapter (for `codex`, `codex app-server` driven directly,
     /// which adds background-task listing and `agent.task.stop`).
     #[serde(default)]
@@ -230,27 +230,39 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
 /// The built-in providers, then the plugins', then `[agents.providers]` over them.
 fn build(
     configured_providers: &BTreeMap<String, ProviderConfig>,
+    bundled: Option<&std::path::Path>,
     plugins: &[Arc<dyn ProviderPlugin>],
 ) -> anyhow::Result<BTreeMap<String, Provider>> {
     let mut list = BTreeMap::new();
-    let builtin = crate::builtin::providers();
+    // A custom command has always spoken ACP unless explicitly marked native.
+    let codex = configured_providers.get("codex");
+    let codex_native = codex.is_none_or(|cfg| match cfg.adapter.as_deref() {
+        Some(adapter) => adapter == "native",
+        None => cfg.command.is_none(),
+    });
+    let builtin = crate::builtin::providers(codex_native);
     let all = builtin
         .into_iter()
         .map(|b| (b.plugin, b.native, true))
         .chain(plugins.iter().map(|p| (p.clone(), None, false)));
     for (plugin, native, enabled_by_default) in all {
+        let (launches, adapter) = match &native {
+            Some(n) if plugin.id() == "codex" && codex_native => {
+                (vec![n.launch.clone()], Adapter::Native(n.spawn))
+            }
+            _ => (plugin.launches(), Adapter::Acp),
+        };
         list.insert(
             plugin.id().to_string(),
             Provider {
                 name: plugin.name().to_string(),
-                candidates: plugin
-                    .launches()
+                candidates: launches
                     .into_iter()
                     .map(|l| Launch {
                         command: l.command,
                         args: l.args,
                         env: l.env,
-                        adapter: Adapter::Acp,
+                        adapter,
                     })
                     .collect(),
                 fallback: plugin.fallback_catalog().into(),
@@ -265,13 +277,25 @@ fn build(
         let provider = configured(id, p.clone(), builtin)?;
         list.insert(id.clone(), provider);
     }
+    if let Some(launch) = list.get_mut("codex").and_then(|p| p.candidates.first_mut())
+        && matches!(launch.adapter, Adapter::Native(_))
+        && !codex.is_some_and(|cfg| cfg.command.is_some())
+        && let Some(path) = launch
+            .env
+            .get("CODEX_PATH")
+            .cloned()
+            .or_else(|| std::env::var("CODEX_PATH").ok())
+    {
+        launch.command = path;
+    }
     // Only the unmodified built-in launcher opts in. A plugin or a configured
     // command named "claude" owns its protocol and must remain untouched.
-    if let Some(path) = std::env::var_os(CLAUDE_WORKER)
+    if let Some(path) =
+        std::env::var_os(CLAUDE_WORKER).or_else(|| bundled.map(|p| p.as_os_str().to_owned()))
         && !plugins.iter().any(|p| p.id() == "claude")
         && !configured_providers
             .get("claude")
-            .is_some_and(|c| c.command.is_some())
+            .is_some_and(|c| c.command.is_some() || c.adapter.is_some())
         && let Some(claude) = list.get_mut("claude")
     {
         let env = claude
@@ -306,6 +330,9 @@ fn invalid_worker(p: &Provider) -> Option<String> {
     if which("node").is_none() {
         return Some(format!("{CLAUDE_WORKER} requires node on PATH"));
     }
+    if std::env::var_os(CLAUDE_WORKER).is_none() && which("claude").is_none() {
+        return Some("The bundled Claude SDK worker requires claude on PATH".into());
+    }
     None
 }
 
@@ -329,7 +356,25 @@ const DISABLED_KEY: &str = "agents.disabled_providers";
 /// Providers the user turned on that start off (a plugin's).
 const ENABLED_KEY: &str = "agents.enabled_providers";
 
+// The holder can outlive the daemon and its staged app directory. Keep its own
+// private copy of this build's worker until that runtime drops its providers.
+fn bundled_worker() -> anyhow::Result<Option<tempfile::TempPath>> {
+    #[cfg(bundled_claude_worker)]
+    {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new()
+            .prefix("paseo-claude-")
+            .suffix(".mjs")
+            .tempfile()?;
+        file.write_all(include_bytes!(env!("PASEO_BUNDLED_CLAUDE_WORKER")))?;
+        Ok(Some(file.into_temp_path()))
+    }
+    #[cfg(not(bundled_claude_worker))]
+    Ok(None)
+}
+
 pub struct Providers {
+    bundled: Option<tempfile::TempPath>,
     /// `[agents.providers]`, laid over the plugins' providers on every change.
     configured: BTreeMap<String, ProviderConfig>,
     list: Mutex<Arc<BTreeMap<String, Provider>>>,
@@ -345,7 +390,17 @@ impl Providers {
         let cfg: AgentsConfig = ctx.config.section("agents")?;
         let plugins = ctx.services.get::<ProviderPlugins>();
         let plugins = plugins.as_ref().map_or(&[][..], |p| &p.0[..]);
-        let list = build(&cfg.providers, plugins)?;
+        let bundled = if cfg
+            .providers
+            .get("claude")
+            .is_some_and(|p| p.command.is_some() || p.adapter.is_some())
+            || std::env::var_os(CLAUDE_WORKER).is_some()
+        {
+            None
+        } else {
+            bundled_worker()?
+        };
+        let list = build(&cfg.providers, bundled.as_deref(), plugins)?;
         ctx.db.migrate(&[&crate::store::MIGRATIONS])?;
         let cache = ctx.db.with(|c| {
             let mut s = c.prepare("SELECT provider, json FROM provider_cache")?;
@@ -360,6 +415,7 @@ impl Providers {
             Ok(out)
         })?;
         Ok(Self {
+            bundled,
             configured: cfg.providers,
             list: Mutex::new(Arc::new(list)),
             cache: Mutex::new(cache),
@@ -370,7 +426,7 @@ impl Providers {
 
     /// Take the enabled plugins' providers anew (the plugin settings changed).
     pub fn set_plugins(&self, plugins: &[Arc<dyn ProviderPlugin>]) -> anyhow::Result<()> {
-        let list = build(&self.configured, plugins)?;
+        let list = build(&self.configured, self.bundled.as_deref(), plugins)?;
         *paseo_core::lock(&self.list) = Arc::new(list);
         Ok(())
     }
@@ -522,6 +578,23 @@ impl Providers {
         let lookup = |k: &str| env.get(k).cloned().or_else(|| std::env::var(k).ok());
         let dir = transcripts.state_dir(&lookup)?;
         Some((transcripts, dir))
+    }
+
+    pub(crate) fn verified(&self, id: &str) -> Option<paseo_plugin::VerifiedVersions> {
+        let list = self.current();
+        let provider = list.get(id)?;
+        // The external adapter's verified pair does not describe the SDK worker.
+        if provider.candidates.first()?.adapter == Adapter::ClaudeSdkWorker {
+            // External worker paths can point at a different SDK build.
+            return self
+                .bundled
+                .as_ref()
+                .map(|_| paseo_plugin::VerifiedVersions {
+                    adapter: "@anthropic-ai/claude-agent-sdk 0.3.326".into(),
+                    cli: "2.1.346".into(),
+                });
+        }
+        provider.plugin.as_ref()?.verified()
     }
 
     /// The plugin that contributed provider `id`.
@@ -769,6 +842,10 @@ mod tests {
 
     fn check_resolve(expect: &str) -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[agents.providers.claude]\nadapter = 'acp'\n",
+        )?;
         let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
         let providers = Providers::load(&ctx)?;
         match (providers.resolve("claude"), expect) {
@@ -799,6 +876,91 @@ mod tests {
     }
 
     #[test]
+    fn bundled_worker_respects_explicit_claude_launchers() -> anyhow::Result<()> {
+        use serde_json::json;
+        let bundle = tempfile::NamedTempFile::new()?;
+        let resolve = |cfg| -> anyhow::Result<Launch> {
+            let list = build(
+                &BTreeMap::from([("claude".into(), provider(cfg))]),
+                Some(bundle.path()),
+                &[],
+            )?;
+            Ok(list["claude"].candidates[0].clone())
+        };
+        let sdk = resolve(json!({"env":{"CLAUDE_CONFIG_DIR":"test"}}))?;
+        assert_eq!(sdk.adapter, Adapter::ClaudeSdkWorker);
+        assert_eq!(sdk.command, "node");
+        assert_eq!(sdk.env["CLAUDE_CONFIG_DIR"], "test");
+        assert_eq!(
+            resolve(json!({"adapter":"acp"}))?.command,
+            "claude-agent-acp"
+        );
+        assert_eq!(
+            resolve(json!({"command":"/opt/custom"}))?.command,
+            "/opt/custom"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn codex_defaults_to_app_server_without_reinterpreting_overrides() -> anyhow::Result<()> {
+        use serde_json::json;
+        let providers = build(&BTreeMap::new(), None, &[])?;
+        let default = &providers["codex"].candidates[0];
+        assert!(matches!(default.adapter, Adapter::Native(_)));
+        assert_eq!(default.args, ["app-server"]);
+        assert_eq!(
+            default.command,
+            std::env::var("CODEX_PATH").unwrap_or_else(|_| "codex".into())
+        );
+
+        struct Override;
+        impl ProviderPlugin for Override {
+            fn id(&self) -> &str {
+                "codex"
+            }
+            fn name(&self) -> &str {
+                "Custom Codex"
+            }
+            fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+                vec![paseo_plugin::ProviderLaunch::new("custom-codex", &[])]
+            }
+        }
+        let plugins = build(&BTreeMap::new(), None, &[Arc::new(Override)])?;
+        assert_eq!(plugins["codex"].candidates[0].command, "custom-codex");
+        assert_eq!(plugins["codex"].candidates[0].adapter, Adapter::Acp);
+
+        let resolve = |config| -> anyhow::Result<Provider> {
+            Ok(build(
+                &BTreeMap::from([("codex".into(), provider(config))]),
+                None,
+                &[],
+            )?
+            .remove("codex")
+            .unwrap())
+        };
+        let pinned = resolve(json!({"env":{"CODEX_PATH":"/opt/codex"}}))?;
+        assert_eq!(pinned.candidates[0].command, "/opt/codex");
+        assert!(matches!(pinned.candidates[0].adapter, Adapter::Native(_)));
+        let acp = resolve(json!({"adapter":"acp"}))?;
+        assert_eq!(acp.candidates[0].command, "codex-acp");
+        assert_eq!(acp.candidates[0].adapter, Adapter::Acp);
+        assert!(
+            acp.plugin
+                .unwrap()
+                .verified()
+                .unwrap()
+                .adapter
+                .contains("codex-acp")
+        );
+        let custom = resolve(json!({"command":"/opt/custom","args":["--acp"]}))?;
+        assert_eq!(custom.candidates[0].command, "/opt/custom");
+        assert_eq!(custom.candidates[0].args, ["--acp"]);
+        assert_eq!(custom.candidates[0].adapter, Adapter::Acp);
+        Ok(())
+    }
+
+    #[test]
     fn adapter_picks_how_codex_runs() -> anyhow::Result<()> {
         use serde_json::json;
         let builtin = || {
@@ -807,7 +969,7 @@ mod tests {
                 candidates: vec![launch("codex-acp", &[])],
                 fallback: Catalog::default(),
                 plugin: None,
-                native: crate::builtin::providers()
+                native: crate::builtin::providers(false)
                     .into_iter()
                     .find(|b| b.plugin.id() == "codex")
                     .and_then(|b| b.native),
@@ -821,8 +983,12 @@ mod tests {
         assert_eq!(p.candidates[0].args, ["app-server"]);
         assert!(matches!(p.candidates[0].adapter, Adapter::Native(_)));
         assert_eq!(p.name, "Codex");
-        // ACP stays the default and keeps the built-in launch.
-        let p = configured("codex", provider(json!({"env": {"A": "1"}})), builtin())?;
+        // Explicit ACP keeps the compatibility launcher.
+        let p = configured(
+            "codex",
+            provider(json!({"adapter":"acp","env": {"A": "1"}})),
+            builtin(),
+        )?;
         assert_eq!(p.candidates.len(), 1);
         assert!(p.candidates.iter().all(|l| l.adapter == Adapter::Acp));
         assert!(

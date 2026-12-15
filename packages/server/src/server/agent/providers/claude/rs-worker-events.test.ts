@@ -173,3 +173,26 @@ it("requires a fresh provider safety check when the last task disappears", () =>
   events.setCanStopRuntime(true);
   expect(updates.at(-1)).toMatchObject({ tasks: [], canStopRuntime: true });
 });
+
+it("reports Claude context usage during streaming and at turn completion", () => {
+  const { observe, updates } = capture();
+  observe({
+    type: "usage_updated",
+    provider: "claude",
+    usage: { contextWindowMaxTokens: 5000, contextWindowUsedTokens: 100 },
+  });
+  observe({
+    type: "turn_completed",
+    provider: "claude",
+    usage: { contextWindowMaxTokens: 5000, contextWindowUsedTokens: 113, totalCostUsd: 0.02 },
+  });
+  expect(updates.slice(0, 2)).toEqual([
+    { sessionUpdate: "usage_update", used: 100, size: 5000 },
+    {
+      sessionUpdate: "usage_update",
+      used: 113,
+      size: 5000,
+      cost: { amount: 0.02, currency: "USD" },
+    },
+  ]);
+});

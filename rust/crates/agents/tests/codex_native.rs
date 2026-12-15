@@ -1,4 +1,4 @@
-//! The native Codex adapter (`adapter = "native"`) against a scripted
+//! The default native Codex adapter against a scripted
 //! `codex app-server` (`tests/fixtures/fake_codex.rs`), through the
 //! registry on a real `Ctx`: no Codex, no model calls.
 
@@ -70,7 +70,7 @@ async fn env_with(agents: &str) -> anyhow::Result<Env> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[agents]\nprobe = false\n{agents}\n[agents.providers.codex]\nadapter = \"native\"\ncommand = {bin:?}\nargs = [\"app-server\"]\nenv = {{ FAKE_CODEX_LOG = {:?} }}\n",
+            "[agents]\nprobe = false\n{agents}\n[agents.providers.codex]\nenv = {{ CODEX_PATH = {bin:?}, FAKE_CODEX_LOG = {:?} }}\n",
             home.join("codex.log").to_string_lossy()
         ),
     )?;
@@ -218,6 +218,74 @@ async fn a_turn_streams_into_the_timeline() -> anyhow::Result<()> {
         json!([{"type": "text", "text": "hello"}])
     );
     assert_eq!(turn[0]["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_speed_uses_the_advertised_tier_and_resets_on_model_change() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("hello").await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let options = e.call("agent.options.list", json!({"id":a.id})).await?;
+    let speed = options["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "service_tier")
+        .unwrap();
+    assert_eq!(speed["choices"][1]["id"], "priority");
+    assert_eq!(speed["choices"][1]["name"], "Fast");
+    e.call(
+        "agent.set_option",
+        json!({"id":a.id,"key":"service_tier","value":"priority"}),
+    )
+    .await?;
+    e.call("agent.prompt", json!({"id":a.id,"text":"again"}))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call("agent.set_model", json!({"id":a.id,"model":"gpt-big"}))
+        .await?;
+    e.call("agent.prompt", json!({"id":a.id,"text":"next"}))
+        .await?;
+    e.wait(&a.id).await?;
+    let log = e.log();
+    let turns = sent(&log, "turn/start");
+    assert_eq!(turns[0]["params"]["serviceTier"], "default");
+    assert_eq!(turns[1]["params"]["serviceTier"], "priority");
+    assert_eq!(turns[2]["params"]["serviceTier"], "default");
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_saved_modes_preserve_their_sandbox_and_unknown_modes_never_prompt()
+-> anyhow::Result<()> {
+    for (mode, expected) in [
+        ("agent", Some("workspaceWrite")),
+        ("agent-full-access", Some("dangerFullAccess")),
+        ("read-only", Some("readOnly")),
+        ("unknown-policy", None),
+    ] {
+        let e = env().await?;
+        let agent: Agent = serde_json::from_value(
+            e.call(
+                "agent.create",
+                json!({
+                    "workspace_id":WS,"provider":"codex","mode":mode,"prompt":"hello"
+                }),
+            )
+            .await?,
+        )?;
+        let done = e.wait(&agent.id).await?;
+        let log = e.log();
+        let turns = sent(&log, "turn/start");
+        if let Some(sandbox) = expected {
+            assert_eq!(done.status, AgentStatus::Idle);
+            assert_eq!(turns[0]["params"]["sandboxPolicy"]["type"], sandbox);
+        } else {
+            assert_eq!(done.status, AgentStatus::Error);
+            assert!(turns.is_empty());
+        }
+    }
     Ok(())
 }
 
@@ -716,6 +784,28 @@ async fn a_failed_turn_is_an_error() -> anyhow::Result<()> {
             .is_some_and(|m| m.contains("boom"))),
         "{err:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_codex_resume_keeps_the_original_thread_for_retry() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("crash now").await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Error);
+    let marker = e.dir.path().join("repo/fail-resume");
+    std::fs::write(&marker, "")?;
+    e.call("agent.prompt", json!({"id": a.id, "text":"must not run"}))
+        .await?;
+    let failed = e.wait(&a.id).await?;
+    assert_eq!(failed.status, AgentStatus::Error);
+    assert_eq!(failed.session_id.as_deref(), Some("thread-1"));
+    assert_eq!(sent(&e.log(), "thread/start").len(), 1);
+    assert_eq!(sent(&e.log(), "turn/start").len(), 1);
+    std::fs::remove_file(marker)?;
+    e.call("agent.prompt", json!({"id": a.id, "text":"retry"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    assert_eq!(sent(&e.log(), "thread/resume").len(), 2);
     Ok(())
 }
 

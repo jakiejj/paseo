@@ -1,4 +1,9 @@
-import type { AgentStreamEvent, AgentTimelineItem, ToolCallDetail } from "../../agent-sdk-types.js";
+import type {
+  AgentUsage,
+  AgentStreamEvent,
+  AgentTimelineItem,
+  ToolCallDetail,
+} from "../../agent-sdk-types.js";
 import type {
   ProviderSubagentInputEvent,
   ProviderSubagentStatus,
@@ -179,8 +184,27 @@ export class ClaudeWorkerEvents {
     this.publishInventory();
   }
 
+  private publishUsage(usage: AgentUsage | undefined) {
+    if (
+      usage?.contextWindowUsedTokens !== undefined &&
+      usage.contextWindowMaxTokens !== undefined
+    ) {
+      this.update({
+        sessionUpdate: "usage_update",
+        used: usage.contextWindowUsedTokens,
+        size: usage.contextWindowMaxTokens,
+        ...(usage.totalCostUsd !== undefined
+          ? { cost: { amount: usage.totalCostUsd, currency: "USD" } }
+          : {}),
+      });
+    }
+  }
+
   observe(event: AgentStreamEvent, replay = false): void {
     if (replay) return this.replay(event);
+    if (event.type === "usage_updated" || event.type === "turn_completed") {
+      this.publishUsage(event.usage);
+    }
     switch (event.type) {
       case "background_work":
         this.replaceTasks(event);

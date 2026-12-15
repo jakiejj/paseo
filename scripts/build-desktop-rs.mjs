@@ -82,7 +82,15 @@ const phase = (name, fn) => {
   console.log(`timing: ${name} ${Math.round((Date.now() - t0) / 1000)}s`);
 };
 try {
-  phase("cargo", () => run("cargo", cargoArgs, rustDir));
+  // Cargo embeds the provider code. It changes independently of the cached renderer.
+  phase("Claude worker", () =>
+    run("npm", ["run", "build:claude-worker", "--workspace=@getpaseo/server"], root),
+  );
+  phase("cargo", () =>
+    run("cargo", cargoArgs, rustDir, {
+      PASEO_BUNDLED_CLAUDE_WORKER: path.join(root, "packages/server/dist/rs-claude-worker.mjs"),
+    }),
+  );
 } finally {
   if (originalLock) writeFileSync(lockPath, originalLock);
 }

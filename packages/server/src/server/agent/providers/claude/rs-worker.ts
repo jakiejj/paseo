@@ -1,12 +1,19 @@
 // The holder owns one worker per Claude session. Keep reading while a prompt
 // runs so cancel and permission replies reach the same live TS provider.
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { z } from "zod";
-import type { AgentSession, AgentStreamEvent, McpServerConfig } from "../../agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  type AgentSession,
+  type AgentStreamEvent,
+  type McpServerConfig,
+} from "../../agent-sdk-types.js";
+import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
@@ -57,8 +64,11 @@ class WorkerSession {
   private refreshing = false;
   private closed = false;
   private busy = false;
+  private activeTurnId?: string;
   private cancelled = false;
   private fast = false;
+  private effort = "default";
+  private commandsRequested = false;
 
   constructor(
     readonly id: string,
@@ -77,14 +87,24 @@ class WorkerSession {
     const availableModes = (await this.session.getAvailableModes()).map(
       ({ id, label, description }) => ({ id, name: label, description }),
     );
-    const availableModels = getClaudeManifestModels().map(({ id, label, description }) => ({
-      modelId: id,
-      name: label,
-      description,
-    }));
+    const availableModels = getClaudeManifestModels().map(
+      ({ id, label, description, thinkingOptions, defaultThinkingOptionId }) => ({
+        _meta: thinkingOptions
+          ? { reasoningEfforts: thinkingOptions, reasoningEffort: defaultThinkingOptionId }
+          : undefined,
+        modelId: id,
+        name: label,
+        description,
+      }),
+    );
     for (const alias of ["default", "opus", "sonnet", "haiku"]) {
       if (!availableModels.some((model) => model.modelId === alias))
-        availableModels.push({ modelId: alias, name: alias, description: undefined });
+        availableModels.push({
+          _meta: undefined,
+          modelId: alias,
+          name: alias,
+          description: undefined,
+        });
     }
     return {
       sessionId: this.id,
@@ -104,11 +124,11 @@ class WorkerSession {
     const levels = model?.thinkingOptions ?? getClaudeCustomModelThinkingOptions();
     return [
       {
-        id: "thought_level",
+        id: "effort",
         category: "thought_level",
         name: "Thinking",
         type: "select",
-        currentValue: info.thinkingOptionId ?? "default",
+        currentValue: info.thinkingOptionId ?? this.effort,
         options: [
           { value: "default", name: "Default" },
           ...levels.map(({ id, label }) => ({ value: id, name: label })),
@@ -120,11 +140,40 @@ class WorkerSession {
         type: "select",
         currentValue: this.fast ? "on" : "off",
         options: [
-          { value: "on", name: "On" },
+          ...(claudeModelSupportsFastMode(info.model) ? [{ value: "on", name: "On" }] : []),
           { value: "off", name: "Off" },
         ],
       },
     ];
+  }
+
+  // listCommands opens the SDK query. Share the first turn's launch, so an RS
+  // catalog probe doesn't start Claude or race the persisted mode and model.
+  private async publishCommands() {
+    if (!this.session.listCommands || this.commandsRequested) return;
+    this.commandsRequested = true;
+    try {
+      const commands = await this.session.listCommands();
+      if (this.closed) return;
+      this.send({
+        method: "session/update",
+        params: {
+          sessionId: this.id,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: commands.map(({ name, description, argumentHint, kind }) => ({
+              name,
+              description,
+              input: { hint: argumentHint },
+              _meta: { kind },
+            })),
+          },
+        },
+      });
+    } catch {
+      // Keep the last known commands and retry discovery on the next turn.
+      this.commandsRequested = false;
+    }
   }
 
   private async refreshSafety() {
@@ -144,6 +193,21 @@ class WorkerSession {
       }
     } else if (event.type === "permission_resolved" && this.permissions.delete(event.requestId)) {
       this.send({ method: "$/cancel_request", params: { requestId: event.requestId } });
+    }
+    if (event.type === "options_changed" && typeof event.patch.fast_mode === "boolean") {
+      this.fast = event.patch.fast_mode;
+    }
+    if (event.type === "thinking_option_changed") this.effort = event.thinkingOptionId ?? "default";
+    if (event.type === "turn_started") {
+      void this.publishCommands();
+      this.activeTurnId = getAgentStreamEventTurnId(event);
+    } else if (
+      (event.type === "turn_canceled" ||
+        event.type === "turn_completed" ||
+        event.type === "turn_failed") &&
+      getAgentStreamEventTurnId(event) === this.activeTurnId
+    ) {
+      this.activeTurnId = undefined;
     }
     if (event.type === "turn_canceled") this.cancelled = true;
     this.events.observe(event);
@@ -186,11 +250,38 @@ class WorkerSession {
     }
   }
 
+  private async setOption(params: Frame) {
+    if (
+      (params.configId === "thought_level" || params.configId === "effort") &&
+      this.session.setThinkingOption
+    ) {
+      const effort = value.parse(params.value);
+      await this.session.setThinkingOption(effort);
+      this.effort = effort;
+    } else if (params.configId === "fast-mode" && this.session.applyOptions) {
+      const enabled = z.enum(["on", "off"]).parse(params.value) === "on";
+      await this.session.applyOptions({ fast_mode: enabled });
+      this.fast = enabled;
+    } else throw new Error("Unknown Claude option");
+    return { configOptions: await this.options() };
+  }
+
   async request(method: string, params: Frame) {
     if (this.closed || params.sessionId !== this.id) throw new Error("Unknown Claude session");
     switch (method) {
       case "session/prompt":
         return this.sendPrompt(params);
+      case "_session/steering": {
+        const expectedTurnId = this.activeTurnId;
+        if (expectedTurnId && this.session.steerActiveTurn) {
+          const result = await this.session.steerActiveTurn(prompt.parse(params.prompt), {
+            expectedTurnId,
+          });
+          if (result.status === "accepted") return { outcome: "injected" };
+        }
+        // RS owns fallback delivery. Starting a new turn here would bypass its queue.
+        return { outcome: "promptRequired" };
+      }
       case "session/cancel":
         await this.session.interrupt();
         return {};
@@ -208,14 +299,7 @@ class WorkerSession {
         );
         return { configOptions: await this.options() };
       case "session/set_config_option":
-        if (params.configId === "thought_level" && this.session.setThinkingOption) {
-          await this.session.setThinkingOption(value.parse(params.value));
-        } else if (params.configId === "fast-mode" && this.session.applyOptions) {
-          const enabled = z.enum(["on", "off"]).parse(params.value) === "on";
-          await this.session.applyOptions({ fast_mode: enabled });
-          this.fast = enabled;
-        } else throw new Error("Unknown Claude option");
-        return { configOptions: await this.options() };
+        return this.setOption(params);
       default:
         throw new Error("Unsupported Claude worker method");
     }
@@ -250,7 +334,7 @@ export class ClaudeWorker {
           mcpCapabilities: { http: true },
           promptCapabilities: { image: true },
         },
-        _meta: { paseo: { claudeSdkWorker: 1 } },
+        _meta: { paseo: { claudeSdkWorker: 1 }, steering: { supported: true } },
       };
     if (method === "session/new" || method === "session/load") {
       if (this.opening || this.live) throw new Error("Claude session already open");
@@ -320,7 +404,8 @@ export class ClaudeWorker {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const entry = process.argv[1] && (await realpath(process.argv[1]).catch(() => undefined));
+if (entry && import.meta.url === pathToFileURL(entry).href) {
   const worker = new ClaudeWorker((frame) => process.stdout.write(JSON.stringify(frame) + "\n"));
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   lines.on("line", (line) => {

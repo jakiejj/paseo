@@ -150,14 +150,10 @@ impl Agents {
         provider: &str,
         refresh: bool,
     ) -> ProviderInstallationInfo {
-        let verified = self
-            .providers
-            .plugin(provider)
-            .and_then(|p| p.verified())
-            .map(|v| Verified {
-                adapter: v.adapter,
-                cli: v.cli,
-            });
+        let verified = self.providers.verified(provider).map(|v| Verified {
+            adapter: v.adapter,
+            cli: v.cli,
+        });
         let Some((command, can_update)) = provider_cli(provider) else {
             return ProviderInstallationInfo {
                 inspection: None,

@@ -3,9 +3,7 @@
 //! differs between them lives in their [`ProviderPlugin`] impls.
 //!
 //! Each impl's [`ProviderPlugin::verified`] records the adapter and CLI pair it was verified
-//! against. Nothing pins these: each host runs the `claude-agent-acp` and `codex-acp` on its
-//! `PATH` with its installed CLI. Update the pair when you verify a newer one, and check it first
-//! when a provider breaks after an update.
+//! against. The CLI is installed separately. Record verification only for the selected transport.
 
 use std::sync::Arc;
 
@@ -39,14 +37,16 @@ pub(crate) struct Native {
 }
 
 /// The built-in providers, before the plugins' and the config's.
-pub(crate) fn providers() -> Vec<Builtin> {
+pub(crate) fn providers(codex_native: bool) -> Vec<Builtin> {
     vec![
         Builtin {
             plugin: Arc::new(Claude),
             native: None,
         },
         Builtin {
-            plugin: Arc::new(Codex),
+            plugin: Arc::new(Codex {
+                native: codex_native,
+            }),
             // `codex app-server`, driven by [`crate::codex`]; adds
             // background-task listing and `agent.task.stop`.
             native: Some(Native {
@@ -128,7 +128,9 @@ impl ProviderPlugin for Claude {
     }
 }
 
-pub(crate) struct Codex;
+pub(crate) struct Codex {
+    native: bool,
+}
 
 impl ProviderPlugin for Codex {
     fn id(&self) -> &str {
@@ -168,7 +170,11 @@ impl ProviderPlugin for Codex {
     }
 
     fn verified(&self) -> Option<VerifiedVersions> {
-        verified("@agentclientprotocol/codex-acp 2.12.1", "0.172.0")
+        if self.native {
+            verified("codex app-server", "0.177.4")
+        } else {
+            verified("@agentclientprotocol/codex-acp 2.12.1", "0.172.0")
+        }
     }
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {

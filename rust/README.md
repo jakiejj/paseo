@@ -1,6 +1,6 @@
 # Paseo (Rust)
 
-One binary, `paseo`, that is both the daemon and its CLI. It runs coding agents over ACP, manages projects, jj workspaces and terminals, and joins other hosts into a cluster. The API contract is [API.md](API.md); the design is [DESIGN.md](DESIGN.md).
+One binary, `paseo`, that is both the daemon and its CLI. It runs coding agents, manages projects, jj workspaces and terminals, and joins other hosts into a cluster. The API contract is [API.md](API.md); the design is [DESIGN.md](DESIGN.md).
 
 ## Build and install
 
@@ -13,22 +13,24 @@ State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLi
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
-By default, the built-in `claude` and `codex` providers run the ACP adapters `claude-agent-acp` and `codex-acp` from the daemon's `PATH`; there is no npx fallback. Without them the provider lists as not installed. Install them with `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp` using a Node whose `bin` is on the daemon's `PATH`. The host also needs the provider's own CLI login.
+Packaged Linux and desktop builds use the [Claude SDK worker and native Codex client](../docs/providers.md#paseo-rs-provider-transports). Put Node 22.16 or newer, `claude` and `codex` on the runtime's `PATH` and sign in to the CLIs you use. The worker is a Node process per live Claude session. The daemon embeds the worker so a retained holder can still start sessions after an upgrade removes its old application directory.
 
-To test the [Claude SDK worker](../docs/providers.md#paseo-rs-provider-transports) in an isolated RS home, run `npm run build:server` from the repository root. Set `PASEO_CLAUDE_SDK_WORKER` on the process that owns the agent runtime to the absolute path of `packages/server/dist/server/server/agent/providers/claude/rs-worker.js`. Keep the built server and its dependencies together. The worker needs Node and Claude Code on `PATH`. This selects the worker only for the built-in Claude launcher. Plugin and custom commands keep their own transport. Leave the variable unset on production hosts during validation.
-
-To run the worker check from the repository root after building the server, use the test variable below. The fixture supplies a simulated Claude CLI in a temporary home.
+To include the same worker in a local build, run these commands from the repository root after installing npm dependencies. The test uses a simulated Claude CLI in an isolated home.
 
 ```sh
-PASEO_TEST_CLAUDE_WORKER="$PWD/packages/server/dist/server/server/agent/providers/claude/rs-worker.js" \
-  cargo test --manifest-path rust/Cargo.toml -p paseo-agents --test lifecycle claude_sdk_worker -- --exact
+npm run build:claude-worker --workspace=@getpaseo/server
+export PASEO_BUNDLED_CLAUDE_WORKER="$PWD/packages/server/dist/rs-claude-worker.mjs"
+cargo test --manifest-path rust/Cargo.toml -p paseo-agents --test lifecycle claude_sdk_worker -- --exact
+cargo install --path rust/crates/daemon
 ```
+
+A Cargo build without a bundle still uses `claude-agent-acp` unless you set `PASEO_CLAUDE_SDK_WORKER` to an absolute worker path at runtime. To explicitly use an installed external adapter, set `adapter = "acp"` under `[agents.providers.claude]` or `[agents.providers.codex]`. Custom commands retain their configured transports. An invalid worker setting fails the launch.
 
 Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP. It starts disabled, as does any plugin's provider; turn it on in the app's provider settings.
 Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
 set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.providers.antigravity]`.
 
-Both adapters support ACP's steering extension, so their agents report the `steer` capability: `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. For background tasks, check the reported stop capability before calling `agent.task.stop`.
+When a provider advertises `steer`, `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. For background tasks, check the reported stop capability before calling `agent.task.stop`.
 
 Projects are jj repos or plain directories, workspaces are jj workspaces, and checkpoints are labelled jj operations ([docs/jj.md](../docs/jj.md)). The daemon host needs jj 0.48 or later on its `PATH`. A git repo without `.jj` is refused: run `jj git init --colocate` once in its root, and Paseo never does it for you. Colocation keeps `.git`, so `gh`, editors and build scripts still work. A plain directory opens without version control, and its `jj.*` calls answer `failed_precondition`. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
 

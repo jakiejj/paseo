@@ -2594,6 +2594,11 @@ impl AgentRt {
                 "PASEO_CLAUDE_SDK_WORKER did not advertise Claude SDK worker v1 and session/load",
             ));
         }
+        let native_codex =
+            agent.provider == "codex" && init["_meta"]["paseo"]["codexAppServer"] == true;
+        // A failed resume must leave the saved provider session intact. A
+        // deliberate switch or transcript seed already clears the session id.
+        let direct = native_codex || conn.sdk_worker;
         let init_ms = t0.elapsed().as_millis();
         let caps = &init["agentCapabilities"];
         let load_session = caps["loadSession"].as_bool() == Some(true);
@@ -2632,7 +2637,7 @@ impl AgentRt {
                 drop(st);
                 match r {
                     Ok(v) => (sid.clone(), v),
-                    Err(e) if conn.sdk_worker || !matches!(start, SessionStart::Prompt(_)) => {
+                    Err(e) if direct || !matches!(start, SessionStart::Prompt(_)) => {
                         return Err(provider_error(e));
                     }
                     Err(e) => {
@@ -2704,7 +2709,15 @@ impl AgentRt {
                 .filter(|a| a.mode.is_default)
                 .map(|a| a.mode.id.clone())
         });
-        let native_want = native_mode(auto.as_ref(), wanted_mode.clone());
+        // Existing codex-acp sessions used different IDs for the same two
+        // sandbox policies. Only translate them for the built-in app-server.
+        let native_want = native_mode(auto.as_ref(), wanted_mode.clone()).map(|mode| {
+            match (native_codex, mode.as_str()) {
+                (true, "agent") => "auto".to_owned(),
+                (true, "agent-full-access") => "full-access".to_owned(),
+                _ => mode,
+            }
+        });
         // Apply what was asked for at create (or set while no process ran).
         if let Some(want) = &native_want
             && cur_mode.as_ref() != Some(want)
@@ -2813,10 +2826,12 @@ impl AgentRt {
         }
         // A child runs in the mode it was created with or not at all: any
         // other could skip the permission prompts its parent runs under.
-        if agent.parent.is_some()
-            && let Some(want) = native_mode(auto.as_ref(), agent.mode.clone())
-            && let Some(cur) = cur_mode.as_ref().filter(|c| **c != want)
+        // A transport change must never silently loosen a saved policy.
+        if (direct || (agent.parent.is_some() && cur_mode.is_some()))
+            && let Some(want) = native_want.as_ref()
+            && cur_mode.as_ref() != Some(want)
         {
+            let cur = cur_mode.as_deref().unwrap_or("an unknown mode");
             let msg = format!("This agent must run in mode {want}, but its session is in {cur}");
             self.system(&msg).await;
             return Err(ApiError::forbidden(msg));

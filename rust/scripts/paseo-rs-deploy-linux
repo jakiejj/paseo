@@ -73,9 +73,6 @@ export PATH=$HOME/.cargo/bin:$PATH
 # Content hashes of git trees: equal hash, equal inputs. Nothing is rebuilt for an unchanged input.
 hash_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-40; }
 T0=$SECONDS
-(cd rust && CARGO_TARGET_DIR=$TARGET nice cargo build --profile deploy -j2 -p paseo-daemon)
-log "timing: cargo $((SECONDS-T0))s"
-T0=$SECONDS
 # Dependencies: npm ci only when the lockfile or manifest changed since the last install in this tree.
 DEPS_KEY=$(git rev-parse "$C:package-lock.json" "$C:package.json" | hash_of)
 if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" != "$DEPS_KEY" ]; then
@@ -100,6 +97,19 @@ if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean && echo "$pl
 rm -f .paseo-appdeps-key node_modules/.paseo-deps-key.tmp
 APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
 log "timing: app deps $((SECONDS-T0))s (rebuilt: protocol=$redo_pr client=$redo_cl highlight/plugin as stale)"
+# The worker ships inside the daemon. Rebundle it even on web-cache hits. This installed
+# wrapper can also build revisions from before the worker existed.
+T0=$SECONDS
+unset PASEO_BUNDLED_CLAUDE_WORKER
+if [ -f packages/server/scripts/build-claude-worker.mjs ]; then
+  npm run build:claude-worker --workspace=@getpaseo/server
+  export PASEO_BUNDLED_CLAUDE_WORKER="$PWD/packages/server/dist/rs-claude-worker.mjs"
+  test -s "$PASEO_BUNDLED_CLAUDE_WORKER"
+  log "timing: Claude worker $((SECONDS-T0))s"
+fi
+T0=$SECONDS
+(cd rust && CARGO_TARGET_DIR=$TARGET nice cargo build --profile deploy -j2 -p paseo-daemon)
+log "timing: cargo $((SECONDS-T0))s"
 # Metro bundles the Rust adapter directly; it can change without an app dependency rebuild.
 WEB_INPUTS=$(git rev-parse "$C:packages/app" "$C:rust/app-adapter/src" \
   "$C:scripts/apply-rs-web-icons.mjs" "$C:scripts/generate-rs-icons.mjs")

@@ -87,6 +87,7 @@ PY
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
     echo "m1: launchd sh.paseo.rs.ci-m1 and sh.paseo.rs.ci-m1-ios installed with PATH $P" ;;
   bakery)
+    install -m 755 "$HERE/../../rust/scripts/paseo-rs-deploy-linux" "$HOME/.local/bin/paseo-rs-deploy"
     UNIT="$HOME/.config/systemd/user"
     mkdir -p "$UNIT/paseo-rs-ci.service.d"
     install -m 644 "$HERE/paseo-rs-ci.timer" "$UNIT/paseo-rs-ci.timer"

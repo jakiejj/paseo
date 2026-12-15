@@ -63,6 +63,8 @@ struct St {
     mode: String,
     model: Option<String>,
     effort: Option<String>,
+    service_tier: Option<String>,
+    supports_flex: bool,
     /// `model/list`, for the config options.
     models: Vec<Value>,
     /// The `session/prompt` being answered.
@@ -77,6 +79,50 @@ struct St {
     fg_procs: HashSet<String>,
     /// Running commands' output so far and when it was last sent.
     output: HashMap<String, (String, Instant)>,
+}
+
+impl St {
+    // Same choices as codex-feature-definitions.ts. The catalog can name
+    // Fast "priority", and 0.156+ accepts Flex without advertising it.
+    fn speed_tiers(&self) -> Vec<(&str, &str)> {
+        let selected = match &self.model {
+            Some(id) => self
+                .models
+                .iter()
+                .find(|m| m["id"] == *id || m["model"] == *id),
+            None => self
+                .models
+                .iter()
+                .find(|m| m["isDefault"] == true)
+                .or_else(|| self.models.first()),
+        };
+        let mut tiers: Vec<_> = selected
+            .and_then(|m| m["serviceTiers"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some((t["id"].as_str()?, t["name"].as_str()?)))
+            .collect();
+        if self.supports_flex && !tiers.iter().any(|(id, _)| *id == "flex") {
+            tiers.insert(0, ("flex", "Flex"));
+        }
+        tiers
+    }
+
+    fn resolve_speed(&self, requested: &str) -> Option<String> {
+        if requested == "default" {
+            return Some("default".into());
+        }
+        let tiers = self.speed_tiers();
+        tiers
+            .iter()
+            .find(|(id, _)| *id == requested)
+            .or_else(|| {
+                tiers
+                    .iter()
+                    .find(|(_, name)| requested == "fast" && name.eq_ignore_ascii_case("Fast"))
+            })
+            .map(|(id, _)| (*id).into())
+    }
 }
 
 struct Turn {
@@ -109,12 +155,26 @@ impl Inner {
 
     fn config_options(&self) -> Value {
         let st = self.st();
-        items::config_options(
+        let mut options = items::config_options(
             &st.models,
             &st.mode,
             st.model.as_deref(),
             st.effort.as_deref(),
-        )
+        );
+        let tiers = st.speed_tiers();
+        if !tiers.is_empty()
+            && let Some(opts) = options.as_array_mut()
+        {
+            let mut choices = vec![json!({"value":"default","name":"Normal"})];
+            choices.extend(
+                tiers
+                    .into_iter()
+                    .map(|(id, name)| json!({"value":id,"name":name})),
+            );
+            opts.push(json!({"id":"service_tier","name":"Speed","type":"select",
+                "currentValue":st.service_tier.as_deref().unwrap_or("default"),"options":choices}));
+        }
+        options
     }
 
     /// Send the runtime a `session/update`.
@@ -261,6 +321,10 @@ impl Inner {
             )
             .await?;
         app.notify("initialized", json!({})).await?;
+        self.st().supports_flex = init["userAgent"]
+            .as_str()
+            .and_then(paseo_plugin::version::parse_semver_triplet)
+            .is_some_and(|v| v >= [0, 156, 0]);
         Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
@@ -270,7 +334,7 @@ impl Inner {
             },
             "agentInfo": {"name": "codex", "title": "Codex", "version": init["userAgent"]},
             "authMethods": [],
-            "_meta": {"steering": {"supported": true}, "paseo": {"backgroundTasks": true}},
+            "_meta": {"steering": {"supported": true}, "paseo": {"backgroundTasks": true, "codexAppServer": true}},
         }))
     }
 
@@ -386,6 +450,7 @@ impl Inner {
             let (approval, _, sandbox) = items::mode_policy(&st.mode);
             let mut req = json!({
                 "threadId": thread, "input": input,
+                "serviceTier": st.service_tier.as_deref().unwrap_or("default"),
                 "approvalPolicy": approval, "sandboxPolicy": sandbox,
             });
             if let Some(m) = &st.model {
@@ -509,6 +574,12 @@ impl Inner {
                     } else {
                         st.model = Some(value.to_string());
                     }
+                    st.service_tier = st.service_tier.as_deref().and_then(|v| st.resolve_speed(v));
+                }
+                "service_tier" => {
+                    st.service_tier = Some(st.resolve_speed(value).ok_or_else(|| {
+                        invalid(format!("unsupported Codex service tier {value}"))
+                    })?);
                 }
                 "reasoning_effort" => {
                     let model = st.model.clone().unwrap_or_default();

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
@@ -1864,6 +1866,83 @@ process.exit(1);
       assert.deepEqual(res.state.releases, {});
       assert.equal(res.state.tagSha, undefined);
     });
+  },
+);
+
+test(
+  "RS deploys embed a fresh Claude worker even when reusing the web export",
+  { skip: process.platform === "win32" },
+  () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo rs build ")));
+    try {
+      for (const dir of [
+        "rust",
+        "scripts",
+        "bin",
+        "node_modules",
+        "packages/server/dist",
+        "packages/server/scripts",
+      ]) {
+        mkdirSync(join(root, dir), { recursive: true });
+      }
+      for (const name of ["build-desktop-rs.mjs", "build-revision.mjs"]) {
+        writeFileSync(
+          join(root, "scripts", name),
+          readFileSync(new URL(`scripts/${name}`, repoRoot)),
+        );
+      }
+      writeFileSync(join(root, "packages/server/scripts/build-claude-worker.mjs"), "");
+      const worker = join(root, "packages/server/dist/rs-claude-worker.mjs");
+      const captured = join(root, "cargo-input");
+      const command = (name, source) =>
+        writeFileSync(join(root, "bin", name), "#!/bin/sh\nset -eu\n" + source, { mode: 0o755 });
+      command("git", "echo fixture");
+      command(
+        "npm",
+        `if [ "$*" = "run build:claude-worker --workspace=@getpaseo/server" ]; then
+  printf '%s' "$TEST_VERSION" > "$PWD/packages/server/dist/rs-claude-worker.mjs"
+fi`,
+      );
+      // Stop at the Cargo boundary so neither wrapper can stage or install anything.
+      command(
+        "cargo",
+        `if [ "\${PASEO_BUNDLED_CLAUDE_WORKER:-}" = "$TEST_FILE" ]; then
+  cat "$PASEO_BUNDLED_CLAUDE_WORKER" > "$TEST_CAPTURE"
+fi
+exit 47`,
+      );
+      const env = {
+        ...process.env,
+        HOME: root,
+        PATH: join(root, "bin") + ":" + process.env.PATH,
+        PASEO_RS_HOME: root,
+        PASEO_DEPLOY_SRC: root,
+        PASEO_DEPLOY_REPO: root,
+        PASEO_BUILD_REVISION: "123456789",
+        PASEO_BUILD_STAMP: "2612140748",
+        PASEO_RS_SKIP_APP_DEPS: "1",
+        PASEO_RS_SKIP_WEB: "1",
+        TEST_FILE: worker,
+        TEST_CAPTURE: captured,
+      };
+      delete env.PASEO_ET_TUNNEL_SDK_DIR;
+      delete env.PASEO_BUNDLED_CLAUDE_WORKER;
+      for (const [executable, args, version] of [
+        ["bash", [fileURLToPath(new URL("rust/scripts/paseo-rs-deploy-linux", repoRoot))], "linux"],
+        [process.execPath, ["scripts/build-desktop-rs.mjs", "--mac", "dir"], "mac"],
+      ]) {
+        writeFileSync(worker, "stale");
+        writeFileSync(captured, "missing");
+        const result = spawnSync(executable, args, {
+          cwd: root,
+          env: { ...env, TEST_VERSION: version },
+          encoding: "utf8",
+        });
+        assert.equal(readFileSync(captured, "utf8"), version, result.stderr);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   },
 );
 
