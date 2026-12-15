@@ -1,10 +1,19 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { FetchAgentTimelinePayload } from "@getpaseo/client/internal/daemon-client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import type { ParityDriver, PermissionDecision, SendBehavior, VoiceRefusal } from "./driver.js";
+
+function timelineItems(payload: FetchAgentTimelinePayload) {
+  return payload.entries.map((entry) => ({
+    position: entry.seqStart,
+    kind: entry.item.type,
+    text: "text" in entry.item && typeof entry.item.text === "string" ? entry.item.text : null,
+  }));
+}
 
 interface Turn {
   prompt: string;
@@ -85,7 +94,11 @@ export async function createTsDriver(): Promise<ParityDriver> {
     },
     async pendingPermissions(agentId: string) {
       const result = await client.fetchAgent(agentId);
-      return result?.agent.pendingPermissions?.length ?? 0;
+      if (!result) throw new Error("agent not found");
+      return result.agent.pendingPermissions.map((request) => ({
+        id: request.id,
+        actions: (request.actions ?? []).map((action) => action.id),
+      }));
     },
     async cancel(agentId: string) {
       await client.cancelAgent(agentId);
@@ -112,23 +125,60 @@ export async function createTsDriver(): Promise<ParityDriver> {
       await client.scheduleDelete({ id: scheduleId });
     },
     async timeline(agentId: string) {
-      const payload = await client.fetchAgentTimeline(agentId, { direction: "tail" });
-      return payload.entries.map((entry) => ({
-        kind: entry.item.type,
-        text: "text" in entry.item && typeof entry.item.text === "string" ? entry.item.text : null,
-      }));
+      return timelineItems(await client.fetchAgentTimeline(agentId, { direction: "tail" }));
     },
-    async answerPermission(agentId: string, decision: PermissionDecision) {
-      const result = await client.fetchAgent(agentId);
-      const request = result?.agent.pendingPermissions?.[0];
-      if (!request) throw new Error("no pending permission to answer");
-      await client.respondToPermission(
-        agentId,
-        request.id,
-        decision === "allow"
-          ? { behavior: "allow", selectedActionId: "allow" }
-          : { behavior: "deny", selectedActionId: "reject", message: "denied" },
-      );
+    async *timelinePages(id, limit) {
+      let page = await client.fetchAgentTimeline(id, { direction: "tail", limit });
+      yield timelineItems(page);
+      while (page.hasOlder) {
+        if (!page.startCursor) throw new Error("older timeline rows without a start cursor");
+        page = await client.fetchAgentTimeline(id, {
+          direction: "before",
+          cursor: page.startCursor,
+          limit,
+        });
+        yield timelineItems(page);
+      }
+    },
+    async answerPermission(agentId: string, requestId: string, decision: PermissionDecision) {
+      // respondToPermission only sends the frame. Wait for the daemon's correlated response
+      // so a missing request is distinguishable from a lost connection or a timeout.
+      type Outcome = "accepted" | "expired";
+      let resolveReply!: (outcome: Outcome) => void;
+      let rejectReply!: (error: Error) => void;
+      const reply = new Promise<Outcome>((resolve, reject) => {
+        resolveReply = resolve;
+        rejectReply = reject;
+      });
+      const offResolved = client.on("agent_permission_resolved", (message) => {
+        if (
+          message.type === "agent_permission_resolved" &&
+          message.payload.agentId === agentId &&
+          message.payload.requestId === requestId
+        ) {
+          resolveReply("accepted");
+        }
+      });
+      const offError = client.on("rpc_error", (message) => {
+        if (message.type !== "rpc_error" || message.payload.requestId !== requestId) return;
+        if (/no pending permission/i.test(message.payload.error)) resolveReply("expired");
+        else rejectReply(new Error(message.payload.error));
+      });
+      const timer = setTimeout(() => rejectReply(new Error("no permission response")), 10_000);
+      try {
+        await client.respondToPermission(
+          agentId,
+          requestId,
+          decision === "deny"
+            ? { behavior: "deny", selectedActionId: "reject", message: "denied" }
+            : { behavior: "allow", selectedActionId: decision },
+        );
+        return await reply;
+      } finally {
+        clearTimeout(timer);
+        offError();
+        offResolved();
+      }
     },
     async reconnect() {
       await client.close();

@@ -394,8 +394,13 @@ class FakeAgentSession implements AgentSession {
   private readonly config: AgentSessionConfig;
   private interruptSignal = createDeferred<void>();
   private memoryMarker: string | null = null;
-  private pendingPermissions: AgentPermissionRequest[] = [];
-  private permissionGate: Deferred<AgentPermissionResponse> | null = null;
+  private readonly permissionGates = new Map<
+    string,
+    {
+      request: AgentPermissionRequest;
+      gate: Deferred<AgentPermissionResponse>;
+    }
+  >();
   private readonly historyPath: string;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private nextTurnOrdinal = 0;
@@ -670,10 +675,13 @@ class FakeAgentSession implements AgentSession {
     this.notifySubscribers(completed);
   }
 
-  private async resolveToolPermission(tool: {
-    name: string;
-    input?: Record<string, unknown>;
-  }): Promise<{ denied: boolean; interrupted: boolean }> {
+  private async resolveToolPermission(
+    tool: {
+      name: string;
+      input?: Record<string, unknown>;
+    },
+    offerSession = false,
+  ): Promise<AgentPermissionResponse> {
     const request: AgentPermissionRequest = {
       id: randomUUID(),
       provider: this.providerName,
@@ -682,9 +690,18 @@ class FakeAgentSession implements AgentSession {
       title: "Permission required",
       description: "Test permission request",
       input: tool.input ?? {},
+      ...(offerSession
+        ? {
+            actions: [
+              { id: "allow", label: "Allow once", behavior: "allow" },
+              { id: "allow_always", label: "Allow for session", behavior: "allow" },
+              { id: "reject", label: "Reject", behavior: "deny" },
+            ],
+          }
+        : {}),
     };
-    this.pendingPermissions = [request];
-    this.permissionGate = createDeferred<AgentPermissionResponse>();
+    const gate = createDeferred<AgentPermissionResponse>();
+    this.permissionGates.set(request.id, { request, gate });
     const permissionRequested: AgentStreamEvent = {
       type: "permission_requested",
       provider: this.providerName,
@@ -694,7 +711,7 @@ class FakeAgentSession implements AgentSession {
     this.notifySubscribers(permissionRequested);
 
     const response = await Promise.race([
-      this.permissionGate.promise,
+      gate.promise,
       this.interruptSignal.promise.then(
         () =>
           ({
@@ -704,8 +721,7 @@ class FakeAgentSession implements AgentSession {
           }) satisfies AgentPermissionResponse,
       ),
     ]);
-    this.pendingPermissions = [];
-    this.permissionGate = null;
+    this.permissionGates.delete(request.id);
     const permissionResolved: AgentStreamEvent = {
       type: "permission_resolved",
       provider: this.providerName,
@@ -715,10 +731,7 @@ class FakeAgentSession implements AgentSession {
     await this.appendHistoryEvent(permissionResolved);
     this.notifySubscribers(permissionResolved);
 
-    return {
-      denied: response.behavior === "deny",
-      interrupted: response.behavior === "deny" && response.interrupt === true,
-    };
+    return response;
   }
 
   private async emitDeniedToolTurn(interrupted: boolean): Promise<void> {
@@ -791,10 +804,22 @@ class FakeAgentSession implements AgentSession {
     this.notifySubscribers(toolRunning);
 
     if (needsPermission) {
-      const permission = await this.resolveToolPermission(tool);
-      if (permission.denied) {
-        await this.emitDeniedToolTurn(permission.interrupted);
+      const permission = await this.resolveToolPermission(
+        tool,
+        textPrompt.includes("session permission"),
+      );
+      if (permission.behavior === "deny") {
+        await this.emitDeniedToolTurn(permission.interrupt === true);
         return true;
+      }
+      if (permission.selectedActionId === "allow_always") {
+        const confirmation: AgentStreamEvent = {
+          type: "timeline",
+          provider: this.providerName,
+          item: { type: "assistant_message", text: "granted for session" },
+        };
+        await this.appendHistoryEvent(confirmation);
+        this.notifySubscribers(confirmation);
       }
     }
 
@@ -894,8 +919,16 @@ class FakeAgentSession implements AgentSession {
 
       const tool = buildToolCallForPrompt(this.providerName, textPrompt);
       if (tool) {
-        const returnedEarly = await this.emitToolCallTurn(tool, textPrompt);
-        if (returnedEarly) {
+        const calls = [this.emitToolCallTurn(tool, textPrompt)];
+        if (textPrompt.includes("parallel permission")) {
+          calls.push(
+            this.emitToolCallTurn(
+              { name: "Edit", input: { file: "parallel.txt" }, output: { applied: true } },
+              "edit parallel.txt",
+            ),
+          );
+        }
+        if ((await Promise.all(calls)).some(Boolean)) {
           return;
         }
       }
@@ -985,15 +1018,17 @@ class FakeAgentSession implements AgentSession {
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
-    return this.pendingPermissions;
+    return Array.from(this.permissionGates.values(), (pending) => pending.request);
   }
 
-  async respondToPermission(_requestId: string, response: AgentPermissionResponse): Promise<void> {
-    if (!this.permissionGate) {
-      return;
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
+    const pending = this.permissionGates.get(requestId);
+    if (!pending) {
+      // Match the Claude and ACP providers on late or duplicate responses.
+      throw new Error(`No pending permission request with id '${requestId}'`);
     }
-    this.permissionGate.resolve(response);
-    this.permissionGate = null;
+    this.permissionGates.delete(requestId);
+    pending.gate.resolve(response);
   }
 
   describePersistence(): AgentPersistenceHandle | null {

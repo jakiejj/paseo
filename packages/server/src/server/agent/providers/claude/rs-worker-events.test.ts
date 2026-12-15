@@ -113,6 +113,35 @@ it("sends safety before turn ends and reserves async tasks for autonomous turns"
   ]);
 });
 
+it("ignores stale terminals without ending the current Claude turn or publishing old usage", () => {
+  const { observe, updates, events } = capture();
+  observe({ type: "turn_started", provider: "claude", turnId: "current" });
+  observe({
+    type: "turn_completed",
+    provider: "claude",
+    turnId: "prior",
+    usage: { contextWindowUsedTokens: 10, contextWindowMaxTokens: 100 },
+  });
+  observe({ type: "turn_failed", provider: "claude", turnId: "prior", error: "late failure" });
+  observe({ type: "turn_canceled", provider: "claude", turnId: "prior", reason: "late cancel" });
+  expect(updates).toHaveLength(1);
+  expect(events.activeTurnId).toBe("current");
+  observe({ type: "turn_completed", provider: "claude", turnId: "current" });
+  expect(updates.at(-1)).toMatchObject({
+    sessionUpdate: "async_task_state_update",
+    asyncTaskId: "current",
+    state: "completed",
+  });
+  events.setForeground(true);
+  observe({ type: "turn_started", provider: "claude", turnId: "next" });
+  observe({ type: "turn_canceled", provider: "claude", turnId: "current", reason: "late cancel" });
+  expect(events.cancelled).toBe(false);
+  expect(events.activeTurnId).toBe("next");
+  observe({ type: "turn_canceled", provider: "claude", reason: "untagged" });
+  expect(events.cancelled).toBe(true);
+  expect(events.activeTurnId).toBeUndefined();
+});
+
 it("replays historical prompts without reopening old autonomous work", () => {
   const { events, updates } = capture();
   events.observe(

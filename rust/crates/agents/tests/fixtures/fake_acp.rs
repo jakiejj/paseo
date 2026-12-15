@@ -4,7 +4,8 @@
 //!   "withdraw" the agent withdraws the request with `$/cancel_request` after
 //!   300ms and echoes the reply as `answer: <json>`; with "withdraw late"
 //!   it waits for the reply, then withdraws the answered request and echoes
-//!   the reply
+//!   the reply. "parallel permission" asks twice before waiting for either
+//!   response; "session permission" offers an allow_always option.
 //! - contains "question": an AskUserQuestion tool call asked as a form
 //!   elicitation (as claude-agent-acp does); with "withdraw" the agent
 //!   withdraws it with `$/cancel_request` after 300ms. The reply is echoed
@@ -164,6 +165,14 @@ impl Fake {
 
     /// Wait for the response to our request `id`, noting cancels meanwhile.
     fn wait_response(&mut self, id: u64) -> Option<Value> {
+        // A provider may have more than one request in flight.
+        if let Some(index) = self
+            .backlog
+            .iter()
+            .position(|m| m.get("method").is_none() && m["id"] == id)
+        {
+            return self.backlog.remove(index);
+        }
         loop {
             let m = self.rx.recv().ok()?;
             if m["method"] == "session/cancel" {
@@ -429,23 +438,35 @@ impl Fake {
             };
         }
         if text.contains("permission") {
-            update(
-                sid,
-                json!({"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Edit main.rs", "kind": "edit", "status": "pending"}),
-            );
             let id = self.next_id;
-            self.next_id += 1;
-            send(
-                &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
-                    "sessionId": sid,
-                    "toolCall": {"toolCallId": "p1", "rawInput": {"path": "main.rs"}, "content": [
-                        {"type": "diff", "path": "main.rs", "oldText": "a", "newText": "b"}]},
-                    "options": [
-                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-                    ],
-                }}),
-            );
+            let count = if text.contains("parallel permission") {
+                2
+            } else {
+                1
+            };
+            let mut options = vec![
+                json!({"optionId": "allow", "name": "Allow", "kind": "allow_once"}),
+                json!({"optionId": "reject", "name": "Reject", "kind": "reject_once"}),
+            ];
+            if text.contains("session permission") {
+                options.push(json!({"optionId": "allow_always", "name": "Allow for session", "kind": "allow_always"}));
+            }
+            for n in 0..count {
+                let call = format!("p{}", n + 1);
+                update(
+                    sid,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit main.rs", "kind": "edit", "status": "pending"}),
+                );
+                send(
+                    &json!({"jsonrpc": "2.0", "id": self.next_id, "method": "session/request_permission", "params": {
+                        "sessionId": sid,
+                        "toolCall": {"toolCallId": call, "rawInput": {"path": "main.rs"}, "content": [
+                            {"type": "diff", "path": "main.rs", "oldText": "a", "newText": "b"}]},
+                        "options": options,
+                    }}),
+                );
+                self.next_id += 1;
+            }
             if text.contains("withdraw late") {
                 let Some(resp) = self.wait_response(id) else {
                     return "cancelled";
@@ -477,24 +498,28 @@ impl Fake {
                 );
                 return "end_turn";
             }
-            let Some(resp) = self.wait_response(id) else {
-                return "cancelled";
-            };
-            let outcome = &resp["result"]["outcome"];
-            if outcome["outcome"] == "cancelled" || self.cancelled {
-                return "cancelled";
+            for n in 0..count {
+                let Some(resp) = self.wait_response(id + n) else {
+                    return "cancelled";
+                };
+                let outcome = &resp["result"]["outcome"];
+                if outcome["outcome"] == "cancelled" || self.cancelled {
+                    return "cancelled";
+                }
+                let answer = outcome["optionId"].as_str();
+                let allowed = matches!(answer, Some("allow" | "allow_always"));
+                let status = if allowed { "completed" } else { "failed" };
+                update(
+                    sid,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("p{}", n + 1), "status": status}),
+                );
+                let message = match answer {
+                    Some("allow_always") => "granted for session",
+                    Some("allow") => "edited",
+                    _ => "skipped",
+                };
+                chunk(sid, "agent_message_chunk", message);
             }
-            let allowed = outcome["optionId"] == "allow";
-            let status = if allowed { "completed" } else { "failed" };
-            update(
-                sid,
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": "p1", "status": status}),
-            );
-            chunk(
-                sid,
-                "agent_message_chunk",
-                if allowed { "edited" } else { "skipped" },
-            );
             return "end_turn";
         }
         if text.contains("question") || text.contains("number form") {

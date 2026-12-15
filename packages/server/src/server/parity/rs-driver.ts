@@ -10,6 +10,20 @@ import type { ParityDriver, PermissionDecision, SendBehavior, VoiceRefusal } fro
 
 const run = promisify(execFile);
 
+interface TimelineRow {
+  index: number;
+  kind: string;
+  data: Record<string, unknown>;
+}
+
+function timelineItems(items: TimelineRow[]) {
+  return items.map((item) => ({
+    position: item.index,
+    kind: item.kind === "turn_end" ? "turn_completed" : item.kind,
+    text: typeof item.data.text === "string" ? item.data.text : null,
+  }));
+}
+
 /** The RS daemon: an isolated home, a free port, the scripted fake ACP agent, and the CLI. */
 export async function createRsDriver(): Promise<ParityDriver> {
   const rsBin = process.env.PASEO_PARITY_RS_BIN ?? "paseo-rs";
@@ -127,8 +141,11 @@ export async function createRsDriver(): Promise<ParityDriver> {
     async pendingPermissions(id) {
       const list = (await call(rsBin, env, listen, token, "agent.permissions", {
         id,
-      })) as unknown[];
-      return list.length;
+      })) as Array<{ request_id: string; options: Array<{ id: string }> }>;
+      return list.map((request) => ({
+        id: request.request_id,
+        actions: request.options.map((option) => option.id),
+      }));
     },
     async cancel(id) {
       await call(rsBin, env, listen, token, "agent.cancel", { id });
@@ -137,23 +154,36 @@ export async function createRsDriver(): Promise<ParityDriver> {
       const items = (await call(rsBin, env, listen, token, "agent.timeline.get", {
         id,
         limit: 1000,
-      })) as Array<{ kind: string; data: Record<string, unknown> }>;
-      return items.map((item) => ({
-        kind: item.kind === "turn_end" ? "turn_completed" : item.kind,
-        text: typeof item.data.text === "string" ? item.data.text : null,
-      }));
+      })) as TimelineRow[];
+      return timelineItems(items);
     },
-    async answerPermission(id, decision: PermissionDecision) {
-      const list = (await call(rsBin, env, listen, token, "agent.permissions", {
-        id,
-      })) as Array<{ request_id: string }>;
-      const request = list[0];
-      if (!request) throw new Error("no pending permission to answer");
-      await call(rsBin, env, listen, token, "agent.permission.respond", {
-        id,
-        request_id: request.request_id,
-        option_id: decision === "allow" ? "allow" : "reject",
-      });
+    async *timelinePages(id, limit) {
+      let before: number | undefined;
+      while (true) {
+        const page = (await call(rsBin, env, listen, token, "agent.timeline.page", {
+          id,
+          limit,
+          before,
+        })) as { items: TimelineRow[]; has_more: boolean };
+        yield timelineItems(page.items);
+        if (!page.has_more) return;
+        before = page.items[0]?.index;
+        if (before === undefined) throw new Error("older timeline rows without a first index");
+      }
+    },
+    async answerPermission(id, requestId, decision: PermissionDecision) {
+      try {
+        await call(rsBin, env, listen, token, "agent.permission.respond", {
+          id,
+          request_id: requestId,
+          option_id: decision === "deny" ? "reject" : decision,
+        });
+        return "accepted";
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(`no pending permission ${requestId}`))
+          return "expired";
+        throw error;
+      }
     },
     async reconnect() {
       // Each RS operation opens its own connection, so there is no session to drop.

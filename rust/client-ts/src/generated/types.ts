@@ -289,6 +289,7 @@ export type AuthorKind = "user" | "agent" | "system";
 
 /** One background task. */
 export interface BackgroundTask {
+  can_stop?: boolean;
   command?: string;
   cwd?: string;
   /** What the agent said the task is for. */
@@ -2201,6 +2202,16 @@ export interface ProviderStatus {
   on_path: boolean;
 }
 
+/** Where `agent.provider.switch` moves an agent. */
+export interface ProviderSwitch {
+  mode?: string;
+  /** Default the provider's default model. */
+  model?: string;
+  /** Session config options (by id or category, e.g. `thought_level`). */
+  options?: Record<string, string>;
+  provider: string;
+}
+
 export interface PullRequest {
   base: string;
   checks: Check[];
@@ -2233,6 +2244,12 @@ export interface PushParams {
   workspace_id: string;
 }
 
+export interface QueueDraft {
+  images: Image[];
+  switch?: ProviderSwitch;
+  text: string;
+}
+
 export interface QueueResult {
   queue: QueuedPrompt[];
 }
@@ -2247,8 +2264,12 @@ export interface QueuedParams {
 /** A prompt waiting in an agent's queue (`agent.queue`). */
 export interface QueuedPrompt {
   created_at: number;
+  /** Clients may read the full draft and withdraw it for editing. */
+  editable?: boolean;
   /** `<host>/<agent id>` when another agent sent it. */
   from_agent?: string;
+  /** A paused queue waits for a new prompt or Send now. */
+  held?: boolean;
   id: string;
   /** Number of attached images. */
   images: number;

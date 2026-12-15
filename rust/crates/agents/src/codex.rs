@@ -10,6 +10,7 @@
 
 pub(crate) mod items;
 mod skills;
+mod terminals;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -24,6 +25,10 @@ use crate::acp::{
     Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD, TASK_NOT_FOUND,
     TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
+
+/// Private to the in-process pair. The normal task list is a presentation
+/// of commands in the root thread, not proof all loaded threads are idle.
+pub(crate) const CAN_STOP: &str = "_paseo/codex/canStopRuntime";
 
 /// How often a running command's output is re-sent, at most.
 const OUTPUT_EVERY: Duration = Duration::from_millis(250);
@@ -55,6 +60,7 @@ struct Inner {
     /// Codex's JSON-RPC request id.
     pending_approvals: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     st: Mutex<St>,
+    terminals: Arc<terminals::Terminals>,
 }
 
 #[derive(Default)]
@@ -192,17 +198,46 @@ impl Inner {
     /// Interrupt turn `turn` without waiting on Codex.
     fn interrupt(&self, thread: String, turn: String) {
         let Ok(app) = self.app().cloned() else { return };
-        tokio::spawn(async move {
-            if let Err(e) = app
-                .request(
-                    "turn/interrupt",
-                    json!({"threadId": thread, "turnId": turn}),
-                )
-                .await
-            {
-                tracing::debug!("codex turn/interrupt: {e}");
+        self.terminals.interrupt(app, thread, turn);
+    }
+
+    async fn can_stop(&self) -> Result<bool, RpcError> {
+        let app = self.app()?;
+        if app.has_pending_requests()
+            || self.st().turn.is_some()
+            || !paseo_core::lock(&self.pending_approvals).is_empty()
+        {
+            return Ok(false);
+        }
+        let root = self.thread()?;
+        let loaded = app.request("thread/loaded/list", json!({})).await?;
+        let Some(threads) = loaded["data"].as_array() else {
+            return Ok(false);
+        };
+        let mut seen = HashSet::new();
+        for thread in std::iter::once(Some(root.as_str())).chain(threads.iter().map(Value::as_str))
+        {
+            let Some(thread) = thread else {
+                return Ok(false);
+            };
+            if !seen.insert(thread) {
+                continue;
             }
-        });
+            let page = app
+                .request(
+                    "thread/backgroundTerminals/list",
+                    json!({"threadId": thread}),
+                )
+                .await?;
+            if !page["data"].as_array().is_some_and(Vec::is_empty)
+                || page.get("nextCursor") != Some(&Value::Null)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(!app.has_pending_requests()
+            && self.st().turn.is_none()
+            && paseo_core::lock(&self.pending_approvals).is_empty())
     }
 }
 
@@ -291,6 +326,10 @@ impl Handler for AcpSide {
             "session/set_mode" => i.set("mode", params["modeId"].as_str().unwrap_or_default()),
             "session/set_model" => i.set("model", params["modelId"].as_str().unwrap_or_default()),
             m if m == STEER_METHOD => i.steer(&params).await,
+            CAN_STOP => Ok(json!(matches!(
+                tokio::time::timeout(Duration::from_secs(10), i.can_stop()).await,
+                Ok(Ok(true))
+            ))),
             m if m == TASKS_METHOD => i.tasks().await,
             m if m == TASK_STOP_METHOD => {
                 i.stop_task(params["taskId"].as_str().unwrap_or_default())
@@ -427,6 +466,7 @@ impl Inner {
     }
 
     async fn prompt(&self, params: &Value) -> Result<Value, RpcError> {
+        self.terminals.wait().await;
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
         let input = self.prompt_input(&blocks).await;
         let (tx, rx) = oneshot::channel();
@@ -699,6 +739,13 @@ impl Handler for AppSide {
             && i.st().thread.as_deref().is_some_and(|ours| ours != t)
         {
             return;
+        }
+        if let Some(app) = i.app.get()
+            && params["threadId"]
+                .as_str()
+                .is_some_and(|id| i.st().thread.as_deref() == Some(id))
+        {
+            i.terminals.observe(app, method, &params);
         }
         let may_change_tasks = may_change_tasks(method, &params);
         match method {

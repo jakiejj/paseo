@@ -44,6 +44,10 @@ export async function cancelQueuedMessage(input: WithdrawInput): Promise<void> {
   if (result && !result.withdrawn) input.alreadySending();
 }
 
+export function queuePromotionBehavior(behavior: SendBehavior) {
+  return behavior === "interrupt" ? "interrupt" : "steer";
+}
+
 export async function sendQueuedMessageNow(input: {
   model: Pick<AgentQueueModel, "promote">;
   messageId: string;
@@ -63,7 +67,7 @@ export async function sendQueuedMessageNow(input: {
   try {
     const result = await input.model.promote(
       input.messageId,
-      input.sendBehavior === "interrupt" ? "interrupt" : "steer",
+      queuePromotionBehavior(input.sendBehavior),
     );
     if (!result?.promoted) return;
     // COMPAT(agentQueuePromoteDispatchedIds): added in v0.20.2, remove after 2027-06-01.

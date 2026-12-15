@@ -370,6 +370,7 @@ impl Fake {
                     {"name": "retired", "path": "/skills/retired/SKILL.md", "enabled": false},
                 ]}]}),
             ),
+            Some("thread/loaded/list") => reply(&id, json!({"data": [self.thread()]})),
             Some("thread/backgroundTerminals/list") => {
                 reply(&id, json!({"data": self.background, "nextCursor": null}));
             }

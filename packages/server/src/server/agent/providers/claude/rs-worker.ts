@@ -7,12 +7,7 @@ import { setImmediate as nextTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { z } from "zod";
-import {
-  getAgentStreamEventTurnId,
-  type AgentSession,
-  type AgentStreamEvent,
-  type McpServerConfig,
-} from "../../agent-sdk-types.js";
+import type { AgentSession, AgentStreamEvent, McpServerConfig } from "../../agent-sdk-types.js";
 import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
@@ -65,8 +60,6 @@ class WorkerSession {
   private refreshing = false;
   private closed = false;
   private busy = false;
-  private activeTurnId?: string;
-  private cancelled = false;
   private fast = false;
   private effort = "default";
   private commandsRequested = false;
@@ -199,18 +192,7 @@ class WorkerSession {
       this.fast = event.patch.fast_mode;
     }
     if (event.type === "thinking_option_changed") this.effort = event.thinkingOptionId ?? "default";
-    if (event.type === "turn_started") {
-      void this.publishCommands();
-      this.activeTurnId = getAgentStreamEventTurnId(event);
-    } else if (
-      (event.type === "turn_canceled" ||
-        event.type === "turn_completed" ||
-        event.type === "turn_failed") &&
-      getAgentStreamEventTurnId(event) === this.activeTurnId
-    ) {
-      this.activeTurnId = undefined;
-    }
-    if (event.type === "turn_canceled") this.cancelled = true;
+    if (event.type === "turn_started") void this.publishCommands();
     this.events.observe(event);
     // Claude's SDK message pump holds a safety veto during subscriber callbacks.
     // Probe after the pump releases it, coalescing events in the same tick.
@@ -234,14 +216,13 @@ class WorkerSession {
     if (this.busy) throw new Error("Claude prompt already active");
     const blocks = prompt.parse(params.prompt);
     this.busy = true;
-    this.cancelled = false;
     this.events.setForeground(true);
     this.events.setCanStopRuntime(false);
     try {
       const result = await this.session.run(blocks);
-      return { stopReason: result.canceled || this.cancelled ? "cancelled" : "end_turn" };
+      return { stopReason: result.canceled || this.events.cancelled ? "cancelled" : "end_turn" };
     } catch (error) {
-      if (this.cancelled) return { stopReason: "cancelled" };
+      if (this.events.cancelled) return { stopReason: "cancelled" };
       throw error;
     } finally {
       this.events.setForeground(false);
@@ -273,7 +254,7 @@ class WorkerSession {
       case "session/prompt":
         return this.sendPrompt(params);
       case "_session/steering": {
-        const expectedTurnId = this.activeTurnId;
+        const expectedTurnId = this.events.activeTurnId;
         if (expectedTurnId && this.session.steerActiveTurn) {
           const result = await this.session.steerActiveTurn(prompt.parse(params.prompt), {
             expectedTurnId,

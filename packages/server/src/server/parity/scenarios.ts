@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { ParityDriver } from "./driver.js";
 
 export interface Scenario {
@@ -23,6 +24,15 @@ export async function until(what: string, check: () => Promise<boolean>, timeout
 /** For a negative assertion: give a wrong start time to happen. */
 export const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
 
+async function waitForPermissions(d: ParityDriver, id: string, count: number) {
+  let requests: Awaited<ReturnType<ParityDriver["pendingPermissions"]>> = [];
+  await until(`${count} pending permissions`, async () => {
+    requests = await d.pendingPermissions(id);
+    return requests.length === count;
+  });
+  return requests;
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     name: "a prompt sent during a running turn is queued until the turn ends",
@@ -40,6 +50,27 @@ export const SCENARIOS: Scenario[] = [
       await until("queued prompt to start", async () => (await d.startedPrompts(id)).length === 2);
       await d.releaseTurn(id);
       await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
+  },
+  {
+    name: "Stop holds queued messages until a new prompt runs first",
+    mirrors: "agent-messages/delivery.test.ts: a direct prompt reopens a stopped queue",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "first hang", "queue");
+      await until("first turn to start", async () => (await d.startedPrompts(id)).length === 1);
+      await d.send(id, "waiting hang", "queue");
+      await d.cancel(id);
+      await until("Stop to settle", async () => (await d.status(id)) === "idle");
+      assert.deepEqual(await d.startedPrompts(id), ["first hang"]);
+      await d.send(id, "resume hang", "interrupt");
+      await until("direct prompt", async () => (await d.startedPrompts(id)).length >= 2);
+      assert.deepEqual(await d.startedPrompts(id), ["first hang", "resume hang"]);
+      await d.releaseTurn(id);
+      await until("held prompt", async () => (await d.startedPrompts(id)).length >= 3);
+      assert.deepEqual(await d.startedPrompts(id), ["first hang", "resume hang", "waiting hang"]);
+      await d.releaseTurn(id);
+      await until("queue to drain", async () => (await d.status(id)) === "idle");
     },
   },
   {
@@ -86,9 +117,9 @@ export const SCENARIOS: Scenario[] = [
     run: async (d) => {
       const id = await d.createAgent();
       await d.send(id, "rm -f permission.txt", "queue");
-      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
+      await waitForPermissions(d, id, 1);
       await d.cancel(id);
-      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      await waitForPermissions(d, id, 0);
       await until("agent to go idle", async () => (await d.status(id)) === "idle");
     },
   },
@@ -122,9 +153,9 @@ export const SCENARIOS: Scenario[] = [
     run: async (d) => {
       const id = await d.createAgent();
       await d.send(id, "rm -f permission.txt", "queue");
-      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
-      await d.answerPermission(id, "allow");
-      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      const [request] = await waitForPermissions(d, id, 1);
+      assert.equal(await d.answerPermission(id, request.id, "allow"), "accepted");
+      await waitForPermissions(d, id, 0);
       await d.releaseTurn(id);
       await until("agent to go idle", async () => (await d.status(id)) === "idle");
     },
@@ -136,9 +167,9 @@ export const SCENARIOS: Scenario[] = [
     run: async (d) => {
       const id = await d.createAgent();
       await d.send(id, "rm -f permission.txt", "queue");
-      await until("a permission request", async () => (await d.pendingPermissions(id)) === 1);
-      await d.answerPermission(id, "deny");
-      await until("permission cleared", async () => (await d.pendingPermissions(id)) === 0);
+      const [request] = await waitForPermissions(d, id, 1);
+      assert.equal(await d.answerPermission(id, request.id, "deny"), "accepted");
+      await waitForPermissions(d, id, 0);
       await d.releaseTurn(id);
       await until("agent to go idle", async () => (await d.status(id)) === "idle");
     },
@@ -146,23 +177,55 @@ export const SCENARIOS: Scenario[] = [
   {
     name: "two permission requests can be pending at once",
     mirrors:
-      "agent-manager.test.ts: no TypeScript test; the TS fake holds one permission gate per tool call",
-    pending:
-      "TS turns run their tool calls one after another, so the fake never has two requests pending. Needs a fake that asks in parallel.",
-    run: async () => {},
+      "agent-manager.test.ts: respondToPermission emits refreshed state before permission_resolved",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "parallel permission: rm -f permission.txt", "queue");
+      const [first, second] = await waitForPermissions(d, id, 2);
+      assert.notEqual(first.id, second.id);
+      assert.equal(await d.answerPermission(id, second.id, "allow"), "accepted");
+      const [remaining] = await waitForPermissions(d, id, 1);
+      assert.equal(remaining.id, first.id);
+      assert.equal(await d.answerPermission(id, first.id, "allow"), "accepted");
+      await waitForPermissions(d, id, 0);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+    },
   },
   {
     name: "allow always for the session is accepted as a permission answer",
-    mirrors: "agent-manager.test.ts: no TypeScript test covers allow-always",
-    pending: "The fake offers only allow_once and reject_once. Needs an allow_always option.",
-    run: async () => {},
+    mirrors:
+      "acp-agent.test.ts: starts auto-accepting permissions when the shared feature is toggled on",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "session permission: rm -f permission.txt", "queue");
+      const [request] = await waitForPermissions(d, id, 1);
+      assert.ok(request.actions.includes("allow_always"));
+      assert.equal(await d.answerPermission(id, request.id, "allow_always"), "accepted");
+      await waitForPermissions(d, id, 0);
+      await d.releaseTurn(id);
+      await until("agent to go idle", async () => (await d.status(id)) === "idle");
+      // Only the provider can confirm the choice survived the wire.
+      const reply = (await d.timeline(id))
+        .filter((item) => item.kind === "assistant_message")
+        .map((item) => item.text)
+        .join("");
+      assert.match(reply, /granted for session/);
+    },
   },
   {
     name: "answering a permission after the turn was cancelled is rejected",
     mirrors:
-      "agent-manager.ts:5678 resolves pending permissions as Interrupted on cancel; no TS test answers after cancel",
-    pending: "No TS test pins the answer-after-cancel result. Add one before parity-checking it.",
-    run: async () => {},
+      "claude/agent.ts: respondToPermission rejects a request no longer in pendingPermissions",
+    run: async (d) => {
+      const id = await d.createAgent();
+      await d.send(id, "rm -f permission.txt", "queue");
+      const [request] = await waitForPermissions(d, id, 1);
+      await d.cancel(id);
+      await waitForPermissions(d, id, 0);
+      assert.equal(await d.answerPermission(id, request.id, "allow"), "expired");
+      await waitForPermissions(d, id, 0);
+    },
   },
   {
     name: "a turn's items arrive in order: the prompt is the first item",
@@ -208,11 +271,47 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     name: "paged catch-up returns the whole timeline across pages",
-    mirrors:
-      "owned-subscriptions-client.e2e.test.ts: a restored public SDK timeline leaves missed history to the consumer",
-    pending:
-      "The driver reads the timeline in one tail page. Needs a paged read (before cursor and limit) and a long enough timeline to span pages.",
-    run: async () => {},
+    mirrors: "timeline-window.e2e.test.ts: before fetch does not re-fetch full plain chat history",
+    run: async (d) => {
+      const id = await d.createAgent();
+      const prompts = ["first hang", "second hang", "third hang"];
+      for (const [index, prompt] of prompts.entries()) {
+        await d.send(id, prompt, "queue");
+        await until(
+          `turn ${index + 1} to start`,
+          async () => (await d.startedPrompts(id)).length === index + 1,
+        );
+        await d.releaseTurn(id);
+        await until("turn to finish", async () => (await d.status(id)) === "idle");
+      }
+      const expected = await d.timeline(id);
+      const recorded = expected
+        .filter((row) => row.kind === "user_message" && row.text !== "finish")
+        .map((row) => row.text);
+      if (JSON.stringify(recorded) !== JSON.stringify(prompts)) {
+        throw new Error(`missing or repeated prompts in history: ${JSON.stringify(recorded)}`);
+      }
+      await d.reconnect();
+      const limit = 2;
+      const recovered: typeof expected = [];
+      let pages = 0;
+      for await (const page of d.timelinePages(id, limit)) {
+        if (
+          !page.length ||
+          page.length > limit ||
+          recovered.length + page.length > expected.length
+        ) {
+          throw new Error(`invalid or repeated page ${pages + 1}: ${JSON.stringify(page)}`);
+        }
+        recovered.unshift(...page);
+        pages++;
+      }
+      if (pages < 2 || JSON.stringify(recovered) !== JSON.stringify(expected)) {
+        throw new Error(
+          `history after ${pages} pages: ${JSON.stringify(recovered)} vs ${JSON.stringify(expected)}`,
+        );
+      }
+    },
   },
   {
     name: "archiving a running agent stops it and marks it archived",

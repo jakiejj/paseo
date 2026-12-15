@@ -341,6 +341,12 @@ pub struct QueuedPrompt {
     /// `<host>/<agent id>` when another agent sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_agent: Option<String>,
+    /// Clients may read the full draft and withdraw it for editing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
+    /// A paused queue waits for a new prompt or Send now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
     /// Number of attached images.
     #[serde(default)]
     pub images: usize,
@@ -374,9 +380,20 @@ struct Queued {
     /// restart sends it once. Never listed in `agent.queue`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     admitted: bool,
+    /// As in TS delivery.ts, a new queued message can reopen the queue.
+    /// Removing that message before dispatch leaves the earlier rows held.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
 }
 
 impl Queued {
+    fn editable(&self) -> bool {
+        self.p.source.is_none()
+            && self.p.origin.as_ref().is_none_or(|o| o.kind == "device")
+            && !self.p.sender.starts_with("thread:")
+            && !self.p.sender.starts_with("schedule:")
+    }
+
     fn thread_post(&self) -> Option<&str> {
         let thread = self.p.sender.strip_prefix("thread:")?;
         // Older saved thread posts carry only the sender label.
@@ -393,7 +410,18 @@ impl Queued {
     }
 }
 
+fn queue_held(queue: &VecDeque<Arc<Queued>>) -> bool {
+    !queue.is_empty() && queue.iter().all(|q| q.held)
+}
+
+fn release_queue(queue: &mut VecDeque<Arc<Queued>>, count: usize) {
+    for row in queue.iter_mut().take(count).filter(|q| q.held) {
+        Arc::make_mut(row).held = false;
+    }
+}
+
 fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
+    let held = queue_held(queue).then_some(true);
     queue
         .iter()
         .filter(|q| !q.admitted)
@@ -410,6 +438,8 @@ fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
                 text,
                 sender: q.p.sender.clone(),
                 from_agent: q.p.source.as_ref().map(|s| agent_ref(&s.host, &s.agent_id)),
+                editable: q.editable().then_some(true),
+                held,
                 images: q.p.images.len(),
                 switch_to: q.p.switch.as_ref().map(|s| s.provider.clone()),
                 created_at: q.created_at,
@@ -473,6 +503,7 @@ pub struct PermissionOption {
 
 #[derive(Clone)]
 struct Live {
+    native_codex: bool,
     conn: Arc<Conn>,
     session_id: String,
     load_session: bool,
@@ -1139,10 +1170,13 @@ impl AgentRt {
             created_at: now_ms(),
             steer: false,
             admitted: false,
+            held: false,
             p,
         };
         let id = q.id.clone();
-        if st.busy || self.draining() {
+        // A new queued delivery unlocks older messages in order. A person's
+        // direct prompt runs alone first (see admit).
+        if st.busy || self.draining() || (queue_held(&st.queue) && !q.editable()) {
             let mut queue = st.queue.clone();
             queue.push_back(Arc::new(q));
             let result = PromptResult {
@@ -1153,6 +1187,10 @@ impl AgentRt {
             let receipt = op.map(|op| (op.key, op.receipt(&result)));
             self.replace_queue(&mut st, queue, receipt.as_ref().map(|(k, r)| (*k, r)))
                 .await?;
+            if !st.busy && !self.draining() {
+                st.busy = true;
+                self.run_next_or_idle(&mut st).await;
+            }
             return Ok(result);
         }
         let result = PromptResult {
@@ -1188,7 +1226,20 @@ impl AgentRt {
         }
         q.admitted = true;
         let q = Arc::new(q);
-        let queue = queue_json(Some(&q), &st.queue)?;
+        // Match isLeadingSlashCommand in protocol/timeline-turn.ts. A
+        // command runs without releasing the messages paused by Stop.
+        let command =
+            q.p.text
+                .split_whitespace()
+                .next()
+                .and_then(|word| word.strip_prefix('/'))
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+        let mut waiting = st.queue.clone();
+        if !command {
+            let len = waiting.len();
+            release_queue(&mut waiting, len);
+        }
+        let queue = queue_json(Some(&q), &waiting)?;
         let mut agent = st.agent.clone();
         // As `begin_turn` sets it, which then saves the same status again.
         let live = st.live.as_ref().is_some_and(|l| !l.conn.is_closed());
@@ -1217,6 +1268,8 @@ impl AgentRt {
             .await
             .map_err(internal)?;
         st.inflight = Some(q);
+        st.queue = waiting;
+        self.publish_queue(st);
         let was = st.agent.status;
         st.agent = agent;
         let a = &st.agent;
@@ -1285,7 +1338,11 @@ impl AgentRt {
         if st.agent.archived {
             return Err(ApiError::conflict("agent is archived"));
         }
-        if st.busy || self.draining() {
+        // Do not switch a held prompt intended for the current provider.
+        let behind_held = prompt.is_some()
+            && queue_held(&st.queue)
+            && st.queue.front().is_some_and(|q| q.p.switch.is_none());
+        if st.busy || self.draining() || behind_held {
             let Some(mut p) = prompt else {
                 return Err(ApiError::conflict(
                     "the agent is running; send a prompt with the switch to queue it",
@@ -1294,19 +1351,35 @@ impl AgentRt {
             p.switch = Some(sw);
             let id = new_id("prm");
             let mut queue = st.queue.clone();
-            queue.push_back(Arc::new(Queued {
-                id: id.clone(),
-                created_at: now_ms(),
-                steer: false,
-                admitted: false,
-                p,
-            }));
+            let at = if behind_held {
+                queue
+                    .iter()
+                    .position(|q| q.p.switch.is_some())
+                    .unwrap_or(queue.len())
+            } else {
+                queue.len()
+            };
+            queue.insert(
+                at,
+                Arc::new(Queued {
+                    id: id.clone(),
+                    created_at: now_ms(),
+                    steer: false,
+                    admitted: false,
+                    held: false,
+                    p,
+                }),
+            );
             let result = PromptResult {
                 prompt: id,
                 queued: true,
-                position: queue.iter().filter(|q| !q.admitted).count(),
+                position: queue.iter().take(at + 1).filter(|q| !q.admitted).count(),
             };
             self.replace_queue(&mut st, queue, None).await?;
+            if !st.busy && !self.draining() {
+                st.busy = true;
+                self.run_next_or_idle(&mut st).await;
+            }
             return Ok(SwitchResult {
                 agent: st.agent.clone(),
                 prompt: Some(result),
@@ -1323,6 +1396,7 @@ impl AgentRt {
                     created_at: now_ms(),
                     steer: false,
                     admitted: false,
+                    held: false,
                     p,
                 };
                 let id = q.id.clone();
@@ -1427,6 +1501,7 @@ impl AgentRt {
                             created_at: now_ms(),
                             steer: false,
                             admitted: false,
+                            held: false,
                             p,
                         },
                     };
@@ -1786,6 +1861,17 @@ impl AgentRt {
         Ok(())
     }
 
+    /// Pause the waiting rows together. Publish only after the save succeeds.
+    async fn hold_queue(&self, st: &mut State) -> ApiResult<()> {
+        let mut queue = st.queue.clone();
+        for row in queue.iter_mut().filter(|q| !q.held && !q.admitted) {
+            let q = Arc::make_mut(row);
+            q.held = true;
+            q.steer = false;
+        }
+        self.replace_queue(st, queue, None).await
+    }
+
     /// Drop every queued prompt; returns how many there were.
     async fn clear_queue(&self, st: &mut State) -> ApiResult<usize> {
         let n = st.queue.len();
@@ -1808,14 +1894,14 @@ impl AgentRt {
     /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
         let drain = self.draining.load(Ordering::SeqCst);
-        if st.queue.is_empty() {
+        if st.queue.is_empty() || queue_held(&st.queue) {
             return None;
         }
         if drain != DRAIN_OPEN {
             st.holder_queue_paused |= drain == DRAIN_HOLDER;
             return None;
         }
-        match self.take_queued(st, 0, true).await {
+        match self.take_queued(st, None).await {
             Ok(p) => Some(p),
             Err(e) => {
                 tracing::error!(agent = %st.agent.id, "could not take queued prompt: {e}");
@@ -1824,16 +1910,18 @@ impl AgentRt {
         }
     }
 
-    /// Take the queued prompt at `index` for the turn that starts now: it
-    /// becomes the in-flight prompt, still first in the saved queue
-    /// ([`Self::admit`]).
-    async fn take_queued(
-        &self,
-        st: &mut State,
-        index: usize,
-        batch_thread_posts: bool,
-    ) -> ApiResult<Prompt> {
+    /// Start the next prompt or an explicit Send now. Save a promoted
+    /// prefix and its first in-flight prompt in the same transaction.
+    async fn take_queued(&self, st: &mut State, promote: Option<usize>) -> ApiResult<Prompt> {
         let mut queue = st.queue.clone();
+        let index = match promote {
+            Some(i) if queue_held(&queue) => {
+                release_queue(&mut queue, i + 1);
+                0
+            }
+            Some(i) => i,
+            None => 0,
+        };
         let mut q = Arc::unwrap_or_clone(
             queue
                 .remove(index)
@@ -1841,19 +1929,20 @@ impl AgentRt {
         );
         // Keep queued posts individually addressable until dispatch. Save the batch as one
         // in-flight prompt so recovery retains every post if the adapter has yet to receive it.
-        if batch_thread_posts
+        if promote.is_none()
             && st.promoted.as_deref() != Some(q.id.as_str())
             && let Some(thread) = q.thread_post()
         {
             let following_posts = queue
                 .iter()
-                .take_while(|next| next.thread_post() == Some(thread))
+                .take_while(|next| next.held == q.held && next.thread_post() == Some(thread))
                 .count();
             for next in queue.drain(..following_posts) {
                 q.p.text.push_str("\n\n");
                 q.p.text.push_str(&next.p.text);
             }
         }
+        q.held = false;
         q.admitted = true;
         let p = q.p.clone();
         let before = st.inflight.replace(Arc::new(q));
@@ -1864,9 +1953,10 @@ impl AgentRt {
         Ok(p)
     }
 
-    /// Prompts wait in the saved queue, the in-flight one included.
+    /// A Stop-held queue must not trigger an adapter start after reboot.
     async fn has_saved_queue(&self) -> bool {
-        !self.st.lock().await.queue.is_empty()
+        let st = self.st.lock().await;
+        !st.queue.is_empty() && !queue_held(&st.queue)
     }
 
     async fn resume_holder_queue(self: &Arc<Self>, st: &mut State) {
@@ -1913,7 +2003,7 @@ impl AgentRt {
             let Some(me) = self.me.upgrade() else {
                 return Err(ApiError::not_found("agent is gone"));
             };
-            let p = self.take_queued(&mut st, i, false).await?;
+            let p = self.take_queued(&mut st, Some(i)).await?;
             st.busy = true;
             me.start_turn(&mut st, p).await;
             let queue = queue_list(&st.queue);
@@ -1925,9 +2015,15 @@ impl AgentRt {
             });
         }
         let mut queue = st.queue.clone();
-        // Behind a prompt still in flight from before a restart.
-        let first = queue.iter().take_while(|q| q.admitted).count();
-        queue.make_contiguous()[first..=i].rotate_right(1);
+        if queue_held(&queue) {
+            // Stop is settling. Release in FIFO order through the target,
+            // matching TS promoteInQueue, even before the turn goes idle.
+            release_queue(&mut queue, i + 1);
+        } else {
+            // Behind a prompt still in flight from before a restart.
+            let first = queue.iter().take_while(|q| q.admitted).count();
+            queue.make_contiguous()[first..=i].rotate_right(1);
+        }
         self.replace_queue(&mut st, queue, None).await?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, by, "queued prompt promoted");
@@ -1993,6 +2089,21 @@ impl AgentRt {
         };
         let prompt = self.prompt(p).await?;
         Ok(ReactionResult { item, prompt })
+    }
+
+    // The preview is truncated. Keep the original queued until the client has
+    // persisted its images, then let remove_queued arbitrate against dispatch.
+    async fn queue_draft(&self, prompt: &str) -> ApiResult<Prompt> {
+        let st = self.st.lock().await;
+        let q = st
+            .queue
+            .iter()
+            .find(|q| q.id == prompt && !q.admitted)
+            .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
+        if !q.editable() {
+            return Err(ApiError::forbidden("only a user prompt can be edited"));
+        }
+        Ok(q.p.clone())
     }
 
     /// Drop one queued prompt (`agent.queue.remove`); returns the new queue.
@@ -2174,26 +2285,13 @@ impl AgentRt {
                         item[PROVIDER_UNAVAILABLE] = kind.clone();
                     }
                     self.push(&mut st, TimelineKind::Error, item).await;
-                    let cleared = if self.draining.load(Ordering::SeqCst) == DRAIN_HOLDER {
-                        // The failed turn is recorded, and the holder stop keeps the queue.
-                        Ok(0)
-                    } else {
-                        self.clear_queue(&mut st).await
-                    };
-                    let dropped = match cleared {
-                        Ok(n) => n,
-                        Err(e) => {
-                            tracing::error!(agent = %st.agent.id, "could not clear queued prompts: {e}");
-                            0
-                        }
-                    };
-                    if dropped > 0 {
-                        self.push(
-                            &mut st,
-                            TimelineKind::System,
-                            text(format!("{dropped} queued prompt(s) were not sent")),
-                        )
-                        .await;
+                    // A failed start must not discard a queue reopened by a
+                    // direct prompt. During holder drain leave it for recovery.
+                    if !st.queue.is_empty()
+                        && self.draining.load(Ordering::SeqCst) != DRAIN_HOLDER
+                        && let Err(e) = self.hold_queue(&mut st).await
+                    {
+                        tracing::error!(agent = %st.agent.id, "could not pause queued prompts: {e}");
                     }
                     st.busy = false;
                     self.update(&mut st, |a| a.status = AgentStatus::Error)
@@ -2895,6 +2993,7 @@ impl AgentRt {
         })
         .await;
         Ok(Live {
+            native_codex,
             conn: conn.clone(),
             session_id,
             load_session,
@@ -2936,7 +3035,9 @@ impl AgentRt {
     /// the permission requests it answers.
     pub async fn cancel(&self, by: &str) -> ApiResult<()> {
         let mut st = self.st.lock().await;
-        self.clear_queue(&mut st).await?;
+        if (st.busy || st.provider_turn.is_some()) && !st.queue.is_empty() {
+            self.hold_queue(&mut st).await?;
+        }
         if !st.busy {
             // A turn the adapter started: it ends at its task's end.
             if let Some(turn) = &st.provider_turn
@@ -4055,6 +4156,26 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
+    // The displayed Codex task list contains only the root's terminals.
+    // A holder stop would also end terminals owned by loaded child threads.
+    async fn codex_busy(&self) -> bool {
+        let conn = match self.st.try_lock() {
+            Ok(st) => st
+                .live
+                .as_ref()
+                .filter(|l| l.native_codex)
+                .map(|l| l.conn.clone()),
+            Err(_) => return true,
+        };
+        match conn {
+            Some(conn) => {
+                conn.request(crate::codex::CAN_STOP, json!({})).await.ok()
+                    != Some(Value::Bool(true))
+            }
+            None => false,
+        }
+    }
+
     /// `idle_for: Some(d)`: the idle sweep; stops the adapter once idle for
     /// `d`, skipping busy agents and adapters that cannot resume (stopping
     /// those would lose the conversation). `None`: shutdown.
@@ -4078,22 +4199,38 @@ impl AgentRt {
             }
             return None;
         };
-        let Ok(mut st) = self.st.try_lock() else {
-            return None;
-        };
-        let stop = st
-            .live
-            .as_ref()
-            .is_some_and(|l| {
+        let idle = |st: &State| {
+            st.live.as_ref().is_some_and(|l| {
                 !st.busy
                     && st.provider_turn.is_none()
                     && l.load_session
                     && !l.worker().is_some_and(|worker| worker.busy())
                     && st.last_active.elapsed() >= idle_for
-            })
-            // Background tasks die with the adapter (TS: `canStopRuntime`).
-            && self.tasks_tx.borrow().is_empty();
-        let live = stop.then(|| st.live.take()).flatten()?;
+            }) && self.tasks_tx.borrow().is_empty()
+        };
+        let mut st = self.st.try_lock().ok()?;
+        if !idle(&st) {
+            return None;
+        }
+        if let Some(live) = st.live.as_ref().filter(|l| l.native_codex) {
+            // Do not hold the agent lock over an app-server round trip. Verify
+            // it is still the same idle session when the inventories return.
+            let conn = live.conn.clone();
+            let last_active = st.last_active;
+            drop(st);
+            if conn.request(crate::codex::CAN_STOP, json!({})).await.ok() != Some(Value::Bool(true))
+            {
+                return None;
+            }
+            st = self.st.try_lock().ok()?;
+            if st.last_active != last_active
+                || !idle(&st)
+                || !Arc::ptr_eq(&st.live.as_ref()?.conn, &conn)
+            {
+                return None;
+            }
+        }
+        let live = st.live.take()?;
         let a = &st.agent;
         tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
         self.kill_conn(&live.conn).await;
@@ -6096,6 +6233,7 @@ mod queued_persistence_tests {
             },
             steer: true,
             admitted: false,
+            held: false,
         };
         let mut old = serde_json::to_value(vec![row]).expect("serialize");
         old[0].as_object_mut().expect("object").remove("steer");
@@ -6103,5 +6241,6 @@ mod queued_persistence_tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "prm_old");
         assert!(!loaded[0].steer);
+        assert!(!loaded[0].held);
     }
 }

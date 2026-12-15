@@ -158,6 +158,67 @@ async function interruptTurnB(harness: ReturnType<typeof createHarness>): Promis
   await harness.interrupts();
 }
 
+test("records interrupted turn terminal ownership for RS parity", async () => {
+  const harness = createHarness();
+  const records: string[] = [];
+  const record = (input: unknown) => {
+    const terminated = harness
+      .requests(TERMINATE)
+      .sort((a, b) => String(a.processId).localeCompare(String(b.processId)));
+    records.push(JSON.stringify({ input, terminated }));
+  };
+  const command = (turnId: string, processId: string, status = "inProgress", threadId = THREAD) => {
+    const input = {
+      method: status === "inProgress" ? "item/started" : "item/completed",
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: `exec-${processId}`,
+          type: "commandExecution",
+          processId,
+          status,
+          command: `sleep ${processId}`,
+        },
+      },
+    };
+    harness.appServer.child.stdout.write(JSON.stringify(input) + "\n");
+    return input;
+  };
+  await harness.startTurn("leave a server", "native-A");
+  const previous = waitForTimelineToolCall(harness.session, "exec-101");
+  record(command("native-A", "101"));
+  await previous;
+  await harness.completesTurn();
+  record({
+    method: "turn/completed",
+    params: { threadId: THREAD, turn: { id: "native-A", status: "completed" } },
+  });
+  await harness.startTurn("run commands", "native-B");
+  record(command("native-B", "201"));
+  record(command("native-B", "201", "completed"));
+  record(command("native-B", "202"));
+  record(command("native-B", "202", "failed"));
+  record(command("native-B", "209", "inProgress", "child-thread"));
+  const shown = waitForTimelineToolCall(harness.session, "exec-203");
+  record(command("native-B", "203"));
+  await shown;
+  await harness.interrupts();
+  await harness.startTurn("correction", "native-C");
+  expect(harness.terminated()).toEqual(["202", "203"]);
+  record({ method: "turn/interrupt", params: harness.requests("turn/interrupt")[0] });
+  const late = command("native-B", "204");
+  await vi.waitFor(() => expect(harness.terminated()).toEqual(["202", "203", "204"]));
+  record(late);
+  command("native-B", "204");
+  await harness.runsCommand({ turnId: "native-C", processId: "301" });
+  record(late);
+  harness.appServer.assertNoErrors();
+  await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+    "../../../../../../rust/crates/agents/tests/fixtures/codex-interrupt.jsonl",
+  );
+});
+
 describe("an interrupted Codex turn's commands end before the next turn", () => {
   test("terminates exactly the processes the interrupted turn started, by id, and never cleans", async () => {
     const harness = createHarness();

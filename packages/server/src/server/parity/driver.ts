@@ -3,7 +3,7 @@
 // Keep it small: add an operation only when a scenario needs it.
 
 export type SendBehavior = "queue" | "steer" | "interrupt";
-export type PermissionDecision = "allow" | "deny";
+export type PermissionDecision = "allow" | "allow_always" | "deny";
 export interface AgentInfo {
   status: string;
   title: string | null;
@@ -17,6 +17,13 @@ export interface VoiceRefusal {
   reasonCode: string | null;
 }
 
+export interface TimelineItem {
+  /** Stable within the daemon, to distinguish rows with identical content across pages. */
+  position: number;
+  kind: string;
+  text: string | null;
+}
+
 export interface ParityDriver {
   readonly daemon: "ts" | "rs";
   /** Creates the one agent a scenario talks to. Its turns are held until `releaseTurn`. */
@@ -28,7 +35,7 @@ export interface ParityDriver {
   /** Lets the oldest held turn finish. */
   releaseTurn(agentId: string): Promise<void>;
   /** Permission requests the agent is waiting on. */
-  pendingPermissions(agentId: string): Promise<number>;
+  pendingPermissions(agentId: string): Promise<Array<{ id: string; actions: string[] }>>;
   /** Schedules `prompt` for the agent with no cadence of its own; `fireSchedule` runs it. */
   scheduleFor(agentId: string, prompt: string): Promise<string>;
   /** Runs the schedule now, or lets its cadence fire it once. Returns after the run exists. */
@@ -41,9 +48,15 @@ export interface ParityDriver {
    * turn_completed, ...) and `text` (null when the item has none). The RS adapter renames its
    * turn_end to turn_completed.
    */
-  timeline(agentId: string): Promise<Array<{ kind: string; text: string | null }>>;
-  /** Answers the agent's oldest pending permission request. */
-  answerPermission(agentId: string, decision: PermissionDecision): Promise<void>;
+  timeline(agentId: string): Promise<TimelineItem[]>;
+  /** Start at the tail and page backwards. Each page is oldest first. */
+  timelinePages(agentId: string, limit: number): AsyncIterable<TimelineItem[]>;
+  /** Answer by ID, even when another client or cancellation already resolved the request. */
+  answerPermission(
+    agentId: string,
+    requestId: string,
+    decision: PermissionDecision,
+  ): Promise<"accepted" | "expired">;
   /** Drops the driver's connection to the daemon and opens a new one. The agent is unaffected. */
   reconnect(): Promise<void>;
   /** Stops the running turn and whatever it waits on. */

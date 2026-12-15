@@ -1,3 +1,4 @@
+import { useRustSource } from "@/rust-v2/source";
 import { RustDaemonQueueTrack } from "@/rust-v2/queue-track";
 import { useRustSideChat } from "@/rust-v2/side-chat";
 import {
@@ -1821,7 +1822,9 @@ function ComposerContentImpl({
     return false;
   });
   // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
-  const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
+  const supportsSyncedQueue = useHostFeature(serverId, "agentMessageQueue");
+  const rustSource = useRustSource(serverId);
+  const supportsQueue = supportsSyncedQueue || rustSource !== null;
   const activeSendBehavior = resolveActiveSendBehavior(
     appSettings.sendBehavior,
     hasPendingPermission,
@@ -2732,7 +2735,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent && supportsSyncedQueue && !rustSource ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}
@@ -2745,7 +2748,18 @@ function ComposerContentImpl({
               />
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
-            {isFullscreen ? null : <RustDaemonQueueTrack serverId={serverId} agentId={agentId} />}
+            {isFullscreen ? null : (
+              <RustDaemonQueueTrack
+                serverId={serverId}
+                agentId={agentId}
+                sendBehavior={appSettings.sendBehavior}
+                providerLabel={providerLabel}
+                onMessageSent={onMessageSent}
+                onRestore={handleRestoreQueuedMessage}
+                onAlreadySending={handleQueuedMessageAlreadySending}
+                onError={handleQueueError}
+              />
+            )}
             {/* Side chats open beside the conversation (`side-chat-panel.tsx`), not in the composer. */}
             {!isFullscreen && sendErrorNode}
 

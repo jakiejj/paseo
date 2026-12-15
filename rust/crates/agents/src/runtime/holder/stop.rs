@@ -197,7 +197,7 @@ pub(super) async fn busy_agents(agents: &Agents) -> Vec<Agent> {
                 || state.is_some_and(|st| !st.perm_items.is_empty())
                 || !paseo_core::lock(&rt.perms).is_empty()
         };
-        if active || agents.subagents_running(&rt).await {
+        if active || agents.subagents_running(&rt).await || rt.codex_busy().await {
             busy.push(rt.agent());
         }
     }
@@ -213,6 +213,11 @@ async fn try_quiesce(agents: &Agents) -> Readiness {
     for rt in &runtimes {
         let active = in_flight(rt, rt.st.try_lock().ok().as_deref());
         background.push(active || agents.subagents_running(rt).await);
+    }
+    // Avoid an app-server round trip on every drain tick while a turn
+    // is still in flight. Recheck state after the probes as for transcripts.
+    if !background.contains(&true) {
+        background = futures::future::join_all(runtimes.iter().map(|rt| rt.codex_busy())).await;
     }
     let states: Vec<_> = runtimes.iter().map(|rt| rt.st.try_lock().ok()).collect();
     let id = |rt: &crate::runtime::AgentRt| rt.watch.borrow().id.clone();

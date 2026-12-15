@@ -28,6 +28,7 @@ const READS: &[&str] = &[
     "agent.options.list",
     "agent.permissions",
     "agent.queue",
+    "agent.queue.draft",
     "agent.search",
     "agent.sessions.list",
     "agent.subagent.timeline",

@@ -30,7 +30,7 @@ export interface Methods {
     params: T.BtwSendParams;
     result: T.SideChat;
   };
-  /** Cancel the running turn and drop queued prompts */
+  /** Cancel the running turn and pause queued prompts */
   "agent.cancel": {
     params: T.IdParams;
     result: T.Agent;
@@ -114,6 +114,11 @@ export interface Methods {
   "agent.queue": {
     params: T.IdParams;
     result: T.QueuedPrompt[];
+  };
+  /** Read a queued user prompt in full before withdrawing it for editing */
+  "agent.queue.draft": {
+    params: T.QueuedParams;
+    result: T.QueueDraft;
   };
   /** Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept */
   "agent.queue.promote": {
@@ -683,7 +688,7 @@ export interface Methods {
   /** Run the installed provider CLI's own updater */
   "provider.installation.update.request": {
     params: T.UpdateProviderCliParams;
-    result: null;
+    result: T.Done;
   };
   /** Agent providers with availability and last-seen models and modes */
   "provider.list": {
@@ -1184,7 +1189,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.btw.list": { perm: "client", mcp: false, doc: "The agent's open side chats, oldest first: how a client finds them again after a reload" },
   "agent.btw.open": { perm: "client", mcp: false, doc: "Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic" },
   "agent.btw.send": { perm: "client", mcp: false, doc: "Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once" },
-  "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and drop queued prompts" },
+  "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and pause queued prompts" },
   "agent.commands.list": { perm: "client", mcp: false, doc: "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`" },
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
@@ -1201,6 +1206,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
+  "agent.queue.draft": { perm: "client", mcp: false, doc: "Read a queued user prompt in full before withdrawing it for editing" },
   "agent.queue.promote": { perm: "client", mcp: false, doc: "Run a queued prompt next. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept" },
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
   "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },

@@ -1,0 +1,6 @@
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{"data":[],"nextCursor":null}},"canStop":true}
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{"data":[{"processId":"shell-1"}],"nextCursor":null}},"canStop":false}
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{"data":[],"nextCursor":"another-page"}},"canStop":false}
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{}},"canStop":false}
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{"__jsonRpcError":{"code":-32601,"message":"Method not found"}}},"canStop":false}
+{"loaded":{"data":["thread-1","child"]},"threads":{"thread-1":{"data":[],"nextCursor":null},"child":{"data":[],"nextCursor":null}},"canStop":true}

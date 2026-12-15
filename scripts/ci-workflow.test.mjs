@@ -1885,7 +1885,7 @@ test("Rust CI checks the packaged Claude worker and TS provider recordings", () 
 });
 
 test(
-  "the Claude deploy check retries failed recordings and reuses only a passing replay",
+  "the provider deploy check retries failed recordings and reuses only a passing replay",
   { skip: process.platform === "win32" },
   () => {
     const root = mkdtempSync(join(tmpdir(), "paseo parity "));
@@ -1898,14 +1898,14 @@ test(
       stub(
         "npm",
         `echo ts >> "$LOG"
-[[ "$*" = *runtime-safety.test.ts* && "$*" = *"for RS parity"* ]]
+[[ "$*" = *runtime-safety.test.ts* && "$*" = *codex-interrupted-turn-terminals.test.ts* && "$*" = *"for RS parity"* ]]
 [ "$FAIL" != ts ]
 for arg in "$@"; do
   if [[ "$arg" = --outputFile.json=* ]]; then
     if [ "$FAIL" = empty-ts ]; then
       echo '{"testResults":[]}' > "\${arg#*=}"
     else
-      echo '${JSON.stringify({ testResults: ["agent.sub-agent-replay", "background-work", "runtime-safety"].map((name) => ({ name: `/claude/${name}.test.ts`, assertionResults: [{ status: "passed" }] })) })}' > "\${arg#*=}"
+      echo '${JSON.stringify({ testResults: ["claude/agent.sub-agent-replay", "claude/background-work", "claude/runtime-safety", "codex-interrupted-turn-terminals", "codex-app-server-agent"].map((name) => ({ name: `/providers/${name}.test.ts`, assertionResults: [{ status: "passed" }] })) })}' > "\${arg#*=}"
     fi
   fi
 done`,
@@ -1913,10 +1913,13 @@ done`,
       stub(
         "cargo",
         `echo rs >> "$LOG"
-[[ "$*" = *claude_provider_parity* && "$CARGO_TERM_COLOR" = never ]]
+[[ "$*" = *provider_parity* && "$CARGO_TERM_COLOR" = never ]]
 [ "$FAIL" != rs ]
-for name in tasks subagents runtime_safety; do
+for name in tasks subagents runtime_safety events wakeups; do
   if [ "$FAIL" != "$name" ]; then echo "test fixture::claude_provider_parity_$name ... ok"; fi
+done
+for name in interrupted_terminals runtime_safety; do
+  if [ "$FAIL" != "codex_$name" ]; then echo "test fixture::codex_provider_parity_$name ... ok"; fi
 done`,
       );
       const log = join(root, "runs");
@@ -1934,7 +1937,16 @@ done`,
             CARGO_TERM_COLOR: "always",
           },
         });
-      for (const failure of ["ts", "empty-ts", "rs", "tasks", "subagents", "runtime_safety"]) {
+      for (const failure of [
+        "ts",
+        "empty-ts",
+        "rs",
+        "tasks",
+        "subagents",
+        "runtime_safety",
+        "codex_interrupted_terminals",
+        "codex_runtime_safety",
+      ]) {
         assert.notEqual(run("one", failure).status, 0);
       }
       for (const key of ["one", "one", "two"]) {
@@ -1944,7 +1956,7 @@ done`,
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
         "ts",
         "ts",
-        ...Array(6).fill(["ts", "rs"]).flat(),
+        ...Array(8).fill(["ts", "rs"]).flat(),
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });

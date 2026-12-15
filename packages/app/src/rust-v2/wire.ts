@@ -30,6 +30,7 @@ import type {
   ProviderInfo,
   PullRequest as GeneratedPullRequest,
   QueueResult,
+  QueueDraft as GeneratedQueueDraft,
   QueuedPrompt as GeneratedQueuedPrompt,
   SideChat as GeneratedSideChat,
   SideMessage as GeneratedSideMessage,
@@ -50,12 +51,28 @@ export const queuedPromptSchema = z.object({
   id: z.string(),
   text: z.string(),
   sender: z.string(),
+  editable: z.boolean().optional(),
+  held: z.boolean().optional(),
+  switch_to: optionalString,
   from_agent: optionalString,
   images: z.number(),
   created_at: z.number(),
   position: z.number(),
 }) satisfies z.ZodType<GeneratedQueuedPrompt>;
 export type QueuedPrompt = z.infer<typeof queuedPromptSchema>;
+export const queueDraftSchema = z.object({
+  text: z.string(),
+  images: z.array(z.object({ mime: z.string(), base64: z.string() })),
+  switch: z
+    .object({
+      provider: z.string(),
+      mode: optionalString,
+      model: optionalString,
+      options: z.record(z.string(), z.string()).optional(),
+    })
+    .optional(),
+}) satisfies z.ZodType<GeneratedQueueDraft>;
+export type QueueDraft = z.infer<typeof queueDraftSchema>;
 export const queueSchema = z.array(queuedPromptSchema);
 
 export const promoteResultSchema = z.object({

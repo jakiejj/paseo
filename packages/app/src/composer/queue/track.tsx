@@ -29,7 +29,7 @@ import {
   sendQueuedMessageNow,
   type RestoredQueuedMessage,
 } from "./actions";
-import { presentQueue, type QueueRowView } from "./view";
+import { presentQueue, type QueueRowView, type QueueView } from "./view";
 
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
@@ -45,7 +45,7 @@ const QUEUE_MAX_HEIGHT = 240;
 /** Keep ~2 rows readable on phones without crowding the conversation or composer. */
 const QUEUE_MAX_HEIGHT_COMPACT = 140;
 
-interface ComposerQueueTrackProps {
+export interface ComposerQueueTrackProps {
   serverId: string;
   agentId: string;
   /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
@@ -69,7 +69,6 @@ export function ComposerQueueTrack({
   onError,
 }: ComposerQueueTrackProps): ReactElement | null {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
   const deliveredIds = useSessionStore((state) =>
@@ -130,7 +129,33 @@ export function ComposerQueueTrack({
     [agentId, model, onError, onMessageSent, sendBehavior, serverId],
   );
 
-  const failedToLoad = queue.status === "error";
+  return (
+    <QueueTrackView
+      view={view}
+      retry={queue.status === "error" ? model.retry : undefined}
+      onEdit={handleEdit}
+      onCancel={handleCancel}
+      onSendNow={handleSendNow}
+    />
+  );
+}
+
+export function QueueTrackView({
+  view,
+  retry,
+  onEdit,
+  onCancel,
+  onSendNow,
+}: {
+  view: QueueView;
+  retry?: () => void;
+  onEdit: (id: string) => void;
+  onCancel: (id: string) => void;
+  onSendNow: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const failedToLoad = Boolean(retry);
   if (view.rows.length === 0 && !failedToLoad) return null;
 
   return (
@@ -138,7 +163,7 @@ export function ComposerQueueTrack({
       {failedToLoad ? (
         <View style={styles.status}>
           <Text style={styles.muted}>{t("composer.queue.loadFailed")}</Text>
-          <Button variant="ghost" size="sm" onPress={model.retry}>
+          <Button variant="ghost" size="sm" onPress={retry}>
             {t("composer.queue.retry")}
           </Button>
         </View>
@@ -159,9 +184,9 @@ export function ComposerQueueTrack({
               <QueueRow
                 key={row.id}
                 row={row}
-                onEdit={handleEdit}
-                onCancel={handleCancel}
-                onSendNow={handleSendNow}
+                onEdit={onEdit}
+                onCancel={onCancel}
+                onSendNow={onSendNow}
               />
             ))}
           </View>

@@ -1489,6 +1489,33 @@ async fn steering_injects_into_the_running_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn queue_draft_reads_the_whole_user_prompt_without_withdrawing_it() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hang first")).await?;
+    let text = "🐾".repeat(250);
+    let images = json!([{"mime": "image/png", "base64": RED_PNG}]);
+    let row = e
+        .call(
+            "agent.prompt",
+            json!({"id":a.id, "text":text, "images":images}),
+        )
+        .await?;
+    let params = json!({"id":a.id, "prompt":row["prompt"]});
+    let queue = e.call("agent.queue", json!({"id":a.id})).await?;
+    assert_eq!(queue[0]["editable"], true);
+    assert_ne!(queue[0]["text"], text);
+    let draft = e.call("agent.queue.draft", params.clone()).await?;
+    assert_eq!(draft["text"], text);
+    assert_eq!(draft["images"], images);
+    assert_eq!(e.call("agent.queue", json!({"id":a.id})).await?, queue);
+    e.call("agent.queue.remove", params.clone()).await?;
+    let stale = e.call("agent.queue.draft", params).await;
+    assert_eq!(stale.err().map(|e| e.code), Some("not_found".into()));
+    e.call("agent.cancel", json!({"id":a.id})).await?;
+    Ok(())
+}
+
 /// Queued prompts are addressable: listed in order, removed, and promoted
 /// (which cancels the running turn and keeps the rest of the queue).
 #[tokio::test]
@@ -1531,7 +1558,11 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
     };
-    for method in ["agent.queue.promote", "agent.queue.remove"] {
+    for method in [
+        "agent.queue.promote",
+        "agent.queue.remove",
+        "agent.queue.draft",
+    ] {
         let denied = e
             .ctx
             .call_local(
@@ -1614,6 +1645,14 @@ async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
     let q = e.call("agent.queue", json!({"id": a.id})).await?;
     assert_eq!(q[0]["id"], r["prompt"]);
     assert_eq!(q[0]["sender"], "thread:thr_1");
+    assert_ne!(q[0]["editable"], true);
+    let denied = e
+        .call(
+            "agent.queue.draft",
+            json!({"id":a.id, "prompt":r["prompt"]}),
+        )
+        .await;
+    assert_eq!(denied.err().map(|err| err.code), Some("forbidden".into()));
     e.wait(&a.id).await?;
     let items = e.items(&a.id).await?;
     let last = of_kind(&items, TimelineKind::UserMessage)
@@ -2114,6 +2153,100 @@ async fn restart_recovers_interrupted_agents() -> anyhow::Result<()> {
     assert!(!items.iter().any(|i| i.data["text"] == "earlier answer"));
     assert!(items.len() > before);
     ctx2.cancel.cancel();
+    Ok(())
+}
+
+/// TS delivery.ts holds waiting rows across a reboot. Send now releases
+/// the prefix through its target. A non-command direct prompt runs alone
+/// before releasing the rest.
+#[tokio::test]
+async fn stop_holds_queue_across_restart_until_promoted_or_prompted() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let db_path = home.join("paseo.db");
+    write_config(home)?;
+    let ctx = boot(home, Db::open(&db_path)?).await?;
+    let agent = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hang"}),
+    )
+    .await?;
+    let id = &agent["id"];
+    let params = json!({"id": id});
+    until("initial prompt", || {
+        read_log(home)
+            .iter()
+            .any(|entry| entry["method"] == "session/prompt")
+    })
+    .await?;
+    for text in ["first", "second", "third"] {
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.prompt",
+            json!({"id":id, "text":text}),
+        )
+        .await?;
+    }
+    call_as(&ctx, &phone(), "agent.cancel", params.clone()).await?;
+    call_as(&ctx, &phone(), "agent.wait", params.clone()).await?;
+    let held = call_as(&ctx, &phone(), "agent.queue", params.clone()).await?;
+    assert_eq!(queue_texts(&held), ["first", "second", "third"]);
+    assert_eq!(held[0]["held"], true);
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    let ctx = boot(home, Db::open(&db_path)?).await?;
+    call_as(&ctx, &phone(), "agent.wait", params.clone()).await?;
+    assert_eq!(
+        call_as(&ctx, &phone(), "agent.queue", params.clone()).await?,
+        held
+    );
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.queue.promote",
+        json!({"id":id,"prompt":held[1]["id"]}),
+    )
+    .await?;
+    call_as(&ctx, &phone(), "agent.wait", params.clone()).await?;
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id":id, "text":"/help"}),
+    )
+    .await?;
+    call_as(&ctx, &phone(), "agent.wait", params.clone()).await?;
+    let rest = call_as(&ctx, &phone(), "agent.queue", params.clone()).await?;
+    assert_eq!(queue_texts(&rest), ["third"]);
+    assert_eq!(rest[0]["held"], true);
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id":id, "text":"/tmp/log.txt"}),
+    )
+    .await?;
+    call_as(&ctx, &phone(), "agent.wait", params.clone()).await?;
+    assert_eq!(
+        call_as(&ctx, &phone(), "agent.queue", params).await?,
+        json!([])
+    );
+    let sent: Vec<_> = read_log(home)
+        .into_iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["params"]["prompt"][0]["text"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        ["hang", "first", "second", "/help", "/tmp/log.txt", "third"]
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
     Ok(())
 }
 
@@ -2746,7 +2879,7 @@ async fn prompt_op_reused_for_another_prompt_is_refused() -> anyhow::Result<()> 
     until("hang prompt", || prompts() == 1).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(prompts(), 1, "refused reuses send nothing");
-    // Cancel also drops the queue, so nothing else is sent.
+    // Stop pauses the queue, so nothing else is sent.
     e.call("agent.cancel", json!({"id": a.id})).await?;
     e.wait(&a.id).await?;
     assert_eq!(prompts(), 1);

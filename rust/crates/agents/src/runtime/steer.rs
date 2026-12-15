@@ -57,6 +57,7 @@ impl AgentRt {
             p,
             steer: true,
             admitted: false,
+            held: false,
         };
         let r = self.run_next(q).await?;
         Ok(SteerResult {
@@ -80,7 +81,7 @@ impl AgentRt {
         }
         let q = {
             let mut st = self.st.lock().await;
-            if !st.busy || !Self::can_steer(&st) {
+            if !st.busy || st.cancelled || queue_held(&st.queue) || !Self::can_steer(&st) {
                 None
             } else {
                 let i = st

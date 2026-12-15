@@ -26,9 +26,17 @@ the fix belongs to RS.
 
 ## Driver operations
 
-create agent, send with `queue | steer | interrupt`, started prompts, release the held turn,
-pending permissions, answer permission (`allow | deny`, the oldest pending), reconnect (TS drops and
-reopens its socket; RS opens a connection per call, so it is a no-op), timeline (ordered items as `kind` and `text`; RS `turn_end` is named `turn_completed`), info (status, title, mode, archived), archive, rename, switch mode (each adapter's second mode: TS `always-ask`, RS `plan`), cancel, status, close. Grow it only when a scenario needs more.
+Use the [driver](../packages/server/src/server/parity/driver.ts) for agent, schedule and
+voice operations. The following differences affect what a scenario proves.
+
+- Read permission IDs and actions from the host. Answer a specific request with
+  `allow`, `deny` or `allow_always`. A late answer needs an explicit refusal for the
+  original ID. A timeout or disconnect fails the check.
+- Compare pages within each daemon. Walk backwards from the tail via the TS start
+  cursor or RS first index, then compare positions, kinds and text in chronological
+  order. Positions identify otherwise identical entries and differ across daemons.
+- Reconnect closes and reopens the TS socket. Each RS CLI call already connects afresh.
+- Switch to the scripted provider's second mode (`always-ask` on TS, `plan` on RS).
 
 ## Run
 
@@ -64,10 +72,10 @@ Claude's `agent.sub-agent-replay.test.ts` records the parent, child and sidecar 
 because the readers consume different formats. `runtime-safety.test.ts` records shutdown,
 wakeups and inventory changes from the same observer used in packaged Claude sessions.
 The observer substitutes opaque labels for private values. Preserve equality and event
-order when extending the recording. CI checks all three snapshots against TS.
+order when extending the recording. CI checks these snapshots and both [Codex recordings](providers.md#paseo-rs-provider-transports) against TS.
 To refresh them after an intentional TS change, run the affected test with `-u`, inspect
 the diff in `rust/crates/agents/tests/fixtures/claude-*.jsonl`, then run
-`cargo test -p paseo-agents --lib claude_provider_parity` from `rust/`.
+`cargo test -p paseo-agents --lib provider_parity` from `rust/`.
 Fix any drift in RS. Never hand-edit the recorded expectations.
 
 For a transport change, build the worker with `npm run build:claude-worker -w @getpaseo/server`
@@ -85,22 +93,25 @@ are running. Warnings flag invalid frames or disagreements without logging task 
 - The server job (`server-tests-ubuntu`) runs the TS half through `test:integration`. The RS
   scenarios skip there because the RS env vars are unset.
 
-## What the scenarios leave open
+## Lifecycle coverage
 
-A passing daemon scenario does not cover the app controls. Check the queue row with a
-steer-capable provider and the interrupt preference enabled. RS selects the label from the
-provider capability, so it can show **Steer** even when the action interrupts. The TS row
-also offers editing for eligible prompts. The RS row only offers promotion and removal.
+Use this inventory when changing [agent lifecycle](agent-lifecycle.md). **Shared** means
+both drivers exercise the same assertion in [scenarios.ts](../packages/server/src/server/parity/scenarios.ts).
+**Separate** means there is implementation-specific evidence, usually in the
+[RS lifecycle tests](../rust/crates/agents/tests/lifecycle.rs). **Different** identifies
+a behavior to account for even when every shared assertion passes. Provider-specific
+coverage belongs in the [transport inventory](providers.md#paseo-rs-provider-transports).
 
-Use the pending cases in `scenarios.ts` to track missing driver coverage. For the next
-lifecycle comparisons, exercise these boundaries with the same events on both sides.
-
-- Interrupt dispatch between queue admission and provider acknowledgement. Check which
-  prompt IDs survive cancellation, process exit and reconnect, and whether any run twice.
-- Start a child turn or open a child tab between listing finished agents and archiving.
-  Check which children remain visible and which keep their parent across workspaces.
-- Delay a provider's last child notification until the parent is idle. Include a failed
-  inventory read and a pending wakeup. Compare whether the session can stop at each step.
-- For native Codex, include terminals in loaded child threads, interruption with a running
-  terminal, plan approvals and compaction. Use the [provider transport rules](providers.md#paseo-rs-provider-transports)
-  to distinguish a missing event from a different lifecycle decision.
+| Boundary                            | Evidence                                                                                                                                                                                                   | Limits and next comparison                                                                                                                                            |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create, rename, mode, preferences   | Shared for first turn, rename, mode after reconnect and voice refusal                                                                                                                                      | Separate tests cover delayed startup, model discovery and options after restart. Compare a second send during startup.                                                |
+| Active turn and queue               | Shared for waiting, interrupt and steering into a running turn                                                                                                                                             | Interrupt between admission and provider acknowledgement. Check for missing or repeated prompt IDs after reconnect.                                                   |
+| Queue controls                      | Shared `QueueTrackView` and send preference. Separate RS tests for full text, images, provider settings and failed saves. Read `agent.queue.draft` before withdrawal because subscriptions carry previews. | Older RS rows omit the edit flag. Different for an active queue with several rows. RS can promote a single row while TS releases the prefix through that row.         |
+| Stop and failed dispatch            | Shared for Stop followed by a direct prompt. Separate RS tests cover restart, commands and releasing a prefix of a paused queue.                                                                           | Compare Stop racing with an admitted prompt before provider acknowledgement, and withdrawal while dispatch starts.                                                    |
+| Approvals                           | Shared for allow, deny, two simultaneous requests answered out of order, session choice reaching the provider, cancellation and a late reply                                                               | A scripted provider acknowledging a session choice does not prove a live provider will retain the grant. Compare duplicate replies and disconnects during resolution. |
+| Timeline and reconnect              | Shared for item order, a fresh read after reconnect and backward pagination over repeated turns                                                                                                            | Separate RS tests cover resumed live deltas across restarts. Compare concurrent appends during catch-up.                                                              |
+| Schedule delivery                   | Shared for a firing during an active turn                                                                                                                                                                  | Compare queued inter-agent messages, awaited agents, notifications and heartbeats across restart.                                                                     |
+| Child ownership and tabs            | Separate tests for inherited mode, same-project restrictions and open tabs during archive. Different for cross-workspace children. RS `archive_runtime` skips them, TS detaches them.                      | Open a child tab or start a turn after listing finished agents and before archiving. Verify the parent relationship and runtime again.                                |
+| Archive and recovery                | Shared for stopping and marking a running agent archived                                                                                                                                                   | Separate tests cover unarchive after directory removal, recursive archive, delete and archive during startup. Compare simultaneous workspace and child changes.       |
+| Restart, reload and runtime release | Separate RS tests cover interrupted turns, saved prompts, cancelled approvals, failed resume and idle release. Provider recordings cover selected stop decisions.                                          | Compare a delayed completion, an unreadable inventory and a waiting wakeup through holder handover.                                                                   |
+| Provider switch, fork and rewind    | Separate tests cover failed queued switches and prompt recovery. TS can fork with curated context. RS uses a timeline seed.                                                                                | Compare replay cutoffs and restore the same session after target launch failure or rewind cancellation.                                                               |

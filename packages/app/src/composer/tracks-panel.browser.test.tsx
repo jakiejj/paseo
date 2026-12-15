@@ -5,6 +5,9 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { i18n } from "@/i18n/i18next";
+import { QueueTrackView } from "./queue/track";
+import type { QueueRowView, QueueView } from "./queue/view";
 import {
   ComposerTrackBar,
   ComposerTrackPill,
@@ -71,6 +74,54 @@ function row(testID: string): Element | null {
 function isPanelOpen(): boolean {
   return pill().getAttribute("aria-expanded") === "true";
 }
+
+const editable: QueueRowView = {
+  id: "mine",
+  preview: "Review the screenshot",
+  icon: null,
+  label: null,
+  attachmentLabel: i18n.t("composer.queue.attachmentCount", { count: 1 }),
+  switchLabel: i18n.t("composer.queue.switchesTo", { provider: "Codex" }),
+  canEdit: true,
+  disabled: false,
+};
+const queueView: QueueView = {
+  notice: null,
+  rows: [
+    editable,
+    { ...editable, id: "child", canEdit: false, icon: "agent", label: "Sent by Builder" },
+    { ...editable, id: "busy", disabled: true },
+  ],
+};
+
+describe("shared composer queue controls", () => {
+  it("targets the selected row with Send now or Edit and protects busy and agent rows", () => {
+    const onEdit = vi.fn();
+    const onSendNow = vi.fn();
+    const onCancel = vi.fn();
+    const container = mount(
+      <QueueTrackView view={queueView} onEdit={onEdit} onSendNow={onSendNow} onCancel={onCancel} />,
+    );
+    const rows = container.querySelectorAll('[role="listitem"]');
+    expect(rows).toHaveLength(3);
+    const edit = '[aria-label="Edit queued message"]';
+    const send = '[aria-label="Send queued message now"]';
+    expect(rows[0]!.textContent).toContain("1 attachment");
+    expect(rows[0]!.textContent).toContain("Switches to Codex");
+    expect(rows[1]!.querySelector(edit)).toBeNull();
+    expect(container.querySelector('[aria-label="Steer"]')).toBeNull();
+    click(rows[0]!.querySelector(edit)!);
+    click(rows[1]!.querySelector(send)!);
+    for (const selector of [edit, send, '[aria-label="Cancel queued message"]']) {
+      const button = rows[2]!.querySelector(selector)!;
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      click(button);
+    }
+    expect(onEdit.mock.calls).toEqual([["mine"]]);
+    expect(onSendNow.mock.calls).toEqual([["child"]]);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+});
 
 describe("composer track panel", () => {
   it("dismisses itself when a row is chosen", () => {

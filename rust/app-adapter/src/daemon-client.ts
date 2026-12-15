@@ -44,7 +44,10 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceRecoveryState,
 } from "@getpaseo/protocol/messages";
-import type { WorkspaceRecoveryInspection } from "../../client-ts/src/generated/types";
+import type {
+  PromptResult,
+  WorkspaceRecoveryInspection,
+} from "../../client-ts/src/generated/types";
 import { Connection, type ConnectionState } from "./connection";
 import {
   AgentProviderSwitchError,
@@ -1674,7 +1677,26 @@ class AdapterDaemonClient {
       await this.call("agent.steer", { id: agentId, text, images });
       return {};
     }
-    await this.call("agent.prompt", { id: agentId, text, images, ...(op ? { op } : {}) });
+    const receipt = await this.call<PromptResult>("agent.prompt", {
+      id: agentId,
+      text,
+      images,
+      ...(op ? { op } : {}),
+    });
+    if (!receipt?.queued) return {};
+    if (options.activeTurnBehavior !== "interrupt") return { deliveryStatus: "queued" };
+    // Promote the accepted ID, including on an op retry. Cancelling first would
+    // pause unrelated rows and could lose the replacement during a disconnect.
+    try {
+      await this.call("agent.queue.promote", {
+        id: agentId,
+        prompt: receipt.prompt,
+        behavior: "interrupt",
+      });
+    } catch (error) {
+      // A natural turn end can dispatch it between admission and promotion.
+      if (!isCode(error, "not_found")) throw error;
+    }
     return {};
   }
 

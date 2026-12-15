@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withdrawQueueDraft } from "./queue-draft";
 import opsFixture from "./fixtures/jj/ops.json";
 import statusFixture from "./fixtures/jj/status.json";
 import {
@@ -28,7 +29,6 @@ import {
   mentionQueryAt,
   mentionSuggestions,
   parseAgentRef,
-  promoteActionFor,
   pullRequestBadge,
   revAtItem,
   rewindPoints,
@@ -95,9 +95,74 @@ function thread(id: string, overrides: Partial<Thread> = {}): Thread {
 const member = (agent: string, name: string): ThreadMember => ({ agent, name, joined_at: 0 });
 
 describe("queue", () => {
-  it("promotes by steering only with the steer capability", () => {
-    expect(promoteActionFor(["steer"])).toBe("steer");
-    expect(promoteActionFor([])).toBe("send_now");
+  it("saves images before withdrawing and restores the full text and provider settings", async () => {
+    const order: string[] = [];
+    const text = "🐾".repeat(250);
+    const restored = await withdrawQueueDraft({
+      read: async () => ({
+        text,
+        images: [{ mime: "image/png", base64: "AAAA" }],
+        switch: {
+          provider: "codex",
+          model: "gpt",
+          mode: "plan",
+          options: { thought_level: "high", fast: "true" },
+        },
+      }),
+      save: async ({ dataUrl }) => {
+        order.push(dataUrl);
+        return {
+          id: "img",
+          mimeType: "image/png",
+          storageKey: "img",
+          storageType: "native-file",
+          createdAt: 1,
+        };
+      },
+      withdraw: async () => {
+        order.push("withdraw");
+      },
+    });
+    expect(order).toEqual(["data:image/png;base64,AAAA", "withdraw"]);
+    expect(restored.text).toBe(text);
+    expect(restored.attachments).toMatchObject([{ kind: "image", metadata: { id: "img" } }]);
+    expect(restored.providerSwitch).toEqual({
+      provider: "codex",
+      model: "gpt",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      providerOptions: { fast: "true" },
+    });
+  });
+
+  it("leaves the row queued if saving an attachment fails", async () => {
+    let removed = false;
+    await expect(
+      withdrawQueueDraft({
+        read: async () => ({ text: "draft", images: [{ mime: "image/png", base64: "AAAA" }] }),
+        save: async () => {
+          throw new Error("no space");
+        },
+        withdraw: async () => {
+          removed = true;
+        },
+      }),
+    ).rejects.toThrow("no space");
+    expect(removed).toBe(false);
+  });
+
+  it("does not return a draft when the host started sending it during editing", async () => {
+    await expect(
+      withdrawQueueDraft({
+        read: async () => ({ text: "late", images: [] }),
+        save: async () => {
+          throw new Error("unexpected save");
+        },
+        withdraw: async () => {
+          throw new Error("already sent");
+        },
+      }),
+    ).rejects.toThrow("already sent");
   });
 
   it("sorts the queue by position", () => {

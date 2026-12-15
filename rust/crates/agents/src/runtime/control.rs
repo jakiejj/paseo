@@ -339,6 +339,10 @@ impl Agents {
         Ok(self.runtime(id).await?.queue())
     }
 
+    pub(crate) async fn queue_draft(&self, id: &str, prompt: &str) -> ApiResult<Prompt> {
+        self.runtime(id).await?.queue_draft(prompt).await
+    }
+
     pub(crate) async fn remove_queued(
         &self,
         id: &str,

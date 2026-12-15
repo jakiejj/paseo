@@ -104,6 +104,8 @@ export class ClaudeWorkerEvents {
   private tasks = new Map<string, WorkerTask>();
   private readonly openCalls = new Set<string>();
   private foreground = false;
+  private turnId?: string;
+  private promptCancelled = false;
   private autonomousId: string | undefined;
   private turnSequence = 0;
   private canStopRuntime: boolean | undefined;
@@ -115,6 +117,15 @@ export class ClaudeWorkerEvents {
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
+    if (foreground) this.promptCancelled = false;
+  }
+
+  get activeTurnId(): string | undefined {
+    return this.turnId;
+  }
+
+  get cancelled(): boolean {
+    return this.promptCancelled;
   }
 
   setCanStopRuntime(safe: boolean): void {
@@ -202,9 +213,7 @@ export class ClaudeWorkerEvents {
 
   observe(event: AgentStreamEvent, replay = false): void {
     if (replay) return this.replay(event);
-    if (event.type === "usage_updated" || event.type === "turn_completed") {
-      this.publishUsage(event.usage);
-    }
+    if (event.type === "usage_updated") this.publishUsage(event.usage);
     switch (event.type) {
       case "background_work":
         this.replaceTasks(event);
@@ -220,6 +229,7 @@ export class ClaudeWorkerEvents {
           this.update({ sessionUpdate: "current_mode_update", currentModeId: event.currentModeId });
         break;
       case "turn_started":
+        this.turnId = event.turnId;
         this.canStopRuntime = false;
         if (!this.foreground && !this.autonomousId) {
           this.autonomousId = event.turnId ?? "autonomous-" + ++this.turnSequence;
@@ -235,21 +245,32 @@ export class ClaudeWorkerEvents {
       case "turn_completed":
       case "turn_failed":
       case "turn_canceled":
-        // Foreground prompts end through the RPC result. Send the complete inventory first
-        // for both paths, before Rust is free to consider releasing the idle runtime.
-        this.canStopRuntime = false;
-        this.publishInventory();
-        if (this.autonomousId) {
-          this.update({
-            sessionUpdate: "async_task_state_update",
-            asyncTaskId: this.autonomousId,
-            state: TURN_END_STATE[event.type],
-          });
-          this.autonomousId = undefined;
-        }
-        this.openCalls.clear();
+        this.finishTurn(event);
         break;
     }
+  }
+
+  private finishTurn(
+    event: Extract<AgentStreamEvent, { type: keyof typeof TURN_END_STATE }>,
+  ): void {
+    // Match AgentManager.applyActiveTurnTerminal before applying any side effects.
+    if (event.turnId && this.turnId && event.turnId !== this.turnId) return;
+    this.turnId = undefined;
+    if (event.type === "turn_canceled") this.promptCancelled = true;
+    if (event.type === "turn_completed") this.publishUsage(event.usage);
+    // Foreground prompts end through the RPC result. Send the complete inventory first
+    // for both paths, before Rust is free to consider releasing the idle runtime.
+    this.canStopRuntime = false;
+    this.publishInventory();
+    if (this.autonomousId) {
+      this.update({
+        sessionUpdate: "async_task_state_update",
+        asyncTaskId: this.autonomousId,
+        state: TURN_END_STATE[event.type],
+      });
+      this.autonomousId = undefined;
+    }
+    this.openCalls.clear();
   }
 
   private child(event: ProviderSubagentInputEvent, replay: boolean): void {

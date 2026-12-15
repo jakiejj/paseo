@@ -10343,6 +10343,48 @@ test.each([true, false])(
   },
 );
 
+test("records Codex runtime safety with loaded child threads for RS parity", async () => {
+  const empty = { data: [], nextCursor: null };
+  const loaded = { data: ["thread-1", "child"] };
+  let child: unknown = empty;
+  const appServer = createFakeCodexAppServer({
+    "thread/loaded/list": () => loaded,
+    "thread/backgroundTerminals/list": (params) =>
+      (params as { threadId: string }).threadId === "child" ? child : empty,
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  try {
+    await session.startTurn("hello");
+    await appServer.waitForTurnStart();
+    appServer.completeTurn();
+    await expect.poll(() => session.canStopRuntime()).toBe(true);
+    const records: string[] = [];
+    for (const response of [
+      empty,
+      { data: [{ processId: "shell-1" }], nextCursor: null },
+      { data: [], nextCursor: "another-page" },
+      {},
+      { __jsonRpcError: { code: -32601, message: "Method not found" } },
+      empty,
+    ]) {
+      child = response;
+      const canStop = await session.canStopRuntime().catch(() => false);
+      records.push(JSON.stringify({ loaded, threads: { "thread-1": empty, child }, canStop }));
+    }
+    appServer.assertNoErrors();
+    await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+      "../../../../../../rust/crates/agents/tests/fixtures/codex-runtime-safety.jsonl",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 test("Codex runtime safety queries live terminals and retains unsupported app servers", async () => {
   let response: unknown = { data: [], nextCursor: null };
   const appServer = createFakeCodexAppServer({ "thread/backgroundTerminals/list": () => response });

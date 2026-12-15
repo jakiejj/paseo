@@ -220,6 +220,14 @@ struct PromoteParams {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct QueueDraft {
+    text: String,
+    images: Vec<Image>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch: Option<ProviderSwitch>,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct QueueResult {
     queue: Vec<QueuedPrompt>,
 }
@@ -1185,7 +1193,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.cancel",
-        MethodOpts::agent("Cancel the running turn and drop queued prompts").mcp(),
+        MethodOpts::agent("Cancel the running turn and pause queued prompts").mcp(),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1220,6 +1228,23 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 a.promote(&p.id, &p.prompt, req.caller.name(), p.behavior)
                     .await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.queue.draft",
+        MethodOpts::client("Read a queued user prompt in full before withdrawing it for editing"),
+        move |_req, p: QueuedParams| {
+            let a = a.clone();
+            async move {
+                let draft = a.queue_draft(&p.id, &p.prompt).await?;
+                ApiResult::Ok(QueueDraft {
+                    text: draft.text,
+                    images: draft.images,
+                    switch: draft.switch,
+                })
             }
         },
     );

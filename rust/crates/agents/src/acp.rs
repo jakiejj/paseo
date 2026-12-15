@@ -569,6 +569,12 @@ impl Conn {
         self.pid
     }
 
+    pub(crate) fn has_pending_requests(&self) -> bool {
+        paseo_core::lock(&self.pending)
+            .values()
+            .any(|tx| !tx.is_closed())
+    }
+
     pub fn is_closed(&self) -> bool {
         *paseo_core::lock(&self.closed)
     }

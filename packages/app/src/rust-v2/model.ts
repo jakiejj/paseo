@@ -19,11 +19,6 @@ export const AGENT_CAPABILITY = { steer: "steer", rewind: "rewind" } as const;
 /** Host capabilities (`host.info` `capabilities`). */
 export const HOST_CAPABILITY = { github: "github", llm: "llm" } as const;
 
-/** What promoting a queued prompt does: steer it into the running turn, or cancel the turn. */
-export function promoteActionFor(capabilities: readonly string[]): "steer" | "send_now" {
-  return capabilities.includes(AGENT_CAPABILITY.steer) ? "steer" : "send_now";
-}
-
 export function sortQueue(queue: readonly QueuedPrompt[]): QueuedPrompt[] {
   return [...queue].sort((a, b) => a.position - b.position);
 }

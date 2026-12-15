@@ -38,6 +38,25 @@ external ACP adapter in a packaged build. A running holder keeps its existing tr
 until it can stop safely. See [build and install](../rust/README.md#build-and-install)
 for packaging and explicit overrides.
 
+### Provider comparison inventory
+
+A recording compares the Rust decision with the TypeScript output after the same input.
+A scripted test checks one implementation against a fixture. Keep those evidence levels
+separate when judging whether a decision can move into Rust.
+
+| Boundary                                                                    | Evidence                                                                                                                                    | Remaining comparison                                                                                          |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Claude background work, child history, wakeups and runtime release          | [Provider recordings](parity-scenarios.md#provider-recordings) and a runtime safety comparison in the worker                                | Check the live comparison logs before changing ownership.                                                     |
+| Claude prompt, permission, cancellation and resume                          | `claude/rs-worker.test.ts`, `claude/rs-worker-events.test.ts` and the packaged `claude_sdk_worker` lifecycle test                           | Compare the complete event sequence across an interrupted approval and a resumed session with work in flight. |
+| Codex interrupt                                                             | `codex-interrupt.jsonl` compares the exact thread and process IDs sent for termination, including late and duplicate starts.                | Delayed and refused termination replies have separate TS coverage.                                            |
+| Codex runtime release                                                       | `codex-runtime-safety.jsonl` checks the root and loaded child terminal inventories, malformed responses, unsupported requests and recovery. | Compare stop races against an app-server reconnect.                                                           |
+| Codex streaming, steering, approval, user input, model selection and rewind | `codex_native.rs` exercises Rust against a scripted app-server.                                                                             | Record the same sequences from TS before porting more decisions.                                              |
+| Codex plan approval and compaction                                          | The TS provider distinguishes plan progress from implementation approval and correlates compaction items with thread notifications.         | Replay both forms through RS, including child threads, before claiming parity.                                |
+
+Refresh the Codex recordings with the two `for RS parity` tests in
+`codex-interrupted-turn-terminals.test.ts` and `codex-app-server-agent.test.ts`.
+Run `cargo test -p paseo-agents --lib provider_parity` from `rust/` to replay both providers.
+
 ## Plugin providers
 
 Keep a bundled provider in `plugins/<id>/` and register it through

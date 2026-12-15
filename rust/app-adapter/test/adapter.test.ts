@@ -481,6 +481,30 @@ describe("slash commands", () => {
 });
 
 describe("calls", () => {
+  it("interrupts only when the accepted prompt is waiting and reports queued messages", async () => {
+    const c = client();
+    await c.connect();
+    daemon.methods.set("agent.prompt", ({ text }) => ({
+      queued: text !== "idle",
+      prompt: "prm_1",
+      position: text === "idle" ? 0 : 1,
+    }));
+    daemon.methods.set("agent.queue.promote", () => ({
+      cancelled: true,
+      steered: false,
+      queue: [],
+    }));
+    await c.sendAgentMessage("a9", "idle", { activeTurnBehavior: "interrupt" });
+    expect(await c.sendAgentMessage("a9", "later", { activeTurnBehavior: "queue" })).toEqual({
+      deliveryStatus: "queued",
+    });
+    expect(calls("agent.queue.promote")).toHaveLength(0);
+    await c.sendAgentMessage("a9", "now", { activeTurnBehavior: "interrupt" });
+    expect(calls("agent.queue.promote").map((call) => call.params)).toEqual([
+      { id: "a9", prompt: "prm_1", behavior: "interrupt" },
+    ]);
+  });
+
   it("maps old requests onto API.md methods", async () => {
     daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
     daemon.methods.set("agent.prompt", () => null);
