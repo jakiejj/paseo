@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Socket } from "node:net";
 
 const STDERR_LIMIT = 8192;
+const CHILD_TERMINATION_GRACE_MS = 1_000;
 
 export interface ProcessTunnel {
   endpoint: string;
@@ -34,9 +35,17 @@ export function createProcessTunnel({
   let failure: string | null = null;
 
   function stopChild(): void {
-    const process = child;
+    const childProcess = child;
     child = null;
-    if (process && process.exitCode === null && process.signalCode === null) process.kill();
+    if (!childProcess || childProcess.exitCode !== null || childProcess.signalCode !== null) return;
+
+    childProcess.kill("SIGTERM");
+    const forceKill = setTimeout(() => {
+      if (childProcess.exitCode === null && childProcess.signalCode === null)
+        childProcess.kill("SIGKILL");
+    }, CHILD_TERMINATION_GRACE_MS);
+    forceKill.unref();
+    childProcess.once("exit", () => clearTimeout(forceKill));
   }
 
   function close(): void {
