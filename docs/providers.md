@@ -3,6 +3,24 @@
 Add new providers through the plugin SDK. The core adapter patterns below describe the existing
 server integrations.
 
+## Paseo RS provider transports
+
+Choose a transport per provider. Keep ACP when it exposes the events Paseo needs for that
+provider. Check permissions, cancellation, background work and session recovery as well as
+prompt streaming. Record a missing signal as a [parity gap](parity-scenarios.md). An empty
+task list and an unavailable inventory have different consequences for archive and shutdown.
+
+For Claude, run the existing [TypeScript provider](../packages/server/src/server/agent/providers/claude/agent.ts)
+as a worker behind the Rust daemon. The provider owns SDK calls, hooks and provider-specific
+events. Rust owns durable agent records, queues and lifecycle decisions. Keep the worker
+boundary limited to translating commands and structured events. Use transcripts for history.
+A transcript write alone cannot establish that a live session is safe to stop.
+
+The existing Claude ACP path remains the default during validation. Before switching the
+default, exercise create and resume, approvals, cancellation, background work between turns,
+unexpected exits and holder shutdown against the TypeScript reference. Verify the packaged
+worker on every deployment target. Keep live sessions on their original transport.
+
 ## Plugin providers
 
 Keep a bundled provider in `plugins/<id>/` and register it through
