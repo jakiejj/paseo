@@ -157,14 +157,14 @@ pub(crate) fn worktree_dirs(dir: &Path, max: usize) -> Vec<PathBuf> {
 }
 
 /// Watches directories non-recursively, within [`MAX_DIR_WATCHES`].
-struct DirWatches {
-    watcher: notify::RecommendedWatcher,
+struct DirWatches<W = notify::RecommendedWatcher> {
+    watcher: Arc<Mutex<W>>,
     count: usize,
     /// The workspace dir; skip rules apply to paths below it only.
     root: PathBuf,
 }
 
-impl DirWatches {
+impl<W: Watcher + Send + 'static> DirWatches<W> {
     /// Watch `root` and every non-ignored directory below it. A new directory
     /// can arrive with subdirectories already inside (`mkdir -p`, checkout,
     /// `cp -r`); their own create events happened before the watch existed.
@@ -173,13 +173,30 @@ impl DirWatches {
         if budget == 0 {
             return;
         }
-        let dirs = tokio::task::spawn_blocking(move || worktree_dirs(&root, budget))
-            .await
-            .unwrap_or_default();
-        for d in &dirs {
-            if self.watcher.watch(d, RecursiveMode::NonRecursive).is_ok() {
-                self.count += 1;
+        let watcher = self.watcher.clone();
+        // FSEvents stops and joins its stream on every watch(). Register the
+        // whole tree in one restart, away from the threads serving requests.
+        let added = tokio::task::spawn_blocking(move || {
+            let dirs = worktree_dirs(&root, budget);
+            if dirs.is_empty() {
+                return 0;
             }
+            let mut watcher = lock(&watcher);
+            let mut paths = watcher.paths_mut();
+            let added = dirs
+                .iter()
+                .filter(|d| paths.add(d, RecursiveMode::NonRecursive).is_ok())
+                .count();
+            if let Err(error) = paths.commit() {
+                tracing::warn!(%error, "jj.status could not start directory watches");
+                return 0;
+            }
+            added
+        })
+        .await;
+        match added {
+            Ok(n) => self.count += n,
+            Err(error) => tracing::warn!(%error, "jj.status directory registration failed"),
         }
     }
 }
@@ -189,62 +206,32 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
     // publishes. A subscriber's snapshot may predate it.
     let mut last: Option<WorkspaceJj> = None;
     let (tx, mut rx) = mpsc::unbounded_channel::<Source>();
-    let file_tx = tx.clone();
-    let mut watcher =
-        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res
-                && changes_something(&ev.kind)
-            {
-                let _ = file_tx.send(Source::Files(ev));
+    let root = ws.root().to_path_buf();
+    let (mut watches, ops_watcher) =
+        match tokio::task::spawn_blocking(move || setup(root, tx)).await {
+            Ok(Ok(w)) => w,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "jj.status watcher for {workspace_id}");
+                return;
             }
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("jj.status watcher for {workspace_id}: {e}");
+            Err(error) => {
+                tracing::warn!(%error, "jj.status watcher task for {workspace_id}");
                 return;
             }
         };
-    if let Some((git_dir, common)) = git_dirs(ws.root()) {
-        // HEAD and packed refs in the git dir; branch tips in the common refs.
-        let _ = watcher.watch(&git_dir, RecursiveMode::NonRecursive);
-        let _ = watcher.watch(&common.join("refs"), RecursiveMode::Recursive);
-    }
-    let ops_tx = tx.clone();
-    let mut ops_watcher =
-        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res
-                && changes_something(&ev.kind)
-            {
-                let _ = ops_tx.send(Source::Operation);
-            }
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("jj.status op watcher for {workspace_id}: {e}");
-                return;
-            }
-        };
-    if let Some(heads) = op_heads_dir(ws.root()) {
-        let _ = ops_watcher.watch(&heads, RecursiveMode::NonRecursive);
-    }
-    let mut watches = DirWatches {
-        watcher,
-        count: 0,
-        root: ws.root().to_path_buf(),
-    };
     watches.add_tree(ws.root().to_path_buf()).await;
     // Changes made while the watches were being set up would otherwise go unseen.
     refresh(&ctx, &workspace_id, &ws, &mut last).await;
 
     let mut next_allowed = tokio::time::Instant::now();
-    loop {
+    'events: loop {
         let mut files = false;
         let mut ops = false;
         tokio::select! {
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => break 'events,
             ev = rx.recv() => match ev {
                 Some(ev) => note(&mut watches, ev, &mut files, &mut ops).await,
-                None => return,
+                None => break 'events,
             },
         }
         // Trailing debounce: wait for DEBOUNCE of quiet, but no longer than
@@ -253,14 +240,14 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
         let mut due = settle_deadline(first, first, next_allowed);
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => break 'events,
                 _ = tokio::time::sleep_until(due) => break,
                 ev = rx.recv() => match ev {
                     Some(ev) => {
                         note(&mut watches, ev, &mut files, &mut ops).await;
                         due = settle_deadline(first, tokio::time::Instant::now(), next_allowed);
                     }
-                    None => return,
+                    None => break 'events,
                 },
             }
         }
@@ -274,6 +261,45 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
         refresh(&ctx, &workspace_id, &ws, &mut last).await;
         next_allowed = tokio::time::Instant::now() + gap_after(started.elapsed());
     }
+    // Dropping a watcher can also wait for the native stream thread.
+    let _ = tokio::task::spawn_blocking(move || drop((watches, ops_watcher))).await;
+}
+
+fn setup(
+    root: PathBuf,
+    tx: mpsc::UnboundedSender<Source>,
+) -> notify::Result<(DirWatches, notify::RecommendedWatcher)> {
+    let file_tx = tx.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res
+            && changes_something(&ev.kind)
+        {
+            let _ = file_tx.send(Source::Files(ev));
+        }
+    })?;
+    if let Some((git_dir, common)) = git_dirs(&root) {
+        let _ = watcher.watch(&git_dir, RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&common.join("refs"), RecursiveMode::Recursive);
+    }
+    let mut ops_watcher =
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res
+                && changes_something(&ev.kind)
+            {
+                let _ = tx.send(Source::Operation);
+            }
+        })?;
+    if let Some(heads) = op_heads_dir(&root) {
+        let _ = ops_watcher.watch(&heads, RecursiveMode::NonRecursive);
+    }
+    Ok((
+        DirWatches {
+            watcher: Arc::new(Mutex::new(watcher)),
+            count: 0,
+            root,
+        },
+        ops_watcher,
+    ))
 }
 
 /// Sort one event into the burst: a file change or an operation, and new
@@ -424,6 +450,37 @@ fn in_skipped_dir(root: &Path, p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn watch_registration_keeps_the_runtime_thread_free() -> std::io::Result<()> {
+        struct Probe(std::thread::ThreadId);
+        impl Watcher for Probe {
+            fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+                unreachable!()
+            }
+            fn watch(&mut self, _: &Path, mode: RecursiveMode) -> notify::Result<()> {
+                assert_ne!(std::thread::current().id(), self.0);
+                assert_eq!(mode, RecursiveMode::NonRecursive);
+                Ok(())
+            }
+            fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+                unreachable!()
+            }
+            fn kind() -> notify::WatcherKind {
+                notify::WatcherKind::NullWatcher
+            }
+        }
+        let t = tempfile::tempdir()?;
+        std::fs::create_dir_all(t.path().join("src/nested"))?;
+        let mut watches = DirWatches {
+            watcher: Arc::new(Mutex::new(Probe(std::thread::current().id()))),
+            count: MAX_DIR_WATCHES - 2,
+            root: t.path().to_owned(),
+        };
+        watches.add_tree(t.path().to_owned()).await;
+        assert_eq!(watches.count, MAX_DIR_WATCHES);
+        Ok(())
+    }
 
     #[test]
     fn walk_skips_dependency_build_and_jj_dirs() -> std::io::Result<()> {
