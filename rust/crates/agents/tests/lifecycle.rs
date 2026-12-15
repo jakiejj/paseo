@@ -3900,14 +3900,36 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             .call_local(
                 me.clone(),
                 "agent.create",
-                json!({"workspace_id": WS, "provider": "fake"}),
+                json!({"provider": "fake"}),
                 None,
                 None,
             )
             .await?,
     )?;
+    assert_eq!(child.workspace_id, a.workspace_id);
     let a_ref = format!("{}/{}", e.ctx.host_id, a.id);
     assert_eq!(child.parent.as_deref(), Some(a_ref.as_str()));
+    // Neither a client nor a caller on a different host has a local workspace to inherit.
+    let remote = Caller::Agent {
+        name: "remote".into(),
+        agent_id: a.id.clone(),
+        workspace_id: WS.into(),
+        host: "another-host".into(),
+    };
+    for result in [
+        e.call("agent.create", json!({"provider": "fake"})).await,
+        e.ctx
+            .call_local(
+                remote,
+                "agent.create",
+                json!({"provider": "fake"}),
+                None,
+                None,
+            )
+            .await,
+    ] {
+        assert_eq!(result.unwrap_err().code, "bad_request");
+    }
     // Any workspace: the child brings it into the caller's scope.
     let far: Agent = serde_json::from_value(
         e.ctx
@@ -3920,6 +3942,7 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             )
             .await?,
     )?;
+    assert_eq!(far.workspace_id, "wks_2");
     assert_eq!(far.parent.as_deref(), Some(a_ref.as_str()));
     e.ctx
         .call_local(me.clone(), "agent.get", json!({"id": far.id}), None, None)

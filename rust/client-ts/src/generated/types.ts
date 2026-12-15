@@ -124,7 +124,8 @@ export interface AgentCreateParams {
   /** Instructions supplied to the provider with this agent's prompts. */
   system_prompt?: string | null;
   title?: string | null;
-  workspace_id: string;
+  /** Omit to share the calling agent's workspace on this host. Required otherwise. */
+  workspace_id?: string | null;
 }
 
 export interface AgentListParams {

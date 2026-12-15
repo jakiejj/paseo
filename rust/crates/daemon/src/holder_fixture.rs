@@ -491,15 +491,19 @@ impl Front {
             "agent.create",
             MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt")
                 .mcp(),
-            move |req, p: Value| {
+            move |req, mut p: Value| {
                 let holder = holder.clone();
                 async move {
-                    let workspace = p["workspace_id"]
-                        .as_str()
-                        .ok_or_else(|| ApiError::bad_request("workspace_id is required"))?;
-                    // The daemon authorizes the workspace; the holder applies
-                    // the profile, mode, parent and op rules.
-                    authorize_create(&req.ctx, &req.caller, workspace).await?;
+                    let params = p
+                        .as_object_mut()
+                        .ok_or_else(|| ApiError::bad_request("expected agent.create parameters"))?;
+                    let requested = serde_json::from_value(
+                        params.remove("workspace_id").unwrap_or(Value::Null),
+                    )
+                    .map_err(|_| ApiError::bad_request("expected a workspace ID"))?;
+                    // Forward the exact workspace authorized by the daemon.
+                    let workspace = authorize_create(&req.ctx, &req.caller, requested).await?;
+                    params.insert("workspace_id".into(), Value::String(workspace));
                     holder
                         .controller()
                         .await?

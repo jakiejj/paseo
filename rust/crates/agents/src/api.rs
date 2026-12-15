@@ -116,7 +116,8 @@ struct RefreshProviderCatalogParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct CreateParams {
-    workspace_id: String,
+    /// Omit to share the calling agent's workspace on this host. Required otherwise.
+    workspace_id: Option<String>,
     provider: String,
     /// Sent as the first prompt right away.
     #[serde(default)]
@@ -532,7 +533,9 @@ pub(crate) async fn create_as(
     agents
         .create(
             NewAgent {
-                workspace_id: p.workspace_id,
+                workspace_id: p
+                    .workspace_id
+                    .ok_or_else(|| ApiError::bad_request("workspace_id is required"))?,
                 provider: p.provider,
                 title: p.title.filter(|t| !t.trim().is_empty()),
                 model: p.model,
@@ -618,6 +621,29 @@ async fn child_mode(
 /// on its own host, any workspace of its own project. The child records the
 /// caller as parent, which keeps that workspace in the caller's scope.
 pub(crate) async fn check_child_workspace(
+    ctx: &Ctx,
+    caller: &Caller,
+    requested: Option<String>,
+) -> ApiResult<String> {
+    let workspace = match (requested, caller) {
+        (Some(id), _) => id,
+        (
+            None,
+            Caller::Agent {
+                host, workspace_id, ..
+            },
+        ) if host == &ctx.host_id => workspace_id.clone(),
+        _ => {
+            return Err(ApiError::bad_request(
+                "workspace_id is required unless creating a child on the same host",
+            ));
+        }
+    };
+    authorize_child_workspace(ctx, caller, &workspace).await?;
+    Ok(workspace)
+}
+
+async fn authorize_child_workspace(
     ctx: &Ctx,
     caller: &Caller,
     workspace_id: &str,
@@ -1062,10 +1088,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.create",
         MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt")
             .mcp(),
-        move |req, p: CreateParams| {
+        move |req, mut p: CreateParams| {
             let a = a.clone();
             async move {
-                check_child_workspace(&req.ctx, &req.caller, &p.workspace_id).await?;
+                p.workspace_id =
+                    Some(check_child_workspace(&req.ctx, &req.caller, p.workspace_id).await?);
                 create_as(&req.ctx, &a, &req.caller, p).await
             }
         },

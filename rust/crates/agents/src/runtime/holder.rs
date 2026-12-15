@@ -1149,7 +1149,11 @@ fn fenced_message(why: &str) -> String {
 
 /// The daemon's half of `agent.create`: may `caller` start an agent in
 /// `workspace_id`. The same rule the in-process handler applies.
-pub async fn authorize_create(ctx: &Ctx, caller: &Caller, workspace_id: &str) -> ApiResult<()> {
+pub async fn authorize_create(
+    ctx: &Ctx,
+    caller: &Caller,
+    workspace_id: Option<String>,
+) -> ApiResult<String> {
     crate::api::check_child_workspace(ctx, caller, workspace_id).await
 }
 

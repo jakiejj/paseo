@@ -14,7 +14,7 @@ Every tool takes an optional `host`: the id of a cluster host. Omit it for this 
 ## Workspaces
 
 - `workspace_list` — the workspaces you may use: your own, ones you created, and ones holding agents you started.
-- `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. Use it to isolate work you hand to another agent. You may only target your own project.
+- `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. You may only target your own project.
 - `workspace_rename` — `{id, title}`.
 
 ## jj
@@ -33,7 +33,7 @@ Restoring operations, abandoning them, and adding or forgetting workspaces belon
 ## Agents
 
 - `provider_list` — the providers on a host with their ids, availability, models and modes. Call it to pick `provider` and `model` for `agent_create`.
-- `agent_create` — `{workspace_id, provider, prompt?, model?, title?}`. You become the new agent's parent, so its workspace joins your scope. Give it a short `title` and a self-contained `prompt`: it starts with no context.
+- `agent_create` — `{provider, workspace_id?, prompt?, model?, title?}`. On this host, omit `workspace_id` to share your workspace. On another host, pass a workspace ID from that host. You become the new agent's parent, so its workspace joins your scope. Give it a short `title` and a self-contained `prompt`: it starts with no context.
 - `agent_prompt` — `{id, text}` sends a follow-up; it queues while a turn runs.
 - `agent_wait` — `{id, timeout_ms?}` blocks until the agent is idle (default 10 minutes). Wait again on timeout; do not send hurry-up prompts.
 - `agent_timeline_get` — `{id, limit?}` reads its latest output. The last assistant item is its answer.
@@ -52,4 +52,4 @@ You may prompt, cancel, rename, archive and delete only agents you started (and 
 
 - Brief agents fully: task, relevant file paths, constraints, what done looks like.
 - Analysis-only agents get: "This is analysis only. Do NOT edit, create, or delete any files."
-- Give each agent that edits files its own workspace (`workspace_create`, or `agent_fork` with `worktree: true`, which starts from your working copy). Agents sharing a working copy must name their paths on every `jj commit` and `jj squash`, and cannot run `jj new`, `jj edit` or `jj rebase` on `@`.
+- Share your workspace by default, including for edits to different files. Create a separate workspace only when the user requests isolation or simultaneous edits would conflict. Use `workspace_create` for a fresh checkout or `agent_fork` with `worktree: true` to start from your working copy. Agents sharing a working copy must name their paths on every `jj commit` and `jj squash`, and cannot run `jj new`, `jj edit` or `jj rebase` on `@`.
