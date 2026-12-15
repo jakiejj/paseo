@@ -1,0 +1,550 @@
+[
+  {
+    "sub": 1,
+    "seq": 44777,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154696687,
+        "data": {
+          "origin": {
+            "device": {
+              "app_version": "0.1.0",
+              "kind": "cli",
+              "name": "test-host",
+              "platform": "linux"
+            },
+            "kind": "device"
+          },
+          "prompt": "prm_0000000000000002",
+          "sender": "local",
+          "text": "Use the AskUserQuestion tool exactly once with one question: 'Where should the extra $100 go?' options 'Savings' and 'Both'. After the answer, reply with one short sentence."
+        },
+        "done": true,
+        "id": "itm_0000000000000003",
+        "index": 0,
+        "kind": "user_message",
+        "rev": 1
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44788,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154702339,
+        "data": {
+          "content": [],
+          "detail": {
+            "input": null,
+            "output": null,
+            "type": "unknown"
+          },
+          "kind": "other",
+          "status": "pending",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004",
+          "tool_name": "AskUserQuestion"
+        },
+        "done": false,
+        "id": "itm_0000000000000005",
+        "index": 1,
+        "kind": "tool_call",
+        "rev": 2
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44791,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154702339,
+        "data": {
+          "content": [
+            {
+              "content": {
+                "text": "Where should the extra $100 go?",
+                "type": "text"
+              },
+              "type": "content"
+            }
+          ],
+          "detail": {
+            "icon": "wrench",
+            "label": "Asking for your input",
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ],
+            "text": "Where should the extra $100 go?\n- Savings: Put the full $100 into savings.\n- Both: Split the $100 between savings and another use.",
+            "type": "plain_text"
+          },
+          "input": {
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ]
+          },
+          "kind": "other",
+          "status": "pending",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004",
+          "tool_name": "AskUserQuestion"
+        },
+        "done": false,
+        "id": "itm_0000000000000005",
+        "index": 1,
+        "kind": "tool_call",
+        "rev": 3
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44792,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154703662,
+        "data": {
+          "content": [
+            {
+              "content": {
+                "text": "Where should the extra $100 go?",
+                "type": "text"
+              },
+              "type": "content"
+            }
+          ],
+          "detail": {
+            "icon": "wrench",
+            "label": "Asking for your input",
+            "questions": [
+              {
+                "allow_other": true,
+                "field": "question_0",
+                "header": "Extra $100",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ],
+            "text": "Where should the extra $100 go?\n- Savings: Put the full $100 into savings.\n- Both: Split the $100 between savings and another use.",
+            "type": "plain_text"
+          },
+          "fields": [
+            {
+              "custom_field": "question_0_custom",
+              "field": "question_0"
+            }
+          ],
+          "input": {
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ]
+          },
+          "kind": "other",
+          "message": "Where should the extra $100 go?",
+          "options": [
+            {
+              "id": "submit",
+              "kind": "allow_once",
+              "name": "Submit"
+            },
+            {
+              "id": "dismiss",
+              "kind": "reject_once",
+              "name": "Dismiss"
+            }
+          ],
+          "question": true,
+          "request_id": "perm_0000000000000006",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004"
+        },
+        "done": false,
+        "id": "itm_0000000000000007",
+        "index": 2,
+        "kind": "permission",
+        "rev": 4
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44801,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154703662,
+        "data": {
+          "answer": "submit",
+          "answered_by": "local",
+          "answers": {
+            "question_0": "Both"
+          },
+          "content": [
+            {
+              "content": {
+                "text": "Where should the extra $100 go?",
+                "type": "text"
+              },
+              "type": "content"
+            }
+          ],
+          "detail": {
+            "icon": "wrench",
+            "label": "Asking for your input",
+            "questions": [
+              {
+                "allow_other": true,
+                "field": "question_0",
+                "header": "Extra $100",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ],
+            "text": "Where should the extra $100 go?\n- Savings: Put the full $100 into savings.\n- Both: Split the $100 between savings and another use.",
+            "type": "plain_text"
+          },
+          "fields": [
+            {
+              "custom_field": "question_0_custom",
+              "field": "question_0"
+            }
+          ],
+          "input": {
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ]
+          },
+          "kind": "other",
+          "message": "Where should the extra $100 go?",
+          "options": [
+            {
+              "id": "submit",
+              "kind": "allow_once",
+              "name": "Submit"
+            },
+            {
+              "id": "dismiss",
+              "kind": "reject_once",
+              "name": "Dismiss"
+            }
+          ],
+          "question": true,
+          "request_id": "perm_0000000000000006",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004"
+        },
+        "done": true,
+        "id": "itm_0000000000000007",
+        "index": 2,
+        "kind": "permission",
+        "rev": 5
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44802,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154702339,
+        "data": {
+          "answers": ["Both"],
+          "content": [
+            {
+              "content": {
+                "text": "Where should the extra $100 go?",
+                "type": "text"
+              },
+              "type": "content"
+            }
+          ],
+          "detail": {
+            "icon": "wrench",
+            "label": "Asking for your input",
+            "questions": [
+              {
+                "answer": "Both",
+                "header": "Extra $100",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ],
+            "text": "Where should the extra $100 go?\n\u2192 Both",
+            "type": "plain_text"
+          },
+          "input": {
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ]
+          },
+          "kind": "other",
+          "status": "pending",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004",
+          "tool_name": "AskUserQuestion"
+        },
+        "done": false,
+        "id": "itm_0000000000000005",
+        "index": 1,
+        "kind": "tool_call",
+        "rev": 6
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44805,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154702339,
+        "data": {
+          "answers": ["Both"],
+          "content": [
+            {
+              "content": {
+                "text": "Your questions have been answered: \"Where should the extra $100 go?\"=\"Both\". You can now continue with these answers in mind.",
+                "type": "text"
+              },
+              "type": "content"
+            }
+          ],
+          "detail": {
+            "icon": "wrench",
+            "label": "Asking for your input",
+            "questions": [
+              {
+                "answer": "Both",
+                "header": "Extra $100",
+                "multi_select": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ],
+            "text": "Where should the extra $100 go?\n\u2192 Both",
+            "type": "plain_text"
+          },
+          "input": {
+            "questions": [
+              {
+                "header": "Extra $100",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "description": "Put the full $100 into savings.",
+                    "label": "Savings"
+                  },
+                  {
+                    "description": "Split the $100 between savings and another use.",
+                    "label": "Both"
+                  }
+                ],
+                "question": "Where should the extra $100 go?"
+              }
+            ]
+          },
+          "kind": "other",
+          "status": "completed",
+          "title": "Asking for your input",
+          "tool_call_id": "toolu_0000000000000004",
+          "tool_name": "AskUserQuestion"
+        },
+        "done": true,
+        "id": "itm_0000000000000005",
+        "index": 1,
+        "kind": "tool_call",
+        "rev": 7
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44806,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154709429,
+        "data": {
+          "text": "You"
+        },
+        "done": false,
+        "id": "itm_0000000000000008",
+        "index": 3,
+        "kind": "assistant_message",
+        "rev": 8
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44806,
+    "delta": {
+      "id": "itm_0000000000000008",
+      "offset": 3,
+      "op": "append",
+      "rev": 8,
+      "text": " chose \"Both\", so the extra $100 will be split between savings and another use."
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44807,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154709429,
+        "data": {
+          "text": "You chose \"Both\", so the extra $100 will be split between savings and another use."
+        },
+        "done": true,
+        "id": "itm_0000000000000008",
+        "index": 3,
+        "kind": "assistant_message",
+        "rev": 9
+      },
+      "op": "upsert"
+    }
+  },
+  {
+    "sub": 1,
+    "seq": 44808,
+    "delta": {
+      "item": {
+        "agent_id": "agt_0000000000000001",
+        "created_at": 1797154709631,
+        "data": {
+          "reason": "end_turn"
+        },
+        "done": true,
+        "id": "itm_0000000000000009",
+        "index": 4,
+        "kind": "turn_end",
+        "rev": 10
+      },
+      "op": "upsert"
+    }
+  }
+]

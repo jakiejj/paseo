@@ -7,6 +7,10 @@ import {
   toStreamItems,
   toTimelineRows,
 } from "./timeline";
+import { agentTimelineTopic, EMPTY_TIMELINE } from "@/subscriptions/timeline";
+import { createStreamPresentation } from "@/agent-stream/presentation";
+import { answeredQuestionText } from "@/tool-calls/presentation";
+import askUserQuestionFrames from "./fixtures/ask-user-question-live.json";
 
 function item(
   index: number,
@@ -397,5 +401,41 @@ describe("timeline view model", () => {
     expect(openTurnStartedAt(opened)).toBe(7_000);
     expect(openTurnStartedAt(opened.slice(0, 3))).toBeUndefined();
     expect(openTurnStartedAt([])).toBeUndefined();
+  });
+});
+
+describe("an answered question over the live topic", () => {
+  // Every `agent.timeline` delta recorded from a Claude agent on a Rust daemon, in order, while it
+  // asked one AskUserQuestion and the user submitted "Both": the call appears without its
+  // questions, gains them, its permission item opens and closes, the call records the answers
+  // while still pending, completes, and the reply streams.
+  const frames = askUserQuestionFrames as unknown as { seq: number; delta: unknown }[];
+
+  it("keeps the question and then its answer in the chat at every delta", () => {
+    const present = createStreamPresentation();
+    let state = EMPTY_TIMELINE;
+    let answered = false;
+    for (const frame of frames) {
+      state = agentTimelineTopic.delta!(state, frame.delta) as typeof state;
+      const rows = toTimelineRows(state.items, "claude");
+      const shown = present({
+        tail: rows.tail,
+        head: rows.head,
+        transform: undefined,
+        display: "collapseTurns",
+        expandedTurnHostIds: new Set(),
+        isTurnActive: false,
+      });
+      const question = [...shown.tail, ...shown.head].find(
+        (row) => row.kind === "tool_call" && row.id === "itm_0000000000000005",
+      );
+      if (!state.positions.has("itm_0000000000000005")) continue;
+      expect(question, `row at seq ${frame.seq}`).toBeDefined();
+      if (question?.kind !== "tool_call" || question.payload.source !== "agent") continue;
+      const text = answeredQuestionText(question.payload.data.detail);
+      if (text) answered = true;
+      else expect(answered, `answer lost at seq ${frame.seq}`).toBe(false);
+    }
+    expect(answered).toBe(true);
   });
 });
