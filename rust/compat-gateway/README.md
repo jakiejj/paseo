@@ -5,6 +5,26 @@ and agent lists, existing agent details, text history, completed text updates, p
 prompts, and ordinary tool approvals. Prompts queue behind an active turn. Terminal
 streaming, agent creation, files, and provider question forms need separate translation.
 
+## Bakery emergency access
+
+Keep the original app available for two weeks after the last direct client or admitted
+relay client disconnects. The relay control socket alone does not count. Restarting the
+service starts a fresh window. Expiry disables the user service and preserves pairings.
+
+To install the policy on an existing Bakery bridge, run these commands from the repo
+root while the bridge has no clients. The drop-in assumes the ports below and a service
+that starts `rust/compat-gateway/main.ts` with Node.
+
+```bash
+install -Dm644 rust/compat-gateway/idle.mjs ~/.local/lib/paseo-rs-bridge/idle.mjs
+install -Dm644 rust/compat-gateway/idle.conf ~/.config/systemd/user/paseo-rs-bridge.service.d/idle.conf
+systemctl --user daemon-reload
+systemctl --user restart paseo-rs-bridge.service
+```
+
+After expiry, run `systemctl --user enable --now paseo-rs-bridge.service` to restore access.
+Check the policy with `node --test rust/compat-gateway/idle.test.mjs`.
+
 ## Pair an original phone app
 
 Build the workspace dependencies with `npm run build:server`. Set a private directory
