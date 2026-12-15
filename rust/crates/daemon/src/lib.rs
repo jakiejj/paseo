@@ -183,6 +183,8 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         if !marked {
             paseo_agents::start(&ctx).await?;
         }
+        // After the agents: archiving a vanished workspace archives its agents.
+        paseo_workspaces::start(&ctx);
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
         // Writes the selected skills into the agents' real skill dirs.
@@ -403,13 +405,11 @@ pub async fn run(config: Config) -> anyhow::Result<Option<std::path::PathBuf>> {
 /// [`run`] with the process's sockets and upgrade role; see [`RunEnd`].
 pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     // Agents in jj workspaces get these first on PATH (paseo-agents adds them).
-    match std::env::current_exe() {
-        Ok(exe) => {
-            if let Err(e) = shim::install(&config.home, &exe) {
-                tracing::warn!("installing the jj/git shims: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("installing the jj/git shims: {e}"),
+    // Linked to the installed binary: an upgrade candidate runs from
+    // `<install>.candidate`, which is gone once the upgrade ends either way.
+    let exe = opts.process.exe();
+    if let Err(e) = shim::install(&config.home, &exe) {
+        tracing::warn!("installing the jj/git shims at {}: {e}", exe.display());
     }
     let ctx = build_with(config, opts.process).await?;
     let cancel = ctx.cancel.clone();

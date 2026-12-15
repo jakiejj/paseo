@@ -199,6 +199,21 @@ pub async fn snapshot(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     }
 }
 
+/// A workspace `jj workspace forget` removed outside Paseo keeps its directory
+/// and `.jj`, but every jj command in it fails. It is no longer a jj
+/// workspace, so it answers like a directory that never was one: clients that
+/// read status before acting (archive asks what it would lose) can go on.
+fn forgotten(e: ApiError, path: &str) -> ApiError {
+    let gone = |s: &str| s.contains("doesn't have a working-copy commit");
+    if gone(&e.message) || gone(super::ops::stderr(&e)) {
+        ApiError::failed_precondition(format!(
+            "{path} is not a jj workspace any more: jj has forgotten it"
+        ))
+    } else {
+        e
+    }
+}
+
 fn is_stale_error(e: &ApiError) -> bool {
     e.message.contains("working copy is stale")
 }
@@ -216,7 +231,9 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
             async move {
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 let (w, ws) = (&jw.w, &jw.ws);
-                read_status(ws, &jw.names, &w.id, &default_bookmark(w)).await
+                read_status(ws, &jw.names, &w.id, &default_bookmark(w))
+                    .await
+                    .map_err(|e| forgotten(e, &w.path))
             }
         },
     );
@@ -240,10 +257,15 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let snap_ws = ws.clone();
                 let names = jw.names.clone();
                 let id = p.workspace_id.clone();
+                let path = w.path.clone();
                 let snap: BoxFuture<'static, ApiResult<Value>> = Box::pin(async move {
-                    snapshot(&snap_ws).await?;
-                    let st = read_status(&snap_ws, &names, &id, &bookmark).await?;
-                    serde_json::to_value(st).map_err(internal)
+                    async {
+                        snapshot(&snap_ws).await?;
+                        read_status(&snap_ws, &names, &id, &bookmark).await
+                    }
+                    .await
+                    .map_err(|e| forgotten(e, &path))
+                    .and_then(|st| serde_json::to_value(st).map_err(internal))
                 });
                 let mut sub = req
                     .ctx

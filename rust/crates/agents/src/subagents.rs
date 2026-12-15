@@ -358,8 +358,13 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
                         .collect(),
                     _ => vec![],
                 };
+                // A launch in the background (`run_in_background`, or Claude
+                // Code backgrounding the agent on its own, with no flag in
+                // the input) is not the outcome (TS `async_launched`).
+                let launched = v["toolUseResult"]["status"] == "async_launched";
                 for b in content.as_array().into_iter().flatten() {
                     if b["type"] == "tool_result"
+                        && !launched
                         && let Some(id) = non_empty(&b["tool_use_id"])
                     {
                         s.results.insert(id, b["is_error"] == true);
@@ -885,6 +890,47 @@ mod tests {
     fn result(id: &str, err: bool) -> Value {
         json!({"type":"user","timestamp":"2026-01-01T00:00:09Z","message":{"role":"user","content":[
             {"type":"tool_result","tool_use_id":id,"is_error":err,"content":"done"}]}})
+    }
+
+    /// Claude Code backgrounds an agent on its own: no `run_in_background`
+    /// in the input, and the parent's result is the launch. The subagent
+    /// still runs, so the idle adapter must not be stopped as a session
+    /// continued outside Paseo (agt_02d219e758725ff8, 2026-12-14).
+    #[test]
+    fn claude_auto_backgrounded_subagent_is_running_until_it_finishes() {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
+        let parent = sessions::claude_transcript(&state, &cwd, "s1");
+        let launched = json!({"type":"user","timestamp":"2026-01-01T00:00:02Z",
+            "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"},
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1",
+                "content":[{"type":"text","text":"Async agent launched successfully."}]}]}});
+        let mut decl = task("t1", "Explore", false);
+        decl["message"]["content"][0]["input"]
+            .as_object_mut()
+            .expect("test fixture")
+            .remove("run_in_background");
+        write_jsonl(&parent, &[decl, launched]);
+        let subs = parent.with_extension("").join("subagents");
+        write_jsonl(
+            &subs.join("agent-a1.jsonl"),
+            &[
+                json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"review"}}),
+                json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","message":{"role":"assistant","stop_reason":null,"content":[{"type":"thinking","thinking":"..."}]}}),
+            ],
+        );
+        let meta = subs.join("agent-a1.meta.json");
+        let write_meta = |m: Value| std::fs::write(&meta, m.to_string()).expect("test fixture");
+        write_meta(json!({"toolUseId":"t1","requestShape":"background"}));
+        let s = Session {
+            transcripts: Arc::new(crate::sessions::Claude),
+            state_dir: state.clone(),
+            cwd: cwd.clone(),
+            session_id: "s1".into(),
+        };
+        assert_eq!(list(&s)[0].status, SubagentStatus::Running);
+        write_meta(json!({"toolUseId":"t1","requestShape":"background","finished":true}));
+        assert_eq!(list(&s)[0].status, SubagentStatus::Completed);
     }
 
     #[test]

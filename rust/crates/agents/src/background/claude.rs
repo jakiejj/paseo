@@ -1,8 +1,8 @@
 //! Claude Code's background tasks.
 //!
 //! The session transcript (`<state dir>/projects/<cwd>/<session>.jsonl`) is the source of
-//! truth: a background Bash call and a Monitor start leave a tool result naming the task, and
-//! a `<task-notification>` or a TaskStop result ends it. The watch tails the file and folds
+//! truth: a background Bash call, a Monitor start and an MCP call Claude moved to the
+//! background leave a tool result naming the task, and a `<task-notification>` or a TaskStop result ends it. The watch tails the file and folds
 //! those rows into the live set. Stopping a task signals the process group that holds its
 //! output file open.
 
@@ -325,6 +325,23 @@ impl Reducer {
             });
             return true;
         }
+        if let Some((id, tool)) = mcp_background(&text) {
+            if self.tasks.iter().any(|t| t.id == id) {
+                return false;
+            }
+            self.seen.insert(id.clone(), Instant::now());
+            self.tasks.push(Task {
+                id,
+                kind: "other".into(),
+                description: Some(tool),
+                command: None,
+                cwd: None,
+                pid: None,
+                started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
+                output_path: None,
+            });
+            return true;
+        }
         if call.name == "Monitor" {
             let Some(rest) = text.strip_prefix("Monitor started (task ") else {
                 return false;
@@ -382,6 +399,19 @@ fn result_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// An MCP call Claude moved to the background: `MCP tool "<server>/<tool>" was moved to the
+/// background as task <id> ...`. Returns the task id and the `<server>/<tool>` name.
+fn mcp_background(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix("MCP tool \"")?;
+    let (tool, rest) = rest.split_once('"')?;
+    let rest = rest.strip_prefix(" was moved to the background as task ")?;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    (!id.is_empty()).then(|| (id, tool.to_string()))
 }
 
 /// The output file named in a background start: `... Output is being written to: <path>.output. ...`.
@@ -506,6 +536,11 @@ impl TaskWatch for ClaudeWatch {
             let Some(task) = st.reducer.tasks.iter().find(|t| t.id == id).cloned() else {
                 return Ok(false);
             };
+            // A backgrounded MCP call has no process here to signal; Claude stops it only
+            // through its own TaskStop (TS: canStop is false for non-shell tasks).
+            if task.kind == "other" {
+                anyhow::bail!("task {id} is an MCP call; only the agent can stop it");
+            }
             let others: Vec<String> = st
                 .reducer
                 .tasks
@@ -738,6 +773,37 @@ mod tests {
         assert_eq!(t.command.as_deref(), Some("tail -f log"));
         assert_eq!(t.description.as_deref(), Some("Watch log"));
         assert_eq!(t.output_path, None);
+    }
+
+    /// Rows from a real Claude Code 2.1.331 transcript (M2, task khod4gads).
+    #[test]
+    fn an_mcp_call_moved_to_the_background_is_an_other_task_until_notified() {
+        let mut r = Reducer::default();
+        r.apply(&json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "toolu_01NiFngbKBkLfaD4kJMADdkX",
+            "name": "mcp__paseo__workspace_create", "input": {"title": "deploy"}}]}}));
+        let text = "MCP tool \"paseo/workspace_create\" was moved to the background as task khod4gads so that a message that arrived while it was running can reach you; it was not interrupted and keeps running; you'll receive a notification with the result when it completes. You can keep working in the meantime. To stop it, use TaskStop with task_id \"khod4gads\". Note: it does not survive exiting this session.";
+        let start = json!({"type": "user", "timestamp": "2026-12-14T03:01:16.679Z",
+            "message": {"role": "user", "content": [{"tool_use_id": "toolu_01NiFngbKBkLfaD4kJMADdkX",
+                "type": "tool_result", "content": [{"type": "text", "text": text}]}]},
+            "toolUseResult": [{"type": "text", "text": text}],
+            "mcpCallNotReadOnly": "no_hint"});
+        assert!(r.apply(&start));
+        let t = &r.tasks[0];
+        assert_eq!(t.id, "khod4gads");
+        assert_eq!(t.kind, "other");
+        assert_eq!(t.description.as_deref(), Some("paseo/workspace_create"));
+        assert_eq!(t.command, None);
+        assert_eq!(t.output_path, None);
+        assert_eq!(
+            t.started_at,
+            Some(parse_utc_ms("2026-12-14T03:01:16.679Z").expect("test fixture"))
+        );
+        assert!(!r.apply(&start), "a repeated start adds nothing");
+        let ended = json!({"type": "queue-operation", "operation": "enqueue",
+            "content": "<task-notification>\n<task-id>khod4gads</task-id>\n<status>failed</status>\n<summary>MCP task khod4gads (paseo/workspace_create) failed.</summary>\n<result>\nTask failed: The operation timed out.\n</result>\n</task-notification>"});
+        assert!(r.apply(&ended));
+        assert!(r.tasks.is_empty());
     }
 
     #[test]

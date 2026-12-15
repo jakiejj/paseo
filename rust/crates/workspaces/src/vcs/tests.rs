@@ -158,6 +158,32 @@ async fn status_of_a_project_without_jj_is_a_failed_precondition() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn status_of_a_workspace_jj_forgot_is_a_failed_precondition() -> anyhow::Result<()> {
+    let (e, pid, _) = colocated().await?;
+    let side = e.repo.with_file_name("myrepo-side");
+    let side_id = add_workspace(&e, &pid, "paseo-side", &side).await?;
+    // Forgotten outside Paseo: the directory and its `.jj` stay, but the repo
+    // has no working-copy commit for it any more.
+    jj(&e.repo, &["workspace", "forget", "paseo-side"]);
+
+    let code = e.code("jj.status", json!({"workspace_id": side_id})).await;
+    assert_eq!(code, "failed_precondition");
+    let err = e
+        .ctx
+        .subscribe_local(
+            client(),
+            "jj.status",
+            json!({"workspace_id": side_id}),
+            None,
+        )
+        .await
+        .err()
+        .expect("the subscription fails");
+    assert_eq!(err.code, "failed_precondition", "{}", err.message);
+    Ok(())
+}
+
+#[tokio::test]
 async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     write(&e.repo.join("b.txt"), "new\n");

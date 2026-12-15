@@ -20,7 +20,7 @@ const builderArgs = process.argv.slice(2);
 // One revision and stamp per build: the app shows them, and cargo embeds them in the daemon
 // (build.rs), so both show the same label.
 const revision = buildRevision({ cwd: fileURLToPath(new URL("..", import.meta.url)) });
-const stamp = buildStamp();
+const stamp = buildStamp({ cwd: root, revision });
 const env = {
   ...process.env,
   PASEO_BUILD_REVISION: revision,

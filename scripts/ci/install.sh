@@ -38,7 +38,15 @@ case $ROLE in
     plutil -lint "$PLIST" >/dev/null
     launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m2" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    echo "m2: launchd sh.paseo.rs.ci-m2 installed with PATH $P" ;;
+    # Daily check that renews iFirst's slot A profile only when under 48 hours remain.
+    # LaunchAgents run in the Aqua session, whose login keychain Xcode signing needs.
+    PROFILE_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ios-profile-m2.plist"
+    mkdir -p "$HOME/.paseo-rs/ci"
+    sed -e "s#__HOME__#$HOME#g" "$HERE/sh.paseo.rs.ios-profile-m2.plist" > "$PROFILE_PLIST"
+    plutil -lint "$PROFILE_PLIST" >/dev/null
+    launchctl bootout "gui/$(id -u)/sh.paseo.rs.ios-profile-m2" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PROFILE_PLIST"
+    echo "m2: launchd sh.paseo.rs.ci-m2 installed with PATH $P; daily sh.paseo.rs.ios-profile-m2 installed" ;;
   m1)
     PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1.plist"
     IOS_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist"

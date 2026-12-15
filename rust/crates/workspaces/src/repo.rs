@@ -95,6 +95,14 @@ pub(crate) async fn workspaces(jj: &Jj, root: &Path) -> ApiResult<Vec<(String, P
     Ok(all)
 }
 
+/// Whether `known` ([`workspaces`]) still has jj workspace `name`, or any
+/// workspace at `dir`. The root catches a rename that hasn't reached Paseo's
+/// record yet.
+pub(crate) fn lists(known: &[(String, PathBuf)], name: &str, dir: &Path) -> bool {
+    let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    known.iter().any(|(n, r)| n == name || *r == root)
+}
+
 /// The jj workspace whose root is `root` (canonical).
 pub(crate) async fn workspace_at(jj: &Jj, root: &Path) -> ApiResult<WorkspaceJjInfo> {
     let name = workspaces(jj, root)

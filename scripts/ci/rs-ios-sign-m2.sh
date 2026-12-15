@@ -13,13 +13,13 @@ DRY_RUN=0
 for arg in "$@"; do [[ "$arg" = "--dry-run" ]] && DRY_RUN=1; done
 
 BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
+BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
 UDID_IFIRST=${RS_CI_IOS_UDID_IFIRST:-00008110-00163D522E13601E}
 TEAM_ID=${RS_CI_IOS_TEAM_ID:-82HNL64J77}
 PROFILE_UUID_A=${RS_CI_IOS_PROFILE_UUID_A:-56709a32-0a92-4020-802d-d9a7281bfeff}
 IDENTITY=${RS_CI_IOS_SIGNING_IDENTITY:-403AF9D5998C138C86448DB4F54F9E2029ED3D1C}
 DEVELOPER_DIR=${RS_CI_DEVELOPER_DIR:-/Applications/Xcode-16.2.0.app}
-IOS_DIR=${RS_CI_M2_IOS_DIR:-$HOME/github/paseo-rs-v123/packages/app/ios}
 SIGN_INSTALL=${RS_CI_SIGN_INSTALL:-$HOME/.ios-xfer/sign-install.sh}
 PROFILE_FINDER=${RS_CI_PROFILE_FINDER:-$HOME/.local/libexec/paseo-rs/find-ios-profile.py}
 STORE=${RS_CI_IOS_AB_STORE:-$HOME/.ios-xfer/ab-slots}
@@ -69,6 +69,135 @@ profile_for_slot() {
   python3 "$PROFILE_FINDER" "${args[@]}"
 }
 
+
+profile_field() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$profile" "$1"; }
+
+# Write a one-file SwiftUI app whose only purpose is to make Xcode fetch a fresh development
+# profile. Building the real app needs whatever Swift tools its packages require; this does not.
+write_renewal_project() {
+  local dir=$1 bundle=$2
+  mkdir -p "$dir/R.xcodeproj" "$dir/R"
+  cat > "$dir/R/R.swift" <<'EOF'
+import SwiftUI
+@main struct R: App { var body: some Scene { WindowGroup { Text("R") } } }
+EOF
+  cat > "$dir/R.xcodeproj/project.pbxproj" <<EOF
+// !\$*UTF8*\$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A0000000000000000000000A = {isa = PBXBuildFile; fileRef = A0000000000000000000000B; };
+		A0000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = R.swift; sourceTree = "<group>"; };
+		A0000000000000000000000C = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = R.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0000000000000000000000D = {isa = PBXGroup; children = (A0000000000000000000000E, A0000000000000000000000F); sourceTree = "<group>"; };
+		A0000000000000000000000E = {isa = PBXGroup; children = (A0000000000000000000000B); path = R; sourceTree = "<group>"; };
+		A0000000000000000000000F = {isa = PBXGroup; children = (A0000000000000000000000C); name = Products; sourceTree = "<group>"; };
+		A00000000000000000000010 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000A); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000011 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000014; buildPhases = (A00000000000000000000010); buildRules = (); dependencies = (); name = R; productName = R; productReference = A0000000000000000000000C; productType = "com.apple.product-type.application"; };
+		A00000000000000000000012 = {isa = PBXProject; buildConfigurationList = A00000000000000000000013; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A0000000000000000000000D; productRefGroup = A0000000000000000000000F; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000011); };
+		A00000000000000000000013 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000015); defaultConfigurationName = Debug; };
+		A00000000000000000000014 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000016); defaultConfigurationName = Debug; };
+		A00000000000000000000015 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; }; name = Debug; };
+		A00000000000000000000016 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = $TEAM_ID; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; PRODUCT_BUNDLE_IDENTIFIER = $bundle; PRODUCT_NAME = R; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+	};
+	rootObject = A00000000000000000000012;
+}
+EOF
+}
+
+# Xcode renews a development profile when it builds an app with that bundle ID for the team,
+# but automatic signing reuses any valid installed profile. Move the current profiles for the
+# bundle aside first so Xcode must fetch a fresh one; put them back if no later one appears.
+# Prefer the cabled device; the M2 can see iFirst even when it is attached to the M1. Without
+# it, a generic iOS build still renews the profile with every device registered to the team.
+# Summary lines go to $LOG; raw xcodebuild output goes to $XCODE_LOG (previous run kept as .1).
+XCODE_LOG="$HOME/.ios-xfer/profile-renew-xcodebuild.log"
+rlog() { log "$*"; mkdir -p "$(dirname "$LOG")"; log "$*" >> "$LOG"; }
+renew_profile() {
+  local slot=$1 bundle dir destination status=0 old old_uuid old_expiry backup found path n=0 new new_uuid new_expiry
+  bundle=$(bundle_id "$slot")
+  mkdir -p "$(dirname "$LOG")"
+  # Keep the summary log small; older runs once wrote raw xcodebuild output here.
+  if [[ -f "$LOG" ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv "$LOG" "$LOG.old"; fi
+  old=$(profile_for_slot "$slot" 2>/dev/null || true)
+  old_uuid=none; old_expiry=0
+  if [[ -n "$old" ]]; then
+    old_uuid=$(profile="$old" profile_field uuid); old_expiry=$(profile="$old" profile_field expirationEpoch)
+  fi
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/paseo-rs-profile.XXXXXX")
+  write_renewal_project "$dir" "$bundle"
+  if DEVELOPER_DIR="$DEVELOPER_DIR" xcrun devicectl device info details --device "$UDID_IFIRST" >/dev/null 2>&1; then
+    destination="id=$UDID_IFIRST"
+  else
+    rlog "iFirst ($UDID_IFIRST) is not reachable; renewing with a generic iOS destination"
+    destination="generic/platform=iOS"
+  fi
+  if [[ "$DRY_RUN" = 1 ]]; then
+    log "DRY RUN: would move profile $old_uuid aside and build $dir/R.xcodeproj ($bundle, team $TEAM_ID) for $destination"
+    rm -rf "$dir"
+    return 0
+  fi
+  backup="$HOME/.ios-xfer/profile-backup/$bundle.$(date +%Y%m%d%H%M%S).$$"
+  mkdir -p "$backup"
+  while (( n < 20 )) && found=$(profile_for_slot "$slot" 2>/dev/null) && [[ -n "$found" ]]; do
+    path=$(profile="$found" profile_field path)
+    mv "$path" "$backup/" || break
+    printf '%s\n' "$path" >> "$backup/origins"
+    n=$((n + 1))
+  done
+  rlog "renewing $bundle: moved $n profile(s) (current $old_uuid, expires $(date -r "$old_expiry" '+%F %T %Z' 2>/dev/null || echo "$old_expiry")) to $backup; building throwaway project for $destination"
+  [[ -f "$XCODE_LOG" ]] && mv "$XCODE_LOG" "$XCODE_LOG.1"
+  (cd "$dir" && DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -project R.xcodeproj -scheme R \
+    -configuration Debug -destination "$destination" -derivedDataPath "$dir/dd" \
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration build) >"$XCODE_LOG" 2>&1 || status=$?
+  rm -rf "$dir"
+  new=$(profile_for_slot "$slot" 2>/dev/null || true)
+  new_uuid=none; new_expiry=0
+  if [[ -n "$new" ]]; then
+    new_uuid=$(profile="$new" profile_field uuid); new_expiry=$(profile="$new" profile_field expirationEpoch)
+  fi
+  if (( status == 0 && new_expiry > old_expiry )); then
+    rlog "renewed $bundle: $old_uuid (expires $old_expiry) -> $new_uuid (expires $(date -r "$new_expiry" '+%F %T %Z' 2>/dev/null || echo "$new_expiry"), epoch $new_expiry); backup kept in $backup"
+    return 0
+  fi
+  if [[ -f "$backup/origins" ]]; then
+    while IFS= read -r path; do mv "$backup/$(basename "$path")" "$path"; done < "$backup/origins"
+    rm -f "$backup/origins"
+  fi
+  rmdir "$backup" 2>/dev/null || true
+  tail -40 "$XCODE_LOG" >&2
+  if (( status != 0 )) && grep -Eqi 'no account|sign in with your apple id|no accounts|account.*(expired|not signed)' "$XCODE_LOG"; then
+    echo "Xcode on this Mac has no usable Apple ID for team $TEAM_ID. In the M2 GUI session open $DEVELOPER_DIR, Settings > Accounts, sign in to the Apple ID for team $TEAM_ID, then rerun: $0 renew-profile $slot" >&2
+  fi
+  rlog "renewal of $bundle FAILED (xcodebuild exit $status, newest profile $new_uuid expires $new_expiry, not later than $old_expiry); restored $old_uuid. xcodebuild output: $XCODE_LOG"
+  echo "Xcode could not refresh the profile for $bundle (log: $LOG)" >&2
+  return 1
+}
+
+# Sets profile and profile_uuid for the slot, renewing first when fewer than 48 hours remain
+# (or always, with force=1).
+renew_profile_if_needed() {
+  local slot=$1 force=${2:-0} expiry
+  profile=$(profile_for_slot "$slot" 2>/dev/null || true)
+  if [[ -z "$profile" ]]; then
+    echo "no iOS development profile covers $(bundle_id "$slot") and iFirst. Register that bundle ID and create/install a team profile containing iFirst's UDID." >&2
+    exit 1
+  fi
+  expiry=$(profile_field expirationEpoch)
+  profile_uuid=$(profile_field uuid)
+  if [[ "$force" != 1 ]] && (( expiry >= $(date +%s) + 172800 )); then return 0; fi
+  [[ "$force" = 1 ]] || rlog "profile $profile_uuid for $(bundle_id "$slot") expires within 48 hours; refreshing it"
+  renew_profile "$slot" || exit 1
+  [[ "$DRY_RUN" != 1 ]] || return 0
+  profile=$(profile_for_slot "$slot" 2>/dev/null || true)
+  if [[ -z "$profile" ]]; then echo "refreshed profile for $(bundle_id "$slot") was not found" >&2; exit 1; fi
+  expiry=$(profile_field expirationEpoch)
+  profile_uuid=$(profile_field uuid)
+  if (( expiry < $(date +%s) + 172800 )); then rlog "refreshed profile $profile_uuid still expires within 48 hours"; echo "refreshed profile $profile_uuid still expires within 48 hours" >&2; exit 1; fi
+}
+
 case "$COMMAND" in
   candidate|ifirst-a)
     if [[ "$COMMAND" = ifirst-a && "$UDID_IFIRST" != 00008110-00163D522E13601E ]]; then
@@ -99,7 +228,7 @@ case "$COMMAND" in
       exit 0
     fi
     if [[ "$COMMAND" = ifirst-a ]]; then slot=A; else slot=$(inactive_slot); fi
-    meta=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$BAKERY" \
+    meta=$(ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
       "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta") || {
       echo "cannot read bakery metadata for slot $slot" >&2; exit 1;
     }
@@ -129,32 +258,7 @@ case "$COMMAND" in
     fi
     [[ -x "$SIGN_INSTALL" ]] || { echo "missing signer: $SIGN_INSTALL" >&2; exit 1; }
     [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
-    [[ -d "$IOS_DIR" ]] || { echo "missing Xcode project: $IOS_DIR" >&2; exit 1; }
-    profile=$(profile_for_slot "$slot" 2>/dev/null || true)
-    if [[ -z "$profile" ]]; then
-      echo "no iOS development profile covers $(bundle_id "$slot") and iFirst. Register that bundle ID and create/install a team profile containing iFirst's UDID." >&2
-      exit 1
-    fi
-    expiry=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expirationEpoch"])' "$profile")
-    profile_uuid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["uuid"])' "$profile")
-    if (( expiry < $(date +%s) + 172800 )); then
-      log "profile $profile_uuid for $(bundle_id "$slot") expires within 48 hours; refreshing it"
-      [[ -d "$IOS_DIR/PaseoRS.xcworkspace" ]] || { echo "missing Xcode workspace: $IOS_DIR/PaseoRS.xcworkspace" >&2; exit 1; }
-      if ! DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -workspace "$IOS_DIR/PaseoRS.xcworkspace" \
-        -scheme PaseoRS -configuration Release -destination "platform=iOS,id=$UDID_IFIRST" \
-        -allowProvisioningUpdates -allowProvisioningDeviceRegistration "DEVELOPMENT_TEAM=$TEAM_ID" \
-        "PRODUCT_BUNDLE_IDENTIFIER=$(bundle_id "$slot")" CODE_SIGN_STYLE=Automatic \
-        "CODE_SIGN_IDENTITY=Apple Development" build >>"$LOG" 2>&1; then
-        tail -40 "$LOG" >&2
-        echo "Xcode could not refresh the profile for $(bundle_id "$slot")" >&2
-        exit 1
-      fi
-      profile=$(profile_for_slot "$slot" 2>/dev/null || true)
-      if [[ -z "$profile" ]]; then echo "refreshed profile for $(bundle_id "$slot") was not found" >&2; exit 1; fi
-      expiry=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expirationEpoch"])' "$profile")
-      profile_uuid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["uuid"])' "$profile")
-      if (( expiry < $(date +%s) + 172800 )); then echo "refreshed profile $profile_uuid still expires within 48 hours" >&2; exit 1; fi
-    fi
+    renew_profile_if_needed "$slot"
     security find-identity -v -p codesigning | grep -Fq "$IDENTITY" || {
       echo "M2 signing identity $IDENTITY is unavailable" >&2; exit 1;
     }
@@ -185,6 +289,20 @@ EOF
     mv "$(slot_dir "$slot")/manifest.tmp" "$(slot_dir "$slot")/manifest"
     log "installed revision $REVISION (build $build_number) into slot $slot on iFirst; slot $good remains known-good"
     ;;
+  renew-profile)
+    slot=${2:-A}
+    is_slot "$slot" || { echo "usage: $0 renew-profile <A|B> [--dry-run] [--force]" >&2; exit 2; }
+    [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
+    force=0
+    [[ " $* " = *" --force "* ]] && force=1
+    before=$(profile_for_slot "$slot" 2>/dev/null || true)
+    renew_profile_if_needed "$slot" "$force"
+    if [[ "$force" != 1 && "$profile" = "$before" ]]; then
+      rlog "no renewal needed for $(bundle_id "$slot"): $profile_uuid expires $(date -r "$(profile_field expirationEpoch)" '+%F %T %Z' 2>/dev/null || profile_field expirationEpoch)"
+    else
+      log "profile for $(bundle_id "$slot"): $profile_uuid"
+    fi
+    ;;
   mark-good)
     slot=${2:-}
     is_slot "$slot" || { echo "usage: $0 mark-good <A|B> [--dry-run]" >&2; exit 2; }
@@ -208,5 +326,5 @@ EOF
       printf 'slot %s (%s): %s (build %s)\n' "$slot" "$(bundle_id "$slot")" "${revision:-empty}" "${build_number:-unknown}"
     done
     ;;
-  *) echo "usage: $0 [candidate|ifirst-a] <revision> [--dry-run] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
+  *) echo "usage: $0 [candidate|ifirst-a] <revision> [--dry-run] | renew-profile <A|B> [--dry-run] [--force] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
 esac

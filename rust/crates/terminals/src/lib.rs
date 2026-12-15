@@ -98,7 +98,9 @@ fn check_title(title: &str) -> ApiResult<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct InputParams {
     id: String,
-    /// UTF-8 text sent as typed; may contain escapes (`\r` for Enter, `\u0003` for Ctrl-C).
+    /// UTF-8 text sent as typed. The MCP tool decodes the escapes `\r` (Enter), `\n`, `\t`,
+    /// `\\`, `\xHH` and `\uHHHH` (`\u0003` is Ctrl-C); a backslash before anything else is
+    /// sent as is. Clients send raw keystrokes.
     data: String,
 }
 

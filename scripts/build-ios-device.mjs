@@ -35,7 +35,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const app = path.join(root, "packages/app");
 const ios = path.join(app, "ios");
 const revision = buildRevision({ cwd: root });
-const stamp = buildStamp();
+const stamp = buildStamp({ cwd: root, revision });
 const env = {
   ...process.env,
   APP_VARIANT: "rust",

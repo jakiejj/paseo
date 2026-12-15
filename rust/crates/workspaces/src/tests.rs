@@ -930,6 +930,118 @@ async fn unarchive_restores_an_old_style_archive_from_the_op_log() -> anyhow::Re
     Ok(())
 }
 
+/// The reconciliation pass archives a workspace whose checkout is gone: its directory was
+/// deleted, or jj forgot it (`jj workspace forget`, or a `jj op restore` to before it
+/// existed). A forgotten workspace keeps its directory, which may hold the only copy of
+/// unsnapshotted edits, until it is archived a second time. A workspace with an agent in a turn waits for
+/// a later pass.
+#[tokio::test]
+async fn reconcile_archives_workspaces_whose_checkout_is_gone() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (pid, main_id) = e.open().await?;
+    let mut ids = std::collections::HashMap::new();
+    for name in ["deleted", "forgotten", "busy", "healthy"] {
+        let w = e
+            .call(
+                "workspace.create",
+                json!({"project_id": pid, "bookmark": name}),
+            )
+            .await?;
+        ids.insert(name, w);
+    }
+    let path = |name: &str| PathBuf::from(ids[name]["path"].as_str().unwrap_or_default());
+    std::fs::remove_dir_all(path("deleted"))?;
+    std::fs::write(path("forgotten").join("work.txt"), "unsnapshotted\n")?;
+    jj(
+        &e.repo,
+        &["workspace", "forget", "paseo-forgotten", "paseo-busy"],
+    );
+    add_agent(
+        &agents,
+        fake_agent("agt_idle", &ids["forgotten"]["id"], "Idle", 1, None),
+    );
+    let mut running = fake_agent("agt_running", &ids["busy"]["id"], "Running", 1, None);
+    running["status"] = json!("running");
+    add_agent(&agents, running);
+
+    crate::reconcile::pass(&e.ctx).await?;
+
+    let archived = async |name: &str| {
+        let id = ids[name]["id"].as_str().unwrap_or_default();
+        store::workspace(&e.ctx, id).await.map(|w| w.archived)
+    };
+    assert!(archived("deleted").await?);
+    assert!(
+        !jj_workspaces(&e.repo).contains(&"paseo-deleted".to_string()),
+        "jj forgets a workspace whose directory is gone"
+    );
+    assert!(archived("forgotten").await?);
+    assert_eq!(
+        std::fs::read_to_string(path("forgotten").join("work.txt"))?,
+        "unsnapshotted\n"
+    );
+    assert_eq!(agent_archived(&agents, "agt_idle"), Some(true));
+    assert!(!archived("busy").await?, "waits for the turn to end");
+    assert!(!archived("healthy").await?);
+    assert!(!store::workspace(&e.ctx, &main_id).await?.archived);
+
+    // jj does not know it, so it can't come back in place.
+    let inspection = e
+        .call(
+            "workspace.recovery.inspect",
+            json!({"id": ids["forgotten"]["id"]}),
+        )
+        .await?;
+    assert_eq!(
+        inspection["reason"], "jj_workspace_forgotten",
+        "{inspection}"
+    );
+    // The deleted one comes back on its recorded change.
+    let back = e
+        .call("workspace.unarchive", json!({"id": ids["deleted"]["id"]}))
+        .await?;
+    assert_eq!(back["archived"], json!(false));
+    assert!(path("deleted").join("a.txt").exists());
+
+    // An archive by hand before a pass got to it keeps the directory too.
+    std::fs::write(path("busy").join("work.txt"), "unsnapshotted\n")?;
+    e.call("workspace.archive", json!({"id": ids["busy"]["id"]}))
+        .await?;
+    assert!(archived("busy").await?);
+    assert!(path("busy").join("work.txt").exists());
+    // Archiving the archived row again is the cleanup.
+    for name in ["forgotten", "busy"] {
+        e.call("workspace.archive", json!({"id": ids[name]["id"]}))
+            .await?;
+        assert!(!path(name).exists(), "{name}");
+    }
+    Ok(())
+}
+
+/// A missing project root is an unmounted or offline location, not a deletion: its
+/// workspaces stay.
+#[tokio::test]
+async fn reconcile_leaves_workspaces_of_an_unreachable_project() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "away"}),
+        )
+        .await?;
+    std::fs::remove_dir_all(w["path"].as_str().unwrap_or_default())?;
+    let away = e.repo.with_file_name("myrepo-unmounted");
+    std::fs::rename(&e.repo, &away)?;
+    let pass = crate::reconcile::pass(&e.ctx).await;
+    std::fs::rename(&away, &e.repo)?;
+    pass?;
+    let id = w["id"].as_str().unwrap_or_default();
+    assert!(!store::workspace(&e.ctx, id).await?.archived);
+    Ok(())
+}
+
 /// A workspace remembers who created it: the agent, or the device of the client's connection.
 #[tokio::test]
 async fn origin_names_who_created_the_workspace() -> anyhow::Result<()> {

@@ -49,11 +49,11 @@ The next build then targets the slot opposite the recorded known-good one. Other
 5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
 6. Records the verdict and sends one ntfy message per verdict.
 
-The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`, and with the build time in `PASEO_BUILD_STAMP`: `YYMMDDHHMM` in Pacific time (America/Los_Angeles, set explicitly because Bakery and the Macs run in different zones). The label people see is `<stamp>-<first 8 of revision>`, e.g. `2612140748-c8c76e54` for a build at 2026-12-14 07:48 Pacific from `c8c76e54f`. It shows in `paseo --version`, `host.info` and `daemon.status` (`version_label`), upgrade records (`to.label`), the desktop and web apps, and the iOS About screen as `<label> (A|B)`. The deploy wrappers and the iOS builder set the stamp once, so every artifact of one build shows the same label; `rust/crates/protocol/build.rs` and `scripts/build-revision.mjs` compute it when nothing set it. Builds without a revision (releases) show the plain version.
+The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`, and the stamp is that commit's committer time: `YYMMDDHHMM` in Pacific time (America/Los_Angeles, set explicitly because Bakery and the Macs run in different zones). The label people see is `<stamp>-<first 8 of revision>`, e.g. `2612140733-c8c76e54` for `c8c76e54f`, committed 2026-12-14 07:33 Pacific. The same commit gets the same label on every host and every rebuild. It shows in `paseo --version`, `host.info` and `daemon.status` (`version_label`), upgrade records (`to.label`), the desktop and web apps, and the iOS About screen as `<label> (A|B)`. `rust/crates/protocol/build.rs` and `scripts/build-revision.mjs` read the time from jj, then git, for the same revision the hash names (for a local build with changes, @'s committer time). An explicit `PASEO_BUILD_STAMP` wins; the Linux wrapper sets it because it also passes it to the web export. Builds without a revision (releases) show the plain version.
 
-The label is for people. Verdicts, skip lists, `bundles/<revision>`, `pull-<revision>` and the iOS slot manifests stay keyed by the nine-character revision, and version comparisons use the plain package version. To split a label, take the first 10 characters as the stamp. A rebuild of the same commit gets a new stamp, so it counts as another build where builds are compared by label (the agent holder's build check in [rs-deploy.md](rs-deploy.md)).
+The label is for people. Verdicts, skip lists, `bundles/<revision>`, `pull-<revision>` and the iOS slot manifests stay keyed by the nine-character revision, and version comparisons use the plain package version. To split a label, take the first 10 characters as the stamp. A rebuild of the same commit has the same label, so it counts as the same build where builds are compared by label (the agent holder's build check in [rs-deploy.md](rs-deploy.md)).
 
-The Linux web and Mac renderer caches must track the Rust adapter source separately from the app dependency builds. Metro bundles it directly, so an adapter update can leave every dependency build up to date while invalidating the export. Refresh the installed deploy wrappers when their cache inputs change. A reused web export keeps the label of the build that produced it, so the web app's own label can name an older stamp and revision than the daemon it ships with.
+The Linux web and Mac renderer caches must track the Rust adapter source separately from the app dependency builds. Metro bundles it directly, so an adapter update can leave every dependency build up to date while invalidating the export. Refresh the installed deploy wrappers when their cache inputs change. A reused web export keeps the label of the revision that produced it, so the web app's own label can name an older revision than the daemon it ships with.
 
 Upstream iOS releases derive their build number from the package version and beta number, with a reserved stable value. The RS device CI uses a separate counter so multiple builds of the same app version are distinguishable on the phone. It reserves one number per slot build, starting above `19002999`. Keep `~/.paseo-rs/ci/ios-last-build-number` when migrating or cleaning the M1 CI state. If you lose it, restore the highest number previously reserved before resuming builds. Failed builds can leave gaps. `CFBundleShortVersionString` remains the app version, and the About label carries the revision and slot.
 
@@ -67,7 +67,7 @@ Rules:
 - An inconclusive trial, where no canary provider could run a turn ([provider outages](rs-deploy.md#provider-outages)), is not a failure either. CI records the verdict `inconclusive`, alerts once per commit and tries the same commit again after the 30-minute gap. The commit is not skipped and the trial does not count toward the pause. The deploy wrapper's follower logs it as `inconclusive, not a build failure`.
 - Three consecutive failures on one host pause its deploys (`~/.paseo-rs/ci/paused`) and send an alert. Builds continue. Clear the pause by deleting the file.
 - The M2 signs iOS apps with identity `403AF9D5998C138C86448DB4F54F9E2029ED3D1C`. It selects a personal-team profile by team, slot bundle ID and iFirst's `ProvisionedDevices` entry; it refreshes a matching profile when fewer than 48 hours remain. The known profile `56709a32-0a92-4020-802d-d9a7281bfeff` covers A (`sh.paseo.rs`) only. Before the first B install, create and install a profile for `sh.paseo.rs.b` containing iFirst.
-- Profile refresh uses `DEVELOPER_DIR=/Applications/Xcode-16.2.0.app`, which has the iOS platform needed by iFirst. Do not use Xcode 16.4 for profile refresh on this host.
+- Profile refresh uses `DEVELOPER_DIR=/Applications/Xcode-16.2.0.app`, which has the iOS platform needed by iFirst. Do not use Xcode 16.4 for profile refresh on this host. The signer does not build the real app for this: its packages need newer Swift tools than Xcode 16.2 has. It generates a one-file project with the slot's bundle ID in a temp dir, builds it for iFirst (or `generic/platform=iOS` when iFirst is unreachable), then deletes it. Automatic signing reuses any valid installed profile, so the signer first moves the bundle's profiles to `~/.ios-xfer/profile-backup/` and restores them if no later-expiring profile appears. `~/.ios-xfer/profile-renew.log` has one summary line per run (old and new UUID and expiry); raw xcodebuild output is in `profile-renew-xcodebuild.log`. Xcode 16.2 must be signed in to the team's Apple ID (Settings > Accounts). Personal-team profiles last 7 days, and installs alone may not come often enough, so the `sh.paseo.rs.ios-profile-m2` launch agent runs `renew-profile A` daily at 09:17 in the Aqua session and renews only when under 48 hours remain; each run logs `no renewal needed` or the renewal result. Run `paseo-rs-ios-sign-m2 renew-profile A [--force] [--dry-run]` to renew by hand.
 
 ## Daemon rollback
 
@@ -79,18 +79,19 @@ Rules:
 
 ## Files
 
-| File                                        | What                                                                                    |
-| ------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `scripts/rs-ci.sh`                          | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`)                    |
-| `scripts/ci/rs-ios-m1.sh`                   | unsigned M1 app build, bakery upload and M2 handoff                                     |
-| `scripts/ci/rs-ios-sign-m2.sh`              | select the slot opposite known-good, sign/install on iFirst, and record each slot build |
-| `scripts/ci/sign-install.sh`                | validate and re-sign one slot archive, then stage or install it on one iPhone           |
-| `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices                             |
-| `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                                  |
-| `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                                      |
-| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 daemon CI timer, disabled by default                                                 |
-| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`    | M1 iOS build/sign/install worker timer                                                  |
-| `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                                             |
-| `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                                         |
+| File                                          | What                                                                                    |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `scripts/rs-ci.sh`                            | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`)                    |
+| `scripts/ci/rs-ios-m1.sh`                     | unsigned M1 app build, bakery upload and M2 handoff                                     |
+| `scripts/ci/rs-ios-sign-m2.sh`                | select the slot opposite known-good, sign/install on iFirst, and record each slot build |
+| `scripts/ci/sign-install.sh`                  | validate and re-sign one slot archive, then stage or install it on one iPhone           |
+| `scripts/ci/find-ios-profile.py`              | select a profile by team, bundle ID and provisioned devices                             |
+| `scripts/ci/sh.paseo.rs.ci-m2.plist`          | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                                  |
+| `scripts/ci/paseo-rs-ci.service` / `.timer`   | bakery timer (`paseo-rs-ci.timer`)                                                      |
+| `scripts/ci/sh.paseo.rs.ci-m1.plist`          | M1 daemon CI timer, disabled by default                                                 |
+| `scripts/ci/sh.paseo.rs.ios-profile-m2.plist` | M2 daily slot A profile renewal check                                                   |
+| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`      | M1 iOS build/sign/install worker timer                                                  |
+| `rust/scripts/paseo-rs-deploy-mac`            | M2 build and deploy wrapper                                                             |
+| `rust/scripts/paseo-rs-deploy-linux`          | bakery build and deploy wrapper                                                         |
 
 Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install both agents and enable their timers; each plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.

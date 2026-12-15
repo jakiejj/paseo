@@ -684,3 +684,32 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     s.ctx.cancel.cancel();
     Ok(())
 }
+
+/// `terminal_input` decodes the escapes its schema documents before the
+/// method sees them: a model writes `\r` as two characters.
+#[tokio::test]
+async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
+    let s = start_with(|reg| {
+        reg.method(
+            "terminal.input",
+            MethodOpts::agent("Fake input").mcp(),
+            |_req, p: Value| async move { Ok(p) },
+        );
+    })
+    .await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "terminal_input", "arguments": {"id": "t1", "data": r"echo hi\r\u0003"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(
+        r["result"]["structuredContent"],
+        json!({"id": "t1", "data": "echo hi\r\u{3}"})
+    );
+    s.ctx.cancel.cancel();
+    Ok(())
+}

@@ -162,4 +162,25 @@ describe("watchCheckoutStatus", () => {
     expect(fake.subs.some((s) => s.topic === "jj.status")).toBe(false);
     stop();
   });
+
+  it("reports a workspace jj cannot read as not a repo, so an archive can go on", () => {
+    hosts.push("jj-host-3");
+    const fake = connect("jj-host-3");
+    const seen: CheckoutStatus[] = [];
+    const stop = watchCheckoutStatus("jj-host-3", "/wt/x", {
+      status: (s) => seen.push(s),
+      missing: () => {},
+    });
+    fake.open("workspaces").handlers.snapshot([worktree], { resumed: false });
+    fake.open("projects").handlers.snapshot([project], { resumed: false });
+    expect(seen).toHaveLength(0);
+
+    // The daemon refuses jj.status for a directory that is not (or no longer) a jj workspace.
+    const refused = Object.assign(new Error("/wt/x is not a jj workspace any more"), {
+      code: "failed_precondition",
+    });
+    fake.open("jj.status").handlers.closed(refused);
+    expect(seen.at(-1)).toMatchObject({ cwd: "/wt/x", isGit: false });
+    stop();
+  });
 });
