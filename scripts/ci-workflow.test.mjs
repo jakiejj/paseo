@@ -2036,6 +2036,16 @@ exit 47`,
   },
 );
 
+test(
+  "Mac deployment clones bundles and preserves metadata on APFS",
+  {
+    skip: process.platform !== "darwin",
+  },
+  () => {
+    execFileSync("bash", ["rust/scripts/test-mac-deploy-staging.sh"], { cwd: repoRoot });
+  },
+);
+
 test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
   const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);

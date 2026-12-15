@@ -27,6 +27,105 @@ SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 # Logs go to stderr: stdout carries only "<attempt> <label>" for the caller.
 log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [deploy] $*" | tee -a "$LOG" >&2; }
 
+stage_bundle() {
+  # The portable CI fixture provides ditto on Linux.
+  if [ "$(uname -s)" != Darwin ]; then
+    local stage
+    stage=$(mktemp -d "$WORK/stage-XXXXXXXX") || return 1
+    ditto "$1" "$stage/Paseo RS.app" || return 1
+    echo "$stage/Paseo RS.app"
+    return
+  fi
+  /usr/bin/python3 -I - "$1" "$WORK" <<'PY'
+import ctypes
+import errno
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+if not sys.argv[1] or not Path(sys.argv[1]).is_dir():
+    sys.exit("no source app bundle to stage")
+source = Path(sys.argv[1]).resolve(strict=True)
+work = Path(sys.argv[2]).resolve(strict=True)
+libc = ctypes.CDLL(None, use_errno=True)
+clonefile = libc.clonefile
+clonefile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
+copyfile = libc.copyfile
+copyfile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint)
+renamex_np = libc.renamex_np
+renamex_np.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+CLONE_NOFOLLOW = 0x0001
+CLONE_ACL = 0x0004
+COPYFILE_ACL = 1 << 0
+COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
+RENAME_EXCL = 0x0004
+
+
+def raise_walk_error(error):
+    raise error
+
+
+# clonefile clears set-ID bits on regular files. Use the existing ditto path
+# for a bundle with those modes rather than silently changing them.
+def has_setid_file(bundle):
+    for root, _, files in os.walk(bundle, onerror=raise_walk_error):
+        for name in files:
+            mode = (Path(root) / name).lstat().st_mode
+            if stat.S_ISREG(mode) and mode & (stat.S_ISUID | stat.S_ISGID):
+                return True
+    return False
+
+
+def copy_acls(source, destination):
+    # CLONE_ACL does not copy every descendant ACL on a directory clone.
+    # Copy just this metadata, leaving the file data shared.
+    for root, dirs, files in os.walk(source, onerror=raise_walk_error):
+        directory = Path(root)
+        paths = [directory, *(directory / name for name in files)]
+        paths.extend(path for path in (directory / name for name in dirs) if path.is_symlink())
+        for path in paths:
+            target = destination / path.relative_to(source)
+            if copyfile(os.fsencode(path), os.fsencode(target), None, COPYFILE_ACL | COPYFILE_NOFOLLOW) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(path))
+
+
+# A directory clone succeeds as a unit or fails. Keep both the clone and the
+# full-copy fallback private until the completed stage can be renamed.
+with tempfile.TemporaryDirectory(prefix=".stage-", dir=work) as scratch:
+    pending = Path(scratch) / "pending"
+    pending.mkdir()
+    cloned = pending / "Paseo RS.app"
+    if has_setid_file(source):
+        reason = "bundle contains set-ID files"
+    elif clonefile(os.fsencode(source), os.fsencode(cloned), CLONE_NOFOLLOW | CLONE_ACL) == 0:
+        copy_acls(source, cloned)
+        reason = None
+    else:
+        error = ctypes.get_errno()
+        if error not in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS):
+            raise OSError(error, os.strerror(error), str(source))
+        reason = os.strerror(error)
+
+    if reason:
+        # Use a fresh destination even if the failed clone left anything behind.
+        pending = Path(scratch) / "copy"
+        pending.mkdir()
+        subprocess.run(["/usr/bin/ditto", source, pending / cloned.name], check=True)
+
+    stage = work / Path(scratch).name[1:]
+    if renamex_np(os.fsencode(pending), os.fsencode(stage), RENAME_EXCL) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(stage))
+    method = "ditto (" + reason + ")" if reason else "APFS clonefile"
+    print(f"staged bundle via {method}: {stage}", file=sys.stderr)
+    print(stage / cloned.name)
+PY
+}
+
 # Whether an attempt failed as inconclusive: the trial's canary found no provider that could run
 # a turn (no quota, signed out, rate limited). Read from the history file, which every CLI version
 # leaves whole.
@@ -68,9 +167,7 @@ mkdir -p "$WORK"
 ARG=${1:-fork/main}
 if [ -d "$ARG" ]; then
   C=$(basename "$(dirname "$ARG")")
-  STAGE="$WORK/stage-$$/Paseo RS.app"
-  mkdir -p "$(dirname "$STAGE")"
-  ditto "$ARG" "$STAGE"
+  BUILT=$ARG
 else
   git -C "$REPO" fetch -q fork
   C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
@@ -121,23 +218,21 @@ else
       "$C:scripts/apply-rs-web-icons.mjs" "$C:scripts/generate-rs-icons.mjs")
     WEB_KEY=$(printf '%s\n' "$WEB_INPUTS" | hash_of)$APPDEPS_KEY
     if [ -f "$WEB_CACHE_ROOT/$WEB_KEY/index.html" ]; then
-      rm -rf packages/app/dist && cp -R "$WEB_CACHE_ROOT/$WEB_KEY" packages/app/dist
+      rm -rf packages/app/dist && cp -cR "$WEB_CACHE_ROOT/$WEB_KEY" packages/app/dist
       export PASEO_RS_SKIP_WEB=1
       echo "web: reusing the export built from $WEB_KEY"
     fi
     PASEO_RS_CARGO_PROFILE=deploy node scripts/build-desktop-rs.mjs --mac dir || exit 1
     if [ "${PASEO_RS_SKIP_WEB:-0}" != 1 ]; then
       mkdir -p "$WEB_CACHE_ROOT" && rm -rf "$WEB_CACHE_ROOT/$WEB_KEY.tmp" \
-        && cp -R packages/app/dist "$WEB_CACHE_ROOT/$WEB_KEY.tmp" && mv "$WEB_CACHE_ROOT/$WEB_KEY.tmp" "$WEB_CACHE_ROOT/$WEB_KEY"
+        && cp -cR packages/app/dist "$WEB_CACHE_ROOT/$WEB_KEY.tmp" && mv "$WEB_CACHE_ROOT/$WEB_KEY.tmp" "$WEB_CACHE_ROOT/$WEB_KEY"
       (cd "$WEB_CACHE_ROOT" && ls -1t | tail -n +4 | xargs rm -rf 2>/dev/null) || true
     fi
     ) >>"$LOG" 2>&1
   log "timing: build $((SECONDS-T0))s total (cargo, app deps, web export, desktop package: split in the lines above)"
   BUILT=$(find "$SRC/packages/desktop/release-rs" -maxdepth 2 -name "Paseo RS.app" | head -1)
-  STAGE="$WORK/stage-$C/Paseo RS.app"
-  rm -rf "$(dirname "$STAGE")"; mkdir -p "$(dirname "$STAGE")"
-  ditto "$BUILT" "$STAGE"
 fi
+STAGE=$(stage_bundle "$BUILT" 2>>"$LOG")
 
 if ! grep -q '"daemon.upgrade.start"' <<<"$("$LIVE_BIN" call rpc.list '{}' 2>/dev/null)"; then
   log "the running daemon predates daemon upgrade: install $STAGE once by hand (quit the app, swap the bundle, kickstart sh.paseo.rs.daemon)"
@@ -164,7 +259,7 @@ if ! OUT=$("$LIVE_BIN" --json daemon upgrade "$STAGE" --install "$APP" --label "
 fi
 rm -f "$REFUSAL"
 ATTEMPT=$(printf '%s' "$OUT" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["attempt"])')
-cp "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
+cp -c "$STAGE/Contents/Resources/bin/paseo" "$WORK/cli-$ATTEMPT"
 log "$C: label $LABEL, upgrade $ATTEMPT started (preflight, drain, trial of [upgrade] trial_secs)"
 # Detached from this shell's session, so an agent's adapter going away does not take it along.
 nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$SELF" --follow "$ATTEMPT" >/dev/null 2>>"$LOG" &

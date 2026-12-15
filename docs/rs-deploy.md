@@ -72,7 +72,9 @@ systemd and launchd watch the pid they started. The candidate is a child of the 
 
 The unit and the plist keep pointing at the stable path, which only a pass replaces. A reboot or crash during the trial therefore starts the old binary. At a normal start, a daemon that finds an unfinished attempt in the history restores the snapshot if needed and marks the attempt `aborted` (`recover_interrupted`).
 
-**Install.** Stage macOS bundles on the same volume as `/Applications` so the standby can atomically exchange the staged and installed directories. A bundle rollback exchanges the stable and `.previous` paths directly, retaining both builds. The standby verifies the SHA-256 of the binary at the stable path before recording a pass. Renaming a running Electron app's bundle leaves the app on the old code until it restarts, which is why the macOS follower restarts it.
+**Install.** Stage macOS bundles on the same volume as `/Applications` so the standby can atomically exchange the staged and installed directories. The Mac wrapper stages with APFS copy-on-write and uses `ditto` across volumes, on unsupported filesystems or for set-ID files. Check `deploy.log` for the staging method. Run `bash rust/scripts/test-mac-deploy-staging.sh` on an APFS volume to verify metadata and write isolation. Linux requests reflinks for the web cache and staged web tree. Bakery builds its daemon on a different Btrfs filesystem from the install path, so that binary crosses volumes by copy.
+
+A bundle rollback exchanges the stable and `.previous` paths directly, retaining both builds. The standby verifies the SHA-256 of the binary at the stable path before recording a pass. Renaming a running Electron app's bundle leaves the app on the old code until it restarts, which is why the macOS follower restarts it.
 
 ## The sandbox
 
