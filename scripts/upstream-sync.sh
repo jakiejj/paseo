@@ -66,6 +66,7 @@ for attempt in 1 2 3; do
   check lint npm run lint
   check format npm run format:check
   check rust-check bash -c 'cd rust && cargo check -p paseo-daemon'
+  check parity bash scripts/ci/provider-parity.sh sync
   check desktop-rs-build env PASEO_RS_CARGO_PROFILE=deploy npm run build:desktop:rs
 
   if [ "$DRY_RUN" = 1 ]; then
@@ -82,7 +83,7 @@ for attempt in 1 2 3; do
   if git -C "$work" push --quiet "$FORK_REMOTE" "HEAD:refs/heads/main"; then
     say "pushed $(git -C "$work" rev-parse --short HEAD) to $FORK_REMOTE/main"
     # Triage is bookkeeping after the push: a failure here does not fail the sync.
-    (cd "$repo" && scripts/upstream-triage.sh "$fork_head" "$upstream_head") ||
+    (cd "$work" && scripts/upstream-triage.sh "$fork_head" "$upstream_head") ||
       say "triage append failed; daemon commits in $fork_head..$upstream_head are not listed"
     exit 0
   fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from the checked-out build root after installing npm dependencies.
 set -euo pipefail
-mode=${1:?deploy or github}
+mode=${1:?deploy, github or sync}
 case "$mode" in
   deploy)
     # CI builds a detached commit. Stamp the exact inputs only after BOTH halves pass.
@@ -21,7 +21,8 @@ case "$mode" in
     fi
     ;;
   github) ;;
-  *) echo "expected deploy or github" >&2; exit 2 ;;
+  sync) npm run build:server-deps ;;
+  *) echo "expected deploy, github or sync" >&2; exit 2 ;;
 esac
 
 # CI mode makes a missing recording fail rather than letting Vitest create it on the host.
@@ -64,31 +65,77 @@ for (const file of [
 }
 JS
 
-if [[ "$mode" = github ]]; then
-  # The Rust job has already executed the Rust differential and Codex inventory tests.
+if [[ "$mode" != deploy ]]; then
+  # GitHub runs Rust replays in the Rust job. Sync runs them inline below.
   npm run test:unit --workspace=@getpaseo/server -- \
     src/server/agent/providers/codex-interrupted-turn-terminals.test.ts \
     src/server/agent/providers/codex-app-server-agent.test.ts \
     -t "Codex runtime safety|current thread's live background terminals|terminal list overtaken" --bail=1
-  exit 0
+  if [[ "$mode" = github ]]; then exit 0; fi
 fi
 
 # Reuse the holder upgrade check's debug dependencies. The deploy profile is separate.
-mkdir -p "$state"
+if [[ "$mode" = deploy ]]; then
+  mkdir -p "$state"
+  replay_log="$state/provider-parity.log"
+  export CARGO_TARGET_DIR="${RS_CI_TEST_DIR:-$state/holder-test}/target"
+else
+  # Check the actual merge, including edits in a jj working copy.
+  # Never read or publish the deploy cache key.
+  replay_log="$report"
+fi
 (
   cd rust
   unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP PASEO_BUNDLED_CLAUDE_WORKER
-  export CARGO_TARGET_DIR="${RS_CI_TEST_DIR:-$state/holder-test}/target"
   export CARGO_TERM_COLOR=never
   cargo test -p paseo-agents --lib provider_parity -- --color never --format pretty
   cargo test -p paseo-agents --test codex_native -- codex_provider_parity_ --color never --format pretty
-) | tee "$state/provider-parity.log"
+) | tee "$replay_log"
 # A filter matching no tests also exits successfully.
 for case_name in claude_provider_parity_{tasks,subagents,runtime_safety,events,wakeups} \
   codex_provider_parity_{interrupted_terminals,runtime_safety,child_compaction,plan_compaction,conversation,conversation_rewind}; do
-  grep -Eq "^test (.*::)?${case_name} [.][.][.] ok$" "$state/provider-parity.log" || {
+  grep -Eq "^test (.*::)?${case_name} [.][.][.] ok$" "$replay_log" || {
     echo "error: Provider parity replay $case_name did not pass" >&2
     exit 1
   }
 done
-printf '%s\n' "$key" > "$stamp"
+if [[ "$mode" = deploy ]]; then
+  printf '%s\n' "$key" > "$stamp"
+  exit 0
+fi
+
+# The scheduled merge runs outside GitHub Actions. Use this checkout for both drivers.
+npm run build:claude-worker -w @getpaseo/server
+export PASEO_TEST_CLAUDE_WORKER="$PWD/packages/server/dist/rs-claude-worker.mjs"
+test -s "$PASEO_TEST_CLAUDE_WORKER"
+unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP PASEO_BUNDLED_CLAUDE_WORKER
+(
+  cd rust
+  cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact --color never --format pretty
+) | tee "$report"
+grep -Fxq 'test claude_sdk_worker ... ok' "$report"
+
+artifact() {
+  local name=$1
+  shift
+  (cd rust && cargo "$@" -p paseo-daemon --message-format=json-render-diagnostics) |
+    jq -r --arg name "$name" 'select(.reason == "compiler-artifact" and .target.name == $name and .executable != null) | .executable'
+}
+PASEO_PARITY_RS_BIN=$(artifact paseo build --bin paseo)
+PASEO_PARITY_FAKE_ACP=$(artifact e2e test --test e2e --no-run)
+test -x "$PASEO_PARITY_RS_BIN" && test -x "$PASEO_PARITY_FAKE_ACP" || {
+  echo "Missing merge-built daemon or scripted ACP fixture" >&2
+  exit 1
+}
+export PASEO_PARITY_RS_BIN PASEO_PARITY_FAKE_ACP
+npm run test:parity --workspace=@getpaseo/server -- --bail=1 \
+  --reporter=default --reporter=json --outputFile.json="$report"
+node - "$report" <<'JS'
+const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
+const tests = testResults.flatMap(file => file.assertionResults);
+for (const daemon of ["ts", "rs"]) {
+  if (!tests.some(test => test.title.startsWith(daemon + ": ") && test.status === "passed")) {
+    throw new Error("No parity scenarios passed on " + daemon);
+  }
+}
+JS

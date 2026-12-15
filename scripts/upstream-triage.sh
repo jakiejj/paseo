@@ -27,11 +27,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# A file counts when it is daemon code: not a test, not a helper for tests, not markdown.
+# Tests and fixtures can be the first specification of a changed provider contract.
 counts() {
   case "$1" in
     *.md | *.mdx) return 1 ;;
-    *.test.* | *.spec.* | */test-utils/* | */__tests__/* | */tests/*) return 1 ;;
     packages/server/* | packages/protocol/* | packages/client/*) return 0 ;;
     *) return 1 ;;
   esac
@@ -88,9 +87,9 @@ if [ ! -s "$TRIAGE_FILE" ]; then
 # Upstream daemon commits to triage
 
 One line per upstream commit that touches the TS daemon (`packages/server`, `packages/protocol`,
-`packages/client`), appended by `scripts/upstream-triage.sh` after each upstream sync pushes. Tests,
-docs and helpers are left out. Each line starts `untriaged`; change it to the RS outcome once it is
-decided.
+`packages/client`), appended by `scripts/upstream-triage.sh` after each upstream sync pushes.
+Include tests and fixtures. Exclude Markdown. Resolve each `untriaged` row using
+the Continuous parity section of `docs/upstream-sync.md`.
 
 HEADER
 fi

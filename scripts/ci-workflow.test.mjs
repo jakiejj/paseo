@@ -1885,7 +1885,7 @@ test("Rust CI checks the packaged Claude worker and TS provider recordings", () 
 });
 
 test(
-  "the provider deploy check retries failed recordings and reuses only a passing replay",
+  "the provider deploy check caches passing replays and upstream sync checks both daemons before push",
   { skip: process.platform === "win32" },
   () => {
     const root = mkdtempSync(join(tmpdir(), "paseo parity "));
@@ -1915,7 +1915,25 @@ test(
       }));
       stub(
         "npm",
-        `echo ts >> "$LOG"
+        `case "$*" in
+  "run build:server-deps"|*"Codex runtime safety"*) exit 0 ;;
+  "run build:claude-worker "*)
+    mkdir -p packages/server/dist
+    echo worker > packages/server/dist/rs-claude-worker.mjs
+    exit 0 ;;
+  "run test:parity "*)
+    test -x "$PASEO_PARITY_RS_BIN"
+    test -x "$PASEO_PARITY_FAKE_ACP"
+    for arg in "$@"; do
+      if [[ "$arg" = --outputFile.json=* ]]; then
+        status=passed
+        if [[ "$FAIL" = skip-rs ]]; then status=skipped; fi
+        echo '{"testResults":[{"assertionResults":[{"title":"ts: case","status":"passed"},{"title":"rs: case","status":"'$status'"}]}]}' > "\${arg#*=}"
+      fi
+    done
+    exit 0 ;;
+esac
+echo ts >> "$LOG"
 [[ "$*" = *runtime-safety.test.ts* && "$*" = *codex-interrupted-turn-terminals.test.ts* && "$*" = *"for RS parity"* ]]
 [ "$FAIL" != ts ]
 for arg in "$@"; do
@@ -1930,7 +1948,18 @@ done`,
       );
       stub(
         "cargo",
-        `if [[ "$*" = *"--test codex_native"* ]]; then
+        `case "$*" in
+  *"--test lifecycle"*)
+    test -s "$PASEO_TEST_CLAUDE_WORKER"
+    if [[ "$FAIL" != skip-worker ]]; then echo "test claude_sdk_worker ... ok"; fi
+    exit 0 ;;
+  *"--bin paseo"*|*"--test e2e"*)
+    name=paseo
+    if [[ "$*" = *"--test e2e"* ]]; then name=e2e; fi
+    echo '{"reason":"compiler-artifact","target":{"name":"'$name'"},"executable":"/bin/bash"}'
+    exit 0 ;;
+esac
+if [[ "$*" = *"--test codex_native"* ]]; then
   for name in plan_compaction conversation conversation_rewind; do
     if [ "$FAIL" != "codex_$name" ]; then echo "test codex_provider_parity_$name ... ok"; fi
   done
@@ -1947,8 +1976,8 @@ for name in interrupted_terminals runtime_safety child_compaction; do
 done`,
       );
       const log = join(root, "runs");
-      const run = (key, fail = "") =>
-        spawnSync("bash", [script, "deploy"], {
+      const run = (key, fail = "", mode = "deploy") =>
+        spawnSync("bash", [script, mode], {
           cwd: root,
           encoding: "utf8",
           env: {
@@ -1986,6 +2015,17 @@ done`,
         "ts",
         ...Array(12).fill(["ts", "rs"]).flat(),
       ]);
+      // Same inputs already passed deploy. A merge must still exercise both drivers.
+      for (const failure of ["rs", "skip-worker", "skip-rs"]) {
+        assert.notEqual(run("two", failure, "sync").status, 0);
+      }
+      const sync = run("two", "", "sync");
+      assert.equal(sync.status, 0, sync.stderr);
+      const job = readFileSync(new URL("scripts/upstream-sync.sh", repoRoot), "utf8");
+      assert.match(
+        job,
+        /check parity bash scripts\/ci\/provider-parity.sh sync[\s\S]+push --quiet/,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
