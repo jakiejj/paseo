@@ -206,7 +206,9 @@ test("published npm packages declare and ship the repository license", () => {
       return [manifest.name, { directory, manifest }];
     }),
   );
-  const licenses = packed.map(({ name, files }) => ({
+  // npm 12 keys the report by package name; older npm returns an array.
+  const packs = Array.isArray(packed) ? packed : Object.values(packed);
+  const licenses = packs.map(({ name, files }) => ({
     name,
     license: manifests.get(name).manifest.license,
     files: files.filter((file) => file.path === "LICENSE").map((file) => file.path),
@@ -220,7 +222,7 @@ test("published npm packages declare and ship the repository license", () => {
     })),
   );
   const repositoryLicense = readFileSync(new URL("LICENSE", repoRoot), "utf8");
-  for (const { name } of packed) {
+  for (const { name } of packs) {
     const { directory } = manifests.get(name);
     assert.equal(readFileSync(new URL("LICENSE", directory), "utf8"), repositoryLicense, name);
   }
@@ -457,6 +459,29 @@ test("Docker image installs the daemon closure traced from the lockfile tree", (
   assert.doesNotMatch(finalStage, /\bnpm\b/, "the final stage never talks to the npm registry");
   assert.match(finalStage, /COPY --from=\S+ \/opt\/paseo \/opt\/paseo/);
   assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
+});
+
+test("Docker checks build every published platform on a native runner without publishing", () => {
+  const source = readFileSync(dockerWorkflowPath, "utf8");
+  const jobs = jobBlocks(source);
+  const build = jobs.get("build").join("\n");
+  const publish = jobs.get("publish").join("\n");
+  const platforms = /^  PLATFORMS: (.+)$/m.exec(source)[1].split(",");
+  const targets = [...build.matchAll(/- platform: (\S+)\s+runner: (\S+)/g)];
+  assert.deepEqual(
+    targets.map(([, platform]) => platform),
+    platforms,
+  );
+  for (const [, platform, runner] of targets) {
+    assert.equal(runner.endsWith("-arm"), platform === "linux/arm64");
+  }
+  assert.match(build, /runs-on: \$\{\{ matrix.runner \}\}/);
+  assert.match(build, /platforms: \$\{\{ matrix.platform \}\}/);
+  assert.match(build, /fail-fast: false/);
+  assert.match(build, /push: false/);
+  assert.doesNotMatch(build, /setup-qemu|packages: write|push: true/);
+  assert.match(publish, /platforms: \$\{\{ env.PLATFORMS \}\}/);
+  assert.match(publish, /push: true/);
 });
 
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
@@ -2015,9 +2040,15 @@ echo "BUILD SUCCEEDED"
       assert.equal(result.status, 0, result.stderr);
       const log = readFileSync(calls, "utf8");
       assert.ok(log.includes(destination), log);
-      assert.ok(log.includes("-allowProvisioningUpdates -allowProvisioningDeviceRegistration"), log);
+      assert.ok(
+        log.includes("-allowProvisioningUpdates -allowProvisioningDeviceRegistration"),
+        log,
+      );
       assert.deepEqual(readdirSync(profiles), ["fresh.mobileprovision"]);
-      assert.match(readFileSync(summary, "utf8"), /renewed sh\.paseo\.rs: old \(expires \d+\) -> fresh/);
+      assert.match(
+        readFileSync(summary, "utf8"),
+        /renewed sh\.paseo\.rs: old \(expires \d+\) -> fresh/,
+      );
       assert.doesNotMatch(readFileSync(summary, "utf8"), /BUILD SUCCEEDED/);
       assert.match(
         readFileSync(join(home, ".ios-xfer/profile-renew-xcodebuild.log"), "utf8"),
@@ -2050,11 +2081,14 @@ echo "BUILD SUCCEEDED"
 });
 
 test("M2 installs a daily slot A profile check in the Aqua session without --force", () => {
-  const plist = readFileSync(new URL("scripts/ci/sh.paseo.rs.ios-profile-m2.plist", repoRoot), "utf8");
-  const args = [...plist.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]);
-  assert.ok(args.includes("__HOME__/.local/bin/paseo-rs-ios-sign-m2"));
-  assert.ok(args.includes("renew-profile") && args.includes("A"));
-  assert.ok(!plist.includes("--force") && !args.includes("B"));
+  const plist = readFileSync(
+    new URL("scripts/ci/sh.paseo.rs.ios-profile-m2.plist", repoRoot),
+    "utf8",
+  );
+  const args = new Set([...plist.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]));
+  assert.ok(args.has("__HOME__/.local/bin/paseo-rs-ios-sign-m2"));
+  assert.ok(args.has("renew-profile") && args.has("A"));
+  assert.ok(!plist.includes("--force") && !args.has("B"));
   assert.match(plist, /<key>LimitLoadToSessionType<\/key><string>Aqua<\/string>/);
   assert.match(plist, /<key>StartCalendarInterval<\/key>\s*<dict>\s*<key>Hour<\/key>/);
   assert.doesNotMatch(plist, /StartInterval|RunAtLoad/);

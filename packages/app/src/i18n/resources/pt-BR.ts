@@ -1,5 +1,6 @@
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
@@ -1461,6 +1462,10 @@ export const ptBR: TranslationResources = {
     pinned: {
       title: "Fixados",
     },
+    noProject: {
+      title: "Sem projeto",
+      createWorkspace: "Criar um novo workspace sem projeto",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1625,6 +1630,7 @@ export const ptBR: TranslationResources = {
       branch: "Branch",
       baseNotApplicable: "Não aplicável",
       host: "Host",
+      noProject: "Sem projeto",
     },
     titlePlaceholder: "Título (opcional)",
     errors: {
@@ -1636,6 +1642,7 @@ export const ptBR: TranslationResources = {
         "{{branch}} está em uso no diretório do projeto. Escolha Diretório do projeto para trabalhar nela, ou crie uma branch a partir dela.",
       branchInWorktree:
         "{{branch}} está em uso em {{path}}. Escolha esse worktree em Worktree existente, ou crie uma branch a partir dela.",
+      noProjectUnsupported: "Atualize o host para iniciar um workspace sem projeto.",
     },
     tooltips: {
       project: "Choose the project",
@@ -3302,9 +3309,17 @@ export const ptBR: TranslationResources = {
       versionDiffers: "A versão é diferente da deste dispositivo",
       releaseChannel: {
         label: "Canal de lançamento",
-        description: "Troque para Beta para receber atualizações antes e ajudar a moldá-las",
+        description: "Builds Nightly ficam disponíveis nos dias em que a main muda",
+        nightlyDescription: "Gerado a partir da main nos dias em que ela muda. Algo pode quebrar.",
+        leavingNightly: "Esta Nightly continua instalada até a Stable alcançá-la",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Relatar um problema",
+        viewChanges: "Ver mudanças",
+        confirmTitle: "Mudar para Nightly?",
+        confirmMessage:
+          "Uma nova Nightly é gerada a partir da main nos dias em que ela muda. Algo pode quebrar. Escolha Stable se você depende do Paseo no trabalho do dia a dia.",
+        confirmLabel: "Usar Nightly",
       },
       autoUpdate: {
         label: "Atualizações automáticas",
@@ -4273,4 +4288,5 @@ export const ptBR: TranslationResources = {
       cancel: "cancelar",
     },
   },
+  mcpServer: mcpServer["pt-BR"],
 };

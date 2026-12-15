@@ -84,6 +84,16 @@ const fakeDaemon = {
   }),
 } as unknown as DaemonClient;
 
+// FORK(host-display-names): host names read the local daemon id and the cluster's host list
+// through React Query; these renders have no QueryClient, so neither is known.
+vi.mock("@/hooks/use-is-local-daemon", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-is-local-daemon")>()),
+  useLocalDaemonServerId: () => null,
+}));
+vi.mock("@/rust-v2/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/rust-v2/hooks")>()),
+  useClusterHosts: () => ({ data: undefined }),
+}));
 vi.mock("@/runtime/host-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/host-runtime")>();
   return {

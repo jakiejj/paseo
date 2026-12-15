@@ -454,7 +454,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
 interface WorkspaceHeaderTitleBarProps {
   isLoading: boolean;
   title: string;
-  subtitle: string;
+  subtitle: string | null;
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
   normalizedServerId: string;
@@ -652,7 +652,7 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
 interface WorkspaceHeaderFields {
   isWorkspaceHeaderLoading: boolean;
   workspaceHeaderTitle: string;
-  workspaceHeaderSubtitle: string;
+  workspaceHeaderSubtitle: string | null;
   isWorkspaceHeaderSubtitleDistinct: boolean;
   isGitCheckout: boolean;
   currentBranchName: string | null;
@@ -687,7 +687,7 @@ function deriveWorkspaceHeaderFields(input: {
     return {
       isWorkspaceHeaderLoading: true,
       workspaceHeaderTitle: "",
-      workspaceHeaderSubtitle: "",
+      workspaceHeaderSubtitle: null,
       isWorkspaceHeaderSubtitleDistinct: false,
       isGitCheckout: false,
       currentBranchName: null,

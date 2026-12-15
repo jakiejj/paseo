@@ -34,6 +34,8 @@ export interface WorkspaceStructureProject {
 
 export interface WorkspaceStructure {
   projects: WorkspaceStructureProject[];
+  /** Workspaces that belong to no project, across every host, in the active sort. */
+  unownedWorkspaceKeys: string[];
 }
 
 interface WorkspaceStructureSession {
@@ -54,11 +56,14 @@ interface PlacementEntry extends ProjectGroupInput {
   project: ProjectDescriptor;
 }
 
-/** The single app boundary that turns host-local projects into grouped display projects. */
-export function buildWorkspaceStructureProjects(input: {
+/**
+ * The single app boundary that turns host-local projects into grouped display projects, and
+ * collects the workspaces that belong to no project into one list across hosts.
+ */
+export function buildWorkspaceStructure(input: {
   sessions: WorkspaceStructureSession[];
   workspaceSort?: WorkspaceSort;
-}): WorkspaceStructureProject[] {
+}): WorkspaceStructure {
   const entries = input.sessions.flatMap((session) =>
     Array.from(session.projects, (project) => toPlacementEntry(session.serverId, project)),
   );
@@ -81,23 +86,29 @@ export function buildWorkspaceStructureProjects(input: {
   );
 
   const workspacesByGroup = new Map<string, WorkspaceSortItem[]>();
+  const unownedWorkspaces: WorkspaceSortItem[] = [];
   for (const session of input.sessions) {
     for (const workspace of session.workspaces) {
+      const item: WorkspaceSortItem = {
+        sortTime: workspaceSortTime(workspace, input.workspaceSort),
+        workspaceName: workspace.name,
+        workspaceKey: `${session.serverId}:${workspace.id}`,
+      };
+      if (workspace.projectId === null) {
+        unownedWorkspaces.push(item);
+        continue;
+      }
       const groupKey = groupKeyByPlacement.get(
         placementKey({ serverId: session.serverId, projectId: workspace.projectId }),
       );
       if (!groupKey) continue;
       const items = workspacesByGroup.get(groupKey) ?? [];
-      items.push({
-        sortTime: workspaceSortTime(workspace, input.workspaceSort),
-        workspaceName: workspace.name,
-        workspaceKey: `${session.serverId}:${workspace.id}`,
-      });
+      items.push(item);
       workspacesByGroup.set(groupKey, items);
     }
   }
 
-  return groups
+  const projects = groups
     .map((group) =>
       buildGroupProject(
         group,
@@ -111,6 +122,18 @@ export function buildWorkspaceStructureProjects(input: {
         compareNames(left.projectName, right.projectName) ||
         compareText(left.viewKey, right.viewKey),
     );
+  return {
+    projects,
+    unownedWorkspaceKeys: unownedWorkspaces
+      .sort(compareWorkspaces(input.workspaceSort))
+      .map((workspace) => workspace.workspaceKey),
+  };
+}
+
+function compareWorkspaces(
+  sort: WorkspaceSort | undefined,
+): (left: WorkspaceSortItem, right: WorkspaceSortItem) => number {
+  return sort ? compareWorkspaceTimes : compareWorkspaceStructureItems;
 }
 
 function toPlacementEntry(serverId: string, project: ProjectDescriptor): PlacementEntry {
@@ -164,7 +187,7 @@ function buildGroupProject(
       iconRevision: project.projectIconRevision,
     })),
     workspaceKeys: workspaces
-      .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
+      .sort(compareWorkspaces(input.workspaceSort))
       .map((workspace) => workspace.workspaceKey),
   };
 }

@@ -26,10 +26,10 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 import { resolveAppVersionLabel, resolveDaemonVersionLabel } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
+import { openBugReport } from "@/utils/bug-report";
 import { openExternalUrl } from "@/utils/open-external-url";
 
 const DISCORD_URL = "https://discord.gg/jz8T2uahpH";
-const GITHUB_ISSUE_URL = "https://github.com/getpaseo/paseo/issues/new";
 const ThemedActivity = withUnistyles(Activity);
 const ThemedGift = withUnistyles(Gift);
 const ThemedKeyboard = withUnistyles(Keyboard);
@@ -110,10 +110,6 @@ export function SidebarHelpMenuItems() {
     void openExternalUrl(DISCORD_URL);
   }, []);
 
-  const openGitHubIssue = useCallback(() => {
-    void openExternalUrl(GITHUB_ISSUE_URL);
-  }, []);
-
   return (
     <>
       <DropdownMenuLabel>{t("sidebar.help.sectionHelp")}</DropdownMenuLabel>
@@ -152,7 +148,7 @@ export function SidebarHelpMenuItems() {
       <DropdownMenuItem
         testID="sidebar-help-github"
         leading={githubLeadingIcon}
-        onSelect={openGitHubIssue}
+        onSelect={openBugReport}
       >
         {t("sidebar.help.github")}
       </DropdownMenuItem>

@@ -200,7 +200,12 @@ function installUsageHost(options: {
     updateSnapshot: (
       patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
     ) => void;
+    runProbeCycle: () => Promise<void>;
   };
+  // FORK(usage-strip-flake): the profile has no connections, so a later probe cycle marks the
+  // host offline. The Usage row then drops to its plain one-line entry and remembers one line,
+  // and the next mount reserves 28px instead of the wrapped 44px. Keep the stubbed host online.
+  controller.runProbeCycle = async () => undefined;
   controller.updateSnapshot({ client, connectionStatus: "online" });
   useSessionStore.setState((state) => ({
     sessions: {

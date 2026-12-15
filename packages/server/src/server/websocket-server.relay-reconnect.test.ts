@@ -75,11 +75,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
-    private routed = false;
-    setRouted = (routed: boolean) => {
-      this.routed = routed;
+    // FORK(connected-host-hops): the session counts the host hops it was routed through.
+    private hostRouteDepth = 0;
+    setHostRouteDepth = (depth: number) => {
+      this.hostRouteDepth = depth;
     };
-    isRouted = () => this.routed;
+    getHostRouteDepth = () => this.hostRouteDepth;
+    isRouted = () => this.hostRouteDepth > 0;
     setHostSource = (sourceId: string) => {
       this.args.sourceId = sourceId;
     };

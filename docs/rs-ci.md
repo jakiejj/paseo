@@ -79,19 +79,19 @@ Rules:
 
 ## Files
 
-| File                                        | What                                                                                    |
-| ------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `scripts/rs-ci.sh`                          | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`)                    |
-| `scripts/ci/rs-ios-m1.sh`                   | unsigned M1 app build, bakery upload and M2 handoff                                     |
-| `scripts/ci/rs-ios-sign-m2.sh`              | select the slot opposite known-good, sign/install on iFirst, and record each slot build |
-| `scripts/ci/sign-install.sh`                | validate and re-sign one slot archive, then stage or install it on one iPhone           |
-| `scripts/ci/find-ios-profile.py`            | select a profile by team, bundle ID and provisioned devices                             |
-| `scripts/ci/sh.paseo.rs.ci-m2.plist`        | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                                  |
-| `scripts/ci/paseo-rs-ci.service` / `.timer` | bakery timer (`paseo-rs-ci.timer`)                                                      |
-| `scripts/ci/sh.paseo.rs.ci-m1.plist`        | M1 daemon CI timer, disabled by default                                                 |
-| `scripts/ci/sh.paseo.rs.ios-profile-m2.plist` | M2 daily slot A profile renewal check |
-| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`    | M1 iOS build/sign/install worker timer                                                  |
-| `rust/scripts/paseo-rs-deploy-mac`          | M2 build and deploy wrapper                                                             |
-| `rust/scripts/paseo-rs-deploy-linux`        | bakery build and deploy wrapper                                                         |
+| File                                          | What                                                                                    |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `scripts/rs-ci.sh`                            | the loop, status and rollback (installed to `~/.local/bin/rs-ci.sh`)                    |
+| `scripts/ci/rs-ios-m1.sh`                     | unsigned M1 app build, bakery upload and M2 handoff                                     |
+| `scripts/ci/rs-ios-sign-m2.sh`                | select the slot opposite known-good, sign/install on iFirst, and record each slot build |
+| `scripts/ci/sign-install.sh`                  | validate and re-sign one slot archive, then stage or install it on one iPhone           |
+| `scripts/ci/find-ios-profile.py`              | select a profile by team, bundle ID and provisioned devices                             |
+| `scripts/ci/sh.paseo.rs.ci-m2.plist`          | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                                  |
+| `scripts/ci/paseo-rs-ci.service` / `.timer`   | bakery timer (`paseo-rs-ci.timer`)                                                      |
+| `scripts/ci/sh.paseo.rs.ci-m1.plist`          | M1 daemon CI timer, disabled by default                                                 |
+| `scripts/ci/sh.paseo.rs.ios-profile-m2.plist` | M2 daily slot A profile renewal check                                                   |
+| `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`      | M1 iOS build/sign/install worker timer                                                  |
+| `rust/scripts/paseo-rs-deploy-mac`            | M2 build and deploy wrapper                                                             |
+| `rust/scripts/paseo-rs-deploy-linux`          | bakery build and deploy wrapper                                                         |
 
 Run `scripts/ci/install.sh m2` on the M2 to install the signer and M2 timer. Run `scripts/ci/install.sh m1` on the M1 to install both agents and enable their timers; each plist records `RS_CI_REPO` for the checkout used by CI. Enable bakery's with `systemctl --user enable --now paseo-rs-ci.timer`.

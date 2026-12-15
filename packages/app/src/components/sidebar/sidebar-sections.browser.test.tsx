@@ -144,6 +144,7 @@ function ModelList() {
       pinnedGroups={model.pinnedGroups}
       sections={model.sections}
       projects={model.projects}
+      unownedWorkspaces={model.unownedWorkspaces}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={false}
       entriesStore={model.entriesStore}

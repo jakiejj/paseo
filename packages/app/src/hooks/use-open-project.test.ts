@@ -87,7 +87,7 @@ describe("openProjectDirectly", () => {
       setHasHydratedWorkspaces: session.setHasHydratedWorkspaces,
     });
 
-    expect(result).toEqual({ ok: true, project: projectPayload });
+    expect(result).toEqual({ ok: true, project: projectPayload, workspaceId: null });
     expect(session.projects).toEqual([
       {
         serverId: SERVER_ID,

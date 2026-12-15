@@ -462,7 +462,9 @@ describe("closing an agent tab", () => {
     expect(errors).toHaveLength(1);
   });
 
-  it("dismisses an agent's sheet without archiving it", async () => {
+  // FORK(subagent-tabs): phones open a subagent as an interactive tab, not a sheet, so closing it
+  // closes the tab. Upstream dismisses a sheet here.
+  it("closes a subagent's tab on phones without archiving it", async () => {
     const { closeTab, daemon } = setup();
     seedAgent("parent");
     seedAgent("child", { parentAgentId: "parent" });
@@ -473,12 +475,13 @@ describe("closing an agent tab", () => {
       useWorkspaceLayoutStore
         .getState()
         .sheetsByWorkspace[WORKSPACE_KEY]?.map((sheet) => sheet.tab.tabId) ?? [];
-    expect(sheetTabIds()).toEqual([tabId]);
+    expect(sheetTabIds()).toEqual([]);
+    expect(openTabIds()).toContain(tabId);
 
     await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(true);
 
-    expect(sheetTabIds()).toEqual([]);
-    expect(daemon.requests).toEqual([]);
+    expect(openTabIds()).not.toContain(tabId);
+    expect(daemon.requests.filter(([method]) => method !== "updateAgent")).toEqual([]);
   });
 });
 

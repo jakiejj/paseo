@@ -12,6 +12,7 @@ import { undoRustRewind, useRustRewind } from "./rewind";
 
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   navigateToWorkspace: vi.fn(),
+  navigateToLastWorkspace: vi.fn(),
 }));
 
 const AGENT = "agt_1";

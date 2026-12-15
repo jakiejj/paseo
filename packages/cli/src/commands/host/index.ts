@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Command } from "commander";
 import type { HostSummary, HostUpdate } from "@getpaseo/client";
-import { DaemonPermissionSchema } from "@getpaseo/protocol/messages";
 import {
   withOutput,
   type CommandOptions,
@@ -129,6 +128,9 @@ async function runReverse(
     }
     let reverseOffer: HostUpdate["reverseOffer"] = null;
     if (action === "enable") {
+      // FORK(cli-startup-boundary): loaded on use, so zod stays out of the thin host command's
+      // startup graph.
+      const { DaemonPermissionSchema } = await import("@getpaseo/protocol/daemon-permissions");
       const permissions = DaemonPermissionSchema.array().nonempty().safeParse(options.permission);
       if (!permissions.success)
         throw {

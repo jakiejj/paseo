@@ -9,6 +9,7 @@ import {
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
+  SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import {
@@ -29,7 +30,8 @@ import {
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
-
+/** The project-mode group of workspaces that belong to no project. Folds like any group. */
+export const NO_PROJECT_GROUP_KEY = "no-project";
 const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
 
 export interface SidebarStructuralProjection {
@@ -60,6 +62,7 @@ export interface SidebarProjection {
 
 export interface SidebarProjectionInput {
   projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -94,12 +97,14 @@ export interface SidebarProjectionInput {
 
 export function buildSidebarStructuralProjection(input: {
   projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
 }): SidebarStructuralProjection {
   return {
     pinnedGroups: splitPinnedSidebarGroups({
       projects: input.projects,
+      unownedWorkspaces: input.unownedWorkspaces,
       keys: input.pinnedKeys,
       pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
     }),
@@ -172,7 +177,7 @@ export function buildSidebarProjection(
   ];
   // Nothing under a folded Workspaces header is on screen to walk to.
   if (!input.workspacesCollapsed) {
-    shortcutSections.push(...workspaceSections(input, sections, workspaceGroups));
+    shortcutSections.push(...workspaceSections(input, sections, pinnedGroups, workspaceGroups));
   }
 
   return {
@@ -187,13 +192,24 @@ export function buildSidebarProjection(
 function workspaceSections(
   input: SidebarProjectionInput,
   sections: SidebarSections,
+  pinnedGroups: PinnedSidebarGroups,
   workspaceGroups: SidebarWorkspaceGroup[],
 ): SidebarShortcutSection[] {
   if (input.groupMode === "project") {
-    return sections.projects.map((project) => ({
+    const projectSections = sections.projects.map((project) => ({
       workspaces: project.workspaces,
       collapsed: input.projectsHidden || input.collapsedProjectKeys.has(project.viewKey),
     }));
+    if (pinnedGroups.unpinnedUnownedWorkspaces.length === 0) {
+      return projectSections;
+    }
+    // The No project group sits above the projects, so its rows take the first numbers.
+    const noProjectSection = {
+      workspaces: pinnedGroups.unpinnedUnownedWorkspaces,
+      collapsed:
+        input.projectsHidden || input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
+    };
+    return [noProjectSection, ...projectSections];
   }
   return workspaceGroups.map((group) => ({
     workspaces: group.rows,
