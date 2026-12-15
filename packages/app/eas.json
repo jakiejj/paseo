@@ -46,6 +46,21 @@
       "env": {
         "APP_VARIANT": "rust"
       }
+    },
+    "nightly-ios": {
+      "extends": "production",
+      "environment": "production",
+      "env": {
+        "APP_VARIANT": "production",
+        "PASEO_IOS_NIGHTLY": "1"
+      }
+    },
+    "nightly-apk": {
+      "extends": "production-apk",
+      "environment": "production",
+      "env": {
+        "PASEO_ANDROID_NIGHTLY": "1"
+      }
     }
   },
   "submit": {

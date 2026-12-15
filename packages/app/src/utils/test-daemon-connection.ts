@@ -14,6 +14,7 @@ import {
   type RemoteHostConnection,
   type RemoteEtHostConnection,
 } from "@/types/host-connection";
+import { rustDesktopClientConfig } from "@/rust-host/initial-connection";
 import { appFrameCodecConfig } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
@@ -169,20 +170,6 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
-function resolveConnectionCredentials(
-  connection: HostConnection,
-  options:
-    | { password?: string; localCredential?: DaemonClientConfig["localCredential"] }
-    | undefined,
-): Pick<DaemonClientConfig, "password" | "localCredential"> {
-  if (connection.type === "remoteEt" && connection.nativeIdentity) return {};
-  const password = options?.password;
-  return {
-    ...(password ? { password } : {}),
-    ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
-  };
-}
-
 function optionalClientConfig(options: {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
@@ -201,7 +188,6 @@ export async function buildClientConfig(
     trace?: DaemonClientConfig["trace"];
     createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
     password?: string;
-    localCredential?: DaemonClientConfig["localCredential"];
   } = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
@@ -227,21 +213,20 @@ export async function buildClientConfig(
     webSocketFactory: createAppWebSocketFactory(),
     ...appFrameCodecConfig(),
     reconnect: { enabled: false },
-    ...resolveConnectionCredentials(connection, options),
+    password:
+      connection.type === "remoteEt" && connection.nativeIdentity ? undefined : options.password,
     ...optionalClientConfig(options),
     createPluginClientBundleStore: options.createPluginClientBundleStore,
-    ...((connection.type === "directSocket" || connection.type === "directPipe") &&
-    desktopTransportFactory
-      ? { transportFactory: desktopTransportFactory }
-      : {}),
   };
 
   if (connection.type === "directSocket" || connection.type === "directPipe") {
     return {
       ...base,
+      ...(desktopTransportFactory ? { transportFactory: desktopTransportFactory } : {}),
       url: deps.buildDesktopTransportUrl({
         transportType: connection.type === "directSocket" ? "socket" : "pipe",
         transportPath: connection.path,
+        ...(serverId ? { serverId } : {}),
       }),
     };
   }
@@ -259,6 +244,7 @@ export async function buildClientConfig(
   if (connection.type === "directTcp") {
     return {
       ...base,
+      ...rustDesktopClientConfig(connection),
       url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
     };
   }
@@ -380,7 +366,6 @@ interface ProbeOptions {
   serverId?: string;
   timeoutMs?: number;
   password?: string;
-  localCredential?: DaemonClientConfig["localCredential"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

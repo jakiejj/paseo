@@ -10,12 +10,16 @@ export function useGlobalWorkspaceFavoriteAction() {
   const selection = useActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? undefined;
   // The route carries an opaque workspace id; the RPC needs the descriptor id, so project it.
-  const descriptorId = useWorkspaceFields(
+  const descriptor = useWorkspaceFields(
     serverId ?? "",
     selection?.workspaceId ?? "",
-    (workspace) => workspace.id,
+    (workspace) => ({ id: workspace.id, favorite: workspace.favorite ?? false }),
   );
-  const favorite = useWorkspaceFavoriteAction(serverId, descriptorId ?? undefined);
+  const favorite = useWorkspaceFavoriteAction(
+    serverId,
+    descriptor?.id,
+    descriptor?.favorite ?? false,
+  );
   const toggle = favorite?.toggle;
 
   const handle = useCallback(() => {

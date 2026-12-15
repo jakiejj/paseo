@@ -1,9 +1,36 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { connectionFromListen } from "@/types/host-connection";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
-import { pageDaemonConnectionHint, pageDaemonDialEndpoint } from "./initial-connection";
+import {
+  pageDaemonConnectionHint,
+  pageDaemonDialEndpoint,
+  rustDesktopClientConfig,
+} from "./initial-connection";
 
 const page = { isRustAdapter: true, isWeb: true, isElectron: false, isDev: false };
+
+describe("rustDesktopClientConfig", () => {
+  it("asks RS desktop main again on reconnect and leaves owner IPC and routed hosts alone", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce("first").mockResolvedValueOnce("next");
+    const direct = { id: "tcp", type: "directTcp", endpoint: "localhost:7767" } as const;
+    expect(rustDesktopClientConfig(direct, false, invoke)).toEqual({});
+    expect(
+      rustDesktopClientConfig({ type: "routed", id: "r", originServerId: "origin" }, true, invoke),
+    ).toEqual({});
+    expect(
+      rustDesktopClientConfig(
+        { type: "directSocket", id: "ipc", path: "/tmp/owner.sock" },
+        true,
+        invoke,
+      ),
+    ).toEqual({});
+    const config = rustDesktopClientConfig(direct, true, invoke);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await config.localCredential?.()).toBe("first");
+    expect(await config.localCredential?.()).toBe("next");
+    expect(invoke).toHaveBeenCalledWith("desktop_local_credential", { listen: direct.endpoint });
+  });
+});
 
 describe("pageDaemonConnectionHint", () => {
   it("connects a Rust-adapter web bundle to the host that served it", () => {

@@ -71,7 +71,11 @@ import { HostConfirmations, type HostConfirmationRequest } from "./host-confirma
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { getIsElectron, isDev, isWeb } from "@/constants/platform";
 import { isRustDaemonAdapterBuild } from "@/rust-host/client";
-import { pageDaemonConnectionHint, pageDaemonDialEndpoint } from "@/rust-host/initial-connection";
+import {
+  pageDaemonConnectionHint,
+  pageDaemonDialEndpoint,
+  rustDesktopClientConfig,
+} from "@/rust-host/initial-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { acquireProbeSlot, isLimitExceededError, limitRetryDelayMs } from "./host-probe-limits";
 
@@ -90,7 +94,6 @@ import {
   createDesktopDaemonTransportFactory,
   desktopTargetForRemoteHost,
 } from "@/desktop/daemon/desktop-daemon-transport";
-import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
   useSessionStore,
@@ -766,8 +769,6 @@ function createDefaultDeps(
         ...((connection.type !== "remoteEt" || !connection.nativeIdentity) && host.password
           ? { password: host.password }
           : {}),
-        localCredential: () =>
-          readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
         const origin = resolveOrigin(connection.originServerId);
@@ -785,6 +786,7 @@ function createDefaultDeps(
           url: buildDesktopDaemonTransportUrl({
             transportType: connection.type === "directSocket" ? "socket" : "pipe",
             transportPath: connection.path,
+            ...(host.serverId ? { serverId: host.serverId } : {}),
           }),
         });
       }
@@ -818,6 +820,7 @@ function createDefaultDeps(
         ...base,
         ...webSocketConfig,
         ...networkClientConfig(connection, host.serverId),
+        ...rustDesktopClientConfig(connection),
       });
     },
     connectToDaemon: async ({ host, connection, timeoutMs }) => {
@@ -855,8 +858,6 @@ function createDefaultDeps(
       return connectToDaemon(dialConnection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(host.password ? { password: host.password } : {}),
-        localCredential: () =>
-          readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         capabilities: appCapabilities,
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
@@ -2992,6 +2993,7 @@ export class HostRuntimeStore {
     listenAddress: string;
     serverId: string;
     hostname: string | null;
+    prefer?: boolean;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -3006,6 +3008,7 @@ export class HostRuntimeStore {
       serverId,
       label: input.hostname ?? undefined,
       connection,
+      preferConnection: input.prefer,
     });
   }
 
@@ -3185,6 +3188,7 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     connection: HostConnection;
+    preferConnection?: boolean;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
@@ -3194,6 +3198,7 @@ export class HostRuntimeStore {
       serverId: input.serverId,
       label: input.label,
       connection: input.connection,
+      preferConnection: input.preferConnection,
       password: input.password,
       now,
     });

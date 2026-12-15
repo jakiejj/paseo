@@ -15,6 +15,13 @@ const permissionId = randomUUID();
 rl.on("line", (s) => {
   const x = JSON.parse(s);
   if (x.type === "control_request") {
+    if (x.request.subtype === "initialize" && x.request.sdkMcpServers?.includes("paseo")) {
+      // Both the direct TS provider and the packaged RS worker run a private copy of this CLI.
+      require("node:fs").writeFileSync(
+        `${__filename}.${value("--resume") ? "resume" : "new"}.sdk`,
+        "paseo",
+      );
+    }
     send({
       type: "control_response",
       response: {

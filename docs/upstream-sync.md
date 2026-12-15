@@ -23,7 +23,7 @@ Bakery's GitHub token has the `workflow` scope, which pushing a merge that touch
 
 1. Fetch both heads and record their exact commit IDs. Check the last run for unfinished
    work. If another run is active, coordinate before updating the ledger or publishing.
-2. [Inventory the range](#review-before-a-big-merge) and preview the merge. From the fork
+2. [Inventory the range](#merge-decisions) and preview the merge. From the fork
    revision, run `scripts/upstream-triage.sh <fork-head> <upstream-head> --dry-run`.
    Review the incoming behavior before publishing. If a design decision blocks the merge,
    record the proposed range separately and continue with independent backlog work on
@@ -78,21 +78,27 @@ even when a newer group is blocked. Use the original parent revisions if main ha
    Include open items from earlier runs in the next review. When a field bug escapes, add
    its sanitized reproduction to the same check so future syncs exercise it.
 
-## Review before a big merge
+## Merge decisions
 
-After every fetch that brings new upstream commits, inventory them before you resolve anything. Group the commits by feature, not by commit: user-visible features, fixes, protocol changes, and TS daemon changes that need an RS decision. For each group, say whether it touches an area the fork changed. `git log --oneline fork/main..origin/main` lists the range; `git diff --stat fork/main...origin/main -- <area>` sizes a group.
+Integrate upstream behavior and preserve the fork's features. The daily agent can resolve
+and publish compatible changes after verification, regardless of the number of conflicts.
+Inventory the range by observable behavior and compare both sides before resolving.
+Use `git log --oneline fork/main..origin/main` and `git diff --stat fork/main...origin/main -- <area>`.
 
-Then try the merge without committing to it (`jj new main@fork main@origin`, or `scripts/upstream-sync.sh --dry-run`) and list the conflicted files.
+These combinations have standing approval. Exercise both sides of each affected row.
 
-A merge is big when any of these hold:
+| Adopt from upstream                         | Preserve in the fork                              |
+| ------------------------------------------- | ------------------------------------------------- |
+| Sidebar grouping and rendering improvements | Favorites, Recent, From agents and project groups |
+| Private local daemon transport              | RS remote host routing and reconnection           |
+| Claude SDK in-process MCP tools             | RS background-work tracking and safe shutdown     |
+| Compact attachments at every width          | Quoted replies and dictation                      |
+| Mobile release changes                      | iFirst signing, renewal and deployment            |
 
-- Upstream redesigned something the fork also changed, so a resolution has to pick one design or combine them. The sidebar in December was one: upstream's Pinned / Workspaces / Archived sections against the fork's Favorites → Recent → by project.
-- A fork feature would be dropped or rewritten to fit upstream's new structure.
-- More than about ten conflicted files in one area.
-
-For a big merge, stop before resolving. Send the user the inventory, the conflicted files grouped by area, and for each design conflict the choices and the one you recommend. Resolve after they decide. Small conflicts (imports, adjacent additions, renamed props) need no review: resolve them, run the checks and push.
-
-Keep the decision request with the proposed range. A later run must check for an answer before resolving the same design conflict.
+Escalate only if satisfying one requirement would break another. Record the exact range,
+the incompatible behaviors, the options and your recommendation. Check prior decisions
+before asking again. Leave the conflicting change unpublished and continue independent work.
+A failing check needs investigation even when the design is approved.
 
 ## Push races
 
@@ -164,7 +170,7 @@ jj new main@fork main@origin -m "Merge upstream getpaseo/paseo main into the for
 jj st
 ```
 
-Stop for [design review](#review-before-a-big-merge) where required. After the
+Apply the [merge decisions](#merge-decisions). After the
 [daily checks](#daily-run), inspect `jj st` and `jj diff` and publish the reviewed change
 by ID with `jj bookmark set main -r <change-id>` and `jj git push --remote fork -b main`.
 Keep unpublished work identifiable for the next run. Clean up only your own disposable clone

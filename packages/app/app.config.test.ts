@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Load the copies the Expo CLI uses for prebuild, not older hoisted ones.
 const requireFromExpo = createRequire(require.resolve("expo/package.json"));
@@ -248,6 +248,27 @@ describe("Android Bold text opt-out", () => {
     // Expo records function plugins by name.
     expect(exp.plugins).toContain("withAndroidIgnoreBoldText");
   }, 30_000);
+});
+
+describe("RS iOS slot builds", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["A", "sh.paseo.rs"],
+    ["B", "sh.paseo.rs.b"],
+  ])("keeps slot %s and its CI build number separate from Nightly", (slot, bundleIdentifier) => {
+    vi.stubEnv("APP_VARIANT", "rust");
+    vi.stubEnv("PASEO_RS_SLOT", slot);
+    vi.stubEnv("PASEO_RS_IOS_BUILD_NUMBER", "19003058");
+    vi.stubEnv("PASEO_ANDROID_NIGHTLY", undefined);
+    vi.stubEnv("PASEO_IOS_NIGHTLY", undefined);
+    const config = require("./app.config.js")();
+    expect(config.ios).toMatchObject({ bundleIdentifier, buildNumber: "19003058" });
+    expect(config.scheme).toBe("paseo-rs");
+    expect(config.extra.nightlyVersion).toBeUndefined();
+  });
 });
 
 describe("app icons", () => {

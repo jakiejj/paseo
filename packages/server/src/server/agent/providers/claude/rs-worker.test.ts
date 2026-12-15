@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { chmod, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -12,7 +16,7 @@ import type { ClaudeOptions } from "./query.js";
 import { ClaudeWorker } from "./rs-worker.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
 
-async function open(resume?: string) {
+async function open(resume?: string, native?: { url: string; version: string; custom?: boolean }) {
   const frames: Record<string, unknown>[] = [];
   const output = new PassThrough({ objectMode: true });
   const close = vi.fn(() => output.end());
@@ -38,7 +42,7 @@ async function open(resume?: string) {
   const client = new ClaudeAgentClient({
     logger: createTestLogger(),
     resolveBinary: async () => "/test/claude",
-    resolveVersion: async () => "2.1.346",
+    resolveVersion: async () => native?.version ?? "2.1.346",
     queryFactory: ({ prompt, options }) => {
       launch = options;
       if (typeof prompt === "string") throw new Error("Expected stream");
@@ -68,9 +72,11 @@ async function open(resume?: string) {
         {
           name: "paseo",
           type: "http",
-          url: "http://localhost/mcp",
+          url: native?.url ?? "http://localhost/mcp",
+          paseoBuiltin: !!native,
           headers: [{ name: "X-Test", value: "example" }],
         },
+        ...(native?.custom ? [{ name: "paseo", command: "custom" }] : []),
         { name: "example", command: "fake", args: ["arg"], env: [{ name: "A", value: "B" }] },
       ],
     },
@@ -125,6 +131,64 @@ async function open(resume?: string) {
     interrupt,
   };
 }
+
+test("keeps built-in SDK tools on old Claude during resume for RS parity", async () => {
+  const requests: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, params, id } = JSON.parse(body);
+    requests.push([method, req.headers["x-test"], params]);
+    const result =
+      method === "tools/list"
+        ? { tools: [{ name: "agent_list", inputSchema: { type: "object", properties: {} } }] }
+        : { content: [{ type: "text", text: "ok" }], structuredContent: { count: 1 } };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => {
+    server.close();
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No test listener");
+  const { launch, worker, finish } = await open(randomUUID(), {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    version: "2.1.325",
+  });
+  expect(launch.mcpServersDelivery).toBeUndefined();
+  expect(Object.keys(launch.mcpServers ?? {})).toEqual(["paseo"]);
+  const native = launch.mcpServers?.paseo;
+  if (native?.type !== "sdk" || !("instance" in native)) throw new Error("Expected native MCP");
+  const client = new Client({ name: "test", version: "1" });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await native.instance.connect(remote);
+  await client.connect(local);
+  expect((await client.listTools()).tools[0]?.name).toBe("agent_list");
+  expect(await client.callTool({ name: "agent_list", arguments: {} })).toMatchObject({
+    structuredContent: { count: 1 },
+  });
+  expect(requests).toEqual([
+    ["tools/list", "example", expect.anything()],
+    ["tools/call", "example", expect.objectContaining({ name: "agent_list", arguments: {} })],
+  ]);
+  const close = vi.spyOn(native.instance, "close");
+  await finish();
+  await worker.close();
+  expect(close).toHaveBeenCalled();
+  await client.close();
+});
+
+test("custom paseo overrides built-in tools for RS parity", async () => {
+  const { launch, finish } = await open(undefined, {
+    url: "http://localhost/mcp",
+    version: "2.1.346",
+    custom: true,
+  });
+  expect(launch.mcpServers?.paseo).toMatchObject({ type: "stdio", command: "custom" });
+  await finish();
+});
 
 test("Claude worker reserves the native ID, carries MCP config and routes approval replies during a prompt", async () => {
   const { sessionId, frames, launch, worker, finish, close } = await open();
@@ -412,7 +476,17 @@ test("records Claude interrupted approval and in-flight resume for RS parity", a
       await session.close();
     }
   };
-  await run(await client.createSession(config, undefined, { freshSessionId: sessionId }), false);
-  await run(await client.resumeSession({ provider: "claude", sessionId }, config), true);
+  const context = {
+    paseoTools: {
+      tools: new Map(),
+      getTool: () => undefined,
+      executeTool: async () => ({ content: [] }),
+    },
+  };
+  await run(await client.createSession(config, context, { freshSessionId: sessionId }), false);
+  await run(await client.resumeSession({ provider: "claude", sessionId }, config, context), true);
+  for (const phase of ["new", "resume"]) {
+    expect(await readFile(`${binary}.${phase}.sdk`, "utf8")).toBe("paseo");
+  }
   await expect(rows.join("\n") + "\n").toMatchFileSnapshot(fixtures + "claude-resume.jsonl");
 }, 20000);

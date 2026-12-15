@@ -18,8 +18,8 @@ vi.mock("@/rust-v2/favorite", () => ({
   useWorkspaceFavoriteAction: () => null,
 }));
 
-import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
-import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
+import { SidebarModelProvider, useSidebarDisplayModel } from "@/components/sidebar/workspaces";
+import { SidebarWorkspaceList } from "@/components/sidebar/workspaces";
 import { SidebarWorkspacesFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
@@ -111,25 +111,9 @@ function setHosts(hosts: HostProfile[]) {
 let projectAliases: ReadonlyMap<string, readonly string[]> = new Map();
 
 function ModelList() {
-  const model = useSidebarListModel();
-  projectAliases = new Map(model.projects.map((p) => [p.projectName, p.aliases]));
-  return (
-    <SidebarWorkspaceList
-      workspaceGroups={model.workspaceGroups}
-      projectIconTargets={model.projectIconTargets}
-      pinnedGroups={model.pinnedGroups}
-      sections={model.sections}
-      projects={model.projects}
-      unownedWorkspaces={model.unownedWorkspaces}
-      hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
-      hasActiveProjectFilter={false}
-      entriesStore={model.entriesStore}
-      collapsedProjectKeys={model.collapsedProjectKeys}
-      onToggleProjectCollapsed={model.toggleProjectCollapsed}
-      shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
-      groupMode={model.groupMode}
-    />
-  );
+  const model = useSidebarDisplayModel();
+  projectAliases = new Map(model.allProjects.map((p) => [p.projectName, p.aliases]));
+  return <SidebarWorkspaceList />;
 }
 
 type Section = "favorites" | "recent" | "projects";

@@ -129,6 +129,7 @@ export interface SidebarWorkspaceMenuProps {
   workspaceKey: string;
   serverId?: string;
   workspaceId?: string;
+  favorite?: boolean;
   workspaceLabels?: readonly string[];
   onCopyPath?: () => void;
   onCopyBranchName?: () => void;
@@ -179,6 +180,7 @@ function SidebarWorkspaceMenuItems({
   workspaceKey,
   serverId,
   workspaceId,
+  favorite = false,
   onCopyPath,
   onCopyBranchName,
   onRename,
@@ -195,7 +197,7 @@ function SidebarWorkspaceMenuItems({
   openInFileManagerPath,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
-  const favoriteAction = useWorkspaceFavoriteAction(serverId, workspaceId);
+  const favoriteAction = useWorkspaceFavoriteAction(serverId, workspaceId, favorite);
   const archiveTrailing = useMemo(
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
     [archiveShortcutKeys],
@@ -325,6 +327,7 @@ export function SidebarWorkspaceMenu({
   workspaceKey,
   serverId,
   workspaceId,
+  favorite,
   workspaceLabels,
   onCopyPath,
   onCopyBranchName,
@@ -372,6 +375,7 @@ export function SidebarWorkspaceMenu({
           workspaceKey={workspaceKey}
           serverId={serverId}
           workspaceId={workspaceId}
+          favorite={favorite}
           workspaceLabels={workspaceLabels}
           onCopyPath={onCopyPath}
           onCopyBranchName={onCopyBranchName}
@@ -522,6 +526,7 @@ export function SidebarWorkspaceContextMenu({
             workspaceKey={workspaceKey}
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
+            favorite={workspace.favorite}
             workspaceLabels={workspace.labels ?? []}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}

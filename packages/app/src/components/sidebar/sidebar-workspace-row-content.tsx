@@ -756,6 +756,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   workspaceKey,
   onArchiveButtonPress,
   showFavoriteButton = false,
+  favorite = false,
   serverId,
   workspaceId,
   showArchiveIndicator = false,
@@ -773,6 +774,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   onArchiveButtonPress?: () => void;
   /** Puts the row's star first among the hover actions; the scrim widens to cover it too. */
   showFavoriteButton?: boolean;
+  favorite?: boolean;
   serverId?: string;
   workspaceId?: string;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
@@ -829,6 +831,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
             workspaceKey={workspaceKey}
             serverId={serverId}
             workspaceId={workspaceId}
+            favorite={favorite}
             hovered
           />
         ) : null}

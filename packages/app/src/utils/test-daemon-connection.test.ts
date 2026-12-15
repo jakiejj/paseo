@@ -267,6 +267,21 @@ describe("test-daemon-connection connectToDaemon", () => {
     await client.close();
   });
 
+  it("keeps the saved daemon identity when probing a rotated owner pipe", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const path = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const result = await connectToDaemon(
+      { id: "pipe:" + path, type: "directPipe", path },
+      { serverId: "srv_probe_test" },
+      probe.deps,
+    );
+    await result.client.close();
+
+    const url = new URL(probe.createdConfigs()[0].url);
+    expect(url.searchParams.get("serverId")).toBe("srv_probe_test");
+    expect(url.searchParams.get("path")).toBe(path);
+  });
+
   it("encodes the local socket target into the client config", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const result = await connectToDaemon(

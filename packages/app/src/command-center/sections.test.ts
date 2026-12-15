@@ -159,6 +159,8 @@ function listed(
     archivedAgentsExpanded?: boolean;
     /** Timeline hits the hosts returned for the query. */
     messages?: readonly CommandCenterTimelineResult[];
+    /** Workspace IDs this device visited on `server`, most recent first. */
+    visitedIds?: readonly string[];
   } = {},
 ) {
   const sections = buildCommandCenterSections({
@@ -166,6 +168,7 @@ function listed(
     sublist: options.sublist ?? null,
     query,
     rankWorkspaces: createWorkspaceRanker(),
+    visitOrder: (options.visitedIds ?? []).map((id) => ({ serverId: "server", workspaceId: id })),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
     archived: (options.archived ?? (query ? archived : [])).map(placed),
     archivedPreview: options.archivedPreview ?? [],
@@ -228,6 +231,21 @@ describe("command center tabs", () => {
       "workspace:server:onboarding",
       "workspace:server:docs",
       "workspace:server:search",
+    ]);
+  });
+
+  it("Workspaces lists visited workspaces first in visit order, then the rest by status recency", () => {
+    expect(
+      listed("workspaces", "", {
+        visitedIds: ["search", "payments"],
+      }),
+    ).toEqual([
+      "# Workspaces",
+      "workspace:server:search",
+      "workspace:server:payments",
+      "workspace:server:current",
+      "workspace:server:onboarding",
+      "workspace:server:docs",
     ]);
   });
 
@@ -433,6 +451,19 @@ describe("command center archived previews", () => {
     ]);
   });
 
+  it("All's Recent follows this device's visit order, then status recency, and leaves out the open workspace", () => {
+    const rows = listed("all", "", {
+      visitedIds: ["current", "search", "docs"],
+    });
+    expect(rows.slice(0, 5)).toEqual([
+      "# Recent workspaces",
+      "workspace:server:search",
+      "workspace:server:docs",
+      "workspace:server:payments",
+      "# workspace",
+    ]);
+  });
+
   it("a query lists what the search placed and no preview", () => {
     const rows = listed("all", "billing", { archivedPreview: archivedHead(9) });
     expect(rows).not.toContain("# Recently archived");
@@ -447,6 +478,7 @@ describe("command center archived previews", () => {
         sublist: null,
         query: "",
         rankWorkspaces: createWorkspaceRanker(),
+        visitOrder: [],
         workspaces,
         archived: [],
         archivedPreview: archivedHead(9),
@@ -609,6 +641,7 @@ describe("command center archived tab", () => {
         sublist: null,
         query: "",
         rankWorkspaces: createWorkspaceRanker(),
+        visitOrder: [],
         workspaces: [],
         archived: [archivedAgent("a1", "Audit invoices"), ...archivedWorkspaces].map(placed),
         archivedPreview: [],

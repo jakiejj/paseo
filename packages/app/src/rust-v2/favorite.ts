@@ -2,7 +2,6 @@
 // daemon), else the current state and a toggle that writes it to the daemon.
 
 import { useCallback, useMemo } from "react";
-import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useSetFavorite } from "./hooks";
 import { useRustSource } from "./source";
 
@@ -14,11 +13,9 @@ export interface WorkspaceFavoriteAction {
 export function useWorkspaceFavoriteAction(
   serverId: string | undefined,
   workspaceId: string | undefined,
+  isFavorite: boolean,
 ): WorkspaceFavoriteAction | null {
   const source = useRustSource(serverId);
-  const isFavorite =
-    useWorkspaceFields(serverId ?? "", workspaceId ?? "", (workspace) => workspace.favorite) ??
-    false;
   const { mutate } = useSetFavorite(source, workspaceId ?? "");
   const toggle = useCallback(() => mutate(!isFavorite), [mutate, isFavorite]);
   return useMemo(

@@ -14,7 +14,7 @@ import {
   type CommandCenterWorkspaceResult,
 } from "./results";
 import type { CommandCenterTab } from "./tabs";
-import type { WorkspaceRanker } from "./workspace-search";
+import type { WorkspaceRanker, WorkspaceVisitOrder } from "./workspace-search";
 
 /**
  * How many workspaces All leads with before anything is typed. Background workspaces are left
@@ -45,6 +45,8 @@ export interface CommandCenterSectionsInput {
   sublist?: CommandCenterSublist | null;
   query: string;
   rankWorkspaces: WorkspaceRanker;
+  /** The workspaces this device visited, most recent first. Orders Recent and Workspaces. */
+  visitOrder: WorkspaceVisitOrder;
   workspaces: readonly CommandCenterWorkspaceResult[];
   /**
    * The archived rows the search placed, in place order. All and Workspaces list them after
@@ -82,7 +84,7 @@ export interface CommandCenterSectionsInput {
 
 function recentWorkspacesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
   const recent = input
-    .rankWorkspaces(input.workspaces, "")
+    .rankWorkspaces({ workspaces: input.workspaces, query: "", visitOrder: input.visitOrder })
     .filter((workspace) => workspace.id !== input.currentWorkspaceId && !workspace.background)
     .slice(0, RECENT_WORKSPACE_LIMIT);
   return {
@@ -105,7 +107,11 @@ function workspacesSection(input: CommandCenterSectionsInput): CommandCenterResu
     band: PINNED_SECTION_BAND,
     rank: 2,
     title: input.titles.workspaces,
-    results: input.rankWorkspaces(listed, input.query),
+    results: input.rankWorkspaces({
+      workspaces: listed,
+      query: input.query,
+      visitOrder: input.visitOrder,
+    }),
   };
 }
 

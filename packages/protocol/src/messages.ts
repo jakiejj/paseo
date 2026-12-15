@@ -55,6 +55,10 @@ import {
   McpServerAccessChangedSchema,
   McpServerAccessListRequestSchema,
   McpServerAccessListResponseSchema,
+  McpServerApprovalCodesCreateRequestSchema,
+  McpServerApprovalCodesCreateResponseSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalsDecideResponseSchema,
   McpServerConfigureRequestSchema,
   McpServerConfigureResponseSchema,
   McpServerCredentialsRevokeRequestSchema,
@@ -3616,6 +3620,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   McpServerAccessListRequestSchema,
   McpServerTokensCreateRequestSchema,
   McpServerCredentialsRevokeRequestSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalCodesCreateRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -7536,6 +7542,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   McpServerAccessChangedSchema,
   McpServerTokensCreateResponseSchema,
   McpServerCredentialsRevokeResponseSchema,
+  McpServerApprovalsDecideResponseSchema,
+  McpServerApprovalCodesCreateResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,

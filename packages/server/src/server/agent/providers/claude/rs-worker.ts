@@ -12,6 +12,7 @@ import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
 import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
+import { createWorkerPaseoServer } from "./rs-worker-mcp.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
 
@@ -24,7 +25,13 @@ const openParams = z.object({
   mcpServers: z
     .array(
       z.union([
-        z.object({ name: z.string(), type: z.literal("http"), url: z.string(), headers: pairs }),
+        z.object({
+          name: z.string(),
+          type: z.literal("http"),
+          url: z.string(),
+          headers: pairs,
+          paseoBuiltin: z.boolean().optional(),
+        }),
         z.object({
           name: z.string(),
           type: z.literal("stdio").optional(),
@@ -321,12 +328,22 @@ export class ClaudeWorker {
     if (method === "session/new" || method === "session/load") {
       if (this.opening || this.live) throw new Error("Claude session already open");
       const { cwd, mcpServers } = openParams.parse(params);
-      const servers: Record<string, McpServerConfig> = Object.fromEntries(
-        mcpServers.map(({ name, ...server }) => [
-          name,
-          server.type === "http" ? server : { ...server, type: "stdio" as const },
-        ]),
-      );
+      const external: [string, McpServerConfig][] = [];
+      let builtin: (() => ReturnType<typeof createWorkerPaseoServer>) | undefined;
+      for (const server of mcpServers) {
+        if (server.type === "http") {
+          const { name, url, headers, paseoBuiltin } = server;
+          if (name === "paseo" && paseoBuiltin) {
+            builtin = () => createWorkerPaseoServer({ url, headers });
+          } else {
+            external.push([name, { type: "http", url, headers }]);
+          }
+        } else {
+          const { name, ...stdio } = server;
+          external.push([name, { ...stdio, type: "stdio" }]);
+        }
+      }
+      const servers = Object.fromEntries(external);
       const config = { provider: "claude", cwd, mcpServers: servers };
       const resuming = method === "session/load";
       const id = resuming ? value.parse(params.sessionId) : randomUUID();
@@ -341,11 +358,13 @@ export class ClaudeWorker {
             },
           });
         });
+        const context = {
+          runtimeSafety,
+          createWorkerPaseoServer: servers.paseo ? undefined : builtin,
+        };
         const session = resuming
-          ? await this.client.resumeSession({ provider: "claude", sessionId: id }, config, {
-              runtimeSafety,
-            })
-          : await this.client.createSession(config, { runtimeSafety }, { freshSessionId: id });
+          ? await this.client.resumeSession({ provider: "claude", sessionId: id }, config, context)
+          : await this.client.createSession(config, context, { freshSessionId: id });
         const worker = new WorkerSession(id, session, this.send);
         try {
           if (this.closed) throw new Error("Worker closed");

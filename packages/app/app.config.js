@@ -14,59 +14,20 @@ const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
 const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.plugin");
 const withAndroidSavedState = require("./modules/paseo-saved-state/app.plugin");
 const { getAppConfigVersion } = require("./native-release-version");
-const appVariant = process.env.APP_VARIANT ?? "production";
-const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
-const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
-const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
-const rsSlot = process.env.PASEO_RS_SLOT?.toUpperCase();
-if (appVariant === "rust" && rsSlot && rsSlot !== "A" && rsSlot !== "B") {
-  throw new Error(`PASEO_RS_SLOT must be A or B, got ${rsSlot}`);
+
+function readTrimmedEnv(key) {
+  const value = process.env[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
-const buildProfile = isFdroidBuild
-  ? {
-      androidPermissions: [
-        "RECORD_AUDIO",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-      ],
-      cameraPlugins: [],
-      fdroidPlugins: [withFdroidAutolinking],
-      notificationPlugins: [],
-    }
-  : {
-      androidPermissions: [
-        "RECORD_AUDIO",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "CAMERA",
-        "android.permission.CAMERA",
-      ],
-      cameraPlugins: [
-        [
-          "expo-camera",
-          {
-            cameraPermission:
-              "Allow $(PRODUCT_NAME) to access your camera to scan pairing QR codes.",
-          },
-        ],
-      ],
-      fdroidPlugins: [],
-      notificationPlugins: [
-        [
-          "expo-notifications",
-          {
-            icon: "./assets/images/notification-icon.png",
-            color: "#20744A",
-          },
-        ],
-      ],
-    };
-
 function resolveSecretFile(params) {
-  const fromEnv = process.env[params.envKey];
-  if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
-    return fromEnv.trim();
+  const fromEnv = readTrimmedEnv(params.envKey);
+  if (fromEnv) {
+    return fromEnv;
   }
 
   const fallbackAbsolutePath = path.resolve(__dirname, params.fallbackRelativePath);
@@ -77,58 +38,152 @@ function resolveSecretFile(params) {
   return undefined;
 }
 
-const variants = {
-  production: {
-    name: "Paseo",
-    packageId: "sh.paseo",
-    googleServicesFile: resolveSecretFile({
-      envKey: "GOOGLE_SERVICES_FILE_PROD",
-      fallbackRelativePath: "./.secrets/google-services.prod.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "GOOGLE_SERVICE_INFO_PLIST_PROD",
-      fallbackRelativePath: "./.secrets/GoogleService-Info.prod.plist",
-    }),
-  },
-  // The app against the Rust daemon (rust/). Its own ID and URL scheme so it installs next to
-  // Paseo, and no Firebase: the Rust daemon sends notifications through ntfy. Metro swaps in the
-  // Rust adapter for this variant (metro.config.cjs).
-  rust: {
-    name: rsSlot ? `Paseo RS ${rsSlot}` : "Paseo RS",
-    packageId: rsSlot === "B" ? "sh.paseo.rs.b" : "sh.paseo.rs",
-    scheme: "paseo-rs",
-  },
-  development: {
-    name: "Paseo Debug",
-    packageId: "sh.paseo.debug",
-    googleServicesFile: resolveSecretFile({
-      envKey: "GOOGLE_SERVICES_FILE_DEBUG",
-      fallbackRelativePath: "./.secrets/google-services.debug.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "GOOGLE_SERVICE_INFO_PLIST_DEBUG",
-      fallbackRelativePath: "./.secrets/GoogleService-Info.debug.plist",
-    }),
-  },
-};
+function resolveBuildProfile(isFdroidBuild) {
+  if (isFdroidBuild) {
+    return {
+      androidPermissions: [
+        "RECORD_AUDIO",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+      ],
+      cameraPlugins: [],
+      fdroidPlugins: [withFdroidAutolinking],
+      notificationPlugins: [],
+    };
+  }
 
-const variant = variants[appVariant] ?? variants.production;
-// FORK(rs-icon): the Rust build's icon directory. Upstream builds keep the black icon.
-const iconDir = appVariant === "rust" ? "./assets/images/rs" : "./assets/images";
-// FORK(rs-ios-build-number): device CI reserves a number for each unsigned slot build.
-const rsIosBuildNumber = appVariant === "rust" ? process.env.PASEO_RS_IOS_BUILD_NUMBER : undefined;
-if (rsIosBuildNumber !== undefined && !/^[1-9][0-9]{0,8}$/.test(rsIosBuildNumber)) {
-  throw new Error("PASEO_RS_IOS_BUILD_NUMBER must be a positive integer of at most nine digits");
+  return {
+    androidPermissions: [
+      "RECORD_AUDIO",
+      "android.permission.RECORD_AUDIO",
+      "android.permission.MODIFY_AUDIO_SETTINGS",
+      "CAMERA",
+      "android.permission.CAMERA",
+    ],
+    cameraPlugins: [
+      [
+        "expo-camera",
+        {
+          cameraPermission: "Allow $(PRODUCT_NAME) to access your camera to scan pairing QR codes.",
+        },
+      ],
+    ],
+    fdroidPlugins: [],
+    notificationPlugins: [
+      [
+        "expo-notifications",
+        {
+          icon: "./assets/images/notification-icon.png",
+          color: "#20744A",
+        },
+      ],
+    ],
+  };
+}
+
+function resolveVariant(appVariant, isAndroidNightly, rsSlot) {
+  if (isAndroidNightly) {
+    return {
+      name: "Paseo Nightly",
+      packageId: "sh.paseo.nightly",
+      googleServicesFile: resolveSecretFile({
+        envKey: "GOOGLE_SERVICES_FILE_NIGHTLY",
+        fallbackRelativePath: "./.secrets/google-services.nightly.json",
+      }),
+      googleServiceInfoPlist: undefined,
+    };
+  }
+
+  const variants = {
+    // The app against the Rust daemon (rust/). Its own ID and URL scheme so it installs next to
+    // Paseo, and no Firebase: the Rust daemon sends notifications through ntfy. Metro swaps in the
+    // Rust adapter for this variant (metro.config.cjs).
+    rust: {
+      name: rsSlot ? `Paseo RS ${rsSlot}` : "Paseo RS",
+      packageId: rsSlot === "B" ? "sh.paseo.rs.b" : "sh.paseo.rs",
+      scheme: "paseo-rs",
+    },
+
+    production: {
+      name: "Paseo",
+      packageId: "sh.paseo",
+      googleServicesFile: resolveSecretFile({
+        envKey: "GOOGLE_SERVICES_FILE_PROD",
+        fallbackRelativePath: "./.secrets/google-services.prod.json",
+      }),
+      googleServiceInfoPlist: resolveSecretFile({
+        envKey: "GOOGLE_SERVICE_INFO_PLIST_PROD",
+        fallbackRelativePath: "./.secrets/GoogleService-Info.prod.plist",
+      }),
+    },
+    development: {
+      name: "Paseo Debug",
+      packageId: "sh.paseo.debug",
+      googleServicesFile: resolveSecretFile({
+        envKey: "GOOGLE_SERVICES_FILE_DEBUG",
+        fallbackRelativePath: "./.secrets/google-services.debug.json",
+      }),
+      googleServiceInfoPlist: resolveSecretFile({
+        envKey: "GOOGLE_SERVICE_INFO_PLIST_DEBUG",
+        fallbackRelativePath: "./.secrets/GoogleService-Info.debug.plist",
+      }),
+    },
+  };
+
+  return variants[appVariant] ?? variants.production;
 }
 
 function iosBuildNumberConfig(slotBuildNumber, appConfigVersion) {
   if (slotBuildNumber !== undefined) return { buildNumber: slotBuildNumber };
-  if (appConfigVersion.native) return { buildNumber: appConfigVersion.native.iosBuildNumber };
+  if (appConfigVersion.native?.iosBuildNumber)
+    return { buildNumber: appConfigVersion.native.iosBuildNumber };
   return {};
 }
 
+function rsBuildSettings(appVariant) {
+  const rsSlot = process.env.PASEO_RS_SLOT?.toUpperCase();
+  if (appVariant === "rust" && rsSlot && rsSlot !== "A" && rsSlot !== "B") {
+    throw new Error(`PASEO_RS_SLOT must be A or B, got ${rsSlot}`);
+  }
+  // FORK(rs-icon): the Rust build's icon directory. Upstream builds keep the black icon.
+  const iconDir = appVariant === "rust" ? "./assets/images/rs" : "./assets/images";
+  // FORK(rs-ios-build-number): device CI reserves a number for each unsigned slot build.
+  const rsIosBuildNumber =
+    appVariant === "rust" ? process.env.PASEO_RS_IOS_BUILD_NUMBER : undefined;
+  if (rsIosBuildNumber !== undefined && !/^[1-9][0-9]{0,8}$/.test(rsIosBuildNumber)) {
+    throw new Error("PASEO_RS_IOS_BUILD_NUMBER must be a positive integer of at most nine digits");
+  }
+
+  return { rsSlot, iconDir, rsIosBuildNumber };
+}
+
+function resolveMobileVersion(config) {
+  const isIosNightly = process.env.PASEO_IOS_NIGHTLY === "1";
+  const isAndroidNightly = process.env.PASEO_ANDROID_NIGHTLY === "1";
+  const isMobileNightly = isIosNightly || isAndroidNightly;
+
+  const nightlyVersionInput = isMobileNightly
+    ? (readTrimmedEnv("PASEO_NIGHTLY_VERSION") ?? config?.version ?? pkg.version)
+    : (config?.version ?? pkg.version);
+  const appConfigVersion = getAppConfigVersion(nightlyVersionInput, {
+    iosNightly: isIosNightly,
+    androidNightly: isAndroidNightly,
+  });
+
+  return { appConfigVersion, isAndroidNightly };
+}
+
 module.exports = ({ config } = {}) => {
-  const appConfigVersion = getAppConfigVersion(config?.version ?? pkg.version);
+  const appVariant = process.env.APP_VARIANT ?? "production";
+  const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
+  const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
+  const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
+  const { rsSlot, iconDir, rsIosBuildNumber } = rsBuildSettings(appVariant);
+  const { appConfigVersion, isAndroidNightly } = resolveMobileVersion(config);
+  const nightlyCommit = readTrimmedEnv("PASEO_NIGHTLY_COMMIT");
+
+  const buildProfile = resolveBuildProfile(isFdroidBuild);
+  const variant = resolveVariant(appVariant, isAndroidNightly, rsSlot);
   return {
     name: variant.name,
     slug: "voice-mobile",
@@ -168,7 +223,7 @@ module.exports = ({ config } = {}) => {
       usesCleartextTraffic: true,
       permissions: buildProfile.androidPermissions,
       package: variant.packageId,
-      ...(appConfigVersion.native
+      ...(appConfigVersion.native?.androidVersionCode != null
         ? { versionCode: appConfigVersion.native.androidVersionCode }
         : {}),
       ...(variant.googleServicesFile ? { googleServicesFile: variant.googleServicesFile } : {}),
@@ -241,6 +296,10 @@ module.exports = ({ config } = {}) => {
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
+      ...(appConfigVersion.nightlyVersion
+        ? { nightlyVersion: appConfigVersion.nightlyVersion }
+        : {}),
+      ...(nightlyCommit ? { nightlyCommit } : {}),
       diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
       diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
       router: {},

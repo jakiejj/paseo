@@ -35,13 +35,17 @@ npm run test:unit --workspace=@getpaseo/server -- \
   src/server/agent/providers/claude/rs-worker.test.ts \
   src/server/agent/providers/claude/runtime-safety.test.ts \
   src/server/agent/providers/codex-interrupted-turn-terminals.test.ts \
-  src/server/agent/providers/codex-app-server-agent.test.ts -t "for RS parity" --bail=1 \
+  src/server/agent/providers/codex-app-server-agent.test.ts -t "for RS parity" --bail=1 --maxWorkers="${VITEST_MAX_WORKERS:-2}" \
   --reporter=default --reporter=json --outputFile.json="$report"
 # A renamed or skipped recording can leave the other files green.
 node - "$report" <<'JS'
 const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
 const required = {
-  "claude/rs-worker": ["records Claude interrupted approval and in-flight resume for RS parity"],
+  "claude/rs-worker": [
+    "records Claude interrupted approval and in-flight resume for RS parity",
+    "keeps built-in SDK tools on old Claude during resume for RS parity",
+    "custom paseo overrides built-in tools for RS parity",
+  ],
   "codex-app-server-agent": [
     "records Codex runtime safety with loaded child threads for RS parity",
     "records plan approval and compaction for RS parity",
@@ -70,7 +74,7 @@ if [[ "$mode" != deploy ]]; then
   npm run test:unit --workspace=@getpaseo/server -- \
     src/server/agent/providers/codex-interrupted-turn-terminals.test.ts \
     src/server/agent/providers/codex-app-server-agent.test.ts \
-    -t "Codex runtime safety|current thread's live background terminals|terminal list overtaken" --bail=1
+    -t "Codex runtime safety|current thread's live background terminals|terminal list overtaken" --bail=1 --maxWorkers="${VITEST_MAX_WORKERS:-2}"
   if [[ "$mode" = github ]]; then exit 0; fi
 fi
 

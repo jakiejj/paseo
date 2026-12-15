@@ -7159,6 +7159,10 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
             let logs = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{case} failed: {logs}");
             if case == "smoke" {
+                for phase in ["new", "resume"] {
+                    let marker = bin.join(format!("claude.{phase}.sdk"));
+                    assert!(marker.is_file(), "missing native Paseo SDK tools on {phase}");
+                }
                 // A disconnected observer would also report zero mismatches. Require
                 // positive evidence through the real SDK, worker and daemon dispatch.
                 assert!(

@@ -362,6 +362,7 @@ export function upsertHostConnectionInProfiles(input: {
   serverId: string;
   label?: string;
   connection: HostConnection;
+  preferConnection?: boolean;
   password?: string;
   now?: string;
 }): UpsertHostConnectionResult {
@@ -414,9 +415,20 @@ export function upsertHostConnectionInProfiles(input: {
   const identityReplaced =
     normalizedConnection.type === "relay" &&
     findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
-  const keptConnections = identityReplaced
-    ? savedConnections.filter((connection) => connection.type !== "relay")
-    : savedConnections;
+  const isRandomWindowsOwnerPipe =
+    normalizedConnection.type === "directPipe" &&
+    normalizedConnection.path.startsWith("\\\\.\\pipe\\paseo-owner-");
+  const keptConnections = (
+    identityReplaced
+      ? savedConnections.filter((connection) => connection.type !== "relay")
+      : savedConnections
+  ).filter(
+    (connection) =>
+      !isRandomWindowsOwnerPipe ||
+      connection.type !== "directPipe" ||
+      !connection.path.startsWith("\\\\.\\pipe\\paseo-owner-") ||
+      connection.id === normalizedConnection.id,
+  );
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = password || (identityReplaced ? undefined : savedPassword);
@@ -432,11 +444,13 @@ export function upsertHostConnectionInProfiles(input: {
     labelTrimmed,
     discoveredThroughCluster,
   });
-  const nextPreferredConnectionId =
-    prev.preferredConnectionId &&
-    nextConnections.some((connection) => connection.id === prev.preferredConnectionId)
-      ? prev.preferredConnectionId
-      : normalizedConnection.id;
+  const keepsPreviousPreference =
+    !input.preferConnection &&
+    Boolean(prev.preferredConnectionId) &&
+    nextConnections.some((connection) => connection.id === prev.preferredConnectionId);
+  const nextPreferredConnectionId = keepsPreviousPreference
+    ? prev.preferredConnectionId!
+    : normalizedConnection.id;
   const nextCreatedAt = matchedProfiles.reduce(
     (earliest, daemon) => (daemon.createdAt < earliest ? daemon.createdAt : earliest),
     prev.createdAt,

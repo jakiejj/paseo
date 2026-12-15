@@ -17,8 +17,8 @@ vi.mock("expo-router", () => ({
   usePathname: () => activeRoute.pathname,
 }));
 
-import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
-import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces";
+import { SidebarWorkspaceList } from "@/components/sidebar/workspaces";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -39,10 +39,14 @@ import type { HostProfile } from "@/types/host-connection";
 // The star writes workspace.update to a Rust host, which these tests do not run; record the toggles.
 const starToggles = vi.hoisted(() => ({ workspaceIds: [] as string[] }));
 vi.mock("@/rust-v2/favorite", () => ({
-  useWorkspaceFavoriteAction: (_serverId: string | undefined, workspaceId: string | undefined) =>
+  useWorkspaceFavoriteAction: (
+    _serverId: string | undefined,
+    workspaceId: string | undefined,
+    isFavorite: boolean,
+  ) =>
     workspaceId
       ? {
-          isFavorite: workspaceId === "starred",
+          isFavorite,
           toggle: () => {
             starToggles.workspaceIds.push(workspaceId);
           },
@@ -136,24 +140,7 @@ function setHosts(hosts: HostProfile[]) {
 }
 
 function ModelList() {
-  const model = useSidebarListModel();
-  return (
-    <SidebarWorkspaceList
-      workspaceGroups={model.workspaceGroups}
-      projectIconTargets={model.projectIconTargets}
-      pinnedGroups={model.pinnedGroups}
-      sections={model.sections}
-      projects={model.projects}
-      unownedWorkspaces={model.unownedWorkspaces}
-      hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
-      hasActiveProjectFilter={false}
-      entriesStore={model.entriesStore}
-      collapsedProjectKeys={model.collapsedProjectKeys}
-      onToggleProjectCollapsed={model.toggleProjectCollapsed}
-      shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
-      groupMode={model.groupMode}
-    />
-  );
+  return <SidebarWorkspaceList />;
 }
 
 /**
@@ -389,6 +376,10 @@ describe("sidebar sections", () => {
     await vi.waitFor(() =>
       expect(layout().slice(0, 4)).toEqual(["favorites-section", "group", "starred", "old-a"]),
     );
+
+    expect(
+      byTestId(`sidebar-workspace-favorite-button-${SERVER_ID}:old-a`)?.getAttribute("aria-label"),
+    ).toBe("Remove from favorites");
 
     // Its last activity is days old, so unstarring drops it under Show more.
     update([workspace("old-a", "alpha")]);
@@ -800,8 +791,13 @@ describe("sidebar sections", () => {
     );
     expect(document.querySelector('[data-testid^="workspace-status-indicator-host-"]')).toBeNull();
 
-    status = "offline";
-    update(current());
+    // A connection change wakes both retained rows and the section model.
+    // A workspace delta alone never notifies a memoized row on the same host.
+    act(() => {
+      status = "offline";
+      runtime["emit"](SERVER_ID);
+    });
+    act(() => vi.advanceTimersByTime(100));
     await vi.waitFor(() =>
       expect(
         document.querySelector('[data-testid="workspace-status-indicator-host-offline"]'),

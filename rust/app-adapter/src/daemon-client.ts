@@ -48,7 +48,7 @@ import type {
   PromptResult,
   WorkspaceRecoveryInspection,
 } from "../../client-ts/src/generated/types";
-import { Connection, type ConnectionState } from "./connection";
+import { Connection, type ConnectionOptions, type ConnectionState } from "./connection";
 import {
   AgentProviderSwitchError,
   createHelloRejectedError,
@@ -196,6 +196,8 @@ export interface DaemonClientConfig extends Omit<
 > {
   /** Frame codecs to offer; unset, a loopback or Unix-socket connection offers none. */
   frameCodecs?: string[];
+  /** RS desktop resolves its running daemon's token again for each connection attempt. */
+  localCredential?: ConnectionOptions["credential"];
   /** The Rust daemon's client token (`paseo token issue`). The app's password field carries it. */
   password?: string;
   /** `Bearer <token>` also works. */

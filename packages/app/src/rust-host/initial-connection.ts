@@ -1,4 +1,22 @@
-import { normalizeDirectEndpoint } from "@/types/host-connection";
+import { getDesktopHost, type DesktopHostBridge } from "@/desktop/host";
+import { isRustDaemonAdapterBuild } from "./adapter-build";
+import { normalizeDirectEndpoint, type HostConnection } from "@/types/host-connection";
+
+// FORK(rs): the Rust desktop manager still publishes its TCP listen address. Main
+// checks the running daemon's endpoint and supplies its current token on each dial.
+export function rustDesktopClientConfig(
+  connection: HostConnection,
+  rustAdapter = isRustDaemonAdapterBuild,
+  invoke: DesktopHostBridge["invoke"] = getDesktopHost()?.invoke,
+): { localCredential?: () => Promise<string | undefined> } {
+  if (!rustAdapter || !invoke || connection.type !== "directTcp") return {};
+  return {
+    localCredential: async () => {
+      const token = await invoke("desktop_local_credential", { listen: connection.endpoint });
+      return typeof token === "string" ? token : undefined;
+    },
+  };
+}
 
 interface PageLocation {
   protocol: string;

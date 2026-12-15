@@ -2778,6 +2778,11 @@ impl AgentRt {
             st.session_cwd = Some(cwd.clone());
         }
         let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
+        // Only the daemon's own endpoint belongs in the SDK. A project may
+        // supply its own server named "paseo", which remains an external MCP.
+        if conn.sdk_worker && http && !pc.mcp.contains_key("paseo") {
+            new_params["mcpServers"][0]["paseoBuiltin"] = json!(true);
+        }
         if let Some(meta) = self
             .providers
             .tasks(&agent.provider)

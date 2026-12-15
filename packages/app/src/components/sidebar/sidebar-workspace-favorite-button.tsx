@@ -37,19 +37,21 @@ export function SidebarWorkspaceFavoriteButton({
   workspaceKey,
   serverId,
   workspaceId,
+  favorite,
   hovered,
   concealed = false,
 }: {
   workspaceKey: string;
   serverId: string | undefined;
   workspaceId: string | undefined;
+  favorite: boolean;
   hovered: boolean;
   /** The star is drawn among the hover actions instead; keep only this slot's width. */
   concealed?: boolean;
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const action = useWorkspaceFavoriteAction(serverId, workspaceId);
+  const action = useWorkspaceFavoriteAction(serverId, workspaceId, favorite);
   const isFavorite = action?.isFavorite ?? false;
   const accessibilityState = useMemo(() => ({ selected: isFavorite }), [isFavorite]);
   if (!action) return null;
