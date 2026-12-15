@@ -39,6 +39,7 @@ rustix = { version = "1", features = ["process"] }
 holder-fault = []
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 paseo-plugins.workspace = true
 
 # Scripted ACP agent for the integration tests (not shipped).

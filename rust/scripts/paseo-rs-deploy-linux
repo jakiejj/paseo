@@ -97,6 +97,7 @@ if [ "$(stored plugin)" != "$pl" ]; then npm run build:plugin:clean && echo "$pl
 rm -f .paseo-appdeps-key node_modules/.paseo-deps-key.tmp
 APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
 log "timing: app deps $((SECONDS-T0))s (rebuilt: protocol=$redo_pr client=$redo_cl highlight/plugin as stale)"
+if [ -f scripts/ci/provider-parity.sh ]; then bash scripts/ci/provider-parity.sh deploy; fi
 # The worker ships inside the daemon. Rebundle it even on web-cache hits. This installed
 # wrapper can also build revisions from before the worker existed.
 T0=$SECONDS

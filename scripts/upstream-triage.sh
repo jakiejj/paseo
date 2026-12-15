@@ -40,6 +40,8 @@ counts() {
 # The area a changed file belongs to, by its path. The first match wins.
 area_of() {
   case "$1" in
+    */agent/providers/claude/*) echo claude-parity ;;
+    */agent/providers/codex*) echo codex-parity ;;
     */schedule/*) echo schedule ;;
     *permission*) echo permissions ;;
     *timeline*) echo timeline ;;
@@ -65,6 +67,9 @@ while read -r commit; do
   [ "$touches" = 1 ] || continue
   area_list="$(printf '%s\n' $areas | sort -u | paste -sd, - | sed 's/,/, /g')"
   subject="$(git log -1 --format=%s "$commit")"
+  case "$area_list" in
+    *-parity*) echo "Provider parity review needed for ${commit:0:9} ($area_list): $subject" >&2 ;;
+  esac
   lines="${lines}- ${DATE} \`$(git rev-parse --short=9 "$commit")\` ${subject} — areas: ${area_list} — untriaged"$'\n'
 done < <(git rev-list --reverse --no-merges "$from..$to" -- "${DAEMON_PATHS[@]}")
 

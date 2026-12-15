@@ -1,3 +1,4 @@
+import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, test } from "vitest";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
@@ -111,4 +112,104 @@ test("a withdrawn prompt does not clear a turn the process already announced", (
   runtime.notePromptWithdrawn();
 
   expect(runtime.canStopRuntime()).toBe(false);
+});
+
+test("records Claude process shutdown vetoes and inventory transitions for RS parity", async () => {
+  const records: string[] = [];
+  const runtime = new RecordedClaudeRuntimeSafety((record) => records.push(JSON.stringify(record)));
+  const system = (subtype: string, fields: object) =>
+    runtime.observe(message({ type: "system", subtype, ...fields }));
+  const tasks = (...items: object[]) => system("background_tasks_changed", { tasks: items });
+  const done = (task_id: string) => system("task_notification", { task_id });
+  const tools = (...content: object[]) =>
+    runtime.observe(
+      message({
+        type: "assistant",
+        message: { content: content.map((block) => Object.assign({ type: "tool_use" }, block)) },
+      }),
+    );
+  const init = (claude_code_version: string) => system("init", { claude_code_version });
+  const shell = {
+    task_id: "private-shell",
+    task_type: "local_bash",
+    description: "  private summary  ",
+  };
+  const agent = { task_id: "private-agent", task_type: "local_agent" };
+  const workflow = { task_id: "private-workflow", task_type: "local_workflow" };
+  const other = { task_id: "private-mcp", task_type: "private-plugin", description: 123 };
+  const wake = {
+    id: "private-wake",
+    recurring: false,
+    schedule: "private schedule",
+    prompt: "private prompt",
+  };
+  const daily = { ...wake, id: "private-daily", recurring: true };
+  runtime.reset();
+  runtime.notePromptSent();
+  runtime.notePromptWithdrawn();
+  init("malformed private");
+  runtime.notePromptWithdrawn();
+  init("2.1.291");
+  init("2.1.292 (Claude Code) private");
+  init("2.1.346");
+  tasks(shell, agent, workflow, other);
+  tasks(shell, agent, workflow, other);
+  done(agent.task_id);
+  system("task_started", { task_id: shell.task_id, tool_use_id: "private-bash" });
+  tools(
+    {
+      name: "Bash",
+      id: "private-bash",
+      input: { description: " private label ", command: " private command " },
+    },
+    { name: "Monitor", id: "private-other", input: { command: "another private command" } },
+  );
+  system("task_started", { task_id: shell.task_id, tool_use_id: "private-monitor" });
+  runtime.observe(
+    message({
+      type: "stream_event",
+      event: {
+        type: "content_block_start",
+        content_block: { type: "tool_use", name: "Monitor", id: "private-monitor" },
+      },
+    }),
+  );
+  tools({
+    name: "Monitor",
+    id: "private-monitor",
+    input: { description: " ", command: "private command" },
+  });
+  tools({ name: "Monitor", id: "private-monitor", input: {} });
+  tasks(shell, other);
+  done(agent.task_id);
+  done(shell.task_id);
+  tasks();
+  done(workflow.task_id);
+  done(other.task_id);
+  done("private-unknown");
+  tools({ name: "CronCreate", id: "private-cron", input: { prompt: "private prompt" } });
+  runtime.observeStop([daily]);
+  runtime.observeStop(undefined);
+  tools({ name: "ScheduleWakeup", id: "private-plan", input: { prompt: "private prompt" } });
+  runtime.observeStop([daily, wake]);
+  tasks(shell);
+  runtime.observeStop([{ ...wake, id: "private-next" }]);
+  runtime.observeStop([]);
+  tasks();
+  done(shell.task_id);
+  tools({ name: "CronDelete", id: "private-delete" });
+  runtime.observeStop(undefined);
+  runtime.retire();
+  tasks(shell);
+  runtime.observeStop([wake]);
+  runtime.reset();
+  runtime.notePromptSent();
+  init("2.1.220");
+  runtime.notePromptWithdrawn();
+  tasks();
+  expect(runtime.canStopRuntime()).toBe(true);
+  expect(records.join("")).not.toContain("private");
+  await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+    "../../../../../../../rust/crates/agents/tests/fixtures/claude-runtime-safety.jsonl",
+  );
 });

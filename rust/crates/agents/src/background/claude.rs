@@ -159,7 +159,7 @@ fn replay(path: PathBuf) -> (Reducer, Tail) {
         }
     }
     reducer.drop_missing_outputs();
-    reducer.drop_unheld(Duration::ZERO, |p| is_held(p));
+    reducer.drop_unheld(Duration::ZERO, is_held);
     reducer.tasks.retain(|t| t.output_path.is_some());
     reducer.forget_dropped();
     (

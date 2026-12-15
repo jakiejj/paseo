@@ -140,7 +140,7 @@ release builds in a short-lived release workspace from `origin/main` or a releas
 
 ## Critical rules
 
-- **Paseo RS provider changes:** Read the existing TypeScript provider and its tests first. Keep ACP where it supplies the provider's required events. For Claude, reuse the TypeScript Claude Agent SDK integration behind the Rust daemon. For Codex, drive `codex app-server` directly and compare its behavior with the TypeScript provider. Follow the [provider transport decision](docs/providers.md#paseo-rs-provider-transports) and verify behavior with [parity scenarios](docs/parity-scenarios.md).
+- **Paseo RS provider changes:** Use the TypeScript provider as the executable reference. Update recordings and compare Rust behavior whenever upstream changes the provider. Keep ACP where it supplies the provider's required events. Port Claude incrementally behind the TypeScript SDK worker. Keep each decision in TypeScript until replay and live comparisons agree. For Codex, drive `codex app-server` directly and compare its behavior with the TypeScript provider. Follow the [provider transport decision](docs/providers.md#paseo-rs-provider-transports) and verify behavior with [parity scenarios](docs/parity-scenarios.md).
 - **NEVER restart the main Paseo daemon on port 6767 without permission** — it manages all running agents. If you're an agent, restarting it kills your own process.
 - **NEVER assume a timeout means the service needs restarting** — timeouts can be transient.
 - **NEVER add auth checks to tests** — agent providers handle their own auth.

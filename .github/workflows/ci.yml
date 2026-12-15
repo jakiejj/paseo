@@ -930,12 +930,18 @@ jobs:
         working-directory: .
         run: npm run build:server-deps
 
-      - name: Verify TS recordings replayed by the Rust provider tests
+      - name: Initialize the packaged Claude SDK worker against the mock CLI
         working-directory: .
         run: |
-          npm run test:unit --workspace=@getpaseo/server -- \
-            src/server/agent/providers/claude/agent.sub-agent-replay.test.ts \
-            src/server/agent/providers/claude/background-work.test.ts -t "for RS parity"
+          npm run build:claude-worker -w @getpaseo/server
+          cd rust
+          export PASEO_TEST_CLAUDE_WORKER="$PWD/../packages/server/dist/rs-claude-worker.mjs"
+          test -s "$PASEO_TEST_CLAUDE_WORKER"
+          cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact
+
+      - name: Verify Claude recordings and Codex lifecycle coverage
+        working-directory: .
+        run: bash scripts/ci/provider-parity.sh github
 
       - name: Run the parity scenarios on TS and RS
         working-directory: .

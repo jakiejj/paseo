@@ -20,6 +20,11 @@ The script runs in a detached worktree of fork main, so the checkout's branch an
    files are left out; a sync with no daemon commit appends nothing. A failure here is logged and
    does not change the sync's exit code.
 
+For `claude-parity` and `codex-parity`, check the [provider decision](providers.md#paseo-rs-provider-transports)
+before closing the entry. Record the upstream behavior that changed, the RS change ID and
+the [parity test](parity-scenarios.md#provider-recordings) that covers it. If the change
+doesn't apply to RS, record why. A passing replay covers only the events already recorded.
+
 Exit codes:
 
 | Exit | Meaning                                    | What happens next                                                                                                                                                                            |

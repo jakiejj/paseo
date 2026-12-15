@@ -1,6 +1,8 @@
 //! A worker snapshot replaces the complete live inventory. Only the worker
 //! knows whether an empty list still has notifications or timers pending.
 
+mod safety;
+
 use super::*;
 use crate::subagents::{Subagent, SubagentStatus};
 
@@ -47,6 +49,7 @@ pub(in crate::runtime) struct Worker {
     conn: Arc<Conn>,
     sink: TaskSink,
     state: Mutex<Snapshot>,
+    shadow: Mutex<safety::Shadow>,
 }
 
 impl Worker {
@@ -55,6 +58,7 @@ impl Worker {
             conn,
             session_id,
             sink,
+            shadow: Mutex::default(),
             state: Mutex::new(Snapshot {
                 tasks: vec![],
                 subagents: vec![],
@@ -94,6 +98,10 @@ impl Worker {
 #[async_trait]
 impl TaskWatch for Worker {
     fn session_update(&self, update: &Value) {
+        if update["sessionUpdate"] == "paseo_claude_runtime_safety" {
+            paseo_core::lock(&self.shadow).compare(update);
+            return;
+        }
         if update["sessionUpdate"] != "paseo_background_tasks" {
             return;
         }

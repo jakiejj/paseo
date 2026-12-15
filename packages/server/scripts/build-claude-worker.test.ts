@@ -78,6 +78,36 @@ test.skipIf(process.platform === "win32")(
         }),
       }),
     );
+    const shadow = notifications.filter(
+      (message) =>
+        (message as { params?: { update?: { sessionUpdate?: string } } }).params?.update
+          ?.sessionUpdate === "paseo_claude_runtime_safety",
+    );
+    const serialized = JSON.stringify(shadow);
+    expect(serialized).not.toContain("private smoke task");
+    expect(serialized).not.toContain("smoke-task");
+    // Claude empties the roster before delivering the final notification.
+    for (const [type, pending, inventory] of [
+      ["tasks", true, []],
+      ["notification", false, undefined],
+    ] as const) {
+      expect(shadow).toContainEqual(
+        expect.objectContaining({
+          method: "session/update",
+          params: expect.objectContaining({
+            sessionId,
+            update: expect.objectContaining({
+              input: expect.objectContaining({ type }),
+              expected: expect.objectContaining({
+                canStopRuntime: !pending,
+                hasPendingWakeup: pending,
+                ...(inventory ? { inventory } : {}),
+              }),
+            }),
+          }),
+        }),
+      );
+    }
     worker.stdin.end();
     expect(await exit, stderr).toEqual([0, null]);
   },

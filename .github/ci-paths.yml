@@ -115,3 +115,7 @@ cli:
 
 rust:
   - "rust/**"
+  - "packages/server/src/server/agent/providers/claude/**"
+  - "packages/server/src/server/agent/providers/codex*"
+  - "packages/server/src/server/agent/providers/codex/**"
+  - "scripts/ci/provider-parity.sh"

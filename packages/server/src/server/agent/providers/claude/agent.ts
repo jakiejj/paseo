@@ -546,6 +546,7 @@ type ClaudeImportDescriptorResult =
   | { type: "unreadable"; error: Error };
 
 interface ClaudeAgentSessionOptions {
+  runtimeSafety?: ClaudeRuntimeSafety;
   freshSessionId?: string;
   defaults?: { agents?: Record<string, AgentDefinition> };
   runtimeSettings?: ProviderRuntimeSettings;
@@ -1878,13 +1879,14 @@ export class ClaudeAgentClient implements AgentClient {
 
   async createSession(
     config: AgentSessionConfig,
-    launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext & { runtimeSafety?: ClaudeRuntimeSafety },
     options?: AgentCreateSessionOptions & { freshSessionId?: string },
   ): Promise<AgentSession> {
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
+      runtimeSafety: launchContext?.runtimeSafety,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
@@ -1902,7 +1904,7 @@ export class ClaudeAgentClient implements AgentClient {
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext & { runtimeSafety?: ClaudeRuntimeSafety },
   ): Promise<AgentSession> {
     const metadata = coerceSessionMetadata(handle.metadata);
     const merged: Partial<AgentSessionConfig> = { ...metadata, ...overrides };
@@ -1919,6 +1921,7 @@ export class ClaudeAgentClient implements AgentClient {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
       handle,
+      runtimeSafety: launchContext?.runtimeSafety,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
@@ -2645,7 +2648,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly independentUltracode: boolean;
   private readonly checkMcpServersLaunchVersion: ClaudeAgentSessionOptions["checkMcpServersLaunchVersion"];
   private query: Query | null = null;
-  private readonly runtimeSafety = new ClaudeRuntimeSafety();
+  private readonly runtimeSafety: ClaudeRuntimeSafety;
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
@@ -2777,6 +2780,7 @@ class ClaudeAgentSession implements AgentSession {
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
+    this.runtimeSafety = options.runtimeSafety ?? new ClaudeRuntimeSafety();
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;

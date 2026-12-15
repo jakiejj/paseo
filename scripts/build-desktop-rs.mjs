@@ -82,6 +82,10 @@ const phase = (name, fn) => {
   console.log(`timing: ${name} ${Math.round((Date.now() - t0) / 1000)}s`);
 };
 try {
+  // The M2 deployment wrapper prepares dependencies before calling this script.
+  if (cargoProfile === "deploy" && process.env.PASEO_RS_SKIP_APP_DEPS === "1") {
+    phase("provider parity", () => run("bash", ["scripts/ci/provider-parity.sh", "deploy"], root));
+  }
   // Cargo embeds the provider code. It changes independently of the cached renderer.
   phase("Claude worker", () =>
     run("npm", ["run", "build:claude-worker", "--workspace=@getpaseo/server"], root),

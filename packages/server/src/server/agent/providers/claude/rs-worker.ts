@@ -16,6 +16,7 @@ import {
 import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
+import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
 
@@ -350,9 +351,20 @@ export class ClaudeWorker {
       const id = resuming ? value.parse(params.sessionId) : randomUUID();
       this.opening = true;
       try {
+        const runtimeSafety = new RecordedClaudeRuntimeSafety(({ input, expected }) => {
+          this.send({
+            method: "session/update",
+            params: {
+              sessionId: id,
+              update: { sessionUpdate: "paseo_claude_runtime_safety", input, expected },
+            },
+          });
+        });
         const session = resuming
-          ? await this.client.resumeSession({ provider: "claude", sessionId: id }, config)
-          : await this.client.createSession(config, undefined, { freshSessionId: id });
+          ? await this.client.resumeSession({ provider: "claude", sessionId: id }, config, {
+              runtimeSafety,
+            })
+          : await this.client.createSession(config, { runtimeSafety }, { freshSessionId: id });
         const worker = new WorkerSession(id, session, this.send);
         try {
           if (this.closed) throw new Error("Worker closed");

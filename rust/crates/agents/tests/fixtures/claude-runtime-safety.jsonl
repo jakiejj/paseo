@@ -1,0 +1,44 @@
+{"input":{"type":"reset"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"prompt_sent"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"prompt_withdrawn"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"init","version":""},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"prompt_withdrawn"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"init","version":"2.1.291"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"init","version":"2.1.292"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false,"inventory":[]}}
+{"input":{"type":"init","version":"2.1.346"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"tasks","tasks":[{"task_id":"v1","task_type":"local_bash","description":" v2 "},{"task_id":"v3","task_type":"local_agent"},{"task_id":"v4","task_type":"local_workflow"},{"task_id":"v5","task_type":"other"}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"shell","canStop":true,"description":"v2"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"tasks","tasks":[{"task_id":"v1","task_type":"local_bash","description":" v2 "},{"task_id":"v3","task_type":"local_agent"},{"task_id":"v4","task_type":"local_workflow"},{"task_id":"v5","task_type":"other"}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"notification","id":"v3"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"started","taskId":"v1","toolId":"v6"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"tools","tools":[{"name":"Bash","id":"v6","input":{"description":" v7 ","command":" v8 "}},{"name":"Monitor","id":"v9","input":{"command":"v10"}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"shell","canStop":true,"description":"v7","command":"v8"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"started","taskId":"v1","toolId":"v11"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"shell","canStop":true,"description":"v2"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"tools","tools":[{"name":"Monitor","id":"v11"}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"tools","tools":[{"name":"Monitor","id":"v11","input":{"description":"  ","command":"v8"}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2","command":"v8"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"tools","tools":[{"name":"Monitor","id":"v11","input":{}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2"},{"id":"v5","kind":"other","canStop":false,"description":null}]}}
+{"input":{"type":"tasks","tasks":[{"task_id":"v1","task_type":"local_bash","description":" v2 "},{"task_id":"v5","task_type":"other"}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"notification","id":"v3"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"notification","id":"v1"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"tasks","tasks":[]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[]}}
+{"input":{"type":"notification","id":"v4"},"expected":{"canStopRuntime":false,"hasPendingWakeup":true}}
+{"input":{"type":"notification","id":"v5"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"notification","id":"v12"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"tools","tools":[{"name":"CronCreate","id":"v13","input":{}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"stop","crons":[{"id":"v14","recurring":true}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"stop"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"tools","tools":[{"name":"ScheduleWakeup","id":"v15","input":{}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"stop","crons":[{"id":"v14","recurring":true},{"id":"v16","recurring":false}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"wakeup:v16","kind":"other","canStop":false,"description":"Scheduled wakeup"}]}}
+{"input":{"type":"tasks","tasks":[{"task_id":"v1","task_type":"local_bash","description":" v2 "}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2"},{"id":"wakeup:v16","kind":"other","canStop":false,"description":"Scheduled wakeup"}]}}
+{"input":{"type":"stop","crons":[{"id":"v17","recurring":false}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2"},{"id":"wakeup:v17","kind":"other","canStop":false,"description":"Scheduled wakeup"}]}}
+{"input":{"type":"stop","crons":[]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[{"id":"v1","kind":"monitor","canStop":true,"description":"v2"}]}}
+{"input":{"type":"tasks","tasks":[]},"expected":{"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[]}}
+{"input":{"type":"notification","id":"v1"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"tools","tools":[{"name":"CronDelete","id":"v18","input":{}}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"stop"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"retire"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"tasks","tasks":[{"task_id":"v1","task_type":"local_bash","description":" v2 "}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"stop","crons":[{"id":"v3","recurring":false}]},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"reset"},"expected":{"canStopRuntime":true,"hasPendingWakeup":false}}
+{"input":{"type":"prompt_sent"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"init","version":"2.1.220"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"prompt_withdrawn"},"expected":{"canStopRuntime":false,"hasPendingWakeup":false}}
+{"input":{"type":"tasks","tasks":[]},"expected":{"canStopRuntime":true,"hasPendingWakeup":false,"inventory":[]}}

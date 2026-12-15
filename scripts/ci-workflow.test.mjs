@@ -357,7 +357,13 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/app/assets/images/editor-apps/finder.png",
     ],
     cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
-    rust: ["rust/**"],
+    rust: [
+      "rust/**",
+      "packages/server/src/server/agent/providers/claude/**",
+      "packages/server/src/server/agent/providers/codex*",
+      "packages/server/src/server/agent/providers/codex/**",
+      "scripts/ci/provider-parity.sh",
+    ],
   });
 });
 
@@ -1869,6 +1875,83 @@ process.exit(1);
   },
 );
 
+test("Rust CI checks the packaged Claude worker and TS provider recordings", () => {
+  const rust = readFileSync(ciWorkflowPath, "utf8").split("\n  rust:\n")[1];
+  assert.match(
+    rust,
+    /npm run build:server-deps[\s\S]*npm run build:claude-worker -w @getpaseo\/server[\s\S]*PASEO_TEST_CLAUDE_WORKER=.*rs-claude-worker\.mjs[\s\S]*cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact/,
+  );
+  assert.match(rust, /bash scripts\/ci\/provider-parity\.sh github/);
+});
+
+test(
+  "the Claude deploy check retries failed recordings and reuses only a passing replay",
+  { skip: process.platform === "win32" },
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo parity "));
+    const script = fileURLToPath(new URL("scripts/ci/provider-parity.sh", repoRoot));
+    try {
+      mkdirSync(join(root, "rust"));
+      const stub = (name, source) =>
+        writeFileSync(join(root, name), "#!/bin/bash\nset -eu\n" + source, { mode: 0o755 });
+      stub("git", 'if [ "$1" = hash-object ]; then cat; else echo "$KEY"; fi');
+      stub(
+        "npm",
+        `echo ts >> "$LOG"
+[[ "$*" = *runtime-safety.test.ts* && "$*" = *"for RS parity"* ]]
+[ "$FAIL" != ts ]
+for arg in "$@"; do
+  if [[ "$arg" = --outputFile.json=* ]]; then
+    if [ "$FAIL" = empty-ts ]; then
+      echo '{"testResults":[]}' > "\${arg#*=}"
+    else
+      echo '${JSON.stringify({ testResults: ["agent.sub-agent-replay", "background-work", "runtime-safety"].map((name) => ({ name: `/claude/${name}.test.ts`, assertionResults: [{ status: "passed" }] })) })}' > "\${arg#*=}"
+    fi
+  fi
+done`,
+      );
+      stub(
+        "cargo",
+        `echo rs >> "$LOG"
+[[ "$*" = *claude_provider_parity* && "$CARGO_TERM_COLOR" = never ]]
+[ "$FAIL" != rs ]
+for name in tasks subagents runtime_safety; do
+  if [ "$FAIL" != "$name" ]; then echo "test fixture::claude_provider_parity_$name ... ok"; fi
+done`,
+      );
+      const log = join(root, "runs");
+      const run = (key, fail = "") =>
+        spawnSync("bash", [script, "deploy"], {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: root + ":" + process.env.PATH,
+            RS_CI_STATE: root,
+            KEY: key,
+            FAIL: fail,
+            LOG: log,
+            CARGO_TERM_COLOR: "always",
+          },
+        });
+      for (const failure of ["ts", "empty-ts", "rs", "tasks", "subagents", "runtime_safety"]) {
+        assert.notEqual(run("one", failure).status, 0);
+      }
+      for (const key of ["one", "one", "two"]) {
+        const outcome = run(key);
+        assert.equal(outcome.status, 0, outcome.stderr);
+      }
+      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+        "ts",
+        "ts",
+        ...Array(6).fill(["ts", "rs"]).flat(),
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test(
   "RS deploys embed a fresh Claude worker even when reusing the web export",
   { skip: process.platform === "win32" },
@@ -1877,7 +1960,7 @@ test(
     try {
       for (const dir of [
         "rust",
-        "scripts",
+        "scripts/ci",
         "bin",
         "node_modules",
         "packages/server/dist",
@@ -1892,6 +1975,10 @@ test(
         );
       }
       writeFileSync(join(root, "packages/server/scripts/build-claude-worker.mjs"), "");
+      writeFileSync(
+        join(root, "scripts/ci/provider-parity.sh"),
+        'test "$1" = deploy && echo "$TEST_VERSION" >> "$TEST_GATE"',
+      );
       const worker = join(root, "packages/server/dist/rs-claude-worker.mjs");
       const captured = join(root, "cargo-input");
       const command = (name, source) =>
@@ -1922,6 +2009,8 @@ exit 47`,
         PASEO_BUILD_STAMP: "2612140748",
         PASEO_RS_SKIP_APP_DEPS: "1",
         PASEO_RS_SKIP_WEB: "1",
+        PASEO_RS_CARGO_PROFILE: "deploy",
+        TEST_GATE: join(root, "gates"),
         TEST_FILE: worker,
         TEST_CAPTURE: captured,
       };
@@ -1940,6 +2029,7 @@ exit 47`,
         });
         assert.equal(readFileSync(captured, "utf8"), version, result.stderr);
       }
+      assert.equal(readFileSync(env.TEST_GATE, "utf8"), "linux\nmac\n");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -46,6 +46,22 @@ rl.on("line", (s) => {
       skills: [],
       plugins: [],
     });
+    send({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [
+        { task_id: "smoke-task", task_type: "local_bash", description: "private smoke task" },
+      ],
+    });
+    send({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    send({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "smoke-task",
+      status: "completed",
+      output_file: "/tmp/smoke-task",
+      summary: "done",
+    });
     const usage = {
       input_tokens: 2,
       output_tokens: 3,

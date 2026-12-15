@@ -4208,6 +4208,17 @@ impl Handler for AgentRt {
         {
             return;
         }
+        // Shadow comparisons must never count as activity or enter the timeline.
+        if kind == "paseo_claude_runtime_safety" {
+            if conn.sdk_worker
+                && let Some(live) = &st.live
+                && params["sessionId"] == live.session_id
+                && let Some(tasks) = &live.tasks
+            {
+                tasks.watch.session_update(update);
+            }
+            return;
+        }
         // Status updates (`session_info_update`, ...) do not extend a load
         // replay's quiet period: an adapter sending them often would hold it open.
         if is_history_update(kind) {

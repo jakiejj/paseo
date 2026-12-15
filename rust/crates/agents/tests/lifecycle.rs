@@ -1645,7 +1645,7 @@ async fn consecutive_thread_notifications_share_one_turn() -> anyhow::Result<()>
                 .await?;
             assert_eq!(result["queued"], true);
         } else {
-            let thread_id = sender.strip_prefix("thread:").unwrap();
+            let thread_id = sender.strip_prefix("thread:").expect("thread sender");
             let origin = paseo_core::origin::MessageOrigin::source("thread", thread_id);
             paseo_core::origin::scope(
                 Some(origin),
@@ -3917,7 +3917,10 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             )
             .await,
     ] {
-        assert_eq!(result.unwrap_err().code, "bad_request");
+        assert_eq!(
+            result.expect_err("invalid workspace request").code,
+            "bad_request"
+        );
     }
     // Any workspace: the child brings it into the caller's scope.
     let far: Agent = serde_json::from_value(
@@ -6785,7 +6788,9 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     assert_eq!(busy.len(), 1);
     assert_eq!(busy[0].id, a.id);
     assert_eq!(busy[0].status, AgentStatus::Idle);
-    let error = holder::stop_store(home, &store, 0).await.unwrap_err();
+    let error = holder::stop_store(home, &store, 0)
+        .await
+        .expect_err("busy holder must keep serving");
     assert!(error.to_string().contains(&a.id), "{error:#}");
     assert!(!e.ctx.cancel.is_cancelled());
     serving.abort();
@@ -6843,11 +6848,28 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
             if !entry.as_os_str().is_empty() {
                 child.env("PASEO_CLAUDE_SDK_WORKER", entry);
             }
-            let status = child.status()?;
-            assert!(status.success(), "{case} failed");
+            let output = child.output()?;
+            let logs = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{case} failed: {logs}");
+            if case == "smoke" {
+                // A disconnected observer would also report zero mismatches. Require
+                // positive evidence through the real SDK, worker and daemon dispatch.
+                assert!(
+                    logs.matches("shadow matched TypeScript").count() >= 5,
+                    "{logs}"
+                );
+                assert!(!logs.contains("WARN"), "{logs}");
+            }
         }
         return Ok(());
     };
+    if mode == "smoke" {
+        tracing_subscriber::fmt()
+            .with_env_filter("paseo_agents::runtime::tasks::worker::safety=debug")
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+    }
     std::fs::create_dir(home.join("repo"))?;
     let settings = if mode == "inventory" {
         "[agents.providers.claude]\nenv = { FAKE_ACP_WORKER = '1' }"

@@ -272,3 +272,57 @@ test("Claude worker publishes commands and re-applies persisted mode, effort and
   expect(applyFlagSettings).toHaveBeenCalledWith({ fastMode: false });
   await finish();
 });
+
+test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
+  "Claude worker sends private-data-free safety transitions for RS parity on session %s",
+  async (resume) => {
+    const { frames, sessionId, launch, finish } = await open(resume);
+    const shadow = () =>
+      frames.flatMap((frame) => {
+        const params = frame.params as
+          | { sessionId: string; update?: { sessionUpdate: string; input: { type: string } } }
+          | undefined;
+        return params?.sessionId === sessionId &&
+          params.update?.sessionUpdate === "paseo_claude_runtime_safety"
+          ? [params.update]
+          : [];
+      });
+    await vi.waitFor(() =>
+      expect(shadow().map((item) => item.input.type)).toEqual(["reset", "prompt_sent", "init"]),
+    );
+    await launch.hooks!.Stop![0]!.hooks[0]!(
+      {
+        hook_event_name: "Stop",
+        session_id: sessionId,
+        transcript_path: "",
+        cwd: process.cwd(),
+        stop_hook_active: false,
+        session_crons: [
+          {
+            id: "private-wake",
+            schedule: "private-schedule",
+            prompt: "private-prompt",
+            recurring: false,
+          },
+        ],
+      },
+      undefined,
+      { signal: new AbortController().signal },
+    );
+    await finish();
+    expect(shadow().at(-1)).toMatchObject({
+      input: { type: "stop" },
+      expected: { canStopRuntime: false, hasPendingWakeup: true },
+    });
+    expect(JSON.stringify(shadow())).not.toContain("private");
+    expect(frames.at(-2)).toMatchObject({
+      params: {
+        update: {
+          sessionUpdate: "paseo_background_tasks",
+          canStopRuntime: false,
+          tasks: [{ id: "wakeup:private-wake" }],
+        },
+      },
+    });
+  },
+);

@@ -16,6 +16,17 @@ events. Rust owns durable agent records, queues and lifecycle decisions. Keep th
 boundary limited to translating commands and structured events. Use transcripts for history.
 A transcript write alone cannot establish that a live session is safe to stop.
 
+Port Claude one decision at a time. Start with the background inventory, pending wakeups
+and whether the runtime can stop. An empty roster can precede delivery of the final task
+notification. Compare each transition with the [TypeScript recordings](parity-scenarios.md#provider-recordings)
+and run Rust alongside the worker on live sessions. Keep TypeScript in control during
+comparison. Investigate every mismatch and verify that the comparison actually ran before
+switching ownership. Keep the recordings after the switch so upstream changes stay visible.
+
+Apply the same process to child activity and completion delivery, permissions, then turn and
+session recovery. Keep SDK transport in the worker until a supported replacement supplies
+the same events and controls. Test recovery with work still pending across a turn boundary.
+
 For Codex, use the native Rust client for `codex app-server`. The
 [TypeScript provider](../packages/server/src/server/agent/providers/codex-app-server-agent.ts)
 uses the same service. Compare both clients against the same app-server events before

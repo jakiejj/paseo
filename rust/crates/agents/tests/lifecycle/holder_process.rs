@@ -197,7 +197,7 @@ async fn holder_answers_original_permission_and_drains_queue_after_front_replace
             check_agent(initial, &read_agent(client, &initial.id).await?)?;
             assert_eq!(
                 read_permissions(client, &initial.id).await?,
-                [pending.clone()]
+                std::slice::from_ref(&pending)
             );
             assert_eq!(read_queue(client, &initial.id).await?, original_queue);
             assert_eq!(prompt_texts(&read_log(home)), [INITIAL_PROMPT]);
@@ -210,7 +210,7 @@ async fn holder_answers_original_permission_and_drains_queue_after_front_replace
             let agent = Client::connect(&format!("ws://{address}/ws"), &agent_token).await?;
             assert_eq!(
                 read_permissions(&agent, &initial.id).await?,
-                [pending.clone()]
+                std::slice::from_ref(&pending)
             );
             let denied = agent
                 .call("agent.permission.respond", respond.clone(), None)
