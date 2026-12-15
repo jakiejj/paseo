@@ -51,6 +51,22 @@ Without the fake, RS scenarios skip.
   the first run. TS uses `schedule/run-once`.
 - A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
 
+## Provider recordings
+
+When you port provider logic, record the TS result before changing RS. For a new unit use
+`rust-anything record`, `diff`, `shadow` and `gate`. For existing daemon implementations,
+record the original in its Vitest suite and replay those same cases in the Rust tests.
+Include each intermediate state. A check of the final state alone misses a child marked
+complete at launch. Strip private messages, paths and identifiers from the input.
+
+Claude's `agent.sub-agent-replay.test.ts` records the parent, child and sidecar together.
+`background-work.test.ts` pairs SDK task inventories with the corresponding transcript rows
+because the readers consume different formats. CI checks both file snapshots against TS.
+To refresh them after an intentional TS change, run the affected test with `-u`, inspect
+the diff in `rust/crates/agents/tests/fixtures/claude-*.jsonl`, then run
+`cargo test -p paseo-agents --lib claude_provider_parity` from `rust/`.
+Fix any drift in RS. Never hand-edit the recorded expectations.
+
 ## CI
 
 - The `rust` job runs the full suite after `cargo test`. It reuses the RS daemon (`paseo`) and the

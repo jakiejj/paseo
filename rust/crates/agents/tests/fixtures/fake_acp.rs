@@ -652,7 +652,19 @@ impl Fake {
                     if std::env::var_os("FAKE_ACP_STEERING").is_some() {
                         r["_meta"] = json!({"steering": {"supported": true}});
                     }
+                    if self.async_tasks && std::env::var_os("FAKE_ACP_ASYNC_TASKS").is_some() {
+                        r["_meta"]["jetbrains"]["air"] =
+                            json!({"version":1, "capabilities":["asyncTasks"]});
+                    }
                     reply(&id, r)
+                }
+                "_session/async_task/stop" => {
+                    let sid = p["sessionId"].as_str().unwrap_or_default();
+                    update(
+                        sid,
+                        json!({"sessionUpdate":"async_task_state_update", "asyncTaskId":p["asyncTaskId"], "state":"stopped"}),
+                    );
+                    reply(&id, json!({}));
                 }
                 "session/new" => {
                     self.sessions += 1;
@@ -719,6 +731,18 @@ impl Fake {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));
                         continue;
+                    }
+                    if self.async_tasks && text.contains("start shell task") {
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"async_task_spawned", "asyncTaskId":"bash-1",
+                            "taskType":"shell", "description":"Demo", "canStop":true}),
+                        );
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"async_task_progress", "asyncTaskId":"bash-1",
+                            "outputFilePath":"/tmp/bash-1.output"}),
+                        );
                     }
                     if text.contains("spawn subagent") {
                         // claude-agent-acp holds the reply of a turn whose

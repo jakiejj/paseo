@@ -919,6 +919,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             messageId={item.messageId}
             message={item.text}
             sender={item.sender}
+            imported={item.imported}
             images={item.images}
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}

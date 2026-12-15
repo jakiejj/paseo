@@ -143,6 +143,10 @@ enum Request {
     List {
         workspace_id: Option<String>,
         archived: Option<bool>,
+        /// A stop preview includes running adapters' background work. Older
+        /// holders ignore this flag and reply with their ordinary list.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        for_stop: bool,
     },
     Get {
         id: String,
@@ -291,9 +295,36 @@ impl Faults {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum StopPreview {
+    Current { busy: Vec<Agent> },
+    Legacy(Vec<Agent>),
+}
+
+impl StopPreview {
+    fn into_busy(self) -> Vec<Agent> {
+        use paseo_protocol::types::AgentStatus;
+        match self {
+            StopPreview::Current { busy } => busy,
+            StopPreview::Legacy(agents) => agents
+                .into_iter()
+                .filter(|a| {
+                    a.background_tasks > 0
+                        || matches!(
+                            a.status,
+                            AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
+                        )
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Response {
+    StopPreview(ApiResult<StopPreview>),
     Agents(ApiResult<Vec<Agent>>),
     Agent(ApiResult<Agent>),
     Permissions(ApiResult<Vec<PendingPermission>>),
@@ -641,9 +672,15 @@ async fn serve_controller(
         };
         let label = faults.armed().then(|| request.label());
         let result = match request {
+            Request::List { for_stop: true, .. } => {
+                Response::StopPreview(Ok(StopPreview::Current {
+                    busy: stop::busy_agents(&agents).await,
+                }))
+            }
             Request::List {
                 workspace_id,
                 archived,
+                for_stop: false,
             } => Response::Agents(agents.list(workspace_id, archived).await),
             Request::Get { id } => Response::Agent(agents.get(&id).await),
             Request::Permissions { id } => Response::Permissions(agents.permissions(&id).await),
@@ -859,8 +896,22 @@ impl Controller {
         self.exchange(Request::List {
             workspace_id,
             archived,
+            for_stop: false,
         })
         .await
+    }
+
+    /// An advisory snapshot for the upgrade wait and restart confirmation.
+    /// The holder checks again with admission closed during the actual stop.
+    pub async fn busy_agents(&mut self) -> anyhow::Result<Vec<Agent>> {
+        let preview: StopPreview = self
+            .exchange(Request::List {
+                workspace_id: None,
+                archived: Some(false),
+                for_stop: true,
+            })
+            .await?;
+        Ok(preview.into_busy())
     }
 
     pub async fn get(&mut self, id: &str) -> anyhow::Result<Agent> {
@@ -1198,6 +1249,34 @@ async fn write_frame<T: Serialize>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn stop_preview_accepts_a_previous_holders_list() {
+        let agent = |id: &str, status: &str, tasks: u32| {
+            serde_json::json!({
+                "id": id, "provider": "claude", "workspace_id": "w", "title": id,
+                "status": status, "background_tasks": tasks, "archived": false,
+                "created_at": 0, "updated_at": 0
+            })
+        };
+        let preview: StopPreview = serde_json::from_value(serde_json::json!([
+            agent("ready", "idle", 0),
+            agent("shell", "idle", 1),
+            agent("turn", "running", 0),
+            agent("approval", "blocked", 0),
+        ]))
+        .unwrap();
+        let ids: Vec<_> = preview.into_busy().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, ["shell", "turn", "approval"]);
+        let request: Request = serde_json::from_value(serde_json::json!({"op": "list"})).unwrap();
+        assert!(matches!(
+            request,
+            Request::List {
+                for_stop: false,
+                ..
+            }
+        ));
+    }
+
     /// The daemon refuses to start unless whatever runs its agents serves
     /// every method and topic of the agent interface, and a daemon attaches to
     /// a running holder of its own protocol. A change to the interface
@@ -1258,6 +1337,7 @@ mod tests {
             Request::List {
                 workspace_id: None,
                 archived: None,
+                for_stop: false,
             },
             Request::Get { id: "a".into() },
             Request::Permissions { id: "a".into() },

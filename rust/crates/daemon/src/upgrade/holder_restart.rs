@@ -19,8 +19,6 @@ fn attached_holder_pid(ctx: &Ctx) -> ApiResult<u32> {
 }
 
 pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
-    use paseo_core::agent_api::AgentApi as _;
-
     if !up.process.can_restart_holder || !crate::holder_attached(ctx) {
         return;
     }
@@ -35,7 +33,7 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
     struct BusyAgent {
         id: String,
         title: String,
-        status: String,
+        status: paseo_protocol::types::AgentStatus,
     }
 
     #[derive(Serialize, JsonSchema)]
@@ -66,11 +64,9 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
         |req, p: StatusParams| async move {
             let pid = attached_holder_pid(&req.ctx)?;
             let busy_agents = if p.include_busy {
-                req.ctx
-                    .agent_list(&req.caller, None, Some(false))
+                crate::holder_fixture::Front::busy_agents(&req.ctx, &req.caller)
                     .await?
                     .into_iter()
-                    .filter(|agent| agent.busy())
                     .map(|agent| BusyAgent {
                         id: agent.id,
                         title: agent.title,

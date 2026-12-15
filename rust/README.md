@@ -143,7 +143,7 @@ et_listen = "0.0.0.0:2022"             # embedded Eternal Terminal server for et
 [agents]
 resume_on_startup = false              # after a restart, prompt agents that were running
 resume_prompt = "Resume working."      # the prompt sent then
-idle_stop_secs = 3600                  # stop an idle adapter; the next prompt resumes the session
+# idle_stop_secs = 3600                # opt in to releasing idle adapters after one hour
 # idle_release_hook = "notify-idle"    # run in PASEO_RS_HOME when a sweep releases the final agent runtime
 probe = true                           # start each installed provider once to learn its models and modes
 

@@ -132,6 +132,7 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  imported?: boolean;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -473,6 +474,7 @@ const MESSAGE_TEXT_DATASET = { messageText: "true" };
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  imported,
   serverId,
   agentId,
   messageId,
@@ -559,6 +561,9 @@ export const UserMessage = memo(function UserMessage({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       >
+        {imported ? (
+          <Text style={userMessageStylesheet.timestampText}>{t("rustV2.sharedSessionImport")}</Text>
+        ) : null}
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>

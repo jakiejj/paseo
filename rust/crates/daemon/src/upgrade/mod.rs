@@ -1200,7 +1200,6 @@ async fn holder_refresh(
     running: Option<&str>,
     wait: Duration,
 ) -> Option<HolderRefresh> {
-    use paseo_core::agent_api::AgentApi as _;
     let output = run_candidate(&ctx.config.home, candidate, "holder-build")
         .await
         .ok()
@@ -1218,20 +1217,16 @@ async fn holder_refresh(
     let deadline = tokio::time::Instant::now() + wait;
     let mut waiting = false;
     loop {
-        let busy: Vec<String> = match ctx
-            .agent_list(&paseo_core::Caller::Internal, None, Some(false))
-            .await
-        {
-            Ok(agents) => agents
-                .into_iter()
-                .filter(|a| a.busy())
-                .map(|a| a.id)
-                .collect(),
-            Err(e) => {
-                tracing::info!("upgrade: agent holder kept: list agents: {e}");
-                return None;
-            }
-        };
+        let busy: Vec<String> =
+            match crate::holder_fixture::Front::busy_agents(ctx, &paseo_core::Caller::Internal)
+                .await
+            {
+                Ok(agents) => agents.into_iter().map(|a| a.id).collect(),
+                Err(e) => {
+                    tracing::info!("upgrade: agent holder kept: list agents: {e}");
+                    return None;
+                }
+            };
         if busy.is_empty() {
             break;
         }

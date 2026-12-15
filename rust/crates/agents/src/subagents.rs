@@ -882,6 +882,39 @@ mod tests {
         assert_eq!(effort_label("high"), "High");
     }
 
+    /// Recorded by Claude's agent.sub-agent-replay.test.ts.
+    #[test]
+    fn claude_provider_parity_subagents() {
+        let cases = include_str!("../tests/fixtures/claude-subagents.jsonl");
+        assert!(!cases.trim().is_empty());
+        for line in cases.lines() {
+            let case: Value = serde_json::from_str(line).expect("recorded replay");
+            let dir = tempfile::tempdir().expect("test fixture");
+            let session = Session {
+                transcripts: Arc::new(crate::sessions::Claude),
+                state_dir: dir.path().join("claude"),
+                cwd: dir.path().to_owned(),
+                session_id: "replay-session".into(),
+            };
+            let parent =
+                sessions::claude_transcript(&session.state_dir, &session.cwd, &session.session_id);
+            write_jsonl(&parent, case["parent"].as_array().expect("parent rows"));
+            let id = case["agentId"].as_str().expect("agent id");
+            let child = parent
+                .with_extension("")
+                .join("subagents")
+                .join(format!("agent-{id}.jsonl"));
+            write_jsonl(&child, case["child"].as_array().expect("child rows"));
+            std::fs::write(child.with_extension("meta.json"), case["meta"].to_string())
+                .expect("meta");
+            let actual: Vec<_> = list(&session)
+                .into_iter()
+                .map(|a| json!({"id":a.id,"status":a.status}))
+                .collect();
+            assert_eq!(json!(actual), json!([case["expected"]]), "{}", case["name"]);
+        }
+    }
+
     fn task(id: &str, ty: &str, bg: bool) -> Value {
         json!({"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[
             {"type":"tool_use","id":id,"name":"Agent","input":{"subagent_type":ty,"description":format!("do {ty}"),"prompt":"p","run_in_background":bg}}]}})

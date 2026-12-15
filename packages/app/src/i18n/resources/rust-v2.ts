@@ -2,6 +2,7 @@ import { rustV2Jj, type RustV2JjResources } from "./rust-v2-jj";
 
 /** Rust daemon v2 surfaces: fork and handoff, threads, the queue, pull requests, moves. */
 const en = {
+  sharedSessionImport: "Imported from shared session",
   workspaceList: {
     favorites: "Favorites",
     foldAllProjects: "Fold all projects",
@@ -201,6 +202,7 @@ const en = {
 export type RustV2Resources = typeof en;
 
 const es: RustV2Resources = {
+  sharedSessionImport: "Importado de una sesión compartida",
   workspaceList: {
     favorites: "Favoritos",
     foldAllProjects: "Plegar todos los proyectos",
@@ -400,6 +402,7 @@ const es: RustV2Resources = {
 };
 
 const fr: RustV2Resources = {
+  sharedSessionImport: "Importé depuis une session partagée",
   workspaceList: {
     favorites: "Favoris",
     foldAllProjects: "Replier tous les projets",
@@ -600,6 +603,7 @@ const fr: RustV2Resources = {
 };
 
 const ptBR: RustV2Resources = {
+  sharedSessionImport: "Importado de uma sessão compartilhada",
   workspaceList: {
     favorites: "Favoritos",
     foldAllProjects: "Recolher todos os projetos",
@@ -797,6 +801,7 @@ const ptBR: RustV2Resources = {
 };
 
 const ja: RustV2Resources = {
+  sharedSessionImport: "共有セッションからインポート",
   workspaceList: {
     favorites: "お気に入り",
     foldAllProjects: "すべてのプロジェクトを折りたたむ",
@@ -995,6 +1000,7 @@ const ja: RustV2Resources = {
 };
 
 const ko: RustV2Resources = {
+  sharedSessionImport: "공유 세션에서 가져옴",
   workspaceList: {
     favorites: "즐겨찾기",
     foldAllProjects: "모든 프로젝트 접기",
@@ -1193,6 +1199,7 @@ const ko: RustV2Resources = {
 };
 
 const zhCN: RustV2Resources = {
+  sharedSessionImport: "从共享会话导入",
   workspaceList: {
     favorites: "收藏",
     foldAllProjects: "折叠所有项目",
@@ -1388,6 +1395,7 @@ const zhCN: RustV2Resources = {
 };
 
 const ru: RustV2Resources = {
+  sharedSessionImport: "Импортировано из общего сеанса",
   workspaceList: {
     favorites: "Избранное",
     foldAllProjects: "Свернуть все проекты",
@@ -1585,6 +1593,7 @@ const ru: RustV2Resources = {
 };
 
 const ar: RustV2Resources = {
+  sharedSessionImport: "تم الاستيراد من جلسة مشتركة",
   workspaceList: {
     favorites: "المفضلة",
     foldAllProjects: "طيّ كل المشاريع",

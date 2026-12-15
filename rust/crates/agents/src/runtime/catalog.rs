@@ -112,16 +112,13 @@ impl Agents {
         if !rt.adapter_running() {
             return false;
         }
-        let Ok(Some(s)) = self.subagent_session(&rt.agent()).await else {
-            return false;
-        };
-        tokio::task::spawn_blocking(move || {
-            subagents::list(&s)
+        // A workspace lookup failure or a failed reader is no evidence
+        // that the adapter is safe to release. Retry on the next check.
+        self.subagents(&rt.agent()).await.map_or(true, |list| {
+            list.subagents
                 .iter()
                 .any(|s| s.status == subagents::SubagentStatus::Running)
         })
-        .await
-        .unwrap_or(false)
     }
 
     pub(crate) async fn subagent_timeline(

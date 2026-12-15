@@ -30,7 +30,7 @@ pub struct AgentsConfig {
     /// Default "Resume working.".
     #[serde(default)]
     pub resume_prompt: Option<String>,
-    /// Stop an adapter after this long without activity (default 3600).
+    /// Opt in to stopping resumable adapters after this many idle seconds.
     #[serde(default)]
     pub idle_stop_secs: Option<u64>,
     /// Run a host command after an idle sweep releases the last runtime.

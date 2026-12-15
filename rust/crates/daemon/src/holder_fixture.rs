@@ -354,6 +354,25 @@ impl Front {
             .map_err(|_| ApiError::unavailable("agent holder is disconnected"))
     }
 
+    pub(crate) async fn busy_agents(
+        ctx: &paseo_core::Ctx,
+        caller: &paseo_core::Caller,
+    ) -> ApiResult<Vec<Agent>> {
+        let front = ctx
+            .services
+            .get::<Self>()
+            .ok_or_else(|| ApiError::unavailable("agent holder is disconnected"))?;
+        let mut agents = front
+            .controller()
+            .await?
+            .busy_agents()
+            .await
+            .map_err(holder_error)?;
+        ctx.retain_in_scope(caller, &mut agents, |a| &a.workspace_id)
+            .await;
+        Ok(agents)
+    }
+
     async fn scoped_get(&self, req: &Req, id: &str) -> ApiResult<Agent> {
         let agent = self
             .controller()

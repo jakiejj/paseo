@@ -922,6 +922,13 @@ jobs:
         working-directory: .
         run: npm run build:server-deps
 
+      - name: Verify TS recordings replayed by the Rust provider tests
+        working-directory: .
+        run: |
+          npm run test:unit --workspace=@getpaseo/server -- \
+            src/server/agent/providers/claude/agent.sub-agent-replay.test.ts \
+            src/server/agent/providers/claude/background-work.test.ts -t "for RS parity"
+
       - name: Run the parity scenarios on TS and RS
         working-directory: .
         run: |

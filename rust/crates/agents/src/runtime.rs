@@ -57,15 +57,12 @@ pub const TIMELINE_TOPIC: &str = "agent.timeline";
 /// An agent's prompt queue: snapshot then the full queue on every change.
 pub const QUEUE_TOPIC: &str = "agent.queue";
 pub const TASKS_TOPIC: &str = "agent.tasks";
-/// Live adapters idle this long are stopped (`agents.idle_stop_secs`); the
-/// next prompt resumes them with `session/load`.
-const IDLE_STOP: Duration = Duration::from_secs(60 * 60);
 /// Upper bound on the idle sweep interval.
 const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
 /// How long shutdown waits for an agent's state lock before giving up on it.
 const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
 /// An idle adapter's transcript writes count as its own for this long after
-/// its last activity; later writes come from a session continued outside.
+/// its last activity. Later writes may also come from background work.
 pub const OWN_WRITE_GRACE: Duration = Duration::from_secs(3);
 /// On a turn's error item and its `agent.error` event: the provider cannot
 /// run turns now ([`RpcError::unavailable`]: `auth`, `usage_limit` or
@@ -851,17 +848,14 @@ impl AgentRt {
         })
     }
 
-    /// The adapter process runs: writes to the session's transcript are its
-    /// own, not a session continued outside Paseo (`external_sessions`).
+    /// Includes adapters that are still starting.
     pub fn adapter_running(&self) -> bool {
         self.proc_slot().is_some()
     }
 
     /// Whether Paseo is driving the session: a turn or start in flight (one
     /// the adapter started on its own too, [`ProviderTurn`]), or an adapter
-    /// active within [`OWN_WRITE_GRACE`]. An adapter left idle
-    /// after a turn or an import does not write, so writes then come from
-    /// outside (another daemon, `claude --resume`).
+    /// active within [`OWN_WRITE_GRACE`]. This only guides timeline import.
     pub fn driving(&self) -> bool {
         let Ok(st) = self.st.try_lock() else {
             return true; // a turn holds the state
@@ -874,9 +868,8 @@ impl AgentRt {
 
     /// Append the turns of a session continued outside Paseo, as complete
     /// items. Writes nothing and returns false while Paseo drives the
-    /// session ([`Self::driving`]). An idle adapter that can reload the
-    /// session is stopped first: its in-memory conversation lacks these
-    /// turns, and the next prompt starts a fresh one from the transcript.
+    /// session ([`Self::driving`]). Background work can write between turns,
+    /// so even a complete transcript turn cannot justify stopping the adapter.
     pub async fn append_external(&self, items: Vec<(TimelineKind, Value)>) -> bool {
         let mut st = self.st.lock().await;
         if st.deleted
@@ -889,13 +882,6 @@ impl AgentRt {
         }
         if items.is_empty() {
             return true;
-        }
-        if st.live.as_ref().is_some_and(|l| l.load_session)
-            && let Some(live) = st.live.take()
-        {
-            let a = &st.agent;
-            tracing::info!(agent = %a.id, provider = %a.provider, "idle adapter stopped: session continued outside Paseo");
-            self.kill_conn(&live.conn).await;
         }
         let mut effects = vec![];
         for (kind, data) in items {
@@ -4168,6 +4154,12 @@ impl Handler for AgentRt {
         }
         st.last_active = Instant::now();
         let _wake = WakeOnDrop(&self.wake);
+        if let Some(live) = &st.live
+            && params["sessionId"] == live.session_id
+            && let Some(tasks) = &live.tasks
+        {
+            tasks.watch.session_update(update);
+        }
         if kind == crate::acp::ASYNC_TASK_SPAWNED || kind == crate::acp::ASYNC_TASK_STATE {
             self.provider_turn_update(&mut st, conn, update).await;
             return;
@@ -4323,9 +4315,12 @@ impl Agents {
 
         let probing = self.clone();
         tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
+        let Some(timeout) = self.idle_stop() else {
+            return Ok(());
+        };
         let agents = self.clone();
         tokio::spawn(async move {
-            let every = (agents.idle_stop() / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
+            let every = (timeout / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
             let mut tick = tokio::time::interval(every);
             loop {
                 tokio::select! {
@@ -4777,10 +4772,9 @@ impl Agents {
     /// Stop idle adapters and notify the host when a sweep drains the runtime pool.
     pub async fn stop_idle(&self) {
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        let idle_for = cfg
-            .idle_stop_secs
-            .map(Duration::from_secs)
-            .unwrap_or(IDLE_STOP);
+        let Some(idle_for) = cfg.idle_stop_secs.map(Duration::from_secs) else {
+            return;
+        };
         let hook = cfg
             .idle_release_hook
             .as_deref()
@@ -4883,12 +4877,10 @@ impl Agents {
         }
     }
 
-    /// `agents.idle_stop_secs`, default an hour.
-    pub fn idle_stop(&self) -> Duration {
+    /// Idle time alone cannot establish that a provider has finished its work.
+    pub fn idle_stop(&self) -> Option<Duration> {
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        cfg.idle_stop_secs
-            .map(Duration::from_secs)
-            .unwrap_or(IDLE_STOP)
+        cfg.idle_stop_secs.map(Duration::from_secs)
     }
 
     /// Waiting permission requests of every loaded agent (only loaded agents

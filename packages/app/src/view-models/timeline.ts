@@ -444,6 +444,7 @@ export function toStreamItems(
         text: fromThread ? threadDeliveryText(textOf(item), options.callerName) : textOf(item),
         timestamp,
         ...(sender ? { sender } : {}),
+        ...(item.data.external === true ? { imported: true } : {}),
         ...(item.data.steered === true ? { steered: true } : {}),
         ...revOf(item),
       };

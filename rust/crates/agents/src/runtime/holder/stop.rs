@@ -14,7 +14,8 @@ use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use super::{
     IO_TIMEOUT, MAX_RESPONSE, Patience, patiently, read_frame, read_record, say_hello, write_frame,
 };
-use crate::runtime::{Agents, DRAIN_HOLDER};
+use crate::runtime::{AgentRt, Agents, DRAIN_HOLDER, State};
+use paseo_protocol::types::Agent;
 
 pub const MAX_STOP_WAIT_SECS: u64 = 300;
 
@@ -123,7 +124,7 @@ async fn drain(
     tracing::info!(wait_secs, "agent holder draining for stop");
     let result = loop {
         if wait_secs > 0 && Instant::now() >= deadline {
-            let busy = match try_quiesce(agents) {
+            let busy = match try_quiesce(agents).await {
                 Readiness::Busy(ids) | Readiness::Approval(ids) => ids.join(", "),
                 Readiness::Ready => {
                     *state = Admission::Stopping;
@@ -134,7 +135,7 @@ async fn drain(
                 "timed out waiting for active agent work ({busy}); the holder is still serving"
             );
         }
-        match try_quiesce(agents) {
+        match try_quiesce(agents).await {
             Readiness::Ready => {
                 *state = Admission::Stopping;
                 return Ok(());
@@ -174,8 +175,37 @@ enum Readiness {
     Approval(Vec<String>),
 }
 
-fn try_quiesce(agents: &Agents) -> Readiness {
+fn in_flight(rt: &AgentRt, state: Option<&State>) -> bool {
+    state.is_none_or(|st| st.busy || st.provider_turn.is_some()) || !rt.tasks_tx.borrow().is_empty()
+}
+
+/// Advisory only. Never use a previous snapshot to authorize a stop.
+pub(super) async fn busy_agents(agents: &Agents) -> Vec<Agent> {
+    let mut busy = Vec::new();
+    for rt in agents.all() {
+        let active = {
+            let state = rt.st.try_lock().ok();
+            in_flight(&rt, state.as_deref())
+                || state.is_some_and(|st| !st.perm_items.is_empty())
+                || !paseo_core::lock(&rt.perms).is_empty()
+        };
+        if active || agents.subagents_running(&rt).await {
+            busy.push(rt.agent());
+        }
+    }
+    busy
+}
+
+async fn try_quiesce(agents: &Agents) -> Readiness {
     let runtimes = agents.all();
+    // Admission is closed. Do file I/O without the state locks, then
+    // reject the stop if a provider sent an update while we looked.
+    let checked_at = std::time::Instant::now();
+    let mut background = Vec::new();
+    for rt in &runtimes {
+        let active = in_flight(rt, rt.st.try_lock().ok().as_deref());
+        background.push(active || agents.subagents_running(rt).await);
+    }
     let states: Vec<_> = runtimes.iter().map(|rt| rt.st.try_lock().ok()).collect();
     let id = |rt: &crate::runtime::AgentRt| rt.watch.borrow().id.clone();
     let approvals: Vec<_> = runtimes
@@ -193,8 +223,13 @@ fn try_quiesce(agents: &Agents) -> Readiness {
     let busy: Vec<_> = runtimes
         .iter()
         .zip(&states)
-        .filter(|(rt, st)| st.as_ref().is_none_or(|st| st.busy) || !rt.tasks_tx.borrow().is_empty())
-        .map(|(rt, _)| id(rt))
+        .zip(background)
+        .filter(|((rt, st), active)| {
+            *active
+                || in_flight(rt, st.as_deref())
+                || st.as_ref().is_some_and(|st| st.last_active >= checked_at)
+        })
+        .map(|((rt, _), _)| id(rt))
         .collect();
     if !busy.is_empty() {
         return Readiness::Busy(busy);

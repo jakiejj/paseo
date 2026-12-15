@@ -560,7 +560,7 @@ impl Agents {
         items: Vec<(TimelineKind, Value)>,
     ) -> ApiResult<bool> {
         let rt = self.runtime(id).await?;
-        // Stopping the adapter would kill its running subagents.
+        // Subagent progress belongs to the current adapter.
         if self.subagents_running(&rt).await {
             return Ok(false);
         }

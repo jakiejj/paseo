@@ -170,6 +170,16 @@ describe("timeline view model", () => {
     expect(plain).toMatchObject({ kind: "notification", message: "hello" });
   });
 
+  it("marks shared session imports without changing prompt text", () => {
+    const [shared] = toStreamItems(
+      item(0, "user_message", { text: "hi", external: true }),
+      "claude",
+    );
+    expect(shared).toMatchObject({ kind: "user_message", text: "hi", imported: true });
+    const [local] = toStreamItems(item(1, "user_message", { text: "hi" }), "claude");
+    expect(local).not.toHaveProperty("imported");
+  });
+
   it("attributes a prompt from another agent to that agent, and a thread post to no one", () => {
     const [fromAgent] = toStreamItems(
       item(0, "user_message", { text: "check this", sender: "agent", from_agent: "h2/ag_9" }),

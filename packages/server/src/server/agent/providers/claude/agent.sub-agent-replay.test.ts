@@ -453,7 +453,13 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       toolUseId = TOOL_USE_ID,
       agentId = AGENT_ID,
       name,
-    }: { toolUseId?: string; agentId?: string; name?: string } = {}): string[] {
+      automatic = false,
+    }: {
+      toolUseId?: string;
+      agentId?: string;
+      name?: string;
+      automatic?: boolean;
+    } = {}): string[] {
       return [
         parentEntry([
           {
@@ -464,7 +470,7 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
               subagent_type: "general-purpose",
               ...(name ? { name } : {}),
               description: "probe sleeper",
-              run_in_background: true,
+              ...(automatic ? {} : { run_in_background: true }),
             },
           },
         ]),
@@ -491,6 +497,46 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
         }),
       ];
     }
+
+    // The RS reader replays the exact same files. Keep launch and completion as
+    // separate observations so an early "completed" cannot pass on the final state.
+    test("records Claude subagent replay for RS parity", async () => {
+      const automatic = backgroundLaunch({ automatic: true });
+      const cases = [
+        ["automatic launch", automatic, [sidechainEntry()]],
+        ["explicit launch", backgroundLaunch(), [sidechainEntry()]],
+        ["completed", automatic, [sidechainEntry({ stopReason: "end_turn" })]],
+        ["interrupted", automatic, interruptedChild()],
+        ["failed", [taskToolUse(), taskToolResult({ isError: true })], [sidechainEntry()]],
+      ] as const;
+      function parseLine(line: string): unknown {
+        return JSON.parse(line);
+      }
+      const records: string[] = [];
+      for (const [name, parent, child] of cases) {
+        const meta = { toolUseId: TOOL_USE_ID, spawnDepth: 1 };
+        writeSession({
+          parentLines: [...parent],
+          sidechainLines: [...child],
+          meta: JSON.stringify(meta),
+        });
+        const last = upserts(await replayDescriptors()).at(-1);
+        expect(last?.id).toBe(TOOL_USE_ID);
+        records.push(
+          JSON.stringify({
+            name,
+            agentId: AGENT_ID,
+            parent: parent.map(parseLine),
+            child: child.map(parseLine),
+            meta,
+            expected: { id: last?.id, status: last?.status },
+          }),
+        );
+      }
+      await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+        "../../../../../../../rust/crates/agents/tests/fixtures/claude-subagents.jsonl",
+      );
+    });
 
     function readStatus(event: { status?: string }): string | undefined {
       return event.status;

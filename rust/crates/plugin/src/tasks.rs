@@ -67,6 +67,9 @@ pub struct TaskSession {
 /// One session's tasks, followed until dropped.
 #[async_trait]
 pub trait TaskWatch: Send + Sync {
+    /// An ordered live ACP update for this session. Keep this synchronous and nonblocking.
+    fn session_update(&self, _update: &Value) {}
+
     /// Stop task `id`. `Ok(false)` when no such task runs.
     async fn stop(&self, id: &str) -> anyhow::Result<bool>;
 }

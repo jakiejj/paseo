@@ -1,10 +1,9 @@
 //! Claude Code's background tasks.
 //!
-//! The session transcript (`<state dir>/projects/<cwd>/<session>.jsonl`) is the source of
-//! truth: a background Bash call, a Monitor start and an MCP call Claude moved to the
-//! background leave a tool result naming the task, and a `<task-notification>` or a TaskStop result ends it. The watch tails the file and folds
-//! those rows into the live set. Stopping a task signals the process group that holds its
-//! output file open.
+//! Modern adapters fold SDK task events into the AIR async task stream. Older
+//! adapters only expose the same data through Claude's session transcript.
+
+mod events;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -32,6 +31,12 @@ impl BackgroundTasks for Claude {
         session: TaskSession,
         sink: TaskSink,
     ) -> anyhow::Result<Option<Box<dyn TaskWatch>>> {
+        if session.init["_meta"]["jetbrains"]["air"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == "asyncTasks"))
+        {
+            return Ok(Some(Box::new(events::Events::new(session, sink))));
+        }
         let env = |k: &str| {
             session
                 .launch
@@ -432,6 +437,7 @@ pub(crate) struct Tail {
 
 impl Tail {
     /// Tails `path` from its current end (0 when it does not exist yet).
+    #[cfg(test)]
     pub(crate) fn at_end(path: PathBuf) -> Self {
         let offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         Self {
@@ -703,6 +709,26 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;
     use tokio::sync::broadcast;
+
+    /// Recorded by Claude's background-work.test.ts.
+    #[test]
+    fn claude_provider_parity_tasks() {
+        let cases = include_str!("../../tests/fixtures/claude-background.jsonl");
+        assert!(!cases.trim().is_empty());
+        let mut reducer = Reducer::default();
+        for (step, line) in cases.lines().enumerate() {
+            let case: Value = serde_json::from_str(line).expect("recorded tasks");
+            for row in case["rows"].as_array().expect("transcript rows") {
+                reducer.apply(row);
+            }
+            let actual: Vec<_> = reducer
+                .tasks
+                .iter()
+                .map(|task| json!({"id":task.id,"kind":task.kind,"description":task.description}))
+                .collect();
+            assert_eq!(json!(actual), case["expected"], "step {step}");
+        }
+    }
 
     fn bash_call(id: &str, command: &str, description: &str) -> Value {
         json!({"type": "assistant", "message": {"content": [{
@@ -1066,6 +1092,52 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("condition not reached in 5s");
+    }
+
+    #[tokio::test]
+    async fn air_tasks_work_without_a_transcript_and_stop_through_the_adapter() -> anyhow::Result<()>
+    {
+        struct Adapter;
+        #[async_trait]
+        impl paseo_plugin::AdapterLink for Adapter {
+            async fn request(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+                assert_eq!(method, "_session/async_task/stop");
+                assert_eq!(params, json!({"sessionId":"SID","asyncTaskId":"b"}));
+                Ok(json!({}))
+            }
+            fn notifications(&self) -> broadcast::Receiver<(String, Value)> {
+                broadcast::channel(1).1
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let mut session = session(dir.path(), "SID");
+        session.init =
+            json!({"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks"]}}}});
+        session.adapter = Arc::new(Adapter);
+        let (tx, rx) = tokio::sync::watch::channel(vec![]);
+        let watch = Claude
+            .watch(
+                session,
+                Arc::new(move |tasks| {
+                    tx.send_replace(tasks);
+                }),
+            )
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing task watch"))?;
+        watch.session_update(&json!({"sessionUpdate":"async_task_spawned","asyncTaskId":"b","taskType":"shell","canStop":true}));
+        assert_eq!(rx.borrow().len(), 1);
+        assert!(!watch.stop("unknown").await?);
+        assert!(watch.stop("b").await?);
+        assert_eq!(rx.borrow().len(), 1);
+        watch.session_update(
+            &json!({"sessionUpdate":"async_task_state_update","asyncTaskId":"b","state":"stopped"}),
+        );
+        assert!(rx.borrow().is_empty());
+        watch.session_update(&json!({"sessionUpdate":"async_task_spawned","asyncTaskId":"m","taskType":"monitor","canStop":false}));
+        assert_eq!(rx.borrow()[0].kind, "monitor");
+        assert!(watch.stop("m").await.is_err());
+        Ok(())
     }
 
     #[tokio::test]
