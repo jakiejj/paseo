@@ -182,6 +182,8 @@ export interface Agent {
 
 /** One of `agent.tasks`' tasks: what an agent's session left running outside its turn. */
 export interface BackgroundTask {
+  /** Explicit provider capability when available. */
+  can_stop?: boolean;
   /** What `agent.task.stop` takes as `task_id`. */
   id: string;
   /** `shell` (a command), `monitor`, or `other`. */

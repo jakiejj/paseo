@@ -3,6 +3,7 @@
 //! follows a live session through it and lists the `background_tasks` capability when the watch
 //! started. Nothing here knows where a provider's tasks come from.
 
+mod worker;
 use super::*;
 use paseo_plugin::{AdapterLink, Task, TaskSession, TaskSink, TaskWatch};
 
@@ -14,6 +15,8 @@ pub struct BackgroundTask {
     /// `shell` (a command), `monitor` (a command whose output events reach the agent), or
     /// `other`.
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_stop: Option<bool>,
     /// What the agent said the task is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -41,7 +44,8 @@ pub struct BackgroundTasks {
 
 /// A live session's watch. Dropping it stops reporting and clears the agent's task list.
 pub(crate) struct TaskGuard {
-    pub(crate) watch: Box<dyn TaskWatch>,
+    pub(crate) watch: Arc<dyn TaskWatch>,
+    pub(super) worker: Option<Arc<worker::Worker>>,
     alive: Arc<AtomicBool>,
     tx: watch::Sender<Vec<BackgroundTask>>,
     /// Which of the agent's watches this is, and the agent's newest: a replaced session's
@@ -86,6 +90,12 @@ impl AdapterLink for Adapter {
     }
 }
 
+impl Live {
+    pub(super) fn worker(&self) -> Option<&worker::Worker> {
+        self.tasks.as_ref()?.worker.as_deref()
+    }
+}
+
 impl AgentRt {
     /// Start following the background tasks of the session just opened. `None` when the
     /// provider reports none for it (the agent then lacks the capability).
@@ -97,6 +107,23 @@ impl AgentRt {
         ws: &Workspace,
         init: &Value,
     ) -> Option<Arc<TaskGuard>> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let sink = self.task_sink(&agent.id, alive.clone());
+        let generation = self.tasks_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let guard = |watch, worker| {
+            Arc::new(TaskGuard {
+                watch,
+                worker,
+                alive,
+                tx: self.tasks_tx.clone(),
+                generation,
+                newest: self.tasks_generation.clone(),
+            })
+        };
+        if conn.sdk_worker {
+            let worker = Arc::new(worker::Worker::new(conn.clone(), session_id.into(), sink));
+            return Some(guard(worker.clone(), Some(worker)));
+        }
         let provider = self.providers.tasks(&agent.provider)?;
         let launch = match self.providers.resolve_agent(&agent.provider).await {
             Ok(l) => crate::providers::plugin_launch(&l),
@@ -105,8 +132,6 @@ impl AgentRt {
                 return None;
             }
         };
-        let alive = Arc::new(AtomicBool::new(true));
-        let generation = self.tasks_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let session = TaskSession {
             session_id: session_id.to_string(),
             cwd: PathBuf::from(&ws.path),
@@ -117,17 +142,8 @@ impl AgentRt {
                 notes: self.adapter_notes.clone(),
             }),
         };
-        match provider
-            .watch(session, self.task_sink(&agent.id, alive.clone()))
-            .await
-        {
-            Ok(Some(watch)) => Some(Arc::new(TaskGuard {
-                watch,
-                alive,
-                tx: self.tasks_tx.clone(),
-                generation,
-                newest: self.tasks_generation.clone(),
-            })),
+        match provider.watch(session, sink).await {
+            Ok(Some(watch)) => Some(guard(watch.into(), None)),
             Ok(None) => None,
             Err(e) => {
                 tracing::warn!(agent = %agent.id, "background tasks unavailable: {e}");
@@ -160,6 +176,7 @@ impl AgentRt {
                     BackgroundTask {
                         id: t.id,
                         kind: t.kind,
+                        can_stop: t.can_stop,
                         description: t.description,
                         command: t.command,
                         cwd: t.cwd,
@@ -265,6 +282,7 @@ mod tests {
         BackgroundTask {
             id: "bg1".into(),
             kind: "shell".into(),
+            can_stop: None,
             description: None,
             command: Some("sleep 1".into()),
             cwd: None,
@@ -281,7 +299,8 @@ mod tests {
     ) -> (TaskGuard, Arc<AtomicBool>) {
         let alive = Arc::new(AtomicBool::new(true));
         let g = TaskGuard {
-            watch: Box::new(Nothing),
+            watch: Arc::new(Nothing),
+            worker: None,
             alive: alive.clone(),
             tx: tx.clone(),
             generation,

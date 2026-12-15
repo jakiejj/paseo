@@ -546,6 +546,7 @@ type ClaudeImportDescriptorResult =
   | { type: "unreadable"; error: Error };
 
 interface ClaudeAgentSessionOptions {
+  freshSessionId?: string;
   defaults?: { agents?: Record<string, AgentDefinition> };
   runtimeSettings?: ProviderRuntimeSettings;
   handle?: AgentPersistenceHandle;
@@ -1878,7 +1879,7 @@ export class ClaudeAgentClient implements AgentClient {
   async createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
-    options?: AgentCreateSessionOptions,
+    options?: AgentCreateSessionOptions & { freshSessionId?: string },
   ): Promise<AgentSession> {
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
@@ -1888,6 +1889,7 @@ export class ClaudeAgentClient implements AgentClient {
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
       persistSession: options?.persistSession,
+      freshSessionId: options?.freshSessionId,
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
@@ -2806,6 +2808,8 @@ class ClaudeAgentSession implements AgentSession {
         handle.sessionId,
       );
     } else {
+      // ACP needs the native ID before the first prompt. Only the SDK can confirm persistence.
+      this.pendingFreshSessionId = options.freshSessionId ?? null;
       this.claudeSessionId = null;
       this.persistence = null;
     }

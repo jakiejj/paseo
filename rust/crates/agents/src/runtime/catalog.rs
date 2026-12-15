@@ -88,6 +88,20 @@ impl Agents {
     }
 
     pub(crate) async fn subagents(&self, agent: &Agent) -> ApiResult<subagents::SubagentList> {
+        // A live SDK session publishes the full roster. Its CLI sidecars can
+        // lag, and their absence says nothing about running work.
+        if let Some(rt) = self.cached(&agent.id)
+            && let Some(worker) = rt.st.lock().await.live.as_ref().and_then(Live::worker)
+        {
+            return Ok(subagents::SubagentList {
+                subagents: worker.subagents(),
+                active: worker.busy()
+                    || matches!(
+                        agent.status,
+                        AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
+                    ),
+            });
+        }
         let subagents = match self.subagent_session(agent).await? {
             Some(s) => tokio::task::spawn_blocking(move || subagents::list(&s))
                 .await

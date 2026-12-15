@@ -1,0 +1,175 @@
+import { expect, it } from "vitest";
+import type { AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
+import type { ProviderSubagentInputEvent } from "../../provider-subagents/store.js";
+import { ClaudeWorkerEvents } from "./rs-worker-events.js";
+
+function capture() {
+  const updates: unknown[] = [];
+  const events = new ClaudeWorkerEvents("session", (method, params) => {
+    expect(method).toBe("session/update");
+    expect(params.sessionId).toBe("session");
+    updates.push(params.update);
+  });
+  const observe = (event: AgentStreamEvent) => events.observe(event);
+  const timeline = (item: AgentTimelineItem) =>
+    observe({ provider: "claude", type: "timeline", item });
+  const child = (event: ProviderSubagentInputEvent) =>
+    observe({ provider: "claude", type: "provider_subagent", event });
+  return { events, observe, updates, timeline, child };
+}
+
+it("preserves provider deltas and tool ids without interpreting text as work", () => {
+  const { timeline, updates } = capture();
+  timeline({ type: "user_message", text: "already on the RS timeline" });
+  timeline({ type: "reasoning", text: "step" });
+  timeline({ type: "assistant_message", text: "Async agent launched successfully." });
+  const tool = { type: "tool_call", callId: "t", name: "Bash", error: null } as const;
+  timeline({ ...tool, status: "running", detail: { type: "shell", command: "pwd" } });
+  timeline({
+    ...tool,
+    status: "completed",
+    detail: { type: "shell", command: "pwd", output: "/tmp", exitCode: 0 },
+  });
+  expect(updates).toMatchObject([
+    { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "step" } },
+    {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Async agent launched successfully." },
+    },
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "pwd" },
+    },
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "completed",
+      rawOutput: { output: "/tmp", exitCode: 0 },
+    },
+  ]);
+});
+
+it("replaces the inventory and keeps subagent status through partial updates", () => {
+  const { observe, child, updates, events } = capture();
+  observe({
+    provider: "claude",
+    type: "background_work",
+    items: [
+      { id: "bg", kind: "shell", canStop: true, description: "scan" },
+      { id: "mcp", kind: "other", description: null },
+    ],
+  });
+  child({
+    type: "upsert",
+    id: "c",
+    status: "running",
+    parentSubagentId: "p",
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+  child({ type: "timeline", id: "c", item: { type: "assistant_message", text: "private" } });
+  expect(updates).toHaveLength(2);
+  expect(updates.at(-1)).toMatchObject({
+    sessionUpdate: "paseo_background_tasks",
+    canStopRuntime: false,
+    tasks: [
+      { id: "bg", canStop: true },
+      { id: "mcp", canStop: false },
+    ],
+    subagents: [
+      { id: "c", status: "running", parent_subagent_id: "p", created_at: Date.UTC(2026, 0, 1) },
+    ],
+  });
+  child({ type: "upsert", id: "c", status: "completed" });
+  child({ type: "upsert", id: "c", title: "new", parentSubagentId: null });
+  observe({ provider: "claude", type: "background_work", items: null });
+  expect(updates.at(-1)).toMatchObject({
+    tasks: [],
+    subagents: [{ status: "completed", title: "new", parent_subagent_id: null }],
+  });
+  child({ type: "remove", id: "c" });
+  events.setCanStopRuntime(true);
+  expect(updates.at(-1)).toMatchObject({ tasks: [], subagents: [], canStopRuntime: true });
+});
+
+it("sends safety before turn ends and reserves async tasks for autonomous turns", () => {
+  const { observe, updates, events } = capture();
+  events.setForeground(true);
+  observe({ type: "turn_started", provider: "claude" });
+  observe({ type: "turn_completed", provider: "claude" });
+  expect(updates).toMatchObject([
+    { sessionUpdate: "paseo_background_tasks", canStopRuntime: false },
+  ]);
+  events.setForeground(false);
+  events.setCanStopRuntime(true);
+  observe({ type: "turn_started", provider: "claude", turnId: "a" });
+  observe({ type: "turn_canceled", provider: "claude", turnId: "a", reason: "stop" });
+  expect(updates.slice(-3)).toMatchObject([
+    { sessionUpdate: "async_task_spawned", taskType: "turn", asyncTaskId: "a" },
+    { sessionUpdate: "paseo_background_tasks", canStopRuntime: false },
+    { sessionUpdate: "async_task_state_update", asyncTaskId: "a", state: "stopped" },
+  ]);
+});
+
+it("replays historical prompts without reopening old autonomous work", () => {
+  const { events, updates } = capture();
+  events.observe(
+    { type: "timeline", provider: "claude", item: { type: "user_message", text: "prompt" } },
+    true,
+  );
+  events.observe({ type: "turn_started", provider: "claude" }, true);
+  events.observe(
+    {
+      type: "provider_subagent",
+      provider: "claude",
+      event: { type: "upsert", id: "old", status: "running" },
+    },
+    true,
+  );
+  events.setCanStopRuntime(true);
+  expect(updates).toMatchObject([
+    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "prompt" } },
+    { sessionUpdate: "paseo_background_tasks", canStopRuntime: true, subagents: [] },
+  ]);
+});
+
+it("keeps finished children on reload and preserves a fresher live upsert", () => {
+  const { events, updates, child } = capture();
+  child({ type: "upsert", id: "live", status: "running" });
+  for (const id of ["past", "live"]) {
+    events.observe(
+      {
+        type: "provider_subagent",
+        provider: "claude",
+        event: { type: "upsert", id, status: "completed" },
+      },
+      true,
+    );
+  }
+  events.setCanStopRuntime(true);
+  expect(updates.at(-1)).toMatchObject({
+    canStopRuntime: false,
+    subagents: [
+      { id: "live", status: "running" },
+      { id: "past", status: "completed" },
+    ],
+  });
+  events.setCanStopRuntime(true);
+  expect(updates).toHaveLength(2);
+});
+
+it("requires a fresh provider safety check when the last task disappears", () => {
+  const { events, observe, updates } = capture();
+  events.setCanStopRuntime(true);
+  observe({
+    provider: "claude",
+    type: "background_work",
+    items: [{ id: "wake", kind: "other", description: null }],
+  });
+  observe({ provider: "claude", type: "background_work", items: [] });
+  expect(updates.at(-1)).toMatchObject({ tasks: [], canStopRuntime: false });
+  events.setCanStopRuntime(true);
+  expect(updates.at(-1)).toMatchObject({ tasks: [], canStopRuntime: true });
+});

@@ -265,7 +265,48 @@ fn build(
         let provider = configured(id, p.clone(), builtin)?;
         list.insert(id.clone(), provider);
     }
+    // Only the unmodified built-in launcher opts in. A plugin or a configured
+    // command named "claude" owns its protocol and must remain untouched.
+    if let Some(path) = std::env::var_os(CLAUDE_WORKER)
+        && !plugins.iter().any(|p| p.id() == "claude")
+        && !configured_providers
+            .get("claude")
+            .is_some_and(|c| c.command.is_some())
+        && let Some(claude) = list.get_mut("claude")
+    {
+        let env = claude
+            .candidates
+            .first()
+            .map(|c| c.env.clone())
+            .unwrap_or_default();
+        claude.candidates = vec![Launch {
+            command: "node".into(),
+            args: vec![path.into_string().unwrap_or_default()],
+            env,
+            adapter: Adapter::ClaudeSdkWorker,
+        }];
+    }
     Ok(list)
+}
+
+const CLAUDE_WORKER: &str = "PASEO_CLAUDE_SDK_WORKER";
+
+fn invalid_worker(p: &Provider) -> Option<String> {
+    let launch = p.candidates.first()?;
+    if launch.adapter != Adapter::ClaudeSdkWorker {
+        return None;
+    }
+    let path = std::path::Path::new(&launch.args[0]);
+    if !path.is_absolute() || !path.is_file() {
+        return Some(format!(
+            "{CLAUDE_WORKER} requires an absolute path to an existing JavaScript worker: {}",
+            path.display()
+        ));
+    }
+    if which("node").is_none() {
+        return Some(format!("{CLAUDE_WORKER} requires node on PATH"));
+    }
+    None
 }
 
 fn read_set(ctx: &Ctx, key: &str) -> anyhow::Result<BTreeSet<String>> {
@@ -493,6 +534,9 @@ impl Providers {
         let p = list
             .get(id)
             .ok_or_else(|| ApiError::bad_request(format!("unknown provider {id}")))?;
+        if let Some(message) = invalid_worker(p) {
+            return Err(ApiError::unavailable(message));
+        }
         p.candidates
             .iter()
             .find(|l| which(&l.command).is_some())
@@ -594,6 +638,9 @@ impl Providers {
     pub async fn list(&self) -> Vec<ProviderInfo> {
         let list = self.current();
         let statuses = futures::future::join_all(list.iter().map(|(id, p)| async move {
+            if let Some(message) = invalid_worker(p) {
+                return (id, p, (false, Some(message)));
+            }
             let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
             let status = match &p.plugin {
                 Some(plugin) => {

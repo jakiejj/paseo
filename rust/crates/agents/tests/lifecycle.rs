@@ -6784,6 +6784,134 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Exercise the real process launcher without changing PATH in the parent test suite.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_sdk_worker() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let Ok(mode) = std::env::var("PASEO_TEST_WORKER_CASE") else {
+        let bin = home.join("bin");
+        std::fs::create_dir(&bin)?;
+        let worker = home.join("worker.js");
+        std::fs::write(&worker, "")?;
+        let mut cases = vec!["inventory", "missing", "mismatch"];
+        let compiled = std::env::var_os("PASEO_TEST_CLAUDE_WORKER");
+        if compiled.is_some() {
+            cases.push("smoke");
+        }
+        symlink(env!("CARGO_BIN_EXE_paseo-fake-acp"), bin.join("node"))?;
+        for case in cases {
+            let entry = match case {
+                "smoke" => {
+                    std::fs::remove_file(bin.join("node"))?;
+                    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                        .map(|path| path.join("node"))
+                        .find(|path| path.is_file())
+                        .expect("node");
+                    symlink(node.canonicalize()?, bin.join("node"))?;
+                    std::fs::write(
+                        bin.join("claude"),
+                        include_bytes!("fixtures/claude-sdk-cli.cjs"),
+                    )?;
+                    std::fs::set_permissions(
+                        bin.join("claude"),
+                        std::fs::Permissions::from_mode(0o755),
+                    )?;
+                    PathBuf::from(compiled.as_ref().unwrap())
+                }
+                "missing" => PathBuf::from("relative.js"),
+                _ => worker.clone(),
+            };
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "claude_sdk_worker", "--nocapture"])
+                .env_clear()
+                .env("PATH", &bin)
+                .env("HOME", home)
+                .env("PASEO_CLAUDE_SDK_WORKER", entry)
+                .env("PASEO_TEST_WORKER_CASE", case)
+                .status()?;
+            assert!(status.success(), "{case} failed");
+        }
+        return Ok(());
+    };
+    std::fs::create_dir(home.join("repo"))?;
+    let settings = if mode == "inventory" {
+        "[agents.providers.claude]\nenv = { FAKE_ACP_WORKER = '1' }"
+    } else {
+        ""
+    };
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[agents]\nprobe = false\n{settings}\n"),
+    )?;
+    let e = Env {
+        ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
+        dir,
+    };
+    let prompt = if mode == "smoke" {
+        "hello"
+    } else {
+        "active inventory"
+    };
+    let created = e
+        .call(
+            "agent.create",
+            json!({"workspace_id":WS, "provider":"claude","prompt":prompt}),
+        )
+        .await;
+    let a: Agent = serde_json::from_value(created?)?;
+    let idle = e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    if mode == "missing" {
+        assert!(
+            format!("{items:?}").contains("PASEO_CLAUDE_SDK_WORKER"),
+            "{items:?}"
+        );
+        return Ok(());
+    }
+    if mode == "mismatch" {
+        assert!(
+            format!("{items:?}").contains("did not advertise"),
+            "{items:?}"
+        );
+        return Ok(());
+    }
+    assert_eq!(idle.status, AgentStatus::Idle, "{items:?}");
+    if mode == "smoke" {
+        assert!(
+            items.iter().any(|i| i.data["text"] == "worker-smoke-reply"),
+            "{items:?}"
+        );
+        return Ok(());
+    }
+    assert_eq!(idle.background_tasks, 1);
+    let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
+    assert_eq!(tasks["tasks"][0]["can_stop"], false);
+    let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
+    assert_eq!(subs["subagents"][0]["id"], "child");
+    assert!(
+        e.call("agent.task.stop", json!({"id":a.id,"task_id":"wake"}))
+            .await
+            .is_err()
+    );
+    e.call("agent.prompt", json!({"id":a.id,"text":"empty inventory"}))
+        .await?;
+    let waiting = e.wait(&a.id).await?;
+    assert_eq!(waiting.background_tasks, 0);
+    assert_idle_holder_busy(&e, &waiting).await?;
+    e.call(
+        "agent.prompt",
+        json!({"id":a.id,"text":"settled inventory"}),
+    )
+    .await?;
+    e.wait(&a.id).await?;
+    let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
+    assert_eq!(subs, json!({"active":false,"subagents":[]}));
+    Ok(())
+}
+
 async fn claude_air_env() -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();

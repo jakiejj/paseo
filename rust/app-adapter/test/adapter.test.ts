@@ -2079,10 +2079,12 @@ describe("background work", () => {
     expect(await c.listAgentBackgroundWork("codex")).toEqual([]);
   });
 
-  it("offers Stop for shells and monitors only, as TS does", async () => {
+  it("respects provider Stop capability and defaults shells and monitors to stoppable", async () => {
     tasks.set("codex", [
       { id: "m1", kind: "monitor", command: "tail -f log", started_at: 1 },
       { id: "o1", kind: "other", started_at: 2 },
+      { id: "m2", kind: "monitor", started_at: 3, can_stop: false },
+      { id: "o2", kind: "other", started_at: 4, can_stop: true },
     ]);
     const c = client();
     await c.connect();
@@ -2090,6 +2092,8 @@ describe("background work", () => {
     expect(items.map((i) => [i.id, i.canStop, i.description])).toEqual([
       ["m1", true, null],
       ["o1", false, null],
+      ["m2", false, null],
+      ["o2", true, null],
     ]);
   });
 
@@ -2215,6 +2219,15 @@ describe("app flows", () => {
     const added = await c.addProject("/other");
     expect(added.error).toBeNull();
     expect(added.workspaceId).toBe("wks-main");
+  });
+
+  it("rejects managed directories before attempting a worktree", async () => {
+    const c = client();
+    await c.connect();
+    await expect(c.createWorkspace({ source: { kind: "managed_directory" } })).rejects.toThrow(
+      "Managed directories are not supported by this host",
+    );
+    expect(calls("workspace.create")).toHaveLength(0);
   });
 
   it("streams creation snapshots so the app can navigate to a new workspace", async () => {

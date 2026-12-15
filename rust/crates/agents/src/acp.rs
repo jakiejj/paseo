@@ -167,6 +167,9 @@ pub enum Adapter {
     /// An ACP adapter on stdio.
     #[default]
     Acp,
+    /// The opt-in TypeScript Claude SDK worker on stdio. Requires the
+    /// versioned runtime inventory extension during initialize.
+    ClaudeSdkWorker,
     /// The provider's own protocol, driven by a built-in native adapter that
     /// presents it to the runtime as an ACP agent.
     Native(NativeSpawn),
@@ -175,7 +178,7 @@ pub enum Adapter {
 impl PartialEq for Adapter {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Acp, Self::Acp) => true,
+            (Self::Acp, Self::Acp) | (Self::ClaudeSdkWorker, Self::ClaudeSdkWorker) => true,
             (Self::Native(a), Self::Native(b)) => std::ptr::fn_addr_eq(*a, *b),
             _ => false,
         }
@@ -216,6 +219,7 @@ type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 /// `session/request_permission` back through the `Conn` it is handed, so the
 /// runtime drives it exactly like an adapter process.
 pub struct Conn {
+    pub(crate) sdk_worker: bool,
     stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
     /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
@@ -238,7 +242,7 @@ impl Conn {
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
         match launch.adapter {
-            Adapter::Acp => Self::spawn_process(launch, cwd, handler),
+            Adapter::Acp | Adapter::ClaudeSdkWorker => Self::spawn_process(launch, cwd, handler),
             Adapter::Native(spawn) => spawn(launch, cwd, handler),
         }
     }
@@ -291,6 +295,7 @@ impl Conn {
             process_exited: CancellationToken::new(),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
+            sdk_worker: launch.adapter == Adapter::ClaudeSdkWorker,
             linked: None,
         });
         if let Some(err) = stderr {
@@ -344,6 +349,7 @@ impl Conn {
                         .as_ref()
                         .map_or_else(Default::default, |l| l.stderr.clone()),
                     closed: Mutex::new(false),
+                    sdk_worker: false,
                     linked,
                 });
                 conn.clone().read(r, handler);

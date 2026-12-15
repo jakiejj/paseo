@@ -338,6 +338,7 @@ impl Reducer {
                 command: call.command,
                 cwd: None,
                 pid: None,
+                can_stop: None,
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: output_path(&text),
             });
@@ -355,6 +356,7 @@ impl Reducer {
                 command: None,
                 cwd: None,
                 pid: None,
+                can_stop: None,
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: None,
             });
@@ -379,6 +381,7 @@ impl Reducer {
                 command: call.command,
                 cwd: None,
                 pid: None,
+                can_stop: None,
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: None,
             });

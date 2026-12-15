@@ -176,7 +176,15 @@ enum Readiness {
 }
 
 fn in_flight(rt: &AgentRt, state: Option<&State>) -> bool {
-    state.is_none_or(|st| st.busy || st.provider_turn.is_some()) || !rt.tasks_tx.borrow().is_empty()
+    state.is_none_or(|st| {
+        st.busy
+            || st.provider_turn.is_some()
+            || st
+                .live
+                .as_ref()
+                .and_then(|l| l.worker())
+                .is_some_and(|worker| worker.busy())
+    }) || !rt.tasks_tx.borrow().is_empty()
 }
 
 /// Advisory only. Never use a previous snapshot to authorize a stop.

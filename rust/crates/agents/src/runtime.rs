@@ -862,6 +862,7 @@ impl AgentRt {
         };
         st.busy
             || st.provider_turn.is_some()
+            || st.live.as_ref().is_some_and(|live| live.conn.sdk_worker)
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
     }
@@ -875,6 +876,7 @@ impl AgentRt {
         if st.deleted
             || st.busy
             || st.provider_turn.is_some()
+            || st.live.as_ref().is_some_and(|live| live.conn.sdk_worker)
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
         {
@@ -1009,6 +1011,9 @@ impl AgentRt {
             }
             let a = &st.agent;
             tracing::info!(agent = %a.id, provider = %a.provider, "agent turn started by the provider");
+            if let Some(worker) = st.live.as_ref().and_then(Live::worker) {
+                worker.begin_turn();
+            }
             st.provider_turn = Some(ProviderTurn {
                 task: task.to_string(),
                 conn: conn.clone(),
@@ -2370,6 +2375,9 @@ impl AgentRt {
                 }
             }
         }
+        if let Some(worker) = live.worker() {
+            worker.begin_turn();
+        }
         let reply = live
             .conn
             .send_request(
@@ -2578,6 +2586,14 @@ impl AgentRt {
             .request("initialize", initialize_params())
             .await
             .map_err(internal)?;
+        if conn.sdk_worker
+            && (init["_meta"]["paseo"]["claudeSdkWorker"] != 1
+                || init["agentCapabilities"]["loadSession"] != true)
+        {
+            return Err(ApiError::unavailable(
+                "PASEO_CLAUDE_SDK_WORKER did not advertise Claude SDK worker v1 and session/load",
+            ));
+        }
         let init_ms = t0.elapsed().as_millis();
         let caps = &init["agentCapabilities"];
         let load_session = caps["loadSession"].as_bool() == Some(true);
@@ -2616,7 +2632,7 @@ impl AgentRt {
                 drop(st);
                 match r {
                     Ok(v) => (sid.clone(), v),
-                    Err(e) if !matches!(start, SessionStart::Prompt(_)) => {
+                    Err(e) if conn.sdk_worker || !matches!(start, SessionStart::Prompt(_)) => {
                         return Err(provider_error(e));
                     }
                     Err(e) => {
@@ -2823,6 +2839,15 @@ impl AgentRt {
             capabilities.push("steer".to_string());
         }
         let tasks = self.start_tasks(conn, &session_id, agent, ws, &init).await;
+        if let Some(worker) = tasks.as_ref().and_then(|tasks| tasks.worker.as_ref()) {
+            worker
+                .replace(&resp["_meta"]["paseo"]["inventory"])
+                .map_err(|e| {
+                    ApiError::unavailable(format!(
+                        "invalid Claude SDK worker session inventory: {e}"
+                    ))
+                })?;
+        }
         if tasks.is_some() {
             capabilities.push("background_tasks".to_string());
         }
@@ -4048,6 +4073,7 @@ impl AgentRt {
                 !st.busy
                     && st.provider_turn.is_none()
                     && l.load_session
+                    && !l.worker().is_some_and(|worker| worker.busy())
                     && st.last_active.elapsed() >= idle_for
             })
             // Background tasks die with the adapter (TS: `canStopRuntime`).

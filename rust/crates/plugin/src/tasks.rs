@@ -25,6 +25,8 @@ pub struct Task {
     /// `shell` (a command), `monitor` (a command whose output events reach the agent), or
     /// `other`.
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_stop: Option<bool>,
     /// What the agent said the task is for.
     pub description: Option<String>,
     pub command: Option<String>,

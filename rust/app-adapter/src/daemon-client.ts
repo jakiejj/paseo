@@ -2033,8 +2033,7 @@ class AdapterDaemonClient {
         kind: task.kind,
         description: task.description ?? null,
         startedAt: new Date(task.started_at).toISOString(),
-        // As TS: Claude's shells and monitors stop; other work does not.
-        canStop: task.kind === "shell" || task.kind === "monitor",
+        canStop: task.can_stop ?? (task.kind === "shell" || task.kind === "monitor"),
         stopToken: task.id,
       };
       if (task.command) item.command = task.command;
@@ -2298,6 +2297,12 @@ class AdapterDaemonClient {
       }
     } else {
       const source = input.source;
+      if (source.kind === "managed_directory") {
+        throw new DaemonRpcError(
+          "unsupported",
+          "Managed directories are not supported by this host",
+        );
+      }
       let projectId = source.projectId;
       if (!projectId) {
         if (!source.cwd) throw new DaemonRpcError("bad_request", "A worktree needs a project");

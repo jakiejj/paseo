@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+const { randomUUID } = require("node:crypto");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+if (process.argv.includes("--version")) {
+  console.log("2.1.346 (Claude Code)");
+  process.exit();
+}
+const args = process.argv.slice(2);
+const value = (k) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
+const session_id = value("--resume") || value("--session-id") || randomUUID();
+const send = (x) => console.log(JSON.stringify({ uuid: randomUUID(), session_id, ...x }));
+rl.on("line", (s) => {
+  const x = JSON.parse(s);
+  if (x.type === "control_request") {
+    send({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: x.request_id,
+        response: {
+          mcp_servers_applied: true,
+          commands: [],
+          models: [],
+          agents: [],
+          account: {},
+          output_style: "default",
+          available_output_styles: [],
+          mcpServers: [],
+        },
+      },
+    });
+  }
+  if (x.type === "user") {
+    send({
+      type: "system",
+      subtype: "init",
+      cwd: process.cwd(),
+      tools: [],
+      mcp_servers: [],
+      model: "claude-sonnet-4-6",
+      permissionMode: "default",
+      slash_commands: [],
+      apiKeySource: "none",
+      claude_code_version: "2.1.346",
+      output_style: "default",
+      skills: [],
+      plugins: [],
+    });
+    const usage = {
+      input_tokens: 2,
+      output_tokens: 3,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    };
+    send({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        type: "message",
+        id: randomUUID(),
+        model: "claude-sonnet-4-6",
+        role: "assistant",
+        content: [{ type: "text", text: "worker-smoke-reply" }],
+        stop_reason: "end_turn",
+        stop_sequence: null,
+        usage,
+      },
+    });
+    send({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      duration_ms: 1,
+      duration_api_ms: 1,
+      num_turns: 1,
+      result: "worker-smoke-reply",
+      stop_reason: "end_turn",
+      total_cost_usd: 0,
+      usage,
+      modelUsage: {},
+      permission_denials: [],
+    });
+  }
+});

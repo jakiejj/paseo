@@ -650,6 +650,9 @@ impl Fake {
                             "http": std::env::var_os("FAKE_ACP_NO_HTTP_MCP").is_none(),
                         },
                     }});
+                    if std::env::var_os("FAKE_ACP_WORKER").is_some() {
+                        r["_meta"]["paseo"]["claudeSdkWorker"] = json!(1);
+                    }
                     if std::env::var_os("FAKE_ACP_STEERING").is_some() {
                         r["_meta"] = json!({"steering": {"supported": true}});
                     }
@@ -672,6 +675,9 @@ impl Fake {
                         == json!([{"type":"command_lifecycle"}]);
                     self.sessions += 1;
                     let mut r = self.session();
+                    if std::env::var_os("FAKE_ACP_WORKER").is_some() {
+                        r["_meta"]["paseo"]["inventory"] = json!({"sessionUpdate":"paseo_background_tasks","tasks":[],"subagents":[],"canStopRuntime":true});
+                    }
                     r["sessionId"] =
                         json!(format!("sess-{}-{}", std::process::id(), self.sessions));
                     let sid = r["sessionId"].as_str().unwrap_or_default().to_string();
@@ -734,6 +740,18 @@ impl Fake {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));
                         continue;
+                    }
+                    if text.contains("inventory") {
+                        let active = text.contains("active");
+                        update(
+                            &sid,
+                            json!({
+                                "sessionUpdate":"paseo_background_tasks",
+                                "tasks":if active {json!([{"id":"wake","kind":"other","canStop":false}])} else {json!([])},
+                                "subagents":if active {json!([{"id":"child","status":"running","created_at":1,"updated_at":2}])} else {json!([])},
+                                "canStopRuntime": text.contains("settled")
+                            }),
+                        );
                     }
                     if self.async_tasks && text.contains("schedule loop") {
                         update(
