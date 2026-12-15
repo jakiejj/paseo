@@ -77,11 +77,36 @@ The scheduler runs in the calling processes so daemon upgrades leave leases inta
 
 ### Working with several agents
 
-Assign independent edits and focused tests to agents. Send ready checks to the
-pool immediately and keep reviewing while they queue. Have one agent run the
-integrated checks after the edits converge. A result only covers the revision
-in the job log. If someone edited the checkout during the run, check the new
-revision before shipping.
+Use the bundled [paseo-build skill](../rust/crates/skills/bundle/paseo-build/SKILL.md)
+for implementation and verification. The daemon includes it when the skill
+selection is `all`. For a custom selection, add `paseo-build`. Start a new
+agent session to pick up the updated tools and skill catalog. You can ask for
+parallel work in plain language.
+
+On Linux and macOS the daemon prepends wrappers for installed tools to each
+new agent provider's PATH. Common Cargo, npm, Bun, pnpm, Yarn, Turbo, TypeScript,
+Vitest and Xcode build commands take a heavy permit in their current directory.
+The wrappers keep the ordinary working directory and exit status. They do not
+infer a recipe, copy the checkout or combine runs. Use an explicit recipe for
+those benefits. A provider that resets PATH, a command with an absolute path,
+or a custom script the wrappers don't recognize can bypass admission. Use
+`exec` for those jobs. Keep interactive commands and long-running services
+outside the gate.
+
+For branches that predate the pool, run
+`paseo-build register --from /trusted/main/paseo.json` in each project on the
+host. Use a trusted file because recipes execute commands. Workspaces sharing
+the same remote URL inherit those recipes when their own `buildPool` section
+is absent. To replace one known outdated section as well, pass
+`--supersede /path/to/old/paseo.json`. Other branch recipes keep precedence.
+Registration saves a copy, so repeat it when the defaults change. Check
+`paseo-build list` from the older branch before running a recipe.
+
+A host can prepend a private toolchain to recipe and in-place build commands by
+placing the executables in `toolchains/<project-key>/bin` under the pool root.
+The key is the same directory name used under a slot's `targets`. Checkouts
+with different remote URL spellings have separate toolchains. The pool never
+changes the login shell's Node or package manager.
 
 ```bash
 paseo-build list

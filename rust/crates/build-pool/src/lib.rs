@@ -2,6 +2,7 @@
 #![cfg(unix)]
 mod cache;
 mod pool;
+pub mod shims;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use pool::{Lease, Pool};
@@ -26,6 +27,14 @@ pub struct Args {
 enum Action {
     /// Inspect local capacity, leases and queue length.
     Status,
+    /// Register trusted recipes for older checkouts without a buildPool section.
+    Register {
+        #[arg(long, default_value = "paseo.json")]
+        from: PathBuf,
+        /// Also upgrade an exact historical recipe set. Preserve local variations.
+        #[arg(long)]
+        supersede: Option<PathBuf>,
+    },
     /// Show recipes in the current checkout.
     List,
     /// Run a trusted repository recipe on a pinned source snapshot.
@@ -39,11 +48,6 @@ enum Action {
         #[arg(last=true,required=true,num_args=1..)]
         cmd: Vec<String>,
     },
-}
-#[derive(Deserialize)]
-struct Config {
-    #[serde(rename = "buildPool")]
-    build_pool: Recipes,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +108,32 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
         .with_context(|| relative.to_owned())?;
     ensure!(p.starts_with(root), "path outside build root: {relative}");
     Ok(p)
+}
+fn project_key(repo: &Path) -> Result<String> {
+    let project = output(git(repo)?.args(["remote", "get-url", "origin"]))
+        .or_else(|_| output(git(repo)?.args(["remote", "get-url", "fork"])))
+        .unwrap_or_else(|_| repo.display().to_string());
+    Ok(digest([project.as_bytes()]))
+}
+
+// Only look up repository metadata on hosts with local toolchain overrides.
+fn local_project(pool: &Pool) -> Option<String> {
+    if !pool.root.join("toolchains").is_dir() {
+        return None;
+    }
+    project_key(&root().ok()?).ok()
+}
+fn project_command(pool: &Pool, project: &str, program: &str) -> Result<Command> {
+    let mut cmd = Command::new(program);
+    let bin = pool.root.join("toolchains").join(project).join("bin");
+    if bin.is_dir() {
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        cmd.env(
+            "PATH",
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))?,
+        );
+    }
+    Ok(cmd)
 }
 fn command(argv: &[String]) -> Result<Command> {
     let mut cmd = Command::new(argv.first().context("empty command")?);
@@ -207,7 +237,9 @@ fn root() -> Result<PathBuf> {
     anyhow::bail!("run inside a jj or Git checkout")
 }
 fn git(repo: &Path) -> Result<Command> {
-    let mut cmd = Command::new("git");
+    // Git archive is not in the interactive jj shim's allowlist. All
+    // internal calls use fixed read-only verbs and a resolved revision.
+    let mut cmd = Command::new(std::env::var_os("PASEO_GIT_REAL").unwrap_or_else(|| "git".into()));
     cmd.current_dir(repo);
     if repo.join(".jj").exists() && !repo.join(".git").exists() {
         let dir = output(Command::new("jj").current_dir(repo).args(["git", "root"]))?;
@@ -285,6 +317,57 @@ fn inherited(pool: &Pool) -> Result<bool> {
     }
     Ok(false)
 }
+fn recipe_section(text: &str) -> Result<Option<serde_json::Value>> {
+    let mut json: serde_json::Value = serde_json::from_str(text)?;
+    Ok(json
+        .as_object_mut()
+        .context("expected a project object")?
+        .remove("buildPool"))
+}
+
+fn registered_path(pool: &Pool, project: &str) -> PathBuf {
+    pool.root.join("projects").join(format!("{project}.json"))
+}
+
+fn register(pool: &Pool, project: &str, from: &Path, supersede: Option<&Path>) -> Result<()> {
+    let recipes = recipe_section(&fs::read_to_string(from)?)?.context("no buildPool section")?;
+    let _: Recipes = serde_json::from_value(recipes.clone())?;
+    let previous = if let Some(path) = supersede {
+        let old =
+            recipe_section(&fs::read_to_string(path)?)?.context("no previous buildPool section")?;
+        Some(digest([old.to_string()]))
+    } else {
+        None
+    };
+    let path = registered_path(pool, project);
+    fs::create_dir_all(path.parent().context("missing projects directory")?)?;
+    publish(
+        &path,
+        serde_json::json!({"buildPool":recipes,"previous":previous}).to_string(),
+    )?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+fn recipes(pool: &Pool, project: &str, source: Option<&str>) -> Result<(Recipes, String)> {
+    let mut section = source.map(recipe_section).transpose()?.flatten();
+    let path = registered_path(pool, project);
+    if path.try_exists()? {
+        let trusted: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        if section
+            .as_ref()
+            .is_none_or(|local| trusted["previous"].as_str() == Some(&digest([local.to_string()])))
+        {
+            eprintln!("build pool: using registered recipes for {project}");
+            section = Some(trusted["buildPool"].clone());
+        }
+    }
+    let section =
+        section.context("no buildPool section or registered recipes for this checkout")?;
+    let key = digest([section.to_string()]);
+    Ok((serde_json::from_value(section)?, key))
+}
+
 async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32> {
     ensure!(
         std::env::var_os("PASEO_BUILD_ACTIVE").is_none(),
@@ -292,20 +375,21 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
     );
     let repo = root()?;
     let rev = revision(&repo, requested)?;
-    let text = output(git(&repo)?.args(["show", &format!("{rev}:paseo.json")]))?;
-    let recipe = serde_json::from_str::<Config>(&text)?
-        .build_pool
-        .recipes
-        .remove(name)
-        .context("unknown recipe")?;
+    let project = project_key(&repo)?;
+    let file = output(git(&repo)?.args(["ls-tree", "--name-only", &rev, "--", "paseo.json"]))?;
+    let text = if file.is_empty() {
+        None
+    } else {
+        Some(output(
+            git(&repo)?.args(["show", &format!("{rev}:paseo.json")]),
+        )?)
+    };
+    let (mut definitions, config_key) = recipes(pool, &project, text.as_deref())?;
+    let recipe = definitions.recipes.remove(name).context("unknown recipe")?;
     ensure!(
         !recipe.steps.is_empty() && (!recipe.light || recipe.installs.is_empty()),
         "light recipes cannot install; every recipe needs steps"
     );
-    let project = output(git(&repo)?.args(["remote", "get-url", "origin"]))
-        .or_else(|_| output(git(&repo)?.args(["remote", "get-url", "fork"])))
-        .unwrap_or_else(|_| repo.display().to_string());
-    let project = digest([project.as_bytes()]);
     let stamp = output(git(&repo)?.env("TZ", "America/Los_Angeles").args([
         "show",
         "-s",
@@ -314,12 +398,18 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
         &rev,
     ]))?;
     let env = std::env::vars_os()
-        .filter(|(key, _)| !matches!(key.to_str(), Some("PWD" | "OLDPWD" | "_" | "SHLVL")))
+        .filter(|(key, _)| {
+            !matches!(
+                key.to_str(),
+                Some("PWD" | "OLDPWD" | "_" | "SHLVL" | "PASEO_JJ_AGENT" | "PASEO_AGENT_ID")
+            )
+        })
         .collect::<BTreeMap<_, _>>();
     let key = digest([
         project.as_bytes(),
         rev.as_bytes(),
         name.as_bytes(),
+        config_key.as_bytes(),
         format!("{env:?}").as_bytes(),
     ]);
     ensure!(
@@ -363,7 +453,8 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
         }
     }
     for step in recipe.steps {
-        let mut cmd = command(&step.cmd)?;
+        let mut cmd = project_command(pool, &project, step.cmd.first().context("empty command")?)?;
+        cmd.args(&step.cmd[1..]);
         cmd.current_dir(checked(&root, &step.dir)?)
             .env("TMPDIR", &tmp)
             .env("PASEO_BUILD_STAMP", &stamp)
@@ -408,11 +499,19 @@ pub async fn run(args: &Args) -> Result<i32> {
     let pool = Pool::open()?;
     match &args.action {
         Action::Status => pool.status()?,
+        Action::Register { from, supersede } => {
+            register(&pool, &project_key(&root()?)?, from, supersede.as_deref())?
+        }
         Action::List => {
             let repo = root()?;
-            let config: Config =
-                serde_json::from_slice(&fs::read(Path::new(&repo).join("paseo.json"))?)?;
-            for name in config.build_pool.recipes.keys() {
+            let path = repo.join("paseo.json");
+            let text = if path.try_exists()? {
+                Some(fs::read_to_string(path)?)
+            } else {
+                None
+            };
+            let (config, _) = recipes(&pool, &project_key(&repo)?, text.as_deref())?;
+            for name in config.recipes.keys() {
                 println!("{name}");
             }
         }
@@ -426,8 +525,54 @@ pub async fn run(args: &Args) -> Result<i32> {
                 return Err(command(cmd)?.exec().into());
             }
             let leases = pool.acquire(false, true).await?;
-            return run_child(command(cmd)?, &leases).await;
+            let child = if let Some(project) = local_project(&pool) {
+                let mut c =
+                    project_command(&pool, &project, cmd.first().context("empty command")?)?;
+                c.args(&cmd[1..]);
+                c
+            } else {
+                command(cmd)?
+            };
+            return run_child(child, &leases).await;
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn host_recipes_only_replace_missing_or_explicitly_superseded_definitions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pool = Pool {
+            root: tmp.path().to_owned(),
+            limits: pool::Limits::default(),
+        };
+        let recipe = |name: &str| {
+            serde_json::json!({"buildPool":{"recipes":{name:{"steps":[]}}}}).to_string()
+        };
+        let source = tmp.path().join("current");
+        let previous = tmp.path().join("old");
+        fs::write(&source, recipe("current"))?;
+        fs::write(&previous, recipe("old"))?;
+        register(&pool, "platform", &source, Some(&previous))?;
+        for input in [None, Some("{}"), Some(recipe("old").as_str())] {
+            assert!(
+                recipes(&pool, "platform", input)?
+                    .0
+                    .recipes
+                    .contains_key("current")
+            );
+        }
+        assert!(
+            recipes(&pool, "platform", Some(&recipe("local")))?
+                .0
+                .recipes
+                .contains_key("local")
+        );
+        assert!(recipes(&pool, "platform", Some("invalid")).is_err());
+        assert!(recipes(&pool, "other", None).is_err());
+        Ok(())
+    }
 }

@@ -1,10 +1,14 @@
 #[cfg(unix)]
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<std::process::ExitCode> {
+fn main() -> anyhow::Result<std::process::ExitCode> {
     use clap::Parser;
-    Ok(std::process::ExitCode::from(
-        paseo_build::run(&paseo_build::Args::parse()).await? as u8,
-    ))
+    let code = match paseo_build::shims::dispatch() {
+        Some(result) => result?,
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(paseo_build::run(&paseo_build::Args::parse()))?,
+    };
+    Ok(std::process::ExitCode::from(code as u8))
 }
 #[cfg(not(unix))]
 fn main() {

@@ -89,8 +89,13 @@ macro_rules! bundled {
 }
 
 /// Bundled skills: name → SKILL.md. Each is a single file.
-const BUNDLE: &[(&str, &str)] =
-    bundled!("paseo", "paseo-advisor", "paseo-committee", "paseo-handoff");
+const BUNDLE: &[(&str, &str)] = bundled!(
+    "paseo",
+    "paseo-build",
+    "paseo-advisor",
+    "paseo-committee",
+    "paseo-handoff"
+);
 
 /// Every installable skill, sorted by name. A custom skill that cannot be
 /// listed (too many files, too large, unreadable) is skipped and logged.

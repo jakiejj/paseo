@@ -170,7 +170,7 @@ fn write(live: &HashMap<String, PathBuf>, root: &Path) {
     }
 }
 
-fn prepend_path(env: &mut BTreeMap<String, String>, dir: &Path) {
+pub(crate) fn prepend_path(env: &mut BTreeMap<String, String>, dir: &Path) {
     let rest = env
         .get("PATH")
         .map(std::ffi::OsString::from)

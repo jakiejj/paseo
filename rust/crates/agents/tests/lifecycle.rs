@@ -8053,6 +8053,30 @@ fn agents_file(repo: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn build_pool_reaches_plain_workspaces_without_a_trigger_phrase() -> anyhow::Result<()> {
+    let e = env().await?;
+    let shims = e.dir.path().join("build-shims");
+    std::fs::create_dir_all(&shims)?;
+    std::fs::write(shims.join("paseo-build"), "")?;
+    let a = e.create(Some("one")).await?;
+    e.wait(&a.id).await?;
+    let prompts = prompt_nth(&e, &a.id, "two", 2).await?;
+    assert!(prompts[0][0].contains("paseo-build skill"));
+    assert_eq!(prompts[1], vec!["two".to_string()]);
+    let log = e.log();
+    let launch = log
+        .iter()
+        .find(|m| m["method"] == "_env")
+        .expect("adapter launch");
+    let path = launch["params"]["jj"]["PATH"]
+        .as_str()
+        .expect("adapter PATH");
+    assert_eq!(std::env::split_paths(path).next(), Some(shims));
+    Ok(())
+}
+
 /// docs/jj.md "Agent integration": in a jj workspace the adapter starts with
 /// the shims first on PATH and the shim env, the jj instructions go out once
 /// per adapter connection, and `.jj/paseo-agents` lists the running agent.

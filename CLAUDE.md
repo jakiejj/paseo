@@ -140,7 +140,7 @@ release builds in a short-lived release workspace from `origin/main` or a releas
 
 ## Critical rules
 
-- **Concurrent agent builds:** Split edits and focused tests across agents. Submit ready checks with `paseo-build run <recipe>` and use `paseo-build exec -- <command>` for heavy commands that need the current checkout. Keep lightweight work parallel. Have one agent verify the combined revision. See [concurrent builds](docs/rs-ci.md#concurrent-builds) for installation, reuse and cleanup.
+- **Concurrent agent builds**. Use the `paseo-build` skill when implementing, testing or coordinating parallel changes on Paseo RS. Follow [concurrent builds](docs/rs-ci.md#concurrent-builds) for local setup and fallback. Keep the test scope below.
 
 - **Paseo RS provider changes:** Use the TypeScript provider as the executable reference. Follow the [continuous parity runbook](docs/upstream-sync.md#continuous-parity) when changing provider or lifecycle behavior and when syncing upstream. Keep ACP where it supplies the provider's required events. Port Claude incrementally behind the TypeScript SDK worker. Keep each decision in TypeScript until replay and live comparisons agree. For Codex, drive `codex app-server` directly and compare its behavior with the TypeScript provider. Follow the [provider transport decision](docs/providers.md#paseo-rs-provider-transports) and verify behavior with [parity scenarios](docs/parity-scenarios.md).
 - **NEVER restart the main Paseo daemon on port 6767 without permission** — it manages all running agents. If you're an agent, restarting it kills your own process.

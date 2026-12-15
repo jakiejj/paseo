@@ -705,6 +705,13 @@ enum ClusterCmd {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(result) = paseo_build::shims::dispatch() {
+        std::process::exit(result.unwrap_or_else(|err| {
+            eprintln!("paseo-build: {err:#}");
+            1
+        }));
+    }
     // Invoked as an agent's `jj` or `git` shim (docs/jj.md): no runtime, no CLI.
     if let Some(code) = paseo_daemon::shim::dispatch() {
         std::process::exit(code);

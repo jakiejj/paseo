@@ -2465,7 +2465,11 @@ impl AgentRt {
         } else {
             let profile = self.st.lock().await.system_prompt.clone();
             let jj = ws.as_ref().and_then(crate::jj::instructions);
-            let parts: Vec<String> = profile.into_iter().chain(jj).collect();
+            let build = self.ctx.config.home.join("build-shims/paseo-build").is_file().then(|| {
+                "For build, test or parallel implementation work, use the paseo-build skill when available. \
+                 Check paseo-build list for project recipes. Coordinate one integrated verification of the final snapshot.".to_owned()
+            });
+            let parts: Vec<String> = profile.into_iter().chain(jj).chain(build).collect();
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         };
         let shared = ws.as_ref().is_some_and(crate::jj::shared);
@@ -2647,6 +2651,13 @@ impl AgentRt {
             launch = self.providers.resolve_agent(&agent.provider) => launch?,
             _ = self.ctx.cancel.cancelled() => return Err(ApiError::unavailable("daemon is shutting down")),
         };
+        #[cfg(unix)]
+        {
+            let dir = self.ctx.config.home.join("build-shims");
+            if dir.join("paseo-build").is_file() {
+                crate::jj::prepend_path(&mut launch.env, &dir);
+            }
+        }
         if let Some(jj) = self.jj() {
             jj.launch_env(Path::new(&ws.path), &agent.id, &mut launch)
                 .await;

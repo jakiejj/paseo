@@ -232,3 +232,64 @@ fn concurrent_checks_join_and_clean_up_even_after_a_later_failure() {
         "run\nrun\n"
     );
 }
+
+#[test]
+fn raw_build_commands_queue_while_interactive_commands_keep_their_stdio() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let p = Fixture::new();
+    let bin = p.root().join("real");
+    let shims = p.root().join("build-shims");
+    fs::create_dir(&bin).expect("build shim fixture");
+    fs::create_dir(&shims).expect("build shim fixture");
+    let npm = bin.join("npm");
+    fs::write(
+        &npm,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo version; exit 0; fi
+test -n "$PASEO_BUILD_PERMIT" || exit 1
+printf '%s\n' "$@" > "$HOME/args"
+"$POOL_BIN" exec -- touch "$HOME/nested"
+"#,
+    )
+    .expect("build shim fixture");
+    fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).expect("build shim fixture");
+    symlink(BIN, shims.join("npm")).expect("build shim fixture");
+    let path = std::env::join_paths([shims.clone(), bin, "/usr/bin".into(), "/bin".into()])
+        .expect("build shim fixture");
+    let tool = || {
+        let mut c = p.command(shims.join("npm").to_str().expect("build shim fixture"));
+        c.env("PATH", &path);
+        c
+    };
+    let mut first = Job::start(p.command(BIN).args([
+        "exec",
+        "--",
+        "sh",
+        "-ec",
+        "touch started; while [ -d \"$HOME\" ] && [ ! -f release ]; do sleep 0.05; done",
+    ]));
+    until(|| p.root().join("started").exists());
+    let mut second = Job::start(
+        tool()
+            .args(["run", "build", "--", "two words"])
+            .stderr(p.log("build.log")),
+    );
+    p.wait_log("build.log", "waiting");
+    assert!(!p.root().join("args").exists());
+    assert_eq!(
+        tool()
+            .arg("--version")
+            .output()
+            .expect("build shim fixture")
+            .stdout,
+        b"version\n"
+    );
+    fs::write(p.root().join("release"), "").expect("build shim fixture");
+    assert!(first.wait().success());
+    assert!(second.wait().success());
+    assert!(p.root().join("nested").exists());
+    assert_eq!(
+        fs::read_to_string(p.root().join("args")).expect("build shim fixture"),
+        "run\nbuild\n--\ntwo words\n"
+    );
+}

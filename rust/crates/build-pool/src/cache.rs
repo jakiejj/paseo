@@ -245,6 +245,32 @@ fn clean_pending(base: &Path) -> Result<()> {
     Ok(())
 }
 
+// Older Paseo snapshots install Git hooks unconditionally. The isolated
+// archive has no Git metadata. Keep all other lifecycle scripts intact.
+async fn install_snapshot(
+    cmd: Command,
+    leases: &[Lease],
+    dir: &Path,
+    manager: &str,
+) -> Result<i32> {
+    let path = dir.join("package.json");
+    if manager != "npm" || dir.join(".git").exists() || !path.symlink_metadata()?.is_file() {
+        return run_child(cmd, leases).await;
+    }
+    let original = fs::read(&path)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&original)?;
+    if let Some(scripts) = manifest.get_mut("scripts").and_then(|v| v.as_object_mut())
+        && scripts.get("prepare").and_then(|v| v.as_str()) == Some("lefthook install --force")
+    {
+        scripts.remove("prepare");
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+        let result = run_child(cmd, leases).await;
+        fs::write(&path, original)?;
+        return result;
+    }
+    run_child(cmd, leases).await
+}
+
 impl Install {
     pub async fn apply(
         &self,
@@ -275,7 +301,7 @@ impl Install {
             "missing lockfile for {}",
             self.dir
         );
-        let mut cmd = Command::new(&self.manager);
+        let mut cmd = crate::project_command(pool, project, &self.manager)?;
         cmd.args(args)
             .current_dir(&dir)
             .env("PASEO_BUILD_POOL", "1");
@@ -283,7 +309,7 @@ impl Install {
             cmd.env_remove(key);
         }
         if self.private {
-            return run_child(cmd, leases).await;
+            return install_snapshot(cmd, leases, &dir, &self.manager).await;
         }
         let mut inputs = vec![];
         let mut before = vec![];
@@ -299,14 +325,22 @@ impl Install {
             std::env::consts::OS.as_bytes().to_vec(),
             std::env::consts::ARCH.as_bytes().to_vec(),
             output(
-                Command::new(&self.manager)
+                crate::project_command(pool, project, &self.manager)?
                     .arg("--version")
                     .current_dir(&dir),
             )?
             .into_bytes(),
         ];
-        if self.manager != "bun" {
-            parts.push(output(Command::new("node").args(["-p","JSON.stringify([process.version,process.versions.modules,process.report.getReport().header.glibcVersionRuntime])"]))?.into_bytes());
+        if self.manager != "bun"
+            || dir.join("package.json").exists()
+                && pool
+                    .root
+                    .join("toolchains")
+                    .join(project)
+                    .join("bin/node")
+                    .exists()
+        {
+            parts.push(output(crate::project_command(pool,project,"node")?.args(["-p","JSON.stringify([process.version,process.versions.modules,process.report.getReport().header.glibcVersionRuntime])"]))?.into_bytes());
         }
         for (k, v) in dependency_env(std::env::vars_os()) {
             parts.push(k.as_encoded_bytes().to_vec());
@@ -372,7 +406,7 @@ impl Install {
             self.manager,
             &key[..10]
         );
-        let code = run_child(cmd, leases).await?;
+        let code = install_snapshot(cmd, leases, &dir, &self.manager).await?;
         if code == 0 {
             let mut dirs = vec![];
             files(&dir, &mut dirs, &mut vec![])?;
@@ -391,6 +425,23 @@ impl Install {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn snapshot_restores_legacy_hook_even_on_install_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("package.json");
+        let manifest =
+            r#"{ "scripts": {"prepare":"lefthook install --force","postinstall":"keep"} }"#;
+        fs::write(&path, manifest)?;
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(dir.path()).args([
+            "-c",
+            "grep -q keep package.json && ! grep -q lefthook package.json && exit 7",
+        ]);
+        assert_eq!(install_snapshot(cmd, &[], dir.path(), "npm").await?, 7);
+        assert_eq!(fs::read_to_string(path)?, manifest);
+        Ok(())
+    }
 
     #[test]
     fn dependency_environment_is_order_independent() {

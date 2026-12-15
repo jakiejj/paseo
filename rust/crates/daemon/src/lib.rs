@@ -408,6 +408,10 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     // Linked to the installed binary: an upgrade candidate runs from
     // `<install>.candidate`, which is gone once the upgrade ends either way.
     let exe = opts.process.exe();
+    #[cfg(unix)]
+    if let Err(e) = paseo_build::shims::install(&config.home, &exe) {
+        tracing::warn!("Could not install build tools: {e:#}");
+    }
     if let Err(e) = shim::install(&config.home, &exe) {
         tracing::warn!("installing the jj/git shims at {}: {e}", exe.display());
     }
