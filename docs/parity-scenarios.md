@@ -44,9 +44,9 @@ Without the fake, RS scenarios skip.
 
 - RS prefixes each prompt with a `<paseo-system>` instructions block. The RS adapter strips it, so
   scenarios compare what the user sent.
-- RS has no send that interrupts. The RS adapter maps `interrupt` onto `agent.cancel`, waits for
-  the turn to end, then `agent.prompt`. That matches TS's outcome on a steer-capable provider.
-  `agent.queue.promote` steers those providers instead of interrupting, so it is not the mapping.
+- Exercise queued sends through `agent.prompt` and `agent.queue.promote`, the same calls the
+  RS app uses. Pass `behavior: "interrupt"` to cancel the running turn. A separate cancel and
+  send would bypass queue promotion and could hide a regression.
 - RS has no run-now call for a schedule. The RS adapter creates a one-second cadence and waits for
   the first run. TS uses `schedule/run-once`.
 - A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
@@ -85,8 +85,22 @@ are running. Warnings flag invalid frames or disagreements without logging task 
 - The server job (`server-tests-ubuntu`) runs the TS half through `test:integration`. The RS
   scenarios skip there because the RS env vars are unset.
 
-## Known gap
+## What the scenarios leave open
 
-- The RS app's "Send now" on a queued prompt calls `agent.queue.promote` (`packages/app/src/rust-v2/queue-track.tsx`),
-  which steers on steer-capable providers rather than interrupting. The daemon-level scenario passes
-  because the adapter cancels. The app does not match TS's interrupt yet.
+A passing daemon scenario does not cover the app controls. Check the queue row with a
+steer-capable provider and the interrupt preference enabled. RS selects the label from the
+provider capability, so it can show **Steer** even when the action interrupts. The TS row
+also offers editing for eligible prompts. The RS row only offers promotion and removal.
+
+Use the pending cases in `scenarios.ts` to track missing driver coverage. For the next
+lifecycle comparisons, exercise these boundaries with the same events on both sides.
+
+- Interrupt dispatch between queue admission and provider acknowledgement. Check which
+  prompt IDs survive cancellation, process exit and reconnect, and whether any run twice.
+- Start a child turn or open a child tab between listing finished agents and archiving.
+  Check which children remain visible and which keep their parent across workspaces.
+- Delay a provider's last child notification until the parent is idle. Include a failed
+  inventory read and a pending wakeup. Compare whether the session can stop at each step.
+- For native Codex, include terminals in loaded child threads, interruption with a running
+  terminal, plan approvals and compaction. Use the [provider transport rules](providers.md#paseo-rs-provider-transports)
+  to distinguish a missing event from a different lifecycle decision.
