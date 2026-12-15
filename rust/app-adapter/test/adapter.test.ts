@@ -3138,6 +3138,36 @@ describe("provider subagents", () => {
       payload: { kind: "upsert", subagent: { id: "t1", status: "completed" } },
     });
   });
+
+  it("pushes a subagent launched after the watch window without a new list", async () => {
+    const list = { subagents: [] as unknown[], active: false };
+    serve(list);
+    const c = client({ subagentPollMs: { active: 10, idle: 10, idleAfterWatch: 30, watch: 40 } });
+    const updates: unknown[] = [];
+    c.on("agent.provider_subagents.update", (m) => updates.push(m));
+    await c.connect();
+    await c.listProviderSubagents("a1");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    list.subagents = [{ ...sub, id: "fork1", title: "fork", tool_call_id: "fork1" }];
+    await until(() => updates.length > 0, 2000);
+    expect(updates[0]).toMatchObject({
+      payload: { kind: "upsert", subagent: { id: "fork1", title: "fork", status: "running" } },
+    });
+  });
+
+  it("stops polling a parent the daemon no longer has", async () => {
+    serve({ subagents: [], active: false });
+    const c = client({ subagentPollMs: { active: 10, idle: 10, idleAfterWatch: 10, watch: 40 } });
+    await c.connect();
+    await c.listProviderSubagents("a1");
+    daemon.methods.set("agent.subagents", () => {
+      throw new FakeError("not_found", "no agent a1");
+    });
+    await until(() => calls("agent.subagents").length >= 2, 2000);
+    const seen = calls("agent.subagents").length;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(calls("agent.subagents").length).toBe(seen);
+  });
 });
 
 describe("isLocalDaemonUrl", () => {

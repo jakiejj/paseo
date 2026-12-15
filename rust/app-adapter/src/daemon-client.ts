@@ -206,6 +206,18 @@ export interface DaemonClientConfig extends Omit<
   backgroundWorkPollMs?: number;
   /** `workspace.create` request timeout; injectable for the adapter's timeout recovery test. */
   workspaceCreateTimeoutMs?: number;
+  /** Provider subagent poll timing; see the "provider subagents" section of DaemonClient. */
+  subagentPollMs?: Partial<SubagentPollMs>;
+}
+
+interface SubagentPollMs {
+  /** While the parent or a subagent runs. */
+  active: number;
+  /** While idle, within `watch` of the app last listing or fetching. */
+  idle: number;
+  /** While idle, after that. */
+  idleAfterWatch: number;
+  watch: number;
 }
 
 type Outbound<T extends SessionOutboundMessage["type"]> = Extract<
@@ -494,9 +506,12 @@ type ProviderSubagentTimelinePayload = Awaited<
 type FetchProviderSubagentTimelineOptions = NonNullable<
   Parameters<OldDaemonClient["fetchProviderSubagentTimeline"]>[2]
 >;
-const SUBAGENT_POLL_ACTIVE_MS = 2_500;
-const SUBAGENT_POLL_IDLE_MS = 15_000;
-const SUBAGENT_WATCH_MS = 30 * 60_000;
+const SUBAGENT_POLL_MS: SubagentPollMs = {
+  active: 2_500,
+  idle: 15_000,
+  idleAfterWatch: 60_000,
+  watch: 30 * 60_000,
+};
 /** Pages of 1000 rows one poll pushes per subagent; the panel refetches past that. */
 const SUBAGENT_PUSH_PAGES = 5;
 
@@ -509,7 +524,7 @@ interface SubagentWatch {
   /** Index of the last item sent per subagent whose timeline the app fetched; -1 for none. */
   timelines: Map<string, number>;
   active: boolean;
-  /** When the app last listed or fetched; polling stops SUBAGENT_WATCH_MS later. */
+  /** When the app last listed or fetched; polling slows down `watch` later. */
   askedAt: number;
   timer?: ReturnType<typeof setTimeout>;
   stop: () => void;
@@ -660,6 +675,7 @@ class AdapterDaemonClient {
   private readonly workAgents = new Map<string, string>();
   private workTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly workPollMs: number;
+  private readonly subagentPollMs: SubagentPollMs;
   private readonly workspaceCreateTimeoutMs: number;
   /** See RustTopicSource.onCalled. */
   private readonly callListeners = new Set<(method: string, params: unknown) => void>();
@@ -672,6 +688,7 @@ class AdapterDaemonClient {
 
   constructor(config: DaemonClientConfig) {
     this.workPollMs = config.backgroundWorkPollMs ?? 5_000;
+    this.subagentPollMs = { ...SUBAGENT_POLL_MS, ...config.subagentPollMs };
     this.workspaceCreateTimeoutMs = config.workspaceCreateTimeoutMs ?? 60_000;
     this.logger = config.logger ?? {
       debug: () => {},
@@ -1136,11 +1153,8 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- provider subagents
   //
-  // The daemon reads subagents from the provider's transcripts on each call and pushes
-  // nothing, so a parent the app listed is polled: every SUBAGENT_POLL_ACTIVE_MS while its
-  // list is `active`, every SUBAGENT_POLL_IDLE_MS otherwise, until SUBAGENT_WATCH_MS after
-  // the app last asked. Changes go out as `agent.provider_subagents.update`, and timelines
-  // the app fetched get their new rows.
+  // The app lists each parent once when the pane mounts. Keep checking for late
+  // launches until disconnect or parent removal. Slow down long-idle watches.
 
   private readonly subagentWatches = new Map<string, SubagentWatch>();
 
@@ -1254,11 +1268,12 @@ class AdapterDaemonClient {
 
   private scheduleSubagentPoll(watch: SubagentWatch): void {
     if (this.disposed || watch.timer !== undefined) return;
-    if (Date.now() - watch.askedAt > SUBAGENT_WATCH_MS) {
-      watch.stop();
-      return;
+    if (this.subagentWatches.get(watch.parentAgentId) !== watch) return;
+    const ms = this.subagentPollMs;
+    let delay = ms.active;
+    if (!watch.active) {
+      delay = Date.now() - watch.askedAt <= ms.watch ? ms.idle : ms.idleAfterWatch;
     }
-    const delay = watch.active ? SUBAGENT_POLL_ACTIVE_MS : SUBAGENT_POLL_IDLE_MS;
     watch.timer = setTimeout(() => {
       watch.timer = undefined;
       void this.pollSubagents(watch).catch((err: unknown) => {
@@ -1270,7 +1285,14 @@ class AdapterDaemonClient {
 
   private async pollSubagents(watch: SubagentWatch): Promise<void> {
     if (this.disposed || this.subagentWatches.get(watch.parentAgentId) !== watch) return;
-    const { subagents } = await this.readSubagents(watch);
+    // A missing child timeline must not end the watch for the entire parent.
+    const result = await this.readSubagents(watch).catch((err: unknown) => {
+      if (!isCode(err, "not_found")) throw err;
+      if (this.subagentWatches.get(watch.parentAgentId) === watch) watch.stop();
+      return null;
+    });
+    if (!result || this.subagentWatches.get(watch.parentAgentId) !== watch) return;
+    const { subagents } = result;
     const next = new Map<string, string>();
     for (const subagent of subagents) {
       const key = JSON.stringify(subagent);
