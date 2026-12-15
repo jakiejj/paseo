@@ -47,6 +47,7 @@ function managed(
   return {
     id,
     status,
+    turn: paseo(id, status).turn,
     parentAgentId: "parent",
     archivedAt: null,
     ...overrides,
@@ -64,6 +65,30 @@ function deferred<T>() {
 }
 
 describe("createArchiveFinishedSubagents", () => {
+  it("excludes open turns and approvals both when counting and immediately before archive", async () => {
+    const children = [
+      { ...paseo("turn"), turn: paseo("turn", "running").turn },
+      { ...paseo("approval"), needsInput: true },
+    ];
+    const archive = createArchiveFinishedSubagents(children, {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId }) =>
+        managed(
+          agentId,
+          "idle",
+          children.find((child) => child.id === agentId),
+        ),
+      archiveManagedSubagent: async () => {
+        throw new Error("unexpected archive");
+      },
+      dismissProviderSubagents: () => {},
+    });
+    expect(archive.getState().eligibleCount).toBe(0);
+    archive.setRows(children.map((child) => paseo(child.id)));
+    expect(archive.getState().eligibleCount).toBe(2);
+    expect((await archive.archiveFinished()).skippedPaseoIds).toEqual(["turn", "approval"]);
+  });
+
   it("dismisses provider rows before sequential managed archives and reports combined progress", async () => {
     const first = deferred<void>();
     const second = deferred<void>();

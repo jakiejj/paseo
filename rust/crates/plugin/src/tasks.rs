@@ -70,6 +70,10 @@ pub trait TaskWatch: Send + Sync {
     /// An ordered live ACP update for this session. Keep this synchronous and nonblocking.
     fn session_update(&self, _update: &Value) {}
 
+    /// An ordered live adapter extension notification for this session. A provider may
+    /// announce a wakeup before opening its turn, or while a turn is already running.
+    fn session_notification(&self, _method: &str, _params: &Value, _turn_running: bool) {}
+
     /// Stop task `id`. `Ok(false)` when no such task runs.
     async fn stop(&self, id: &str) -> anyhow::Result<bool>;
 }
@@ -77,6 +81,11 @@ pub trait TaskWatch: Send + Sync {
 /// Reports the background tasks of a provider's sessions.
 #[async_trait]
 pub trait BackgroundTasks: Send + Sync {
+    /// Extra session/new and session/load metadata to request task events.
+    fn session_meta(&self, _init: &Value) -> Option<Value> {
+        None
+    }
+
     /// Follow `session`'s tasks: report the live set to `sink` now and on every change, until
     /// the returned watch is dropped. `Ok(None)` when this session cannot report them (say, its
     /// adapter lacks the extension the implementation needs); the agent then has no

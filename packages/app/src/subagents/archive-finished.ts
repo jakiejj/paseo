@@ -1,6 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { Agent } from "@/stores/session-store";
-import type { SubagentRow } from "./select";
+import type { PaseoSubagentRow, SubagentRow } from "./select";
 
 export type ArchiveFinishedStatus =
   | { kind: "idle" }
@@ -19,10 +19,12 @@ export interface ArchiveFinishedOutcome {
   failures: Array<{ id: string; error: unknown }>;
 }
 
-export type ManagedSubagentSnapshot = Pick<
-  Agent,
-  "id" | "status" | "parentAgentId" | "archivedAt" | "backgroundWork" | "waitingOn"
+type ManagedActivity = Pick<
+  PaseoSubagentRow,
+  "status" | "turn" | "needsInput" | "backgroundWork" | "waitingOn"
 >;
+export type ManagedSubagentSnapshot = ManagedActivity &
+  Pick<Agent, "id" | "parentAgentId" | "archivedAt">;
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
@@ -44,13 +46,19 @@ function isArchivableManagedStatus(status: ManagedSubagentSnapshot["status"]): b
   return status === "idle" || status === "error" || status === "closed";
 }
 
-// Anything still listed as background work, and any agent it waits to hear from, keeps it live.
-function hasNothingPending(agent: Pick<ManagedSubagentSnapshot, "backgroundWork" | "waitingOn">) {
-  return (agent.backgroundWork?.count ?? 0) === 0 && (agent.waitingOn ?? 0) === 0;
+// Archive also excludes passive background work, even if the tab shows no waiting mark.
+function isFinishedManaged(agent: ManagedActivity) {
+  return (
+    isArchivableManagedStatus(agent.status) &&
+    agent.turn.phase === "idle" &&
+    !agent.needsInput &&
+    (agent.backgroundWork?.count ?? 0) === 0 &&
+    (agent.waitingOn ?? 0) === 0
+  );
 }
 
 export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return isArchivableManagedStatus(row.status) && hasNothingPending(row);
+  if (row.kind === "paseo") return isFinishedManaged(row);
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
@@ -59,11 +67,7 @@ function canArchiveManagedSubagent(
   parentAgentId: string,
 ): boolean {
   return Boolean(
-    agent &&
-    !agent.archivedAt &&
-    agent.parentAgentId === parentAgentId &&
-    hasNothingPending(agent) &&
-    isArchivableManagedStatus(agent.status),
+    agent && !agent.archivedAt && agent.parentAgentId === parentAgentId && isFinishedManaged(agent),
   );
 }
 

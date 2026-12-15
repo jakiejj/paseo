@@ -33,6 +33,24 @@ function row(
 }
 
 describe("buildSubagentPillPresentation", () => {
+  it("keeps the tab's running status before an open turn arrives", () => {
+    const child = row({
+      id: "child",
+      status: "running",
+      turn: { phase: "idle", cancellationRequestId: null },
+    });
+    expect(buildSubagentRowPresentationData(child).statusBucket).toBe("running");
+  });
+
+  it("shows pending approvals even on a running child", () => {
+    expect(
+      buildSubagentRowPresentationData({
+        ...row({ id: "child", status: "running" }),
+        needsInput: true,
+      }).statusBucket,
+    ).toBe("needs_input");
+  });
+
   // The real instance, so a label that names a key nobody added renders as that key and fails.
   beforeAll(async () => {
     if (!i18n.isInitialized) {

@@ -26,11 +26,11 @@ export class ClaudeRuntimeSafety {
   private sessionCrons = 0;
   private sessionCronsUnknown = false;
   // One-shot wakeups (ScheduleWakeup) start a turn by themselves; recurring crons never settle.
-  private oneShotWakeups = 0;
+  private oneShotWakeups: string[] = [];
 
   reset(): void {
     this.sessionCrons = 0;
-    this.oneShotWakeups = 0;
+    this.oneShotWakeups = [];
     this.sessionCronsUnknown = false;
     this.inventoryState = "unknown";
     this.turnSeen = false;
@@ -63,13 +63,17 @@ export class ClaudeRuntimeSafety {
   }
 
   /** Called with the session crons of each main-thread Stop hook. Older CLIs omit them. */
-  observeStop(sessionCrons: readonly SessionCronSummary[] | undefined): void {
+  observeStop(
+    sessionCrons: readonly SessionCronSummary[] | undefined,
+  ): AgentBackgroundWorkInput[] | undefined {
     if (this.inventoryState === "retired") return;
     this.sessionCronsUnknown = false;
-    if (sessionCrons) {
-      this.sessionCrons = sessionCrons.length;
-      this.oneShotWakeups = sessionCrons.filter((cron) => !cron.recurring).length;
-    }
+    if (!sessionCrons) return undefined;
+    this.sessionCrons = sessionCrons.length;
+    // The Stop hook replaces the wakeups independently of the task roster.
+    // Keep only IDs so a private scheduled prompt never enters the inventory.
+    this.oneShotWakeups = sessionCrons.filter((cron) => !cron.recurring).map((cron) => cron.id);
+    return this.changedInventory();
   }
 
   /**
@@ -78,7 +82,9 @@ export class ClaudeRuntimeSafety {
    */
   hasPendingWakeup(): boolean {
     return (
-      this.liveTasks.length > 0 || this.awaitingNotifications.size > 0 || this.oneShotWakeups > 0
+      this.liveTasks.length > 0 ||
+      this.awaitingNotifications.size > 0 ||
+      this.oneShotWakeups.length > 0
     );
   }
 
@@ -88,6 +94,10 @@ export class ClaudeRuntimeSafety {
     const changed = this.observeTools(message);
     const systemChanged = message.type === "system" ? this.observeSystem(message) : false;
     if ((!changed && !systemChanged) || this.inventoryState !== "supported") return undefined;
+    return this.changedInventory();
+  }
+
+  private changedInventory(): AgentBackgroundWorkInput[] | undefined {
     const items = this.buildInventory();
     if (this.published && sameInventory(this.published, items)) return undefined;
     this.published = items;
@@ -192,7 +202,7 @@ export class ClaudeRuntimeSafety {
   }
 
   private buildInventory(): AgentBackgroundWorkInput[] {
-    return toBackgroundWorkInputs(this.liveTasks).map((item) => {
+    const tasks = toBackgroundWorkInputs(this.liveTasks).map((item) => {
       const tool = this.taskTools.get(item.id) ?? "";
       if (this.monitorTools.has(tool)) item.kind = "monitor";
       const input = this.toolInputs.get(tool);
@@ -200,6 +210,15 @@ export class ClaudeRuntimeSafety {
       if (input?.command) item.command = input.command;
       return item;
     });
+    for (const id of this.oneShotWakeups) {
+      tasks.push({
+        id: `wakeup:${id}`,
+        kind: "other",
+        description: "Scheduled wakeup",
+        canStop: false,
+      });
+    }
+    return tasks;
   }
 }
 

@@ -508,6 +508,34 @@ describe("selectSubagentsForParent", () => {
 });
 
 describe("createSubagentsForParentSelector", () => {
+  it("tracks a pending submission before the child gets a new turn", () => {
+    setAgents([makeAgent({ id: "child", parentAgentId: "parent" })]);
+    const select = createSubagentsForParentSelector(
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    expect(select(useSessionStore.getState())[0]?.status).toBe("idle");
+    useSessionStore.getState().beginAgentMessageSubmission(SERVER_ID, "child", {
+      kind: "user_message",
+      id: "send",
+      clientMessageId: "send",
+      text: "continue",
+      timestamp: AGENT_TIMESTAMP,
+    });
+    expect(select(useSessionStore.getState())[0]?.status).toBe("running");
+  });
+
+  it("keeps the permission signal even before permission details arrive", () => {
+    setAgents([makeAgent({ id: "child", parentAgentId: "parent", attentionReason: "permission" })]);
+    expect(
+      selectSubagentsForParent(
+        useSessionStore.getState(),
+        { serverId: SERVER_ID, parentAgentId: "parent" },
+        EMPTY_PENDING_ARCHIVE_IDS,
+      )[0],
+    ).toMatchObject({ needsInput: true });
+  });
+
   class IterationCountingMap<K, V> extends Map<K, V> {
     iterations = 0;
     override values() {

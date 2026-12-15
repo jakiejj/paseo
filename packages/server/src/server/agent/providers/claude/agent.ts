@@ -4172,7 +4172,7 @@ class ClaudeAgentSession implements AgentSession {
     let query: Query;
     let promptSnapshot: ClaudePromptSnapshotPlan;
     try {
-      const built = await this.buildOptions(launchMode);
+      const built = await this.buildOptions(launchMode, () => this.ownsQuery(query));
       const { options } = built;
       promptSnapshot = built.promptSnapshot;
       // Closure can finish while launch options are being prepared.
@@ -4408,7 +4408,15 @@ class ClaudeAgentSession implements AgentSession {
 
   private async buildOptions(
     permissionMode: PermissionMode,
+    ownsQuery: () => boolean,
   ): Promise<{ options: ClaudeOptions; promptSnapshot: ClaudePromptSnapshotPlan }> {
+    const observeStop: HookCallback = async (input) => {
+      if (input.hook_event_name === "Stop" && ownsQuery()) {
+        const items = this.runtimeSafety.observeStop(input.session_crons);
+        if (items) this.dispatchEvents([{ type: "background_work", provider: "claude", items }]);
+      }
+      return {};
+    };
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {
@@ -4480,7 +4488,7 @@ class ClaudeAgentSession implements AgentSession {
       // subagents keep running. Without this declaration an interrupt kills every one of them.
       // Claude stops a helper itself with its TaskStop tool.
       perTaskStopAffordance: true,
-      hooks: { ...this.buildSubagentEffortHooks(), Stop: [{ hooks: [this.observeStopHook] }] },
+      hooks: { ...this.buildSubagentEffortHooks(), Stop: [{ hooks: [observeStop] }] },
       ...(this.persistSession === undefined ? {} : { persistSession: this.persistSession }),
       env: sdkEnv,
     };
@@ -6322,12 +6330,6 @@ class ClaudeAgentSession implements AgentSession {
       SubagentStop: [{ hooks: [observe] }],
     };
   }
-
-  // Observation-only, like the effort hooks: it never alters turn control.
-  private readonly observeStopHook: HookCallback = async (input) => {
-    if (input.hook_event_name === "Stop") this.runtimeSafety.observeStop(input.session_crons);
-    return {};
-  };
 
   private notifySubscribers(event: AgentStreamEvent): void {
     const turnId =

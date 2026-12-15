@@ -3361,26 +3361,7 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
     let list = e.call("agent.subagents", json!({"id": a.id})).await?;
     assert_eq!(list["subagents"][0]["status"], "running", "{list}");
     #[cfg(unix)]
-    {
-        use paseo_agents::{Agents, holder};
-        let home = e.dir.path();
-        let store = home.join("paseo.db");
-        std::fs::create_dir_all(home.join("agent-runtime"))?;
-        let owner = holder::OwnerLock::claim(home)?;
-        let agents = e.ctx.services.get::<Agents>().expect("agent runtime");
-        let listener = holder::Listener::bind_for_store(agents, &store, &owner)?;
-        let serving =
-            tokio::spawn(async move { listener.serve_until_stop().await?.finish(Ok(())).await });
-        let mut controller = holder::Controller::connect_to_store(home, &store).await?;
-        let busy = controller.busy_agents().await?;
-        assert_eq!(busy.len(), 1);
-        assert_eq!(busy[0].id, a.id);
-        assert_eq!(busy[0].status, AgentStatus::Idle);
-        let error = holder::stop_store(home, &store, 0).await.unwrap_err();
-        assert!(error.to_string().contains(&a.id), "{error:#}");
-        assert!(!e.ctx.cancel.is_cancelled());
-        serving.abort();
-    }
+    assert_idle_holder_busy(&e, &a).await?;
     let procs = || -> i64 {
         e.ctx
             .db
@@ -6780,10 +6761,30 @@ async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Live task events pass through the real ACP reader and the registered Claude provider.
-/// The fixture never writes a transcript. Stop sends its terminal event between turns.
-#[tokio::test]
-async fn claude_air_tasks_survive_the_turn_and_stop_on_the_adapter() -> anyhow::Result<()> {
+#[cfg(unix)]
+async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
+    use paseo_agents::{Agents, holder};
+    let home = e.dir.path();
+    let store = home.join("paseo.db");
+    std::fs::create_dir_all(home.join("agent-runtime"))?;
+    let owner = holder::OwnerLock::claim(home)?;
+    let agents = e.ctx.services.get::<Agents>().expect("agent runtime");
+    let listener = holder::Listener::bind_for_store(agents, &store, &owner)?;
+    let serving =
+        tokio::spawn(async move { listener.serve_until_stop().await?.finish(Ok(())).await });
+    let mut controller = holder::Controller::connect_to_store(home, &store).await?;
+    let busy = controller.busy_agents().await?;
+    assert_eq!(busy.len(), 1);
+    assert_eq!(busy[0].id, a.id);
+    assert_eq!(busy[0].status, AgentStatus::Idle);
+    let error = holder::stop_store(home, &store, 0).await.unwrap_err();
+    assert!(error.to_string().contains(&a.id), "{error:#}");
+    assert!(!e.ctx.cancel.is_cancelled());
+    serving.abort();
+    Ok(())
+}
+
+async fn claude_air_env() -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     std::fs::create_dir(home.join("repo"))?;
@@ -6794,10 +6795,47 @@ async fn claude_air_tasks_survive_the_turn_and_stop_on_the_adapter() -> anyhow::
             "[agents]\nprobe = false\n[agents.providers.claude]\ncommand = {bin:?}\nenv = {{ FAKE_ACP_ASYNC_TASKS = \"1\" }}\n"
         ),
     )?;
-    let e = Env {
-        ctx: boot(home, Db::open_in_memory()?).await?,
+    Ok(Env {
+        ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
-    };
+    })
+}
+
+#[tokio::test]
+async fn claude_air_wakeup_waits_between_turns() -> anyhow::Result<()> {
+    let e = claude_air_env().await?;
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id":WS, "provider":"claude", "prompt":"schedule loop"}),
+        )
+        .await?,
+    )?;
+    let idle = e.wait(&a.id).await?;
+    assert_eq!(idle.status, AgentStatus::Idle);
+    assert_eq!(idle.background_tasks, 1);
+    #[cfg(unix)]
+    assert_idle_holder_busy(&e, &idle).await?;
+    let result = e.call("agent.tasks", json!({"id":a.id})).await?;
+    assert_eq!(result["tasks"][0]["id"], "wakeup:one", "{result}");
+    assert!(
+        e.call("agent.task.stop", json!({"id":a.id,"task_id":"wakeup:one"}))
+            .await
+            .is_err()
+    );
+    e.call("agent.prompt", json!({"id":a.id,"text":"fire loop"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let result = e.call("agent.tasks", json!({"id":a.id})).await?;
+    assert_eq!(result["tasks"], json!([]));
+    Ok(())
+}
+
+/// Live task events pass through the real ACP reader and the registered Claude provider.
+/// The fixture never writes a transcript. Stop sends its terminal event between turns.
+#[tokio::test]
+async fn claude_air_tasks_survive_the_turn_and_stop_on_the_adapter() -> anyhow::Result<()> {
+    let e = claude_air_env().await?;
     let a: Agent = serde_json::from_value(
         e.call(
             "agent.create",

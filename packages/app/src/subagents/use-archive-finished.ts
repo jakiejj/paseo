@@ -9,7 +9,7 @@ import {
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
-import type { SubagentRow } from "./select";
+import { toSubagentRow, type SubagentRow } from "./select";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
@@ -34,13 +34,16 @@ export function useArchiveFinishedSubagents({
       createArchiveFinishedSubagents([], {
         parentAgentId,
         getManagedSubagent: (address) => {
-          const agent = useSessionStore
-            .getState()
-            .sessions[address.serverId]?.agents.get(address.agentId);
-          if (!agent) return undefined;
+          const session = useSessionStore.getState().sessions[address.serverId];
+          const agent = session?.agents.get(address.agentId);
+          if (!session || !agent) return undefined;
           const parent = getParentAddressFromLabels(agent.labels, address.serverId);
           if (parent?.serverId !== serverId || parent.agentId !== parentAgentId) return undefined;
-          return { ...agent, parentAgentId: parent.agentId };
+          return {
+            ...toSubagentRow(session, agent),
+            archivedAt: agent.archivedAt,
+            parentAgentId: parent.agentId,
+          };
         },
         archiveManagedSubagent: archiveAgent,
         dismissProviderSubagents: (ids) => {

@@ -12,7 +12,7 @@ import { providerSubagentLifecycleStatus } from "./provider-store";
 function presentationStatus(row: SubagentRow) {
   if (row.kind === "paseo") {
     if (row.turn.phase !== "idle") return "running";
-    return row.status === "running" ? "idle" : row.status;
+    return row.status;
   }
   return providerSubagentLifecycleStatus(row.status);
 }
@@ -55,12 +55,15 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSubagentStatusBucket(
-      status,
-      row.kind === "paseo"
-        ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
-        : undefined,
-    ),
+    statusBucket:
+      row.kind === "paseo" && row.needsInput
+        ? "needs_input"
+        : deriveSubagentStatusBucket(
+            status,
+            row.kind === "paseo"
+              ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
+              : undefined,
+          ),
   };
 }
 
@@ -90,10 +93,6 @@ export interface SubagentPillPresentation {
  * mixed fan-out into the most urgent state the way a sidebar project row does: a red dot beside
  * "1 failed" over a child that is still working says the fan-out has stopped. Every state present
  * gets its own mark and its own count, in the order the sidebar's status groups list them.
- *
- * It stays one line because subagent rows only ever reach four states — see
- * `buildSubagentRowPresentationData`, which reports no attention of its own — so the pill is three
- * segments at worst, and falls back to naming what it opens once nothing is happening.
  */
 export function buildSubagentPillPresentation(
   t: TFunction,

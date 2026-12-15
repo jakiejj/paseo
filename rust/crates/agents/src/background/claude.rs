@@ -24,17 +24,30 @@ const MAX_CALLS: usize = 500;
 /// task must have been seen before it is checked.
 const LIVENESS_EVERY: Duration = Duration::from_secs(5);
 
+fn supports_events(init: &Value) -> bool {
+    init["_meta"]["jetbrains"]["air"]["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "asyncTasks"))
+}
+
 #[async_trait]
 impl BackgroundTasks for Claude {
+    fn session_meta(&self, init: &Value) -> Option<Value> {
+        // claude-agent-acp 0.113 emits scheduled turn causes as display text.
+        // Request just the structured lifecycle frame, never prompts or results.
+        supports_events(init).then(|| {
+            serde_json::json!({
+                "claudeCode":{"emitRawSDKMessages":[{"type":"command_lifecycle"}]}
+            })
+        })
+    }
+
     async fn watch(
         &self,
         session: TaskSession,
         sink: TaskSink,
     ) -> anyhow::Result<Option<Box<dyn TaskWatch>>> {
-        if session.init["_meta"]["jetbrains"]["air"]["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|cap| cap == "asyncTasks"))
-        {
+        if supports_events(&session.init) {
             return Ok(Some(Box::new(events::Events::new(session, sink))));
         }
         let env = |k: &str| {

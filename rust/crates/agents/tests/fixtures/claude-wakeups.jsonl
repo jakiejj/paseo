@@ -1,0 +1,4 @@
+{"session_crons":[{"id":"daily","schedule":"0 9 * * *","recurring":true,"prompt":""},{"id":"one","schedule":"12 19 14 12 *","recurring":false,"prompt":""}],"expected":[{"id":"wakeup:one","kind":"other","description":"Scheduled wakeup"}]}
+{"tasks":[{"task_id":"bash1","task_type":"local_bash","description":"Wait"}],"expected":[{"id":"bash1","kind":"shell","description":"Wait"},{"id":"wakeup:one","kind":"other","description":"Scheduled wakeup"}]}
+{"session_crons":[{"id":"daily","schedule":"0 9 * * *","recurring":true,"prompt":""},{"id":"two","schedule":"12 19 14 12 *","recurring":false,"prompt":""}],"expected":[{"id":"bash1","kind":"shell","description":"Wait"},{"id":"wakeup:two","kind":"other","description":"Scheduled wakeup"}]}
+{"session_crons":[{"id":"daily","schedule":"0 9 * * *","recurring":true,"prompt":""}],"expected":[{"id":"bash1","kind":"shell","description":"Wait"}]}

@@ -96,6 +96,7 @@ struct Fake {
     mode: String,
     /// The client advertised the AIR async tasks.
     async_tasks: bool,
+    lifecycle: bool,
     /// The client advertised AIR `backgroundSubagents`: a turn ends at its
     /// result while background subagents it spawned still run.
     background_subagents: bool,
@@ -667,6 +668,8 @@ impl Fake {
                     reply(&id, json!({}));
                 }
                 "session/new" => {
+                    self.lifecycle = p["_meta"]["claudeCode"]["emitRawSDKMessages"]
+                        == json!([{"type":"command_lifecycle"}]);
                     self.sessions += 1;
                     let mut r = self.session();
                     r["sessionId"] =
@@ -731,6 +734,30 @@ impl Fake {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));
                         continue;
+                    }
+                    if self.async_tasks && text.contains("schedule loop") {
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"tool_call","toolCallId":"one",
+                            "_meta":{"claudeCode":{"toolName":"ScheduleWakeup"}}, "status":"pending"}),
+                        );
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"one",
+                            "rawInput":{"delaySeconds":270,"noop":false}}),
+                        );
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"one",
+                            "status":"completed"}),
+                        );
+                    }
+                    if self.lifecycle && text.contains("fire loop") {
+                        send(
+                            &json!({"jsonrpc":"2.0","method":"_claude/sdkMessage","params":{
+                                "sessionId":sid,"message":{"type":"command_lifecycle","state":"started","wakeup_source":"loop_wakeup"}
+                            }}),
+                        );
                     }
                     if self.async_tasks && text.contains("start shell task") {
                         update(
@@ -929,6 +956,7 @@ pub fn main() {
         effort: "medium".into(),
         mode: "default".into(),
         async_tasks: false,
+        lifecycle: false,
         background_subagents: false,
     }
     .run();

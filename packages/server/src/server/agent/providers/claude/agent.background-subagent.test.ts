@@ -1,3 +1,4 @@
+import { AgentBackgroundWorkStore } from "../../background-work/index.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type {
   HookCallback,
@@ -1024,6 +1025,45 @@ test("Claude session runtime safety observes pumped background work and autonomo
     await stop([]);
     expect(await session.canStopRuntime!()).toBe(true);
   } finally {
+    await session.close();
+  }
+});
+
+test("Claude Stop keeps one-shot wakeups in background work between turns", async () => {
+  const { session, push, stop, startTurn, init, result } = await createPumpedClaudeSession();
+  const work = new AgentBackgroundWorkStore();
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type === "background_work") work.apply("child", event.items ?? []);
+  });
+  const wake = { id: "wake", schedule: "12 19 14 12 *", recurring: false, prompt: "private" };
+  const recurring = { ...wake, id: "recurring", recurring: true };
+  try {
+    await startTurn("check the terminal again later");
+    await stop([wake, recurring]);
+    await push(result);
+    expect(work.list("child")).toEqual([
+      {
+        id: "wakeup:wake",
+        kind: "other",
+        description: "Scheduled wakeup",
+        startedAt: expect.any(String),
+      },
+    ]);
+    const shell = { task_id: "build", task_type: "local_bash", description: "build" };
+    await push({ type: "system", subtype: "background_tasks_changed", tasks: [shell] });
+    expect(work.summary("child")).toEqual({ count: 2 });
+    await push(init);
+    await stop([{ ...wake, id: "next" }]);
+    await push(result);
+    expect(work.list("child").map((item) => item.id)).toEqual(["build", "wakeup:next"]);
+    await push({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    expect(work.summary("child")).toEqual({ count: 1 });
+    await push(init);
+    await stop([recurring]);
+    await push(result);
+    expect(work.list("child")).toEqual([]);
+  } finally {
+    unsubscribe();
     await session.close();
   }
 });

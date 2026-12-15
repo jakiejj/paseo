@@ -732,9 +732,9 @@ impl AgentRt {
         let me = self.me.clone();
         tokio::spawn(async move {
             while rx.changed().await.is_ok() {
-                let n = u32::try_from(rx.borrow_and_update().len()).unwrap_or(u32::MAX);
                 let Some(rt) = me.upgrade() else { break };
                 let mut st = rt.st.lock().await;
+                let n = u32::try_from(rx.borrow_and_update().len()).unwrap_or(u32::MAX);
                 if st.agent.background_tasks != n {
                     rt.update(&mut st, |a| a.background_tasks = n).await;
                 }
@@ -978,6 +978,10 @@ impl AgentRt {
         let was = st.agent.status;
         f(&mut st.agent);
         if st.agent.status != was {
+            // A last tool result can leave a scheduled wakeup immediately before
+            // the turn ends. Publish its count with idle, ahead of the watch task.
+            st.agent.background_tasks =
+                u32::try_from(self.tasks_tx.borrow().len()).unwrap_or(u32::MAX);
             let a = &st.agent;
             tracing::info!(agent = %a.id, provider = %a.provider, from = ?was, to = ?a.status, "agent status");
         }
@@ -2591,11 +2595,19 @@ impl AgentRt {
             st.tl.set_mcp_servers(names);
             st.session_cwd = Some(cwd.clone());
         }
-        let new_params = json!({"cwd": cwd, "mcpServers": mcp});
+        let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
+        if let Some(meta) = self
+            .providers
+            .tasks(&agent.provider)
+            .and_then(|p| p.session_meta(&init))
+        {
+            new_params["_meta"] = meta;
+        }
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
                 self.st.lock().await.drop_updates = start != SessionStart::Import;
-                let params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
+                let mut params = new_params.clone();
+                params["sessionId"] = json!(sid);
                 let r = conn.request("session/load", params).await;
                 let waited = r.is_ok() && self.await_load_replay(conn, &agent.provider).await;
                 let mut st = self.st.lock().await;
@@ -4121,6 +4133,24 @@ fn unreachable_item(agent_id: &str) -> TimelineItem {
 impl Handler for AgentRt {
     async fn notification(&self, conn: &Arc<Conn>, method: &str, params: Value) {
         if method.starts_with('_') {
+            // Keep task lifecycle events ordered with session/update. The broadcast
+            // channel alone could deliver a fire after the next turn reschedules.
+            if params["sessionId"].is_string() {
+                let st = self.st.lock().await;
+                if !st.drop_updates
+                    && !st.skip_replay
+                    && let Some(live) = &st.live
+                    && Arc::ptr_eq(&live.conn, conn)
+                    && params["sessionId"] == live.session_id
+                    && let Some(tasks) = &live.tasks
+                {
+                    tasks.watch.session_notification(
+                        method,
+                        &params,
+                        st.in_turn || st.provider_turn.is_some(),
+                    );
+                }
+            }
             let _ = self.adapter_notes.send((method.to_string(), params));
             return;
         }

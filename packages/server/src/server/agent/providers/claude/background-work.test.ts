@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { toBackgroundWorkInputs } from "./background-work.js";
+import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 
 describe("toBackgroundWorkInputs", () => {
   test("maps shells, drops subagents and workflows", () => {
@@ -86,5 +87,41 @@ test("records Claude background work for RS parity", async () => {
     records.map((record) => JSON.stringify(record)).join("\n") + "\n",
   ).toMatchFileSnapshot(
     "../../../../../../../rust/crates/agents/tests/fixtures/claude-background.jsonl",
+  );
+});
+
+// Claude publishes wakeups in Stop hooks separately from the task roster.
+// Record both sources so an update to one cannot erase the other.
+test("records Claude scheduled wakeups for RS parity", async () => {
+  const runtime = new ClaudeRuntimeSafety();
+  const wake = { id: "one", schedule: "12 19 14 12 *", recurring: false, prompt: "" };
+  const recurring = { ...wake, id: "daily", schedule: "0 9 * * *", recurring: true };
+  const steps = [
+    { session_crons: [recurring, wake] },
+    { tasks: [{ task_id: "bash1", task_type: "local_bash", description: "Wait" }] },
+    { session_crons: [recurring, { ...wake, id: "two" }] },
+    { session_crons: [recurring] },
+  ];
+  const records = steps.map((step) => {
+    const items = step.tasks
+      ? runtime.observe({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: step.tasks,
+          uuid: "00000000-0000-0000-0000-000000000001",
+          session_id: "session",
+        })
+      : runtime.observeStop(step.session_crons);
+    expect(items).toBeDefined();
+    return {
+      session_crons: step.session_crons,
+      tasks: step.tasks,
+      expected: items?.map(({ id, kind, description }) => ({ id, kind, description })),
+    };
+  });
+  await expect(
+    records.map((record) => JSON.stringify(record)).join("\n") + "\n",
+  ).toMatchFileSnapshot(
+    "../../../../../../../rust/crates/agents/tests/fixtures/claude-wakeups.jsonl",
   );
 });
