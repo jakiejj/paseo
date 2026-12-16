@@ -129,6 +129,62 @@ impl From<TranscriptSubagent> for Subagent {
     }
 }
 
+// A provider process cannot survive a host reboot. Use the child file's
+// last write, since provider timestamps can be missing or copied from a
+// parent. A live SDK roster bypasses transcript replay altogether.
+static HOST_BOOT: LazyLock<Option<SystemTime>> = LazyLock::new(|| {
+    let seconds = boot_seconds()?;
+    SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+});
+
+#[cfg(target_os = "linux")]
+fn boot_seconds() -> Option<u64> {
+    std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+}
+
+#[cfg(target_os = "macos")]
+fn boot_seconds() -> Option<u64> {
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.boottime"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_mac_boot(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_mac_boot(value: &str) -> Option<u64> {
+    value
+        .trim()
+        .strip_prefix("{ sec = ")?
+        .split_once(',')?
+        .0
+        .trim()
+        .parse()
+        .ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn boot_seconds() -> Option<u64> {
+    None
+}
+
+fn replay_status(status: TranscriptStatus, path: &Path) -> TranscriptStatus {
+    if status == TranscriptStatus::Running
+        && let Some(boot) = *HOST_BOOT
+        && let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified())
+        && modified < boot
+    {
+        return TranscriptStatus::Canceled;
+    }
+    status
+}
+
 /// The session's subagents, oldest first.
 pub fn list(s: &Session) -> Vec<Subagent> {
     s.transcripts
@@ -473,7 +529,7 @@ pub(crate) fn claude_list(
                     .description
                     .clone()
                     .or_else(|| non_empty(&c.meta["description"])),
-                status,
+                status: replay_status(status, &c.path),
                 tool_call_id: Some(id.to_string()),
                 subtitle: detail
                     .then(|| subtitle(&[title.clone(), model, effort, tokens]))
@@ -700,7 +756,7 @@ fn codex_children(
             parent_subagent_id: parent_subagent_id.map(str::to_string),
             title,
             description: None,
-            status,
+            status: replay_status(status, path),
             tool_call_id: a.call_id.clone(),
             subtitle: subtitle(&[
                 nickname,
@@ -966,7 +1022,7 @@ mod tests {
     /// still runs, so the idle adapter must not be stopped as a session
     /// continued outside Paseo (agt_02d219e758725ff8, 2026-12-14).
     #[test]
-    fn claude_auto_backgrounded_subagent_is_running_until_it_finishes() {
+    fn claude_provider_parity_auto_backgrounded_subagent_is_running_until_it_finishes() {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
         let parent = sessions::claude_transcript(&state, &cwd, "s1");
@@ -998,6 +1054,11 @@ mod tests {
             session_id: "s1".into(),
         };
         assert_eq!(list(&s)[0].status, SubagentStatus::Running);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            predate_boot(&subs.join("agent-a1.jsonl"));
+            assert_eq!(list(&s)[0].status, SubagentStatus::Canceled);
+        }
         write_meta(json!({"toolUseId":"t1","requestShape":"background","finished":true}));
         assert_eq!(list(&s)[0].status, SubagentStatus::Completed);
     }
@@ -1139,7 +1200,27 @@ mod tests {
     }
 
     #[test]
-    fn lists_codex_child_threads() {
+    fn mac_boot_time() {
+        assert_eq!(
+            parse_mac_boot("{ sec = 1797390526, usec = 123 } Tue Dec 15"),
+            Some(1797390526)
+        );
+        assert_eq!(parse_mac_boot("unknown"), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn predate_boot(path: &Path) {
+        let boot = HOST_BOOT.expect("host boot time");
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("fixture")
+            .set_modified(boot - std::time::Duration::from_secs(60))
+            .expect("fixture mtime");
+    }
+
+    #[test]
+    fn codex_provider_parity_lists_codex_child_threads() {
         let dir = tempfile::tempdir().expect("test fixture");
         let state = dir.path().join("codex");
         let day = state.join("sessions/2026/11/26");
@@ -1227,6 +1308,21 @@ mod tests {
         assert_eq!(list[1].parent_subagent_id.as_deref(), Some(kid));
         assert_eq!(list[1].status, SubagentStatus::Running);
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let path = day.join(format!("rollout-2026-11-26T14-36-00-{grandkid}.jsonl"));
+            predate_boot(&path);
+            let after = super::list(&s);
+            assert_eq!(after[0].status, SubagentStatus::Completed);
+            assert_eq!(after[1].status, SubagentStatus::Canceled);
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("fixture")
+                .set_modified(SystemTime::now())
+                .expect("fixture mtime");
+            assert_eq!(super::list(&s)[1].status, SubagentStatus::Running);
+        }
         let tl = timeline(&s, "a", kid, Page::default()).expect("test fixture");
         let texts: Vec<_> = tl
             .items
