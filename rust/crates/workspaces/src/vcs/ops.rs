@@ -441,14 +441,11 @@ fn check_op_id(id: &str) -> ApiResult<()> {
 
 // ---------------------------------------------------------------- operations
 
-/// One restore or label at a time per workspace.
-fn ws_lock(workspace_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+/// Serialize restores and labels across every workspace sharing this checkout.
+fn ws_lock(path: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(Mutex::default);
-    lock(&LOCKS)
-        .entry(workspace_id.to_string())
-        .or_default()
-        .clone()
+    lock(&LOCKS).entry(path.to_string()).or_default().clone()
 }
 
 fn active(jw: &JjWs) -> ApiResult<()> {
@@ -607,9 +604,14 @@ pub struct JjOpReverted {
 
 async fn restore(ctx: &Ctx, jw: &JjWs, p: JjOpRestoreParams) -> ApiResult<JjOpRestored> {
     active(jw)?;
-    let guard = ws_lock(&jw.w.id);
+    let guard = ws_lock(&jw.w.path);
     let _guard = guard.lock().await;
-    let running = running_agents(ctx, &jw.w.id).await?;
+    let mut running = Vec::new();
+    for peer in crate::store::workspaces(ctx, Some(jw.w.project_id.clone()), Some(false)).await? {
+        if peer.path == jw.w.path {
+            running.extend(running_agents(ctx, &peer.id).await?);
+        }
+    }
     if !running.is_empty() {
         return Err(ApiError::conflict(format!(
             "agents are running a turn in this workspace: {}",
@@ -768,7 +770,7 @@ async fn label_turn(ctx: Ctx, vcs: Arc<Vcs>, data: Value) {
         Ok(jw) => jw,
         Err(e) => return tracing::debug!("turn checkpoint {workspace_id}: {}", e.message),
     };
-    let guard = ws_lock(&jw.w.id);
+    let guard = ws_lock(&jw.w.path);
     let _guard = guard.lock().await;
     let n = NewLabel {
         label: None,
@@ -1003,7 +1005,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
             async move {
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 active(&jw)?;
-                let guard = ws_lock(&jw.w.id);
+                let guard = ws_lock(&jw.w.path);
                 let _guard = guard.lock().await;
                 let n = NewLabel {
                     label: p.label,

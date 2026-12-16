@@ -32,7 +32,7 @@ set `command` to the absolute CLI path and `args = ["acp"]` in `[agents.provider
 
 When a provider advertises `steer`, `agent.steer` and `agent.queue.promote` add text to the running turn instead of cancelling it. For background tasks, check the reported stop capability before calling `agent.task.stop`.
 
-Projects are jj repos or plain directories, workspaces are jj workspaces, and checkpoints are labelled jj operations ([docs/jj.md](../docs/jj.md)). The daemon host needs jj 0.48 or later on its `PATH`. A git repo without `.jj` is refused: run `jj git init --colocate` once in its root, and Paseo never does it for you. Colocation keeps `.git`, so `gh`, editors and build scripts still work. A plain directory opens without version control, and its `jj.*` calls answer `failed_precondition`. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
+Projects are jj repos or plain directories. Workspaces can share a directory or use separate jj checkouts. Checkpoints are labelled jj operations ([docs/jj.md](../docs/jj.md)). The daemon host needs jj 0.48 or later on its `PATH`. A git repo without `.jj` is refused: run `jj git init --colocate` once in its root, and Paseo never does it for you. Colocation keeps `.git`, so `gh`, editors and build scripts still work. A plain directory opens without version control, and its `jj.*` calls answer `failed_precondition`. Colocated secondary workspaces and `jj git fetch` need git 2.42 or later.
 
 Agents in a jj workspace run with `jj` and `git` shims first on their `PATH`: links in `$PASEO_RS_HOME/shims` to the `paseo` binary, refreshed at every `daemon run`. The `jj` shim serializes jj commands per working copy and records the agent as the author of its operations; the `git` shim allows read-only git only. They steer agents, they don't sandbox them (API.md, "Agents in jj workspaces").
 
@@ -89,8 +89,9 @@ paseo project open [DIR]               # open a jj repo or plain directory as a 
 paseo project ls
 paseo project trust [DIR] [--status | --revoke]   # trust the repo's .paseo/config.toml commands as they are now (see "Trust")
 paseo workspace ls [-a] [--project ID] # -a adds archived workspaces
+paseo workspace create --isolation local --path DIR [--title T]   # share the project or existing jj checkout
 paseo workspace create --project ID [--on REVSET] [--bookmark B] [--title T]   # a jj workspace
-paseo workspace archive <id>           # agents and terminals stop; a daemon-made workspace is forgotten (changes stay) and removed
+paseo workspace archive <id>           # agents and terminals stop; last reference removes a daemon-made checkout
 paseo terminal ls [--workspace ID]
 paseo terminal create [--cwd DIR | --workspace ID] [--title T] [-- cmd...]
 paseo terminal kill <id>               # it stays listed as exited

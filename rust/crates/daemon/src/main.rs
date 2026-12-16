@@ -230,10 +230,15 @@ enum WorkspaceCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Create a jj workspace.
+    /// Create a workspace in a shared directory or a new jj checkout.
     Create {
+        #[arg(long, required_unless_present = "path")]
+        project: Option<String>,
+        #[arg(long, default_value = "worktree", value_parser = ["local", "worktree"])]
+        isolation: String,
+        /// Project or existing checkout directory.
         #[arg(long)]
-        project: String,
+        path: Option<PathBuf>,
         /// Revset of the change to start on (default: trunk()).
         #[arg(long)]
         on: Option<String>,
@@ -1737,12 +1742,38 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             }
             WorkspaceCmd::Create {
                 project,
+                isolation,
+                path,
                 on,
                 bookmark,
                 title,
             } => {
-                let p = json!({ "project_id": project, "on": on, "bookmark": bookmark, "title": title });
-                api.show(View::Workspace, "workspace.create", p).await?
+                if isolation == "local" {
+                    anyhow::ensure!(
+                        on.is_none() && bookmark.is_none(),
+                        "--on and --bookmark require worktree isolation"
+                    );
+                    let path =
+                        api.dir(Some(path.ok_or_else(|| {
+                            anyhow::anyhow!("--isolation local requires --path")
+                        })?))?;
+                    let p = json!({ "project_id": project, "path": path, "title": title });
+                    api.show(View::Workspace, "workspace.create_local", p)
+                        .await?
+                } else {
+                    let project_id = match (project, path) {
+                        (Some(id), None) => json!(id),
+                        (None, Some(dir)) => {
+                            let opened = api
+                                .call("project.open", json!({"path": api.dir(Some(dir))?}))
+                                .await?;
+                            opened["project"]["id"].clone()
+                        }
+                        _ => anyhow::bail!("give either --project or --path for a new worktree"),
+                    };
+                    let p = json!({ "project_id": project_id, "on": on, "bookmark": bookmark, "title": title });
+                    api.show(View::Workspace, "workspace.create", p).await?
+                }
             }
             WorkspaceCmd::CacheRules { project } => {
                 let p = json!({ "project_id": project });

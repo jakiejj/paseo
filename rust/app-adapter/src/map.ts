@@ -360,7 +360,7 @@ export function toPlacement(ws: Workspace, project: Project | undefined): Projec
         currentBranch: workspaceBookmark(ws),
         remoteUrl: null,
         worktreeRoot: ws.path,
-        isPaseoOwnedWorktree: worktree,
+        isPaseoOwnedWorktree: worktree && ws.created_by_daemon,
         mainRepoRoot: worktree ? projectPath : null,
       }
     : {

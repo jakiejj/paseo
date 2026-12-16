@@ -401,7 +401,9 @@ pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
 /// The workspace at `path`, archived or not.
 pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Workspace>> {
     let path = path.to_string();
-    let q = format!("SELECT {WS_COLS} FROM workspaces WHERE path=?1 ORDER BY created_at LIMIT 1");
+    let q = format!(
+        "SELECT {WS_COLS} FROM workspaces WHERE path=?1 ORDER BY archived, created_at, rowid LIMIT 1"
+    );
     ctx.db
         .call(move |c| Ok(c.query_row(&q, [&path], ws_row).optional()?))
         .await
@@ -713,7 +715,7 @@ pub async fn workspaces(
 ) -> ApiResult<Vec<Workspace>> {
     let q = format!(
         "SELECT {WS_COLS} FROM workspaces WHERE (?1 IS NULL OR project_id=?1) AND (?2 IS NULL OR archived=?2)
-         ORDER BY created_at"
+         ORDER BY created_at, rowid"
     );
     ctx.db
         .call(move |c| {
@@ -729,7 +731,9 @@ pub async fn main_workspace(ctx: &Ctx, project_id: &str) -> ApiResult<Workspace>
     workspaces(ctx, Some(project_id.into()), None)
         .await?
         .into_iter()
-        .find(|w| w.kind == WorkspaceKind::Main)
+        .filter(|w| w.kind == WorkspaceKind::Main)
+        // Opening a directory should not resurrect archived sessions when a sibling is active.
+        .min_by_key(|w| w.archived)
         .ok_or_else(|| ApiError::not_found("project has no main workspace"))
 }
 

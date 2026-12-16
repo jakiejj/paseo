@@ -2439,3 +2439,123 @@ async fn a_cancelled_create_leaves_no_orphan_workspace() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn local_workspace_multiplicity() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (project, main) = e.open().await?;
+    let path = e.repo.canonicalize()?;
+    let params = json!({"project_id":project,"path":path,"op":"same","title":"second"});
+    let (one, retry) = tokio::join!(
+        e.call("workspace.create_local", params.clone()),
+        e.call("workspace.create_local", params)
+    );
+    let one = one?;
+    assert_eq!(one["id"], retry?["id"]);
+    assert_ne!(one["id"], main);
+    assert_eq!(one["path"], json!(path));
+    assert_eq!(one["kind"], "main");
+    assert_eq!(one["title"], "second");
+    assert_eq!(one["created_by_daemon"], false);
+    assert_eq!(e.open().await?.1, main);
+    add_agent(&agents, fake_agent("first", &json!(main), "first", 1, None));
+    add_agent(&agents, fake_agent("second", &one["id"], "second", 2, None));
+    e.call("workspace.archive", json!({"id":one["id"]})).await?;
+    assert_eq!(agent_archived(&agents, "first"), Some(false));
+    assert_eq!(agent_archived(&agents, "second"), Some(true));
+    assert!(path.join("a.txt").exists());
+    assert_eq!(
+        e.call("workspace.get", json!({"id":main})).await?["archived"],
+        false
+    );
+    let other = tempfile::tempdir()?;
+    assert!(
+        e.call(
+            "workspace.create_local",
+            json!({"project_id":project,"path":other.path()})
+        )
+        .await
+        .is_err()
+    );
+    let plain = e.call("project.open", json!({"path":other.path()})).await?;
+    let extra = e
+        .call(
+            "workspace.create_local",
+            json!({"project_id":plain["project"]["id"],"path":plain["project"]["path"]}),
+        )
+        .await?;
+    assert_ne!(extra["id"], plain["workspace"]["id"]);
+    assert!(extra["jj"].is_null());
+    e.call("workspace.archive", json!({"id":plain["workspace"]["id"]}))
+        .await?;
+    let reopened = e.call("project.open", json!({"path":other.path()})).await?;
+    assert_eq!(reopened["workspace"]["id"], extra["id"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_workspace_multiplicity_keeps_external_checkouts() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (project, _) = e.open().await?;
+    let linked = e.repo.with_file_name("external");
+    jj(
+        &e.repo,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "outside",
+            &linked.to_string_lossy(),
+        ],
+    );
+    let w = e
+        .call("workspace.create_local", json!({"path":linked}))
+        .await?;
+    assert_eq!(w["project_id"], project);
+    assert_eq!(w["created_by_daemon"], false);
+    e.call("workspace.archive", json!({"id":w["id"]})).await?;
+    assert!(linked.join(".jj").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_workspace_multiplicity_cleans_up_last_managed_reference() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (project, _) = e.open().await?;
+    let path = e.repo.canonicalize()?;
+    for owner_first in [true, false] {
+        let owner = e
+            .call("workspace.create", json!({"project_id":project}))
+            .await?;
+        let dir = PathBuf::from(owner["path"].as_str().unwrap());
+        let choices = e.call("project.checkouts", json!({"path":path})).await?;
+        assert!(
+            choices
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == owner["path"])
+        );
+        let peer = e
+            .call(
+                "workspace.create_local",
+                json!({"project_id":project,"path":dir}),
+            )
+            .await?;
+        let (first, last) = if owner_first {
+            (&owner, &peer)
+        } else {
+            (&peer, &owner)
+        };
+        e.call("workspace.archive", json!({"id":first["id"]}))
+            .await?;
+        assert!(dir.join("a.txt").exists());
+        let reopened = e.call("project.open", json!({"path":dir})).await?;
+        assert_eq!(reopened["workspace"]["id"], last["id"]);
+        e.call("workspace.archive", json!({"id":last["id"]}))
+            .await?;
+        assert!(!dir.exists());
+    }
+    Ok(())
+}

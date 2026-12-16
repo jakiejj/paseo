@@ -635,6 +635,11 @@ export interface Methods {
     params: T.ProfilesListParams;
     result: T.AdvisorProfiles;
   };
+  /** List the project's existing jj checkout directories */
+  "project.checkouts": {
+    params: T.OpenParams;
+    result: T.CheckoutDirectory[];
+  };
   /** git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic */
   "project.clone": {
     params: T.CloneParams;
@@ -985,6 +990,11 @@ export interface Methods {
     params: T.WorkspaceCreateParams;
     result: T.Workspace;
   };
+  /** Create a separate workspace at a project checkout */
+  "workspace.create_local": {
+    params: T.LocalParams;
+    result: T.Workspace;
+  };
   /** Get a workspace */
   "workspace.get": {
     params: T.IdParams;
@@ -999,6 +1009,11 @@ export interface Methods {
   "workspace.move": {
     params: T.MoveParams;
     result: T.Moved;
+  };
+  /** List nested checkouts that would be lost if the workspace directory were removed */
+  "workspace.nested": {
+    params: T.IdParams;
+    result: T.Inspection;
   };
   /** Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace. */
   "workspace.open": {
@@ -1310,6 +1325,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "plugin.logs": { perm: "client", mcp: false, doc: "The end of an external plugin's stderr log" },
   "plugin.reload": { perm: "client", mcp: false, doc: "Re-read [plugins] from config.toml and restart external plugins" },
   "profiles.list": { perm: "agent", mcp: true, doc: "List named launch profiles, including their delegation notes" },
+  "project.checkouts": { perm: "client", mcp: false, doc: "List the project's existing jj checkout directories" },
   "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
   "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory, make it a colocated jj repo and open it as a project" },
@@ -1380,9 +1396,11 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
+  "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
+  "workspace.nested": { perm: "client", mcp: false, doc: "List nested checkouts that would be lost if the workspace directory were removed" },
   "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
   "workspace.recovery.inspect": { perm: "client", mcp: false, doc: "Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },

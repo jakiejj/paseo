@@ -505,6 +505,11 @@ export interface CheckResult {
 
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped";
 
+export interface CheckoutDirectory {
+  created_at: number | null;
+  path: string;
+}
+
 /** All checks together. */
 export type ChecksState =
   | "pending" | "success" | "failure"
@@ -1286,6 +1291,10 @@ export interface InspectProviderCliParams {
   refresh?: boolean;
 }
 
+export interface Inspection {
+  paths: string[];
+}
+
 export interface InviteResult {
   /** One-time join code for `cluster.join`. */
   code: string;
@@ -1481,6 +1490,13 @@ export interface LinkInfo {
 export interface LinkParams {
   /** Address of another member of this cluster. */
   address: string;
+}
+
+export interface LocalParams {
+  op?: string | null;
+  path: string;
+  project_id?: string | null;
+  title?: string | null;
 }
 
 export interface LogLines {

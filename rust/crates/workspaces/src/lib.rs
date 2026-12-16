@@ -7,6 +7,7 @@ mod entries;
 mod fileops;
 mod files;
 mod git;
+mod local;
 mod nested;
 pub mod populate;
 mod reconcile;
@@ -352,6 +353,7 @@ async fn refresh(
 /// The workspace for secondary jj workspace `root` of `project`, added when
 /// new (a workspace the user made with `jj workspace add`).
 async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opened> {
+    let _checkout = create_lock(&project.id).lock_owned().await;
     let key = root.to_string_lossy().into_owned();
     let jj = repo::workspace_at(&vcs::host_jj().await?, root).await?;
     if let Some(w) = store::workspace_by_path(ctx, &key).await?
@@ -905,6 +907,8 @@ pub(crate) async fn unique_bookmark(
 /// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
 pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
+    let _checkout = create_lock(&before.project_id).lock_owned().await;
+    let before = store::workspace(ctx, id).await?;
     let first = !before.archived;
     let leftover = before.kind == WorkspaceKind::Added
         && before.created_by_daemon
@@ -912,7 +916,9 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     if before.archived && !leftover {
         return Ok(before);
     }
-    nested::guard(&before).await?;
+    if before.created_by_daemon && !has_checkout_peer(ctx, &before).await? {
+        nested::guard(&before).await?;
+    }
     let w = if before.archived {
         before
     } else {
@@ -949,7 +955,7 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     }
     vcs::ops::forget_workspace(ctx, id).await;
     let project = store::project(ctx, &w.project_id).await?;
-    if w.kind == WorkspaceKind::Added && w.created_by_daemon {
+    if w.kind == WorkspaceKind::Added && w.created_by_daemon && !has_checkout_peer(ctx, &w).await? {
         if first && forgotten(&project, &w).await? {
             tracing::info!(workspace_id = %id, path = %w.path, "jj forgot the workspace outside Paseo; its directory stays until it is archived again");
         } else {
@@ -967,6 +973,15 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     ctx.events
         .emit("workspace.archived", json!({ "workspace_id": id }));
     Ok(w)
+}
+
+async fn has_checkout_peer(ctx: &Ctx, w: &Workspace) -> ApiResult<bool> {
+    Ok(
+        store::workspaces(ctx, Some(w.project_id.clone()), Some(false))
+            .await?
+            .iter()
+            .any(|other| other.id != w.id && other.path == w.path),
+    )
 }
 
 /// Whether jj no longer lists `w`'s workspace. `false` when jj can't say.
@@ -1154,6 +1169,11 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
     if !w.archived {
         return Ok(w);
     }
+    let checkout = create_lock(&w.project_id).lock_owned().await;
+    let w = store::workspace(ctx, id).await?;
+    if !w.archived {
+        return Ok(w);
+    }
     let record = store::archive_record(ctx, id).await?;
     let recreated = match recovery(ctx, &w, &record).await? {
         Recovery::Blocked { message, .. } => return Err(ApiError::conflict(message)),
@@ -1165,6 +1185,7 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
     };
     let agents = archived_with(ctx, &w, &record).await;
     let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
+    drop(checkout);
     tracing::info!(workspace_id = %id, path = %w.path, recreated = recreated.is_some(), agents = agents.len(), "workspace unarchived");
     if let Some(project) = recreated {
         setup::run_for_new(ctx, &project.path, &w).await;
@@ -1263,8 +1284,7 @@ async fn recreate(
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
     let dest = PathBuf::from(&w.path);
-    // The create lock: the path and jj name must stay free until `workspace add` takes them.
-    let _naming = create_lock(&project.id).lock_owned().await;
+    // unarchive_workspace holds the create lock through reactivation.
     if tokio::fs::symlink_metadata(&dest).await.is_ok() {
         return Err(ApiError::conflict(format!(
             "{} is taken by something else now; move it away to restore the workspace",
@@ -1443,6 +1463,12 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
     // Same lock as create, so the names stay free until they are taken.
     let naming = create_lock(&w.project_id);
     let _naming = naming.lock().await;
+    // Renaming the physical jj workspace would invalidate its other records.
+    match has_checkout_peer(ctx, w).await {
+        Ok(true) => return,
+        Err(e) => return warn(e),
+        Ok(false) => {}
+    }
     let pushed = match repo::bookmark_names(&jj, main).await {
         Ok(names) => names.iter().any(|n| n == old),
         Err(e) => return warn(e),
@@ -1880,6 +1906,17 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed",
         ),
         |req, p: IdParams| async move { archive_workspace(&req.ctx, &p.id).await },
+    );
+    reg.capability("workspace_multiplicity");
+    reg.method(
+        "workspace.create_local",
+        MethodOpts::client("Create a separate workspace at a project checkout"),
+        |req, p: local::LocalParams| async move { local::create(&req.ctx, p).await },
+    );
+    reg.method(
+        "project.checkouts",
+        MethodOpts::client("List the project's existing jj checkout directories"),
+        |req, p: OpenParams| async move { local::checkouts(&req.ctx, &p.path).await },
     );
     reg.capability("workspace_archive_list");
     reg.method(

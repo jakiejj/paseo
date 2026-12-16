@@ -2211,6 +2211,53 @@ describe("bookmark suggestions", () => {
 });
 
 describe("app flows", () => {
+  it("creates independent local workspaces and lists the project's existing checkouts", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "test",
+      protocol: 1,
+      capabilities: ["workspace_multiplicity"],
+    }));
+    daemon.methods.set("workspace.create_local", (p) => ({
+      ...workspace,
+      id: "second",
+      kind: "main",
+      path: p.path,
+      title: p.title,
+    }));
+    daemon.methods.set("project.checkouts", () => [
+      { path: "/repo", created_at: 1 },
+      { path: "/other", created_at: 2 },
+    ]);
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.workspaceMultiplicity === true);
+    const result = await c.createWorkspace({
+      source: { kind: "directory", path: "/repo", projectId: "p1" },
+      title: "Review",
+      idempotencyKey: "local-create",
+    });
+    expect(calls("workspace.create_local")[0].params).toEqual({
+      project_id: "p1",
+      path: "/repo",
+      title: "Review",
+      op: "local-create",
+    });
+    expect(result.workspace).toMatchObject({
+      id: "second",
+      workspaceDirectory: "/repo",
+      workspaceKind: "local_checkout",
+      title: "Review",
+    });
+    expect(calls("project.open")).toHaveLength(0);
+    expect(calls("workspace.create")).toHaveLength(0);
+    expect(await c.listCheckoutWorktrees("/repo")).toMatchObject([
+      { path: "/repo", containsCwd: true },
+      { path: "/other", containsCwd: false },
+    ]);
+  });
+
   it("adds a project", async () => {
     const other: Project = { id: "p2", path: "/other", name: "", created_at: 2 };
     daemon.methods.set("project.open", (p) => {

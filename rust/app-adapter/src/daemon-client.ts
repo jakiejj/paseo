@@ -969,6 +969,9 @@ class AdapterDaemonClient {
       },
       features: {
         connectedHosts: true,
+        ...(info.capabilities.includes("workspace_multiplicity")
+          ? { workspaceMultiplicity: true, checkoutWorktreeList: true }
+          : {}),
         ...(info.capabilities.includes("agent_profiles")
           ? { agentProfiles: true, agentConfigApply: true }
           : {}),
@@ -2308,11 +2311,21 @@ class AdapterDaemonClient {
     return { removedWorkspaceIds };
   }
 
-  /**
-   * `project.clone` into `targetDirectory/<repo>`, as the old daemon did. The
-   * daemon does no `~` expansion, so a `~` path is resolved against the home
-   * directory `fs.suggest` browses.
-   */
+  async listCheckoutWorktrees(cwd: string) {
+    if (!this.getLastServerInfoMessage()?.features?.checkoutWorktreeList) return [];
+    const entries = await this.call<{ path: string; created_at: number | null }[]>(
+      "project.checkouts",
+      { path: cwd },
+    );
+    return entries.map(({ path, created_at }) => ({
+      path,
+      branchName: null,
+      head: null,
+      createdAt: created_at === null ? "" : new Date(created_at).toISOString(),
+      containsCwd: normalizePath(path) === normalizePath(cwd),
+    }));
+  }
+
   async createWorkspace(
     input: CreateWorkspaceRequestOptions,
     requestId?: string,
@@ -2320,7 +2333,21 @@ class AdapterDaemonClient {
     const rid = this.requestId(requestId ?? input.requestId);
     let workspace: Workspace;
     let project: Project | undefined;
-    if (input.source.kind === "directory") {
+    if (
+      input.source.kind === "directory" &&
+      this.getLastServerInfoMessage()?.features?.workspaceMultiplicity
+    ) {
+      workspace = await this.createWorkspaceRequest(
+        {
+          project_id: input.source.projectId,
+          path: input.source.path,
+          title: input.title,
+          op: input.idempotencyKey,
+        },
+        "workspace.create_local",
+      );
+      project = await this.projectById(workspace.project_id);
+    } else if (input.source.kind === "directory") {
       const opened = await this.conn.call<{ project: Project; workspace: Workspace }>(
         "project.open",
         { path: input.source.path },
@@ -2388,17 +2415,16 @@ class AdapterDaemonClient {
     } as WorkspaceCreatePayload;
   }
 
-  private async createWorkspaceRequest(params: Record<string, unknown>): Promise<Workspace> {
+  private async createWorkspaceRequest(
+    params: Record<string, unknown>,
+    method = "workspace.create",
+  ): Promise<Workspace> {
     // The daemon keeps a create running after a caller timeout. Replaying the same `op` waits for
     // that create's naming lock and returns its stored workspace instead of creating a duplicate.
     const hasStableOp = typeof params.op === "string" && params.op.trim().length > 0;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.call<Workspace>(
-          "workspace.create",
-          params,
-          this.workspaceCreateTimeoutMs,
-        );
+        return await this.call<Workspace>(method, params, this.workspaceCreateTimeoutMs);
       } catch (error) {
         if (
           !hasStableOp ||

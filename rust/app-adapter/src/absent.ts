@@ -26,7 +26,6 @@ const ABSENT: AbsentTable = {
     error: null,
     requestId: rid(requestId),
   }),
-  listCheckoutWorktrees: async () => [],
   stashList: async (cwd, _options, requestId) => ({
     cwd,
     entries: [],
