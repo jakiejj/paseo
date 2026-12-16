@@ -216,6 +216,53 @@ run_timeout() { # secs cmd...
   fi
 }
 
+# Use the live daemon's PATH, provider settings and per-provider update lock.
+# Keep updates outside the build permit. An updater outage must not block a fix.
+update_providers() {
+  log "$1: checking provider CLIs before deployment"
+  python3 -I -u - "$PASEO" <<'PY' 2>&1 | while IFS= read -r line; do log "$1: $line"; done
+import json, subprocess, sys
+
+def call(method, timeout=30, **params):
+    result = subprocess.run(
+        [sys.argv[1], "call", method, json.dumps(params)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=timeout, check=True,
+    )
+    return json.loads(result.stdout)
+
+def inspect(provider):
+    return call("provider.installation.inspect.request", provider=provider, refresh=True)
+
+errors = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError)
+try:
+    enabled = [row["id"] for row in call("provider.list") if row.get("enabled")]
+except errors as exc:
+    print(f"provider list unavailable ({type(exc).__name__}), continuing")
+    sys.exit(0)
+
+for provider in enabled:
+    step = "inspection"
+    try:
+        info = inspect(provider)
+        before = info.get("inspection") or {}
+        if not info.get("can_update") or before.get("status") != "installed":
+            continue
+        version = before.get("version") or "unknown"
+        print(f"{provider}: updating from {version}")
+        step = "update"
+        call("provider.installation.update.request", timeout=200, provider=provider)
+        step = "version check"
+        after = inspect(provider).get("inspection") or {}
+        if after.get("status") != "installed":
+            raise ValueError()
+        print(f"{provider}: {version} -> {after.get('version') or 'unknown'}")
+    except errors as exc:
+        print(f"{provider}: {step} failed ({type(exc).__name__}), continuing")
+PY
+  if [ $? -ne 0 ]; then log "$1: provider check failed, continuing"; fi
+}
+
 holder_upgrade_test() { # commit
   local c=$1 dir=${RS_CI_TEST_DIR:-$STATE/holder-test} live=${PASEO_RS_HOME:-$HOME/.paseo-rs} bin out
   [ -L "$live/agent-store.owner" ] || return 0
@@ -321,6 +368,7 @@ if [ "$ROLE" = m1 ]; then
     && [ $(( $(date +%s) - $(get last_deploy_at || echo 0) )) -lt "$MIN_GAP" ]; then
     exit 0
   fi
+  update_providers "$c"
   log "deploying bundle $c from bakery"
   # The bundle was built from $c, so its build revision is $c.
   export PASEO_BUILD_REVISION=$c
@@ -380,6 +428,7 @@ if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
   exit 0
 fi
 
+update_providers "$TARGET"
 if ! WHY=$(holder_upgrade_test "$TARGET"); then
   # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
   # the live daemon untouched.

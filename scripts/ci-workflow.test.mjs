@@ -2229,6 +2229,7 @@ test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", (
     `#!/bin/bash
 case "$1 $2 $3" in
   "call rpc.list {}") echo '["daemon.upgrade.start"]' ;;
+  "call provider.list {}") echo '[]' ;;
   "cluster get ") echo '{}' ;;
   "--json daemon upgrade")
     printf '%s\\n' "$*" >> "$CI_TEST_CALLS"
@@ -2301,6 +2302,10 @@ bash "$1" m1 run
           env,
         });
         assert.equal(run.status, 0, run.stderr);
+        assert.match(
+          readFileSync(join(state, "rs-ci.log"), "utf8"),
+          /checking provider CLIs[\s\S]*deploying bundle testcommit/,
+        );
         const recorded = readFileSync(join(state, "verdict.testcommit"), "utf8");
         assert.equal(recorded.split(" ")[0], verdict, recorded);
       }
@@ -2488,6 +2493,91 @@ bash "$1" bakery run
     assert.match(recorded, /error\[E0425\]: cannot find value `x` in this scope/);
     assert.doesNotMatch(recorded, /older deploy/);
     assert.doesNotMatch(recorded, /deploy wrapper failed/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rs-ci updates enabled installed providers before a new build and tolerates an offline updater", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ci-providers-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const cli = join(root, "live paseo");
+  const calls = join(root, "calls");
+  const deploy = join(root, "deploy");
+  try {
+    writeFileSync(
+      cli,
+      `#!/bin/bash
+case "$2" in
+  provider.list)
+    echo '[{"id":"disabled","enabled":false},{"id":"absent","enabled":true},{"id":"manual","enabled":true},{"id":"claude","enabled":true},{"id":"codex","enabled":true}]' ;;
+  provider.installation.inspect.request)
+    case "$3" in
+      *manual*) echo '{"can_update":false,"inspection":{"status":"installed"}}' ;;
+      *absent*) echo '{"can_update":true,"inspection":{"status":"not_installed"}}' ;;
+      *codex*true*) if grep -q codex "$CALLS" 2>/dev/null; then echo '{"can_update":true,"inspection":{"status":"installed","version":"2"}}'; exit; fi; echo '{"can_update":true,"inspection":{"status":"installed","version":"1"}}' ;;
+      *) echo '{"can_update":true,"inspection":{"status":"installed","version":"1"}}' ;;
+    esac ;;
+  provider.installation.update.request)
+    echo "$3" >>"$CALLS"
+    case "$3" in *claude*) exit 1 ;; esac
+    echo '{}' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      deploy,
+      '#!/bin/bash\necho build >> "$CALLS"\necho "SKIPPED testcommit fixture"\nexit 4\n',
+      { mode: 0o755 },
+    );
+    for (const role of ["bakery", "m2"]) {
+      const state = join(root, role);
+      writeFileSync(calls, "");
+      for (let tick = 0; tick < 2; tick += 1) {
+        const run = spawnSync(
+          "bash",
+          [
+            "-c",
+            `
+git() { return 0; }
+jj() { echo testcommit; }
+export -f git jj
+bash "$1" "$2" run
+`,
+            "test",
+            ci.pathname,
+            role,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              HOME: root,
+              PASEO_RS_HOME: root,
+              RS_CI_STATE: state,
+              RS_CI_PASEO: cli,
+              RS_CI_DEPLOY: deploy,
+              RS_CI_REPO: root,
+              RS_CI_NTFY: "",
+              CALLS: calls,
+            },
+          },
+        );
+        assert.equal(run.status, 0, run.stderr);
+      }
+      assert.deepEqual(
+        readFileSync(calls, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => (line === "build" ? line : JSON.parse(line).provider)),
+        ["claude", "codex", "build"],
+      );
+      const log = readFileSync(join(state, "rs-ci.log"), "utf8");
+      assert.match(log, /claude.*update failed/);
+      assert.match(log, /codex.*1 -> 2/);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

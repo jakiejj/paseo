@@ -10,6 +10,8 @@ Timers on M2 and bakery build the newest `fork/main` commit and deploy it with `
 | bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled |
 | M1 Pro | Unsigned Paseo RS A and B iOS apps for each new `fork/main`          | Publishes both slots; asks M2 to install the inactive slot on iFirst | enabled |
 
+Before the first build step on Bakery and M2, CI asks the live daemon to update each enabled, installed provider CLI with a built-in updater (currently Claude and Codex). M1 does this before activating a new Mac bundle. Check `rs-ci.log` for versions and failures. An unavailable daemon or updater leaves deployment running so you can ship fixes during an outage. A rollback rolls back Paseo only. Timer ticks with no deployment and iOS-only jobs leave providers alone.
+
 The M2 and bakery run in parallel. Neither waits for the other's verdict.
 
 The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
