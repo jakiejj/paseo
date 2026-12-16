@@ -25,6 +25,9 @@ tool_path() {
   echo "$out:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 }
 install -m 755 "$HERE/../rs-ci.sh" "$HOME/.local/bin/rs-ci.sh"
+if [ "$ROLE" = m1 ] || [ "$ROLE" = m2 ]; then
+  install -m 755 "$HERE/../../rust/scripts/paseo-rs-deploy-mac" "$HOME/.local/bin/paseo-rs-deploy-mac"
+fi
 P=$(tool_path)
 case $ROLE in
   m2)

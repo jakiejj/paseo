@@ -2242,20 +2242,23 @@ esac
   );
   writeFileSync(
     join(candidate, "Contents/Resources/bin/paseo"),
-    "#!/bin/bash\necho 'paseo 0.1.0-testcommit'\n",
+    "#!/bin/bash\necho 'paseo 0.1.0-123456789'\n",
     { mode: 0o755 },
   );
 
   const driveCi = `
+dscacheutil() { echo 'ip_address: 10.0.0.11'; }
+route() { echo 'interface: en0'; }
+ipconfig() { echo 10.0.0.12; }
+export -f dscacheutil route ipconfig
 ssh() {
   case "\${!#}" in
-    *bundles/latest) echo testcommit ;;
-    */sha256) echo fixture-hash ;;
+    */sha256) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     */bundle.zip) echo fixture ;;
     *) return 99 ;;
   esac
 }
-shasum() { echo fixture-hash; }
+shasum() { echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; }
 ditto() {
   if [ "$1" = -x ]; then
     mkdir -p "$4"
@@ -2266,7 +2269,9 @@ ditto() {
 }
 otool() { return 0; }
 curl() { return 99; }
-export -f ssh shasum ditto otool curl
+jj() { if [ "$3" = log ]; then echo 123456789; fi; }
+lipo() { return 0; }
+export -f ssh shasum ditto otool curl jj lipo
 bash "$1" m1 run
 `;
 
@@ -2293,6 +2298,7 @@ bash "$1" m1 run
         RS_CI_DEPLOY: wrapper.pathname,
         RS_CI_NTFY: "",
         RS_CI_PASEO: liveBin,
+        RS_CI_MIN_GAP: "0",
         RS_CI_REPO: root,
         RS_CI_STATE: state,
       };
@@ -2304,12 +2310,12 @@ bash "$1" m1 run
         assert.equal(run.status, 0, run.stderr);
         assert.match(
           readFileSync(join(state, "rs-ci.log"), "utf8"),
-          /checking provider CLIs[\s\S]*deploying bundle testcommit/,
+          /checking provider CLIs[\s\S]*deploying bundle 123456789/,
         );
-        const recorded = readFileSync(join(state, "verdict.testcommit"), "utf8");
+        const recorded = readFileSync(join(state, "verdict.123456789"), "utf8");
         assert.equal(recorded.split(" ")[0], verdict, recorded);
       }
-      assert.equal(existsSync(join(state, "skipped.testcommit")), verdict === "skipped");
+      assert.equal(existsSync(join(state, "skipped.123456789")), verdict === "skipped");
       const invocations = readFileSync(calls, "utf8").trim().split("\n");
       assert.equal(invocations.length, attempts);
       assert.ok(invocations.every((invocation) => !invocation.includes("--force")));
@@ -2529,7 +2535,7 @@ esac
     );
     writeFileSync(
       deploy,
-      '#!/bin/bash\necho build >> "$CALLS"\necho "SKIPPED testcommit fixture"\nexit 4\n',
+      '#!/bin/bash\necho build >> "$CALLS"\necho "SKIPPED 123456789 fixture"\nexit 4\n',
       { mode: 0o755 },
     );
     for (const role of ["bakery", "m2"]) {
@@ -2542,8 +2548,9 @@ esac
             "-c",
             `
 git() { return 0; }
-jj() { echo testcommit; }
-export -f git jj
+jj() { echo 123456789; }
+ssh() { return 1; }
+export -f git jj ssh
 bash "$1" "$2" run
 `,
             "test",
@@ -2578,6 +2585,105 @@ bash "$1" "$2" run
       assert.match(log, /claude.*update failed/);
       assert.match(log, /codex.*1 -> 2/);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Mac CI shares a passed build by revision in either direction and rejects corrupt bundles", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-mac-share-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const revision = "123456789";
+  const deploy = join(root, "deploy");
+  const app = join(root, "Paseo RS.app");
+  const bin = join(app, "Contents/Resources/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "paseo"), '#!/bin/bash\necho "paseo 2612151700-12345678"\n', {
+    mode: 0o755,
+  });
+  writeFileSync(
+    deploy,
+    `#!/bin/bash
+echo "$1" >> "$HOME/calls"
+echo 'ATTEMPT upg_abcd fixture'
+`,
+    { mode: 0o755 },
+  );
+  const drive = `
+git() { return 0; }
+jj() { if [ "$3" = log ]; then echo 123456789; fi; }
+dscacheutil() { echo 'ip_address: 10.0.0.11'; }
+route() { echo 'interface: en0'; if [ "$ROUTED" = 1 ]; then echo 'flags: <UP,GATEWAY>'; fi; }
+ipconfig() { echo 10.0.0.12; }
+export -f dscacheutil route ipconfig
+ssh() {
+  echo "$*" >> "$HOME/ssh"
+  case "$*" in
+    *"m1.local cat "*) HOME="$ROOT/first" bash -c "\${!#}" ;;
+    *"m2.local cat "*) HOME="$ROOT/fallback" bash -c "\${!#}" ;;
+    *) return 99 ;;
+  esac
+}
+ditto() {
+  if [ "$1" = -x ]; then
+    mkdir -p "$4"
+    cp -R "$PASEO_DEPLOY_APP" "$4/"
+    if [ "$BAD_LABEL" = 1 ]; then echo 'echo paseo 2612151700-ffffffff' > "$4/Paseo RS.app/Contents/Resources/bin/paseo"; fi
+  else
+    echo archive > "\${!#}"
+  fi
+}
+otool() { echo "paseo:"; }
+lipo() { return 0; }
+export -f git jj ssh ditto otool lipo
+bash "$1" "$2" run
+`;
+  const tick = (role, name, grace = "0") => {
+    const home = join(root, name);
+    mkdirSync(join(home, ".paseo-rs/upgrade"), { recursive: true });
+    writeFileSync(
+      join(home, ".paseo-rs/upgrade/history.jsonl"),
+      '{"attempt":"upg_abcd","outcome":"pass"}\n',
+    );
+    const run = spawnSync("bash", ["-c", drive, "test", ci.pathname, role], {
+      encoding: "utf8",
+      timeout: 15000,
+      env: {
+        ...process.env,
+        HOME: home,
+        BAD_LABEL: name === "wrong" ? "1" : "0",
+        ROOT: root,
+        ROUTED: name === "routed" ? "1" : "0",
+        PASEO_RS_HOME: home,
+        PASEO_DEPLOY_APP: app,
+        RS_CI_REPO: root,
+        RS_CI_STATE: join(home, "ci"),
+        RS_CI_DEPLOY: deploy,
+        RS_CI_PASEO: "/bin/false",
+        RS_CI_MAC_GRACE: grace,
+        RS_CI_FETCH_TRIES: "1",
+        RS_CI_NTFY: "",
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const calls = join(home, "calls");
+    return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
+  };
+  try {
+    assert.equal(tick("m1", "first", "900"), "");
+    assert.equal(tick("m1", "first"), revision);
+    const bundles = join(root, "first", ".paseo-rs/ci/mac-bundles");
+    assert.equal(tick("m2", "routed"), revision);
+    assert.ok(!existsSync(join(root, "routed", "ssh")));
+    assert.match(tick("m2", "second"), /pull-123456789\/x\/Paseo RS\.app$/);
+    const calls = readFileSync(join(root, "second", "ssh"), "utf8");
+    assert.match(calls, /-F \/dev\/null -b 10\.0\.0\.12 -o HostName=10\.0\.0\.11/);
+    assert.doesNotMatch(calls, /bakery|latest/);
+    assert.ok(!existsSync(join(root, "second", ".paseo-rs/ci/mac-bundles")));
+    assert.equal(tick("m2", "wrong"), revision);
+    writeFileSync(join(bundles, revision, "bundle.zip"), "corrupt");
+    assert.equal(tick("m2", "fallback"), revision);
+    assert.match(tick("m1", "receiver"), /pull-123456789\/x\/Paseo RS\.app$/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

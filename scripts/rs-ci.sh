@@ -37,7 +37,7 @@ case $ROLE in
   bakery) PASEO=${RS_CI_PASEO:-$HOME/.local/bin/paseo-rs}
           DEPLOY=$HOME/.local/bin/paseo-rs-deploy ;;
   m1)     PASEO=${RS_CI_PASEO:-/Applications/Paseo RS.app/Contents/Resources/bin/paseo}
-          DEPLOY=$HOME/.local/bin/paseo-rs-deploy-mac ;;   # takes the M2's passed bundle via bakery
+          DEPLOY=$HOME/.local/bin/paseo-rs-deploy-mac ;;
   *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac
 DEPLOY=${RS_CI_DEPLOY:-$DEPLOY}
@@ -56,12 +56,31 @@ failure_summary() { # deploy-log size before the deploy
   tr '\n' ' ' <<<"$ends" | cut -c1-300
 }
 
-BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
-BUNDLES=.paseo-rs/ci/bundles
+# Mac desktop archives stay on the producing Mac. Resolve Bonjour once per
+# connection and pin SSH to the directly connected Wi-Fi/Ethernet interface.
+BUNDLES=.paseo-rs/ci/mac-bundles
 KEEP_BUNDLES=2
-# Every ssh to bakery fails fast on a dead link instead of hanging the run (it hung for hours twice).
-BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-bssh() { ssh "${BAKERY_SSH_OPTS[@]}" "$@"; }
+peer_ssh() {
+  local peer address route_info iface source
+  case "$ROLE" in
+    m1) peer=m2.local ;;
+    m2) peer=m1.local ;;
+    *) return 1 ;;
+  esac
+  address=$(dscacheutil -q host -a name "$peer" | awk '/^ip_address: / {print $2; exit}') || return 1
+  [[ "$address" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9.]+$ ]] || return 1
+  route_info=$(route -n get "$address") || return 1
+  [[ "$route_info" != *GATEWAY* && "$route_info" != *gateway:* ]] || return 1
+  iface=$(awk '/interface:/ {print $2}' <<<"$route_info")
+  [[ "$iface" =~ ^en[0-9]+$ ]] || return 1
+  source=$(ipconfig getifaddr "$iface") || return 1
+  [ -n "$source" ] && [ "$source" != "$address" ] || return 1
+  # Ignore host aliases, jump hosts and multiplexed connections. Require an
+  # already trusted host key for the peer's name, including after DHCP changes.
+  ssh -4 -n -F /dev/null -b "$source" -o "HostName=$address" -o "HostKeyAlias=$peer" -o StrictHostKeyChecking=yes \
+    -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
+    "$peer" "$@"
+}
 FETCH_CAP=${RS_CI_FETCH_CAP:-600}     # wall-clock seconds for one bundle download
 FETCH_TRIES=${RS_CI_FETCH_TRIES:-3}
 
@@ -84,52 +103,42 @@ with_deadline() { # seconds cmd...
   return "$rc"
 }
 
-# M2: after a pass, put the installed bundle on bakery. The M1 never sees a partial file: the
-# upload goes to a temp name, bakery checks its sha256, and only then is it renamed into place.
-publish_bundle() { # commit
-  local c=$1 app="/Applications/Paseo RS.app" z="$STATE/bundle.zip"
-  [ -d "$app" ] || { log "no installed bundle to publish"; return 1; }
-  ditto -c -k --sequesterRsrc --keepParent "$app" "$z" || return 1
-  local sha tmp attempt rc
-  sha=$(shasum -a 256 "$z" | cut -d' ' -f1) || { rm -f "$z"; return 1; }
-  tmp="bundle.zip.part.$$"
-  for attempt in 1 2 3; do
-    bssh "$BAKERY" \
-      "set -e; d=\$HOME/$BUNDLES/$c; mkdir -p \$d; cat > \$d/$tmp" < "$z" 2>>"$LOG"
-    rc=$?
-    [ "$rc" = 0 ] && break
-    log "upload of $c attempt $attempt failed (ssh exit $rc)"
-    # SSH uses 255 for transport failures. Reopen the connection and overwrite the partial file.
-    [ "$rc" = 255 ] && [ "$attempt" != 3 ] || break
-    sleep "$((attempt * 5))"
-  done
-  if [ "$rc" != 0 ]; then
-    bssh "$BAKERY" \
-      "rm -f \$HOME/$BUNDLES/$c/$tmp" 2>>"$LOG" || true
-    log "upload of $c failed; nothing published"
-    rm -f "$z"
-    return 1
-  fi
-  bssh "$BAKERY" "set -e; d=\$HOME/$BUNDLES/$c; [ \"\$(sha256sum \$d/$tmp | cut -d' ' -f1)\" = $sha ] || { rm -f \$d/$tmp; exit 3; }; echo $sha > \$d/sha256.part; mv \$d/sha256.part \$d/sha256; mv \$d/$tmp \$d/bundle.zip; echo $c > \$HOME/$BUNDLES/latest.part; mv \$HOME/$BUNDLES/latest.part \$HOME/$BUNDLES/latest; cd \$HOME/$BUNDLES && ls -1t | grep -v '^latest$' | tail -n +$((KEEP_BUNDLES+1)) | xargs -r rm -rf" 2>>"$LOG" \
-    || { log "bakery did not verify the upload of $c; nothing published"; rm -f "$z"; return 1; }
-  rm -f "$z"
-  log "published $c ($sha) to bakery"
+# The label carries eight digits of the nine-digit revision used for the archive.
+matches_revision() {
+  local label
+  label=$("$1" --version 2>/dev/null) || return 1
+  [[ "$label" = *-"$2" ]] || [[ "$label" = *-"${2:0:8}" ]]
 }
 
-# M1: take the newest bundle bakery holds, check it, and print the app path. Exit 2 for an
-# installed bundle and 3 for a skipped bundle. Retry a checksum mismatch once.
+# The checksum appears only after the complete archive. Keep the two newest
+# passed builds locally, even when the other Mac is asleep.
+publish_bundle() (
+  set -e
+  local c=$1 app="${PASEO_DEPLOY_APP:-/Applications/Paseo RS.app}" root="$HOME/$BUNDLES" tmp sha
+  matches_revision "$app/Contents/Resources/bin/paseo" "$c" || { log "installed bundle does not match $c"; exit 1; }
+  mkdir -p "$root"
+  tmp=$(mktemp -d "$root/.pending.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$tmp/bundle.zip"
+  sha=$(shasum -a 256 "$tmp/bundle.zip" | cut -d' ' -f1)
+  [[ "$sha" =~ ^[a-f0-9]{64}$ ]] || exit 1
+  echo "$sha" > "$tmp/sha256"
+  rm -rf "$root/$c"
+  mv "$tmp" "$root/$c"
+  (cd "$root" && ls -1t | grep -E '^[a-f0-9]{9}$' | tail -n +$((KEEP_BUNDLES+1)) |
+    while read -r rev; do rm -rf "$rev"; done)
+  log "cached passed Mac bundle $c ($sha) for direct LAN reuse"
+)
+
 pull_bundle() {
-  local c sha dir attempt
-  c=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/latest" 2>/dev/null) || { log "no bundle on bakery"; return 1; }
-  [ -n "$c" ] || return 1
-  [ "$c" = "$(get pulled)" ] && return 2
-  [ -e "$STATE/skipped.$c" ] && return 3
-  sha=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/$c/sha256") || return 1
+  local c=$1 sha dir attempt
+  sha=$(peer_ssh "cat \$HOME/$BUNDLES/$c/sha256" 2>/dev/null) || return 1
+  [[ "$sha" =~ ^[a-f0-9]{64}$ ]] || return 1
   dir="$STATE/pull-$c"; rm -rf "$dir"; mkdir -p "$dir"
-  local mismatches=0 try rc
+  local try rc links
   for attempt in 1 2; do
     for try in $(seq 1 "$FETCH_TRIES"); do
-      with_deadline "$FETCH_CAP" bssh "$BAKERY" "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip"
+      with_deadline "$FETCH_CAP" peer_ssh "cat \$HOME/$BUNDLES/$c/bundle.zip" > "$dir/bundle.zip"
       rc=$?
       [ "$rc" = 0 ] && break
       log "download of $c failed (try $try/$FETCH_TRIES, rc=$rc$([ "$rc" = 124 ] && echo ", over ${FETCH_CAP}s"))"
@@ -137,16 +146,19 @@ pull_bundle() {
       sleep "$((try * 10))"
     done
     [ "$(shasum -a 256 "$dir/bundle.zip" | cut -d' ' -f1)" = "$sha" ] && break
-    mismatches=$((mismatches + 1))
     log "sha256 mismatch for $c (download $attempt)"
-    [ "$mismatches" = 2 ] && { put "skipped.$c" "sha256 mismatch twice"; return 1; }
+    [ "$attempt" = 2 ] && return 1
   done
   ditto -x -k "$dir/bundle.zip" "$dir/x" || return 1
   local bin="$dir/x/Paseo RS.app/Contents/Resources/bin/paseo"
   # Only system libraries: a Homebrew dylib would exist on the builder, not on this Mac.
-  if [ -n "$(otool -L "$bin" | tail -n +2 | grep -v "^[[:space:]]*/usr/lib/\|^[[:space:]]*/System/")" ]; then
+  lipo "$bin" -verify_arch arm64 || return 1
+  links=$(otool -L "$bin") || return 1
+  if [ -n "$(echo "$links" | tail -n +2 | grep -v "^[[:space:]]*/usr/lib/\|^[[:space:]]*/System/")" ]; then
     log "bundle $c links libraries outside the system"; return 1
   fi
+  matches_revision "$bin" "$c" || { log "bundle revision mismatch for $c"; return 1; }
+  rm -f "$dir/bundle.zip"
   echo "$dir/x/Paseo RS.app"
 }
 
@@ -345,7 +357,6 @@ trap 'rm -rf "$STATE/lock"' EXIT
 if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); building only"; PAUSED=1; else PAUSED=0; fi
 if [ "$ROLE" = m1 ]; then
   IOS_CI="$REPO/scripts/ci/rs-ios-m1.sh"
-  out=$(pull_bundle); rc=$?
   # A launchd job kills background children when its process exits. Run the iOS helper under its
   # own LaunchAgent so long builds survive the daemon loop's return and timer ticks can retry.
   if [ -x "$IOS_CI" ] && [ -f "$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist" ]; then
@@ -359,53 +370,24 @@ if [ "$ROLE" = m1 ]; then
   else
     log "M1 iOS CI helper is missing: $IOS_CI"
   fi
-  if [ $rc = 2 ]; then log "newest bundle is already deployed"; exit 0; fi
-  if [ $rc = 3 ]; then log "newest bundle was skipped before"; exit 0; fi
-  if [ $rc != 0 ]; then log "no bundle to take now"; exit 0; fi
-  c=$(bssh "$BAKERY" "cat \$HOME/$BUNDLES/latest")
-  # An inconclusive trial is tried again once the gap has passed.
-  if [ "$(get "verdict.$c" | cut -d' ' -f1)" = inconclusive ] \
-    && [ $(( $(date +%s) - $(get last_deploy_at || echo 0) )) -lt "$MIN_GAP" ]; then
-    exit 0
-  fi
-  update_providers "$c"
-  log "deploying bundle $c from bakery"
-  # The bundle was built from $c, so its build revision is $c.
-  export PASEO_BUILD_REVISION=$c
-  OUT=$("$DEPLOY" "$out" 2>>"$LOG"); rc=$?
-  if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
-    log "skipping previously failed bundle $c: $WHY"
-    put "skipped.$c" "$WHY"
-    record "$c" skipped "$WHY"
-  elif [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
-    # Not a bad bundle: the next tick tries it again.
-    [ "$(get "verdict.$c" | cut -d' ' -f1)" = refused ] || ntfy "M1 daemon refused bundle $c: $WHY"
-    record "$c" refused "$WHY"
-  elif [ $rc = 0 ] && ATT=$(marker_attempt "$OUT"); then
-    date +%s > "$STATE/last_deploy_at"; record "$c" trial "$ATT"
-    V=$(wait_attempt "$ATT")
-    if [ "$V" = pass ]; then
-      put pulled "$c"; record "$c" pass "$ATT"; ntfy "M1 passed bundle $c ($ATT)"
-    elif [ "$V" = inconclusive ]; then
-      # No canary provider could run a turn: not a bad bundle; tried again after the gap.
-      WHY=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)
-      [ "$(get "verdict.$c" | cut -d' ' -f1)" = inconclusive ] || ntfy "M1 trial of bundle $c was inconclusive: $WHY"
-      record "$c" inconclusive "$WHY"
-    else
-      record "$c" fail "$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-200)"; ntfy "M1 failed bundle $c"
-    fi
-  else
-    record "$c" build-failed "deploy wrapper failed"; ntfy "M1 could not deploy bundle $c"
-  fi
-  exit 0
+  jj -R "$REPO" git fetch --remote fork -b main || { log "fetch failed"; exit 0; }
+else
+  git -C "$REPO" fetch -q fork || { log "fetch failed"; exit 0; }
 fi
-
-git -C "$REPO" fetch -q fork || { log "fetch failed"; exit 0; }
 # The build's revision comes from jj, the same way every other build names itself
 # (scripts/build-revision.mjs). Builds read it from PASEO_BUILD_REVISION, so the daemon, the
 # app and the verdict all carry one string.
 TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)' 2>/dev/null)
 [ -n "$TARGET" ] || { log "jj could not name fork/main; not building"; exit 0; }
+if [ "$ROLE" != bakery ]; then
+  [[ "$TARGET" =~ ^[a-f0-9]{9}$ ]] || { log "invalid Mac revision"; exit 1; }
+  [ ! -e "$STATE/skipped.$TARGET" ] || exit 0
+  # M1 installations from before the common loop only recorded "pulled".
+  if [ "$ROLE" = m1 ] && [ ! -s "$STATE/seen" ] && [ "$(get pulled)" = "$TARGET" ]; then
+    put seen "$TARGET"
+    exit 0
+  fi
+fi
 export PASEO_BUILD_REVISION=$TARGET
 SEEN=$(get seen)
 if [ "$TARGET" = "$SEEN" ]; then exit 0; fi
@@ -428,6 +410,26 @@ if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
   exit 0
 fi
 
+INPUT=$TARGET
+if [ "$ROLE" != bakery ]; then
+  export PASEO_DEPLOY_REPO="${PASEO_DEPLOY_REPO:-$REPO}"
+  if bundle=$(pull_bundle "$TARGET"); then
+    INPUT=$bundle
+  elif [ "$ROLE" = m1 ]; then
+    # Give M2 a head start. Poll on subsequent ticks without holding a build slot.
+    now=$(date +%s)
+    if [ "$(get waiting_for)" != "$TARGET" ]; then
+      put waiting_since "$now"
+      put waiting_for "$TARGET"
+    fi
+    if [ $((now - $(get waiting_since || echo "$now"))) -lt "${RS_CI_MAC_GRACE:-900}" ]; then
+      log "waiting for a passed Mac bundle for $TARGET"
+      put seen "$SEEN"
+      exit 0
+    fi
+  fi
+fi
+
 update_providers "$TARGET"
 if ! WHY=$(holder_upgrade_test "$TARGET"); then
   # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
@@ -441,11 +443,22 @@ if ! WHY=$(holder_upgrade_test "$TARGET"); then
   exit 1
 fi
 
-log "building $TARGET"
+# The other Mac may have published while we queued for the holder test.
+if [ "$ROLE" != bakery ] && [ "$INPUT" = "$TARGET" ] && [ -L "${PASEO_RS_HOME:-$HOME/.paseo-rs}/agent-store.owner" ]; then
+  if bundle=$(pull_bundle "$TARGET"); then INPUT=$bundle; fi
+fi
+if [ "$INPUT" = "$TARGET" ]; then
+  log "building $TARGET"
+else
+  log "deploying bundle $TARGET from the other Mac over LAN"
+fi
 DEPLOY_LOG_AT=$(deploy_log_size)
-OUT=$("$DEPLOY" "$TARGET" 2>>"$LOG"); rc=$?
+OUT=$("$DEPLOY" "$INPUT" 2>>"$LOG"); rc=$?
+# The wrapper stages its own APFS clone for the trial.
+if [ "$ROLE" != bakery ]; then rm -rf "$STATE/pull-$TARGET"; fi
 if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then
   log "skipping previously failed candidate $TARGET: $WHY"
+  put "skipped.$TARGET" "$WHY"
   echo "$TARGET" >> "$STATE/skipped"
   record "$TARGET" skipped "$WHY"
   exit 0
@@ -459,6 +472,7 @@ if [ "$rc" = 3 ] && WHY=$(marker_reason REFUSED "$OUT"); then
   record "$TARGET" refused "$WHY"
   date +%s > "$STATE/refused_at"
   put seen "$SEEN"
+  [ "$ROLE" = m1 ] && exit 0
   exit 1
 fi
 if [ $rc != 0 ]; then
@@ -482,7 +496,14 @@ if [ "$VERDICT" = pass ]; then
   put fails 0
   record "$TARGET" pass "$ATTEMPT"
   ntfy "passed $TARGET on $ROLE ($ATTEMPT)"
-  [ "$ROLE" = m2 ] && publish_bundle "$TARGET"
+  if [ "$ROLE" != bakery ]; then
+    if [ "$INPUT" = "$TARGET" ]; then
+      publish_bundle "$TARGET"
+      if [ $? -ne 0 ]; then log "failed to cache $TARGET for the other Mac"; fi
+    else
+      put pulled "$TARGET"
+    fi
+  fi
 elif [ "$VERDICT" = inconclusive ]; then
   # The trial's canary found no provider that could run a turn (no quota, signed out, rate
   # limited). The commit is not at fault: it is not skipped, does not count toward the pause, and
