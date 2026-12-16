@@ -582,7 +582,7 @@ impl Settings {
         Some((engine, site))
     }
 
-    /// The default text-to-speech engine, for when `current` is rate limited.
+    /// The local text-to-speech engine, for when `current` fails.
     pub async fn fallback_tts(&self, current: &str) -> Option<Arc<dyn TextToSpeech>> {
         let (engine, site) = self.fallback_engine(Kind::Tts, current).await?;
         log_err(engine.text_to_speech(&site), "fallback text-to-speech")

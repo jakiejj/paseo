@@ -160,7 +160,7 @@ struct Session {
     req: Arc<Req>,
     conn: ConnHandle,
     tts: Arc<dyn TextToSpeech>,
-    /// Speaks when `tts` is rate limited: the default engine, if it is ready.
+    /// Speaks when `tts` fails: the default engine, if it is ready.
     fallback: Option<Arc<dyn TextToSpeech>>,
     /// The user was told about a fallback this session.
     fell_back: AtomicBool,
@@ -385,19 +385,20 @@ impl Session {
                 let Some(segment) = queue.next() else { break };
                 let (tts, fallback) = (self.tts.clone(), self.fallback.clone());
                 inflight.push_back(async move {
-                    match tts.synthesize(&segment).await {
-                        Ok(audio) => Ok((audio, None)),
-                        Err(e) => {
-                            let Some(limited) = e.downcast_ref::<RateLimited>().cloned() else {
-                                return Err(e);
-                            };
-                            match fallback {
-                                Some(fb) => {
-                                    fb.synthesize(&segment).await.map(|a| (a, Some(limited)))
-                                }
-                                None => Err(e),
-                            }
-                        }
+                    let failure = match tts.synthesize(&segment).await {
+                        Ok(audio) if !audio.bytes.is_empty() => return Ok((audio, None)),
+                        Ok(_) => anyhow::anyhow!("{} returned empty speech audio", tts.id()),
+                        Err(e) => e,
+                    };
+                    // Only the installed local engine is eligible. Never forward
+                    // the user's speech to another cloud service on failure.
+                    let Some(local) = fallback else {
+                        return Err(failure);
+                    };
+                    match local.synthesize(&segment).await {
+                        Ok(audio) if !audio.bytes.is_empty() => Ok((audio, Some(failure))),
+                        Ok(_) => Err(failure.context("Default voice also returned empty audio")),
+                        Err(e) => Err(failure.context(format!("Default voice also failed: {e:#}"))),
                     }
                 });
             }
@@ -413,16 +414,16 @@ impl Session {
             let Some(result) = next else { break };
             schedule(&mut inflight, &mut queue);
             let audio = match result {
-                Ok((a, limited)) => {
-                    if let Some(limited) = limited
+                Ok((a, failure)) => {
+                    if let Some(failure) = failure
                         && !self.fell_back.swap(true, Ordering::SeqCst)
                     {
-                        tracing::warn!(session = %self.id, "{limited}; speaking with the default voice");
+                        tracing::warn!(session = %self.id, "{failure:#}; speaking with the default voice");
                         self.emit(
                             "activity_log",
                             activity(
                                 "system",
-                                &format!("{limited}. Speaking with the default voice instead."),
+                                &format!("{failure:#}. Speaking with the default voice instead."),
                                 None,
                             ),
                         )
@@ -435,16 +436,11 @@ impl Session {
                     return Ok(());
                 }
                 Err(e) => {
-                    if e.downcast_ref::<RateLimited>().is_some() {
-                        self.emit("activity_log", activity("error", &format!("{e:#}"), None))
-                            .await;
-                    }
+                    self.emit("activity_log", activity("error", &format!("{e:#}"), None))
+                        .await;
                     return Err(ApiError::unavailable(format!("{e:#}")));
                 }
             };
-            if audio.bytes.is_empty() {
-                continue;
-            }
             let audio_id = paseo_core::ids::new_id("aud");
             let (tx, rx) = oneshot::channel();
             paseo_core::lock(&self.playbacks).insert(audio_id.clone(), tx);

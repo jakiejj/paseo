@@ -973,9 +973,10 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
 }
 
 /// A fake Groq: `/audio/speech` answers WAV of `n` samples per character and
-/// `/audio/transcriptions` "hello groq" while `limited` is off, a 429 with `retry-after: 30` while
-/// it is on.
-async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::AtomicBool>)> {
+/// `/audio/transcriptions` "hello groq" while `limited` is off, a 429 or model terms rejection while it is on.
+async fn groq_mock(
+    reject_terms: bool,
+) -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::AtomicBool>)> {
     let hits: Hits = Arc::default();
     let limited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (h, l) = (hits.clone(), limited.clone());
@@ -988,6 +989,12 @@ async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::Ato
                 body: body.clone(),
             });
             if l.load(std::sync::atomic::Ordering::SeqCst) {
+                if reject_terms {
+                    return axum::response::Response::builder().status(400)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(r#"{"error":{"message":"The model requires terms acceptance."}}"#))
+                        .unwrap_or_default();
+                }
                 return axum::response::Response::builder()
                     .status(429)
                     .header("retry-after", "30")
@@ -1022,8 +1029,17 @@ async fn groq_mock() -> anyhow::Result<(String, Hits, Arc<std::sync::atomic::Ato
 
 #[tokio::test]
 async fn groq_text_to_speech_with_the_host_groq_key() -> anyhow::Result<()> {
+    groq_playback(false).await
+}
+
+#[tokio::test]
+async fn groq_text_to_speech_terms_rejection_plays_local_audio() -> anyhow::Result<()> {
+    groq_playback(true).await
+}
+
+async fn groq_playback(reject_terms: bool) -> anyhow::Result<()> {
     let (openai, _) = mock().await?;
-    let (groq, groq_hits, limited) = groq_mock().await?;
+    let (groq, groq_hits, limited) = groq_mock(reject_terms).await?;
     let mut engines = test_engines();
     engines.push(Arc::new(
         paseo_plugins::builtin::speech::groq::GroqEngine::new(reqwest::Client::new()),
@@ -1145,7 +1161,7 @@ async fn groq_text_to_speech_with_the_host_groq_key() -> anyhow::Result<()> {
         );
     }
 
-    // Rate limited: the user hears the default (local) voice and is told why.
+    // On rejection the user hears the default (local) voice and is told why.
     limited.store(true, std::sync::atomic::Ordering::SeqCst);
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
@@ -1166,9 +1182,12 @@ async fn groq_text_to_speech_with_the_host_groq_key() -> anyhow::Result<()> {
     assert!(
         note["content"]
             .as_str()
-            .is_some_and(|c| c.contains("rate limited")
-                && c.contains("try again in 30s")
-                && c.contains("default voice")),
+            .is_some_and(|c| c.contains("default voice")
+                && if reject_terms {
+                    c.contains("requires terms acceptance")
+                } else {
+                    c.contains("rate limited") && c.contains("try again in 30s")
+                }),
         "{note}"
     );
     let out = next_event(&mut rx, "audio_output").await?;
@@ -1210,7 +1229,7 @@ struct GroqSttHost {
 /// voice session.
 async fn groq_stt_host(local: Arc<dyn SpeechEngine>) -> anyhow::Result<GroqSttHost> {
     let (openai, _) = mock().await?;
-    let (groq, hits, limited) = groq_mock().await?;
+    let (groq, hits, limited) = groq_mock(false).await?;
     let engines: Vec<Arc<dyn SpeechEngine>> = vec![
         Arc::new(paseo_plugins::builtin::speech::openai::OpenAiEngine::new(
             reqwest::Client::new(),
