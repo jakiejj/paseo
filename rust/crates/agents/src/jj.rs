@@ -23,6 +23,14 @@ working-copy change (@); jj records it the next time any jj command runs. Change
 change id (like kpqxywon) that stays the same when the change is rewritten. Use change ids
 rather than commit hashes.
 
+- Prefer this checkout for collaborating agents. Use separate jj workspaces for incompatible work.
+- Use the Paseo shim's `jj team status` to see claims, saved snapshots and verification.
+  Before editing, run `jj team claim <paths>`. Coordinate overlaps and run `jj team release`
+  when done. A claim signals intent and cannot prevent direct file writes.
+- Use `jj team save <unique-label>` at handoffs. This captures everyone's tracked edits.
+  `jj team recover <agent> <label> <file>` prints one saved file for review. Never redirect
+  into the live file. Apply only the edits needed.
+- Pick one agent for integrated checks with `jj team verify <recipe>` when paseo-build is available.
 - See state: `jj st`, `jj log`, `jj diff`, `jj show <change>`.
 - Describe what you are doing: `jj describe -m "<message>"`.
 - Finish a piece of work: `jj commit -m "<message>" <paths>`. Name the files you changed.
@@ -40,7 +48,8 @@ rather than commit hashes.
   manages those. Ask the user instead."#;
 
 /// Sent on the next prompt while another agent shares the working copy.
-pub const SHARED_ADDENDUM: &str = r#"Other agent sessions share this directory. Their edits may be in the working copy.
+pub const SHARED_ADDENDUM: &str = r#"Other agent sessions share this directory and @. Check `jj team status`, claim paths before editing,
+and coordinate handoffs. A snapshot can include everyone's edits. Review shared files together.
 - Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
 - Check `jj st` and `jj diff` before moving @. Preserve other agents' edits and coordinate
   if a move would disrupt their work. The shim blocks `jj abandon @` while sharing.

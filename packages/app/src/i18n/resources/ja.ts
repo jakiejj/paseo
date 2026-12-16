@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1084,8 +1085,9 @@ export const ja: TranslationResources = {
             "ローカルに変更があるため更新は利用できません。先にコミットまたはスタッシュしてください",
           updateCurrent: "このブランチはすでに{{baseRef}}と最新の状態のため、更新は利用できません",
           mergePrNoGithub: "GitHubが接続されていないため、PRのマージは現在利用できません",
-          archiveNotWorktree:
-            "このワークスペースはPaseoワークツリーとして作成されていないため、アーカイブはここでは利用できません",
+          archiveNotWorktree: usesJj
+            ? "このワークスペースはPaseojj ワークスペースとして作成されていないため、アーカイブはここでは利用できません"
+            : "このワークスペースはPaseoワークツリーとして作成されていないため、アーカイブはここでは利用できません",
           mergePrNoForge: "{{brand}}が接続されていないため、{{noun}}のマージは現在利用できません",
           mergePrMissing: "プルリクエストがまだないため、PRのマージは利用できません",
           mergePrDraft: "プルリクエストがまだドラフトのため、PRのマージは利用できません",
@@ -1492,9 +1494,10 @@ export const ja: TranslationResources = {
       schedules: "スケジュール",
     },
     worktreeSetup: {
-      title: "ワークツリースクリプトを設定",
-      description:
-        "新しいワークツリーが依存関係をインストールして自動的に準備できるようにセットアップコマンドを追加してください。",
+      title: usesJj ? "jj ワークスペーススクリプトを設定" : "ワークツリースクリプトを設定",
+      description: usesJj
+        ? "新しいjj ワークスペースが依存関係をインストールして自動的に準備できるようにセットアップコマンドを追加してください。"
+        : "新しいワークツリーが依存関係をインストールして自動的に準備できるようにセットアップコマンドを追加してください。",
       openProjectSettings: "プロジェクト設定を開く",
     },
     project: {
@@ -1611,8 +1614,8 @@ export const ja: TranslationResources = {
     create: "作成",
     isolation: {
       local: "プロジェクトディレクトリ",
-      worktree: "新しいワークツリー",
-      existing: "既存のワークツリー",
+      worktree: usesJj ? "新しいjj ワークスペース" : "新しいワークツリー",
+      existing: usesJj ? "既存のjj ワークスペース" : "既存のワークツリー",
       label: "分離方法",
     },
     fields: {
@@ -1625,13 +1628,16 @@ export const ja: TranslationResources = {
     titlePlaceholder: "タイトル（任意）",
     errors: {
       hostDisconnected: "ホストが接続されていません",
-      createWorktreeFailed: "ワークツリーの作成に失敗しました",
+      createWorktreeFailed: usesJj
+        ? "jj ワークスペースの作成に失敗しました"
+        : "ワークツリーの作成に失敗しました",
       composerStateRequired: "コンポーザーの状態が必要です",
       selectModel: "モデルを選択してください",
       branchInProjectDirectory:
         "{{branch}} はプロジェクトディレクトリでチェックアウト済みです。そこで作業するにはプロジェクトディレクトリを選ぶか、そこから新しいブランチを作成してください。",
-      branchInWorktree:
-        "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
+      branchInWorktree: usesJj
+        ? "{{branch}} は {{path}} でチェックアウト済みです。既存のjj ワークスペースでそのjj ワークスペースを選ぶか、そこから新しいブランチを作成してください。"
+        : "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
       noProjectUnsupported:
         "プロジェクトなしでワークスペースを始めるには、ホストを更新してください。",
     },
@@ -1640,7 +1646,7 @@ export const ja: TranslationResources = {
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "開始点を選択",
-      worktree: "作業するワークツリーを選択",
+      worktree: usesJj ? "作業するjj ワークスペースを選択" : "作業するワークツリーを選択",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1666,13 +1672,15 @@ export const ja: TranslationResources = {
       pullRequest: "プルリクエスト",
       pullRequest_mr: "マージリクエスト",
       inProjectDirectory: "プロジェクトディレクトリ内",
-      inWorktree: "ワークツリー内",
+      inWorktree: usesJj ? "jj ワークスペース内" : "ワークツリー内",
       title: "開始点",
     },
     worktreePicker: {
-      title: "ワークツリー",
-      searchPlaceholder: "ワークツリーを検索",
-      empty: "一致するワークツリーがありません。",
+      title: usesJj ? "jj ワークスペース" : "ワークツリー",
+      searchPlaceholder: usesJj ? "jj ワークスペースを検索" : "ワークツリーを検索",
+      empty: usesJj
+        ? "一致するjj ワークスペースがありません。"
+        : "一致するワークツリーがありません。",
     },
     launch: {
       title: "What to launch",
@@ -1939,7 +1947,9 @@ export const ja: TranslationResources = {
   workspaceSetup: {
     title: "ワークスペースを作成",
     errors: {
-      failedCreateWorktree: "ワークツリーの作成に失敗しました",
+      failedCreateWorktree: usesJj
+        ? "jj ワークスペースの作成に失敗しました"
+        : "ワークツリーの作成に失敗しました",
       failedOpenProject: "プロジェクトを開けませんでした",
       selectModel: "モデルを選択してください",
       hostDisconnected: "ホストが接続されていません",
@@ -3454,7 +3464,7 @@ export const ja: TranslationResources = {
       help: {
         openProject: "プロジェクトを開く",
         newWorkspace: "新しいワークスペース",
-        newWorktree: "新しいワークツリー",
+        newWorktree: usesJj ? "新しいjj ワークスペース" : "新しいワークツリー",
         archiveWorkspace: "ワークスペースをアーカイブ",
         newTab: "新しいタブ",
         closeCurrentTab: "現在のタブを閉じる",
@@ -4053,18 +4063,27 @@ export const ja: TranslationResources = {
         failedDescription: "再読み込みして再試行してください。",
       },
       worktree: {
-        title: "ワークツリーライフサイクルフック",
-        info: "このプロジェクトのワークツリーが作成または削除されたときに実行されるコマンド",
+        title: usesJj
+          ? "jj ワークスペースライフサイクルフック"
+          : "ワークツリーライフサイクルフック",
+        info: usesJj
+          ? "このプロジェクトのjj ワークスペースが作成または削除されたときに実行されるコマンド"
+          : "このプロジェクトのワークツリーが作成または削除されたときに実行されるコマンド",
         docs: "ドキュメント",
         docsTooltip:
           "これらのコマンドで使用可能な詳細と環境変数についてはドキュメントを参照してください",
         setup: "セットアップ",
-        setupAccessibility: "ワークツリーセットアップコマンド",
+        setupAccessibility: usesJj
+          ? "jj ワークスペースセットアップコマンド"
+          : "ワークツリーセットアップコマンド",
         uncommittedTitle: "paseo.json の変更をコミットしてください",
-        uncommittedDescription:
-          "新しいワークツリーでは、選択したベースブランチのセットアップスクリプトが使われます。",
+        uncommittedDescription: usesJj
+          ? "新しいjj ワークスペースでは、選択したベースブランチのセットアップスクリプトが使われます。"
+          : "新しいワークツリーでは、選択したベースブランチのセットアップスクリプトが使われます。",
         teardown: "削除時",
-        teardownAccessibility: "ワークツリー削除時のコマンド",
+        teardownAccessibility: usesJj
+          ? "jj ワークスペース削除時のコマンド"
+          : "ワークツリー削除時のコマンド",
       },
       scripts: {
         title: "スクリプト",

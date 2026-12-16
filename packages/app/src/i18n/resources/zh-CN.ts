@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1067,7 +1068,9 @@ export const zhCN: TranslationResources = {
           updateDirty: "有本地变更时无法更新，请先 commit 或 stash",
           updateCurrent: "无法更新，因为此分支已与 {{baseRef}} 保持最新",
           mergePrNoGithub: "当前无法 merge PR，因为 GitHub 未连接",
-          archiveNotWorktree: "此处无法归档，因为此 workspace 不是作为 Paseo worktree 创建的",
+          archiveNotWorktree: usesJj
+            ? "此处无法归档，因为此 workspace 不是作为 Paseo jj 工作区 创建的"
+            : "此处无法归档，因为此 workspace 不是作为 Paseo worktree 创建的",
           mergePrNoForge: "当前无法 merge {{noun}}，因为 {{brand}} 未连接",
           mergePrMissing: "无法 merge PR，因为还没有 pull request",
           mergePrDraft: "无法 merge PR，因为 pull request 仍是 draft",
@@ -1469,8 +1472,10 @@ export const zhCN: TranslationResources = {
       schedules: "计划",
     },
     worktreeSetup: {
-      title: "设置 worktree scripts",
-      description: "添加 setup 命令，让新的 worktree 自动安装依赖并完成准备。",
+      title: usesJj ? "设置 jj 工作区 scripts" : "设置 worktree scripts",
+      description: usesJj
+        ? "添加 setup 命令，让新的 jj 工作区 自动安装依赖并完成准备。"
+        : "添加 setup 命令，让新的 worktree 自动安装依赖并完成准备。",
       openProjectSettings: "打开 project 设置",
     },
     project: {
@@ -1585,8 +1590,8 @@ export const zhCN: TranslationResources = {
     create: "创建",
     isolation: {
       local: "项目目录",
-      worktree: "新建 worktree",
-      existing: "已有 worktree",
+      worktree: usesJj ? "新建 jj 工作区" : "新建 worktree",
+      existing: usesJj ? "已有 jj 工作区" : "已有 worktree",
       label: "隔离",
     },
     fields: {
@@ -1599,13 +1604,14 @@ export const zhCN: TranslationResources = {
     titlePlaceholder: "标题（可选）",
     errors: {
       hostDisconnected: "Host 未连接",
-      createWorktreeFailed: "创建 worktree 失败",
+      createWorktreeFailed: usesJj ? "创建 jj 工作区 失败" : "创建 worktree 失败",
       composerStateRequired: "Composer 状态必填",
       selectModel: "请选择模型",
       branchInProjectDirectory:
         "{{branch}} 已在项目目录中检出。选择“项目目录”以在其中工作，或从它创建新分支。",
-      branchInWorktree:
-        "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
+      branchInWorktree: usesJj
+        ? "{{branch}} 已在 {{path}} 中检出。在“已有 jj 工作区”中选择该 jj 工作区，或从它创建新分支。"
+        : "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
       noProjectUnsupported: "更新 host 以新建无项目的 workspace。",
     },
     tooltips: {
@@ -1613,7 +1619,7 @@ export const zhCN: TranslationResources = {
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "选择起始位置",
-      worktree: "选择要工作的 worktree",
+      worktree: usesJj ? "选择要工作的 jj 工作区" : "选择要工作的 worktree",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1639,13 +1645,13 @@ export const zhCN: TranslationResources = {
       pullRequest: "Pull request",
       pullRequest_mr: "Merge request",
       inProjectDirectory: "在项目目录中",
-      inWorktree: "在 worktree 中",
+      inWorktree: usesJj ? "在 jj 工作区 中" : "在 worktree 中",
       title: "起始位置",
     },
     worktreePicker: {
-      title: "Worktree",
-      searchPlaceholder: "搜索 worktree",
-      empty: "没有匹配的 worktree。",
+      title: usesJj ? "jj 工作区" : "Worktree",
+      searchPlaceholder: usesJj ? "搜索 jj 工作区" : "搜索 worktree",
+      empty: usesJj ? "没有匹配的 jj 工作区。" : "没有匹配的 worktree。",
     },
     launch: {
       title: "What to launch",
@@ -1901,7 +1907,7 @@ export const zhCN: TranslationResources = {
   workspaceSetup: {
     title: "创建 workspace",
     errors: {
-      failedCreateWorktree: "创建 worktree 失败",
+      failedCreateWorktree: usesJj ? "创建 jj 工作区 失败" : "创建 worktree 失败",
       failedOpenProject: "打开 project 失败",
       selectModel: "请选择模型",
       hostDisconnected: "Host 未连接",
@@ -3376,7 +3382,7 @@ export const zhCN: TranslationResources = {
       help: {
         openProject: "打开项目",
         newWorkspace: "新建 workspace",
-        newWorktree: "新建 worktree",
+        newWorktree: usesJj ? "新建 jj 工作区" : "新建 worktree",
         archiveWorkspace: "归档工作区",
         newTab: "新建标签",
         closeCurrentTab: "关闭当前标签",
@@ -3958,16 +3964,20 @@ export const zhCN: TranslationResources = {
         failedDescription: "重新加载以重试。",
       },
       worktree: {
-        title: "Worktree 生命周期 hooks",
-        info: "为此 Project 创建或清理 worktree 时运行的命令",
+        title: usesJj ? "jj 工作区 生命周期 hooks" : "Worktree 生命周期 hooks",
+        info: usesJj
+          ? "为此 Project 创建或清理 jj 工作区 时运行的命令"
+          : "为此 Project 创建或清理 worktree 时运行的命令",
         docs: "文档",
         docsTooltip: "查看命令可用的环境变量和更多细节",
         setup: "Setup",
-        setupAccessibility: "Worktree setup 命令",
+        setupAccessibility: usesJj ? "jj 工作区 setup 命令" : "Worktree setup 命令",
         uncommittedTitle: "提交 paseo.json 更改",
-        uncommittedDescription: "新工作树使用所选基础分支中的设置脚本。",
+        uncommittedDescription: usesJj
+          ? "新 jj 工作区使用所选基础分支中的设置脚本。"
+          : "新工作树使用所选基础分支中的设置脚本。",
         teardown: "Teardown",
-        teardownAccessibility: "Worktree teardown 命令",
+        teardownAccessibility: usesJj ? "jj 工作区 teardown 命令" : "Worktree teardown 命令",
       },
       scripts: {
         title: "Scripts",

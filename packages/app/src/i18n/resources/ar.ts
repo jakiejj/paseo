@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1082,8 +1083,9 @@ export const ar: TranslationResources = {
           updateDirty: "التحديث غير متاح أثناء وجود تغييرات محلية، لذا قم بتنفيذها أو تخزينها أولاً",
           updateCurrent: "التحديث غير متاح لأن هذا الفرع محدث بالفعل باستخدام{{baseRef}}",
           mergePrNoGithub: "دمج PR غير متاح الآن لأن GitHub غير متصل",
-          archiveNotWorktree:
-            "الأرشيف غير متاح هنا لأنه لم يتم إنشاء مساحة العمل هذه كشجرة عمل Paseo",
+          archiveNotWorktree: usesJj
+            ? "الأرشيف غير متاح هنا لأنه لم يتم إنشاء مساحة العمل هذه كمساحة عمل jj Paseo"
+            : "الأرشيف غير متاح هنا لأنه لم يتم إنشاء مساحة العمل هذه كشجرة عمل Paseo",
           mergePrNoForge: "دمج {{noun}} غير متاح الآن لأن {{brand}} غير متصل",
           mergePrMissing: "دمج PR غير متاح لأنه لا يوجد طلب سحب حتى الآن",
           mergePrDraft: "دمج PR غير متاح لأن طلب السحب لا يزال مسودة",
@@ -1491,9 +1493,10 @@ export const ar: TranslationResources = {
       schedules: "الجداول",
     },
     worktreeSetup: {
-      title: "إعداد البرامج النصية لشجرة العمل",
-      description:
-        "أضف أوامر الإعداد حتى تتمكن أشجار العمل الجديدة من تثبيت التبعيات وإعداد نفسها تلقائيًا.",
+      title: usesJj ? "إعداد البرامج النصية لمساحة عمل jj" : "إعداد البرامج النصية لشجرة العمل",
+      description: usesJj
+        ? "أضف أوامر الإعداد حتى تتمكن مساحات عمل jj الجديدة من تثبيت التبعيات وإعداد نفسها تلقائيًا."
+        : "أضف أوامر الإعداد حتى تتمكن أشجار العمل الجديدة من تثبيت التبعيات وإعداد نفسها تلقائيًا.",
       openProjectSettings: "افتح إعدادات المشروع",
     },
     project: {
@@ -1621,8 +1624,8 @@ export const ar: TranslationResources = {
     create: "يخلق",
     isolation: {
       local: "مجلد المشروع",
-      worktree: "شجرة عمل جديدة",
-      existing: "شجرة عمل موجودة",
+      worktree: usesJj ? "مساحة عمل jj جديدة" : "شجرة عمل جديدة",
+      existing: usesJj ? "مساحة عمل jj موجودة" : "شجرة عمل موجودة",
       label: "العزل",
     },
     fields: {
@@ -1635,13 +1638,14 @@ export const ar: TranslationResources = {
     titlePlaceholder: "العنوان (اختياري)",
     errors: {
       hostDisconnected: "Host غير متصل",
-      createWorktreeFailed: "فشل في إنشاء شجرة العمل",
+      createWorktreeFailed: usesJj ? "فشل في إنشاء مساحة عمل jj" : "فشل في إنشاء شجرة العمل",
       composerStateRequired: "حالة الملحن مطلوبة",
       selectModel: "اختر نموذجا",
       branchInProjectDirectory:
         "الفرع {{branch}} مفعّل في مجلد المشروع. اختر مجلد المشروع للعمل عليه، أو أنشئ فرعًا جديدًا منه.",
-      branchInWorktree:
-        "الفرع {{branch}} مفعّل في {{path}}. اختر شجرة العمل هذه من شجرة عمل موجودة، أو أنشئ فرعًا جديدًا منه.",
+      branchInWorktree: usesJj
+        ? "الفرع {{branch}} مفعّل في {{path}}. اختر مساحة عمل jj هذه من مساحة عمل jj موجودة، أو أنشئ فرعًا جديدًا منه."
+        : "الفرع {{branch}} مفعّل في {{path}}. اختر شجرة العمل هذه من شجرة عمل موجودة، أو أنشئ فرعًا جديدًا منه.",
       noProjectUnsupported: "حدّث المضيف لبدء مساحة عمل بلا مشروع.",
     },
     tooltips: {
@@ -1649,7 +1653,7 @@ export const ar: TranslationResources = {
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "اختر من أين تبدأ",
-      worktree: "اختر شجرة العمل التي تعمل فيها",
+      worktree: usesJj ? "اختر مساحة عمل jj التي تعمل فيها" : "اختر شجرة العمل التي تعمل فيها",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1675,13 +1679,13 @@ export const ar: TranslationResources = {
       pullRequest: "طلب الدمج",
       pullRequest_mr: "MR",
       inProjectDirectory: "في مجلد المشروع",
-      inWorktree: "في شجرة عمل",
+      inWorktree: usesJj ? "في مساحة عمل jj" : "في شجرة عمل",
       title: "ابدأ من",
     },
     worktreePicker: {
-      title: "شجرة العمل",
-      searchPlaceholder: "ابحث في أشجار العمل",
-      empty: "لا توجد أشجار عمل مطابقة.",
+      title: usesJj ? "مساحة عمل jj" : "شجرة العمل",
+      searchPlaceholder: usesJj ? "ابحث في مساحات عمل jj" : "ابحث في أشجار العمل",
+      empty: usesJj ? "لا توجد مساحات عمل jj مطابقة." : "لا توجد أشجار عمل مطابقة.",
     },
     launch: {
       title: "What to launch",
@@ -1943,7 +1947,7 @@ export const ar: TranslationResources = {
   workspaceSetup: {
     title: "إنشاء مساحة عمل",
     errors: {
-      failedCreateWorktree: "فشل في إنشاء شجرة العمل",
+      failedCreateWorktree: usesJj ? "فشل في إنشاء مساحة عمل jj" : "فشل في إنشاء شجرة العمل",
       failedOpenProject: "فشل في فتح المشروع",
       selectModel: "اختر نموذجا",
       hostDisconnected: "Host غير متصل",
@@ -2669,7 +2673,7 @@ export const ar: TranslationResources = {
     diff: {
       changesLabel: "التغييرات",
       diffLabel: "الفرق",
-      changesSubtitle: "فروقات شجرة العمل",
+      changesSubtitle: usesJj ? "فروقات مساحة عمل jj" : "فروقات شجرة العمل",
       commitSubtitle: "فروقات الالتزام",
       uncommittedSubtitle: "تغييرات غير ملتزم بها",
       baseSubtitle: "مقارنة مع {{baseRef}}",
@@ -3479,7 +3483,7 @@ export const ar: TranslationResources = {
       help: {
         openProject: "مشروع مفتوح",
         newWorkspace: "مساحة عمل جديدة",
-        newWorktree: "شجرة عمل جديدة",
+        newWorktree: usesJj ? "مساحة عمل jj جديدة" : "شجرة عمل جديدة",
         archiveWorkspace: "أرشفة مساحة العمل",
         newTab: "علامة تبويب جديدة",
         closeCurrentTab: "إغلاق علامة التبويب الحالية",
@@ -4069,17 +4073,20 @@ export const ar: TranslationResources = {
         failedDescription: "أعد التحميل للمحاولة مرة أخرى.",
       },
       worktree: {
-        title: "خطافات دورة حياة شجرة العمل",
-        info: "الأوامر التي يتم تشغيلها عند إنشاء شجرة عمل أو هدمها لهذا المشروع",
+        title: usesJj ? "خطافات دورة حياة مساحة عمل jj" : "خطافات دورة حياة شجرة العمل",
+        info: usesJj
+          ? "الأوامر التي يتم تشغيلها عند إنشاء مساحة عمل jj أو هدمها لهذا المشروع"
+          : "الأوامر التي يتم تشغيلها عند إنشاء شجرة عمل أو هدمها لهذا المشروع",
         docs: "المستندات",
         docsTooltip: "راجع المستندات لمزيد من التفاصيل ومتغيرات البيئة المتاحة لهذه الأوامر",
         setup: "يثبت",
-        setupAccessibility: "أوامر إعداد شجرة العمل",
+        setupAccessibility: usesJj ? "أوامر إعداد مساحة عمل jj" : "أوامر إعداد شجرة العمل",
         uncommittedTitle: "ثبّت تغييرات paseo.json",
-        uncommittedDescription:
-          "تستخدم أشجار العمل الجديدة نص الإعداد البرمجي من الفرع الأساسي الذي تحدده.",
+        uncommittedDescription: usesJj
+          ? "تستخدم مساحات عمل jj الجديدة نص الإعداد البرمجي من الفرع الأساسي الذي تحدده."
+          : "تستخدم أشجار العمل الجديدة نص الإعداد البرمجي من الفرع الأساسي الذي تحدده.",
         teardown: "هدم",
-        teardownAccessibility: "أوامر هدم شجرة العمل",
+        teardownAccessibility: usesJj ? "أوامر هدم مساحة عمل jj" : "أوامر هدم شجرة العمل",
       },
       scripts: {
         title: "البرامج النصية",

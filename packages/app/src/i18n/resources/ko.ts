@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1079,8 +1080,9 @@ export const ko: TranslationResources = {
           updateCurrent:
             "이 브랜치가 이미 {{baseRef}}와 최신 상태이므로 업데이트를 사용할 수 없습니다",
           mergePrNoGithub: "GitHub가 연결되어 있지 않아 지금은 PR 병합을 사용할 수 없습니다",
-          archiveNotWorktree:
-            "이 워크스페이스가 Paseo 워크트리로 생성되지 않아 여기서 보관을 사용할 수 없습니다",
+          archiveNotWorktree: usesJj
+            ? "이 워크스페이스가 Paseo jj 워크스페이스로 생성되지 않아 여기서 보관을 사용할 수 없습니다"
+            : "이 워크스페이스가 Paseo 워크트리로 생성되지 않아 여기서 보관을 사용할 수 없습니다",
           mergePrNoForge:
             "{{brand}}가 연결되어 있지 않기 때문에 지금은 {{noun}} 병합을 사용할 수 없습니다.",
           mergePrMissing: "아직 풀 리퀘스트가 없어 PR 병합을 사용할 수 없습니다",
@@ -1486,9 +1488,10 @@ export const ko: TranslationResources = {
       schedules: "일정",
     },
     worktreeSetup: {
-      title: "워크트리 스크립트 설정",
-      description:
-        "새 워크트리가 의존성을 설치하고 자동으로 준비될 수 있도록 설정 명령을 추가하세요.",
+      title: usesJj ? "jj 워크스페이스 스크립트 설정" : "워크트리 스크립트 설정",
+      description: usesJj
+        ? "새 jj 워크스페이스가 의존성을 설치하고 자동으로 준비될 수 있도록 설정 명령을 추가하세요."
+        : "새 워크트리가 의존성을 설치하고 자동으로 준비될 수 있도록 설정 명령을 추가하세요.",
       openProjectSettings: "프로젝트 설정 열기",
     },
     project: {
@@ -1605,8 +1608,8 @@ export const ko: TranslationResources = {
     create: "생성",
     isolation: {
       local: "프로젝트 디렉터리",
-      worktree: "새 워크트리",
-      existing: "기존 워크트리",
+      worktree: usesJj ? "새 jj 워크스페이스" : "새 워크트리",
+      existing: usesJj ? "기존 jj 워크스페이스" : "기존 워크트리",
       label: "격리",
     },
     fields: {
@@ -1619,13 +1622,16 @@ export const ko: TranslationResources = {
     titlePlaceholder: "제목(선택 사항)",
     errors: {
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
-      createWorktreeFailed: "워크트리를 생성하지 못했습니다",
+      createWorktreeFailed: usesJj
+        ? "jj 워크스페이스를 생성하지 못했습니다"
+        : "워크트리를 생성하지 못했습니다",
       composerStateRequired: "작성기 상태가 필요합니다",
       selectModel: "모델을 선택하세요",
       branchInProjectDirectory:
         "{{branch}} 브랜치는 프로젝트 디렉터리에 체크아웃되어 있습니다. 거기서 작업하려면 프로젝트 디렉터리를 선택하거나, 새 브랜치를 만드세요.",
-      branchInWorktree:
-        "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
+      branchInWorktree: usesJj
+        ? "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 jj 워크스페이스에서 그 jj 워크스페이스를 선택하거나, 새 브랜치를 만드세요."
+        : "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
       noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
     },
     tooltips: {
@@ -1633,7 +1639,7 @@ export const ko: TranslationResources = {
       host: "호스트 선택",
       isolation: "격리 수준 선택",
       startingRef: "시작 위치를 선택하세요",
-      worktree: "작업할 워크트리를 선택하세요",
+      worktree: usesJj ? "작업할 jj 워크스페이스를 선택하세요" : "작업할 워크트리를 선택하세요",
       launch: "실행할 항목 선택",
     },
     refPicker: {
@@ -1659,13 +1665,13 @@ export const ko: TranslationResources = {
       pullRequest: "풀 리퀘스트",
       pullRequest_mr: "머지 리퀘스트",
       inProjectDirectory: "프로젝트 디렉터리에 있음",
-      inWorktree: "워크트리에 있음",
+      inWorktree: usesJj ? "jj 워크스페이스에 있음" : "워크트리에 있음",
       title: "시작 위치",
     },
     worktreePicker: {
-      title: "워크트리",
-      searchPlaceholder: "워크트리 검색",
-      empty: "일치하는 워크트리가 없습니다.",
+      title: usesJj ? "jj 워크스페이스" : "워크트리",
+      searchPlaceholder: usesJj ? "jj 워크스페이스 검색" : "워크트리 검색",
+      empty: usesJj ? "일치하는 jj 워크스페이스가 없습니다." : "일치하는 워크트리가 없습니다.",
     },
     launch: {
       title: "실행할 항목",
@@ -1945,7 +1951,9 @@ export const ko: TranslationResources = {
   workspaceSetup: {
     title: "워크스페이스 생성",
     errors: {
-      failedCreateWorktree: "워크트리를 생성하지 못했습니다",
+      failedCreateWorktree: usesJj
+        ? "jj 워크스페이스를 생성하지 못했습니다"
+        : "워크트리를 생성하지 못했습니다",
       failedOpenProject: "프로젝트를 열지 못했습니다",
       selectModel: "모델을 선택하세요",
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
@@ -3500,7 +3508,7 @@ export const ko: TranslationResources = {
       help: {
         openProject: "프로젝트 열기",
         newWorkspace: "새 워크스페이스",
-        newWorktree: "새 워크트리",
+        newWorktree: usesJj ? "새 jj 워크스페이스" : "새 워크트리",
         archiveWorkspace: "워크스페이스 보관",
         newTab: "새 탭",
         closeCurrentTab: "현재 탭 닫기",
@@ -4098,16 +4106,20 @@ export const ko: TranslationResources = {
         failedDescription: "다시 로드하여 재시도하세요.",
       },
       worktree: {
-        title: "워크트리 수명 주기 훅",
-        info: "이 프로젝트에서 워크트리가 생성되거나 정리될 때 실행되는 명령",
+        title: usesJj ? "jj 워크스페이스 수명 주기 훅" : "워크트리 수명 주기 훅",
+        info: usesJj
+          ? "이 프로젝트에서 jj 워크스페이스가 생성되거나 정리될 때 실행되는 명령"
+          : "이 프로젝트에서 워크트리가 생성되거나 정리될 때 실행되는 명령",
         docs: "문서",
         docsTooltip: "자세한 내용과 이 명령에 사용할 수 있는 환경 변수는 문서를 참조하세요",
         setup: "설정",
-        setupAccessibility: "워크트리 설정 명령",
+        setupAccessibility: usesJj ? "jj 워크스페이스 설정 명령" : "워크트리 설정 명령",
         uncommittedTitle: "paseo.json 변경 사항을 커밋하세요",
-        uncommittedDescription: "새 워크트리는 선택한 기본 브랜치의 설정 스크립트를 사용합니다.",
+        uncommittedDescription: usesJj
+          ? "새 jj 워크스페이스는 선택한 기본 브랜치의 설정 스크립트를 사용합니다."
+          : "새 워크트리는 선택한 기본 브랜치의 설정 스크립트를 사용합니다.",
         teardown: "정리",
-        teardownAccessibility: "워크트리 정리 명령",
+        teardownAccessibility: usesJj ? "jj 워크스페이스 정리 명령" : "워크트리 정리 명령",
       },
       scripts: {
         title: "스크립트",

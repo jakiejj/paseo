@@ -2371,7 +2371,7 @@ class AdapterDaemonClient {
       }
       let projectId = source.projectId;
       if (!projectId) {
-        if (!source.cwd) throw new DaemonRpcError("bad_request", "A worktree needs a project");
+        if (!source.cwd) throw new DaemonRpcError("bad_request", "A jj workspace needs a project");
         const opened = await this.call<{ project: Project }>("project.open", { path: source.cwd });
         projectId = opened.project.id;
         project = opened.project;

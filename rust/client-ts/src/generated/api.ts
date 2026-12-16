@@ -1030,7 +1030,7 @@ export interface Methods {
     params: T.AgentRenameParams;
     result: T.Workspace;
   };
-  /** Run the project's worktree.setup again in a worktree workspace */
+  /** Run the project's worktree.setup again in a jj workspace */
   "workspace.setup.run": {
     params: T.JjBookmarksParams;
     result: T.WorkspaceSetup;
@@ -1404,7 +1404,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
   "workspace.recovery.inspect": { perm: "client", mcp: false, doc: "Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded" },
   "workspace.rename": { perm: "agent", mcp: true, doc: "Set a workspace's title" },
-  "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a worktree workspace" },
+  "workspace.setup.run": { perm: "client", mcp: false, doc: "Run the project's worktree.setup again in a jj workspace" },
   "workspace.setup.status": { perm: "agent", mcp: false, doc: "Status and output of a workspace's worktree.setup run" },
   "workspace.unarchive": { perm: "client", mcp: false, doc: "Undo an archive: reopen the workspace in its directory, or recreate a daemon-made one on the change its archive recorded; then unarchive the agents the archive took down" },
   "workspace.update": { perm: "agent", mcp: true, doc: "Change workspace settings (auto_archive_on_merge, favorite)" },

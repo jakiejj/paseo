@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1098,8 +1099,9 @@ export const es: TranslationResources = {
             "La actualización no está disponible porque esta rama ya está actualizada con{{baseRef}}",
           mergePrNoGithub:
             "FusionarPRno está disponible en este momento porqueGitHubno está conectado",
-          archiveNotWorktree:
-            "El archivo no está disponible aquí porque este espacio de trabajo no se creó como un árbol de trabajoPaseo",
+          archiveNotWorktree: usesJj
+            ? "El archivo no está disponible aquí porque este espacio de trabajo no se creó como un espacio de trabajo jjPaseo"
+            : "El archivo no está disponible aquí porque este espacio de trabajo no se creó como un árbol de trabajoPaseo",
           mergePrNoForge:
             "Fusionar {{noun}} no está disponible en este momento porque {{brand}} no está conectado",
           mergePrMissing:
@@ -1515,9 +1517,12 @@ export const es: TranslationResources = {
       schedules: "Horarios",
     },
     worktreeSetup: {
-      title: "Configurar secuencias de comandos del árbol de trabajo",
-      description:
-        "Agregue comandos de configuración para que los nuevos árboles de trabajo puedan instalar dependencias y prepararse automáticamente.",
+      title: usesJj
+        ? "Configurar secuencias de comandos del espacio de trabajo jj"
+        : "Configurar secuencias de comandos del árbol de trabajo",
+      description: usesJj
+        ? "Agregue comandos de configuración para que los nuevos espacios de trabajo jj puedan instalar dependencias y prepararse automáticamente."
+        : "Agregue comandos de configuración para que los nuevos árboles de trabajo puedan instalar dependencias y prepararse automáticamente.",
       openProjectSettings: "Abrir la configuración del proyecto",
     },
     project: {
@@ -1634,8 +1639,8 @@ export const es: TranslationResources = {
     create: "Crear",
     isolation: {
       local: "Directorio del proyecto",
-      worktree: "Nuevo worktree",
-      existing: "Worktree existente",
+      worktree: usesJj ? "Nuevo espacio de trabajo jj" : "Nuevo worktree",
+      existing: usesJj ? "Espacio de trabajo jj existente" : "Worktree existente",
       label: "Aislamiento",
     },
     fields: {
@@ -1648,13 +1653,16 @@ export const es: TranslationResources = {
     titlePlaceholder: "Título (opcional)",
     errors: {
       hostDisconnected: "Hostno está conectado",
-      createWorktreeFailed: "No se pudo crear el árbol de trabajo",
+      createWorktreeFailed: usesJj
+        ? "No se pudo crear el espacio de trabajo jj"
+        : "No se pudo crear el árbol de trabajo",
       composerStateRequired: "Se requiere el estado del compositor",
       selectModel: "Selecciona un modelo",
       branchInProjectDirectory:
         "{{branch}} está activa en el directorio del proyecto. Elige Directorio del proyecto para trabajar en ella, o crea una rama a partir de ella.",
-      branchInWorktree:
-        "{{branch}} está activa en {{path}}. Elige ese worktree en Worktree existente, o crea una rama a partir de ella.",
+      branchInWorktree: usesJj
+        ? "{{branch}} está activa en {{path}}. Elige ese espacio de trabajo jj en Espacio de trabajo jj existente, o crea una rama a partir de ella."
+        : "{{branch}} está activa en {{path}}. Elige ese worktree en Worktree existente, o crea una rama a partir de ella.",
       noProjectUnsupported: "Actualiza el host para empezar un espacio de trabajo sin proyecto.",
     },
     tooltips: {
@@ -1662,7 +1670,9 @@ export const es: TranslationResources = {
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "Elige por dónde empezar",
-      worktree: "Elige el worktree en el que trabajar",
+      worktree: usesJj
+        ? "Elige el espacio de trabajo jj en el que trabajar"
+        : "Elige el worktree en el que trabajar",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1688,13 +1698,15 @@ export const es: TranslationResources = {
       pullRequest: "Pull request",
       pullRequest_mr: "Merge request",
       inProjectDirectory: "En el directorio del proyecto",
-      inWorktree: "En un worktree",
+      inWorktree: usesJj ? "En un espacio de trabajo jj" : "En un worktree",
       title: "Empezar desde",
     },
     worktreePicker: {
-      title: "Worktree",
-      searchPlaceholder: "Buscar worktrees",
-      empty: "No hay worktrees que coincidan.",
+      title: usesJj ? "Espacio de trabajo jj" : "Worktree",
+      searchPlaceholder: usesJj ? "Buscar espacios de trabajo jj" : "Buscar worktrees",
+      empty: usesJj
+        ? "No hay espacios de trabajo jj que coincidan."
+        : "No hay worktrees que coincidan.",
     },
     launch: {
       title: "What to launch",
@@ -1969,7 +1981,9 @@ export const es: TranslationResources = {
   workspaceSetup: {
     title: "Crear espacio de trabajo",
     errors: {
-      failedCreateWorktree: "No se pudo crear el árbol de trabajo",
+      failedCreateWorktree: usesJj
+        ? "No se pudo crear el espacio de trabajo jj"
+        : "No se pudo crear el árbol de trabajo",
       failedOpenProject: "No se pudo abrir el proyecto",
       selectModel: "Selecciona un modelo",
       hostDisconnected: "Hostno está conectado",
@@ -2707,7 +2721,9 @@ export const es: TranslationResources = {
     diff: {
       changesLabel: "Cambios",
       diffLabel: "Diferencia",
-      changesSubtitle: "Diferencias del árbol de trabajo",
+      changesSubtitle: usesJj
+        ? "Diferencias del espacio de trabajo jj"
+        : "Diferencias del árbol de trabajo",
       commitSubtitle: "Diferencias del commit",
       uncommittedSubtitle: "Cambios sin confirmar",
       baseSubtitle: "Comparado con {{baseRef}}",
@@ -3493,7 +3509,7 @@ export const es: TranslationResources = {
       help: {
         openProject: "Abrir proyecto",
         newWorkspace: "Nuevo espacio de trabajo",
-        newWorktree: "Nuevo árbol de trabajo",
+        newWorktree: usesJj ? "Nuevo espacio de trabajo jj" : "Nuevo árbol de trabajo",
         archiveWorkspace: "Archivar espacio de trabajo",
         newTab: "Nueva pestaña",
         closeCurrentTab: "Cerrar pestaña actual",
@@ -4091,18 +4107,27 @@ export const es: TranslationResources = {
         failedDescription: "Vuelva a cargar para intentarlo de nuevo.",
       },
       worktree: {
-        title: "Ganchos del ciclo de vida del árbol de trabajo",
-        info: "Comandos que se ejecutan cuando se crea o elimina un árbol de trabajo para este proyecto",
+        title: usesJj
+          ? "Ganchos del ciclo de vida del espacio de trabajo jj"
+          : "Ganchos del ciclo de vida del árbol de trabajo",
+        info: usesJj
+          ? "Comandos que se ejecutan cuando se crea o elimina un espacio de trabajo jj para este proyecto"
+          : "Comandos que se ejecutan cuando se crea o elimina un árbol de trabajo para este proyecto",
         docs: "Documentos",
         docsTooltip:
           "Consulte los documentos para obtener más detalles y las variables de entorno disponibles para estos comandos.",
         setup: "Configuración",
-        setupAccessibility: "Comandos de configuración del árbol de trabajo",
+        setupAccessibility: usesJj
+          ? "Comandos de configuración del espacio de trabajo jj"
+          : "Comandos de configuración del árbol de trabajo",
         uncommittedTitle: "Confirma los cambios de paseo.json",
-        uncommittedDescription:
-          "Los árboles de trabajo nuevos usan el script de configuración de la rama base que selecciones.",
+        uncommittedDescription: usesJj
+          ? "Los espacios de trabajo jj nuevos usan el script de configuración de la rama base que selecciones."
+          : "Los árboles de trabajo nuevos usan el script de configuración de la rama base que selecciones.",
         teardown: "Demoler",
-        teardownAccessibility: "Comandos de desmontaje del árbol de trabajo",
+        teardownAccessibility: usesJj
+          ? "Comandos de desmontaje del espacio de trabajo jj"
+          : "Comandos de desmontaje del árbol de trabajo",
       },
       scripts: {
         title: "Scripts",

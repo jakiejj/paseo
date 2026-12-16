@@ -9,7 +9,7 @@ RS is a new project, so nothing here keeps compatibility with the TS daemon or w
 | #   | Decision                                                                                                                                                                                                                  | Why                                                                                                                                                          |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1   | jj is required. Paseo opens jj repos and plain directories; a git repo without `.jj` is refused, and you convert it yourself with `jj git init --colocate`. Remotes and forges go through `jj git fetch` / `jj git push`. | One model everywhere, and Paseo never changes a repo's VCS on its own. Colocation keeps `.git`, so `gh`, editors and build scripts that read git still work. |
-| 2   | Paseo workspaces can share a checkout. New worktrees use `jj workspace add` and the cheapest copy method the filesystem offers.                                                                                           | Workspaces share one repo and op log; a new workspace costs a directory clone, not a fetch.                                                                  |
+| 2   | Paseo workspaces can share a checkout. New jj workspaces use `jj workspace add` and the cheapest copy method the filesystem offers.                                                                                       | Workspaces share one repo and op log; a new workspace costs a directory clone, not a fetch.                                                                  |
 | 3   | History is jj-shaped: changes, change ids, descriptions, bookmarks, first-class conflicts, the operation log. Checkpoints are labelled operations.                                                                        | No staging area, no branch switching, no stash; the app shows what jj has.                                                                                   |
 | 4   | Agents are told to use jj, and a `jj` and `git` shim on their `PATH` serialize jj per working copy and refuse mutating git.                                                                                               | jj snapshots on every command; two unserialized jj commands in one working copy diverge (measured below).                                                    |
 | 5   | The daemon drives the `jj` CLI with `json()` templates. It does not link `jj-lib`.                                                                                                                                        | See [CLI, not jj-lib](#cli-not-jj-lib).                                                                                                                      |
@@ -51,8 +51,8 @@ Revisit if profiling shows jj process cost on a hot path. The likely candidate i
 ### Repo and workspace model
 
 - A **project** is a jj repo, usually colocated with git, or a plain directory with no version control. `Project.git` becomes `Project.jj?: {colocated: bool}`, absent for a plain directory; `remote` and `key` still come from the git remote URL (`jj git remote list`). `remotes` lists every remote's key, and `root_commit` and `shallow` say whether the history is complete. Clients group a project by its root commit first, then by remotes; see [project-identity.md](project-identity.md).
-- The **Main workspace** uses the project root. **Project directory** creates another workspace there with independent sessions and a title. **Existing worktree** shares a secondary jj checkout, including one made outside Paseo.
-- **New worktree** creates a jj workspace named `paseo-<slug>` at `<worktree_root>/<project hash>/<slug>`, the same path rule as today (`workspaces/src/lib.rs:773`).
+- The **Main workspace** uses the project root. **Project directory** creates another workspace there with independent sessions and a title. **Existing jj workspace** shares a secondary jj checkout, including one made outside Paseo.
+- **New jj workspace** creates a jj workspace named `paseo-<slug>` at `<worktree_root>/<project hash>/<slug>`, the same path rule as today (`workspaces/src/lib.rs:773`).
 - Secondary workspaces are colocated too (`jj workspace add --colocate`, a git worktree with a detached HEAD). That keeps `.gitignore`-aware tools working (ripgrep only reads `.gitignore` inside a git checkout), along with `gh` and build scripts that call `git rev-parse` (this repo's snapshot build does). Colocated workspaces need git ≥ 2.42 (`git worktree add --orphan`). On older git, the daemon adds a non-colocated workspace and `jj.doctor` warns. Pass `--no-colocate` explicitly: jj 0.48's `git.colocate` defaults to true, so a plain `jj workspace add` tries `git worktree add --orphan` and fails on old git even in a non-colocated repo.
 - A workspace's **bookmark** (`Workspace.bookmark`, default: the workspace slug) is what push and pull requests use. It is created on first push, not at workspace creation, so an unpushed workspace has no bookmark. A workspace never "checks out" a bookmark; `@` sits on top of whatever change it started from.
 
@@ -305,7 +305,7 @@ Replaces the Checkpoints sheet, from the same workspace menu row, now called "Hi
 - **Workspace info.** The populate method and time, and the jj workspace name.
 - **Pull request sheet.** Head is the bookmark; "No branch" becomes "Not pushed", with a **Push** button.
 - **Move sheet.** The "Carry uncommitted changes" toggle goes away.
-- **Fork sheet.** The worktree toggle reads "New workspace".
+- **Fork sheet.** The isolation option reads "New jj workspace".
 
 ## Agent integration
 
@@ -329,50 +329,16 @@ Link the shims to the installed binary, not to the binary the daemon is running 
 
 ### Shared working copies
 
-One agent per jj workspace is the default, because jj's working copy has no per-author state. Two agents in one working copy share `@`: whatever one commits without paths takes the other's half-done edits. Paseo can't prevent the Main workspace from hosting several agents, so it detects that case:
+Use one checkout for agents building a feature together. They see edits immediately and can test a combined snapshot. Use a separate checkout for competing implementations or independent releases. Multiple Paseo workspace IDs on one directory share the same jj `@`.
 
-- The daemon writes `.jj/paseo-agents` (the ids of live agents with this workspace as cwd) whenever an agent starts or stops there. More than one id means shared.
-- Shared mode turns on the shim's refusals (step 5) and sends the shared addendum below to each agent on its next prompt.
-- The app's agent composer, when starting a second agent in a workspace that already has a running one, offers "New workspace" first. Forking into a workspace is now a clone, not a checkout.
+The daemon lists live adapters in `.jj/paseo-agents`. With more than one agent, it sends the shared instructions on the next prompt and enables the shim protections above. The [agent instructions](../rust/crates/agents/src/jj.rs) also teach the first agent how to coordinate with later arrivals.
 
-### Instructions
+The RS agent shim provides `jj team` commands. Run them inside an agent session.
 
-Sent as a `<paseo-system kind="agent-instructions">` block on the first prompt of each adapter connection, next to the profile's system prompt (`agents/src/runtime.rs:1376`), for agents whose workspace is in a jj project. `<bookmark>` is the workspace's bookmark name.
-
-```text
-This project uses Jujutsu (jj) instead of git. Your working directory is a jj workspace.
-
-How jj differs: there is no staging area. Every file you change is already part of the
-working-copy change (@); jj records it the next time any jj command runs. Changes have a
-change id (like kpqxywon) that stays the same when the change is rewritten. Use change ids
-rather than commit hashes.
-
-- See state: `jj st`, `jj log`, `jj diff`, `jj show <change>`.
-- Describe what you are doing: `jj describe -m "<message>"`.
-- Finish a piece of work: `jj commit -m "<message>" <paths>`. Name the files you changed.
-  The rest stays in @.
-- Start the next piece: `jj new`.
-- Undo your last jj command: `jj undo`.
-- Get the latest trunk: `jj git fetch`, then `jj rebase -o 'trunk()'`.
-- Publish: `jj bookmark set <bookmark> -r @-`, then `jj git push -b <bookmark>`. Or use the
-  Paseo `jj_git_push` tool, which picks the change for you.
-- Conflicts do not stop you. `jj st` lists conflicted changes. To resolve one, run
-  `jj new <change>`, fix the conflict markers in the files, then `jj squash`.
-- Never run git commands that change anything (commit, add, checkout, switch, reset, stash,
-  rebase, merge, pull, push, branch, tag). Read-only git is fine.
-- Do not run `jj op restore`, `jj op abandon`, `jj util gc` or `jj workspace ...`; Paseo
-  manages those. Ask the user instead.
-```
-
-Shared addendum, sent while `.jj/paseo-agents` lists more than one agent:
-
-```text
-Other agent sessions share this directory. Their edits may be in the working copy.
-- Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
-- Check `jj st` and `jj diff` before moving @. Preserve other agents' edits and coordinate
-  if a move would disrupt their work. The shim blocks `jj abandon @` while sharing.
-- Your jj commands wait for the other agent's to finish; that is expected.
-```
+- Claim relative paths before editing with `jj team claim src/api.rs`. Overlapping file or directory claims report the other agent. Finish with `jj team release` or name specific claims to release. Claims are advisory. The shim checks literal paths on commit, split and squash. Direct writes and complex filesets can bypass this check.
+- Save a handoff with `jj team save before-refactor`. The agent name identifies who took the snapshot. It says nothing about who wrote each line. Labels are local to the checkout, depend on jj retaining the revision and do not travel with a push.
+- Use `jj team status` to see claims, snapshot labels and build results. To recover a file, run `jj team recover agt_a before-refactor src/api.rs` and review the output. Redirect only to a new temporary file. Redirecting into the original would truncate it before the command starts.
+- Choose one agent to run `jj team verify rust-check` or another recipe from `paseo-build list`. Edits can continue while the pinned revision builds. A passing check on an older revision leaves the current checkout unverified.
 
 The bundled `paseo` skill (`rust/crates/skills/bundle/paseo/SKILL.md`) documents the `jj_*` tools instead of `workspace_checkpoint*`.
 

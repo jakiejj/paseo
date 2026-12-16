@@ -171,20 +171,20 @@ pub(crate) fn start(ctx: &Ctx, w: &Workspace, commands: Vec<String>) -> ApiResul
         e.tx.send_replace(Some(state.clone()));
         (e.tx.clone(), e.cancel.clone())
     };
-    tracing::info!(workspace_id = %w.id, path = %w.path, commands = state.commands.len(), "worktree setup started");
+    tracing::info!(workspace_id = %w.id, path = %w.path, commands = state.commands.len(), "workspace setup started");
     let (ctx, dir, ws_id) = (ctx.clone(), w.path.clone(), w.id.clone());
     tokio::spawn(async move {
         publish(&ctx, &tx).await;
         tokio::select! {
             () = run(&tx, Path::new(&dir)) => {}
             () = cancel.cancelled() => {
-                tracing::info!(workspace_id = %ws_id, "worktree setup cancelled");
+                tracing::info!(workspace_id = %ws_id, "workspace setup cancelled");
                 return;
             }
         }
         publish(&ctx, &tx).await;
         let status = tx.borrow().as_ref().map(|s| s.status);
-        tracing::info!(workspace_id = %ws_id, ?status, "worktree setup finished");
+        tracing::info!(workspace_id = %ws_id, ?status, "workspace setup finished");
     });
     Ok(state)
 }
@@ -362,11 +362,11 @@ pub(crate) async fn run_for_new(ctx: &Ctx, project_path: &str, w: &Workspace) {
         return;
     }
     if let Err(e) = start(ctx, w, cfg.worktree.setup) {
-        tracing::warn!("worktree setup for {}: {}", w.id, e.message);
+        tracing::warn!("workspace setup for {}: {}", w.id, e.message);
     }
 }
 
-/// `workspace.setup.run`: setup again in a worktree workspace.
+/// `workspace.setup.run`: setup again in a jj workspace.
 async fn rerun(ctx: &Ctx, w: &Workspace) -> ApiResult<WorkspaceSetup> {
     if w.kind != WorkspaceKind::Added {
         return Err(ApiError::bad_request("setup runs only in added workspaces"));
@@ -405,7 +405,7 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
     );
     reg.method(
         "workspace.setup.run",
-        MethodOpts::client("Run the project's worktree.setup again in a worktree workspace"),
+        MethodOpts::client("Run the project's worktree.setup again in a jj workspace"),
         |req, p: WsParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
             rerun(&req.ctx, &w).await

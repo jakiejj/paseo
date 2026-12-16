@@ -234,7 +234,7 @@ enum WorkspaceCmd {
     Create {
         #[arg(long, required_unless_present = "path")]
         project: Option<String>,
-        #[arg(long, default_value = "worktree", value_parser = ["local", "worktree"])]
+        #[arg(long, default_value = "jj", value_parser = clap::builder::PossibleValuesParser::new([clap::builder::PossibleValue::new("local"), clap::builder::PossibleValue::new("jj").alias("worktree")]))]
         isolation: String,
         /// Project or existing checkout directory.
         #[arg(long)]
@@ -1751,7 +1751,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 if isolation == "local" {
                     anyhow::ensure!(
                         on.is_none() && bookmark.is_none(),
-                        "--on and --bookmark require worktree isolation"
+                        "--on and --bookmark require a new jj workspace"
                     );
                     let path =
                         api.dir(Some(path.ok_or_else(|| {
@@ -1769,7 +1769,9 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                                 .await?;
                             opened["project"]["id"].clone()
                         }
-                        _ => anyhow::bail!("give either --project or --path for a new worktree"),
+                        _ => {
+                            anyhow::bail!("give either --project or --path for a new jj workspace")
+                        }
                     };
                     let p = json!({ "project_id": project_id, "on": on, "bookmark": bookmark, "title": title });
                     api.show(View::Workspace, "workspace.create", p).await?
@@ -2245,6 +2247,23 @@ async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn workspace_isolation_uses_jj_terminology() -> anyhow::Result<()> {
+        let args = ["paseo", "workspace", "create"];
+        for value in ["jj", "local", "worktree"] {
+            Cli::try_parse_from(
+                args.into_iter()
+                    .chain(["--project", "p", "--isolation", value]),
+            )?;
+        }
+        let help = Cli::try_parse_from(args.into_iter().chain(["--help"]))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(help.contains("--isolation") && help.contains("jj") && !help.contains("worktree"));
+        Ok(())
+    }
 
     #[test]
     fn agent_origin_takes_an_optional_message() -> anyhow::Result<()> {

@@ -1347,7 +1347,7 @@ async fn run_teardown(ctx: &Ctx, project: &Project, ws_id: &str, dir: &Path) {
         }
     };
     for (i, cmd) in cmds.iter().enumerate() {
-        tracing::info!(workspace_id = %ws_id, path = %dir.display(), step = i + 1, of = cmds.len(), "worktree teardown started");
+        tracing::info!(workspace_id = %ws_id, path = %dir.display(), step = i + 1, of = cmds.len(), "workspace teardown started");
         let started = std::time::Instant::now();
         let run = tokio::process::Command::new("sh")
             .args(["-c", cmd])
@@ -1359,22 +1359,22 @@ async fn run_teardown(ctx: &Ctx, project: &Project, ws_id: &str, dir: &Path) {
         let ms = started.elapsed().as_millis() as u64;
         match res {
             Ok(Ok(out)) if out.status.success() => {
-                tracing::info!(workspace_id = %ws_id, step = i + 1, exit = 0, ms, "worktree teardown finished");
+                tracing::info!(workspace_id = %ws_id, step = i + 1, exit = 0, ms, "workspace teardown finished");
             }
             Ok(Ok(out)) => tracing::warn!(
                 workspace_id = %ws_id,
                 step = i + 1,
                 exit = ?out.status.code(),
                 ms,
-                "worktree teardown `{cmd}` in {} failed: {}",
+                "workspace teardown `{cmd}` in {} failed: {}",
                 dir.display(),
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
             Ok(Err(e)) => {
-                tracing::warn!(workspace_id = %ws_id, ms, "worktree teardown `{cmd}`: {e}")
+                tracing::warn!(workspace_id = %ws_id, ms, "workspace teardown `{cmd}`: {e}")
             }
             Err(_) => {
-                tracing::warn!(workspace_id = %ws_id, ms, "worktree teardown `{cmd}` timed out")
+                tracing::warn!(workspace_id = %ws_id, ms, "workspace teardown `{cmd}` timed out")
             }
         }
     }

@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1096,8 +1097,9 @@ export const fr: TranslationResources = {
             "Mise à jour indisponible : cette branche est déjà à jour avec {{baseRef}}",
           mergePrNoGithub:
             "Impossible de fusionner la PR pour l’instant : GitHub n’est pas connecté",
-          archiveNotWorktree:
-            "Archivage indisponible : cet espace de travail n’a pas été créé comme worktree Paseo",
+          archiveNotWorktree: usesJj
+            ? "Archivage indisponible : cet espace de travail n’a pas été créé comme espace de travail jj Paseo"
+            : "Archivage indisponible : cet espace de travail n’a pas été créé comme worktree Paseo",
           mergePrNoForge:
             "Impossible de fusionner la {{noun}} pour l’instant : {{brand}} n’est pas connecté",
           mergePrMissing: "Impossible de fusionner la PR : il n’y a pas encore de pull request",
@@ -1508,9 +1510,12 @@ export const fr: TranslationResources = {
       schedules: "Planifications",
     },
     worktreeSetup: {
-      title: "Configurer les scripts de worktree",
-      description:
-        "Ajoutez des commandes de configuration pour que les nouveaux worktrees installent leurs dépendances et se préparent automatiquement.",
+      title: usesJj
+        ? "Configurer les scripts de l’espace de travail jj"
+        : "Configurer les scripts de worktree",
+      description: usesJj
+        ? "Ajoutez des commandes de configuration pour que les nouveaux espaces de travail jj installent leurs dépendances et se préparent automatiquement."
+        : "Ajoutez des commandes de configuration pour que les nouveaux worktrees installent leurs dépendances et se préparent automatiquement.",
       openProjectSettings: "Ouvrir les paramètres du projet",
     },
     project: {
@@ -1627,8 +1632,8 @@ export const fr: TranslationResources = {
     create: "Créer",
     isolation: {
       local: "Répertoire du projet",
-      worktree: "Nouveau worktree",
-      existing: "Worktree existant",
+      worktree: usesJj ? "Nouvel espace de travail jj" : "Nouveau worktree",
+      existing: usesJj ? "Espace de travail jj existant" : "Worktree existant",
       label: "Isolation",
     },
     fields: {
@@ -1641,13 +1646,16 @@ export const fr: TranslationResources = {
     titlePlaceholder: "Titre (facultatif)",
     errors: {
       hostDisconnected: "L’hôte n’est pas connecté",
-      createWorktreeFailed: "Impossible de créer le worktree",
+      createWorktreeFailed: usesJj
+        ? "Impossible de créer l’espace de travail jj"
+        : "Impossible de créer le worktree",
       composerStateRequired: "L’état de la zone de saisie est requis",
       selectModel: "Sélectionnez un modèle",
       branchInProjectDirectory:
         "{{branch}} est extraite dans le répertoire du projet. Choisissez Répertoire du projet pour y travailler, ou créez une branche à partir d’elle.",
-      branchInWorktree:
-        "{{branch}} est extraite dans {{path}}. Choisissez ce worktree dans Worktree existant, ou créez une branche à partir d’elle.",
+      branchInWorktree: usesJj
+        ? "{{branch}} est extraite dans {{path}}. Choisissez cet espace de travail jj dans Espace de travail jj existant, ou créez une branche à partir d’elle."
+        : "{{branch}} est extraite dans {{path}}. Choisissez ce worktree dans Worktree existant, ou créez une branche à partir d’elle.",
       noProjectUnsupported: "Mettez à jour l’hôte pour démarrer un espace de travail sans projet.",
     },
     tooltips: {
@@ -1655,7 +1663,9 @@ export const fr: TranslationResources = {
       host: "Choisir l’hôte",
       isolation: "Choisir le niveau d’isolation",
       startingRef: "Choisir le point de départ",
-      worktree: "Choisir le worktree où travailler",
+      worktree: usesJj
+        ? "Choisir l’espace de travail jj où travailler"
+        : "Choisir le worktree où travailler",
       launch: "Choisir quoi lancer",
     },
     refPicker: {
@@ -1681,13 +1691,15 @@ export const fr: TranslationResources = {
       pullRequest: "Pull request",
       pullRequest_mr: "Merge request",
       inProjectDirectory: "Dans le répertoire du projet",
-      inWorktree: "Dans un worktree",
+      inWorktree: usesJj ? "Dans un espace de travail jj" : "Dans un worktree",
       title: "Partir de",
     },
     worktreePicker: {
-      title: "Worktree",
-      searchPlaceholder: "Rechercher des worktrees",
-      empty: "Aucun worktree correspondant.",
+      title: usesJj ? "Espace de travail jj" : "Worktree",
+      searchPlaceholder: usesJj
+        ? "Rechercher des espaces de travail jj"
+        : "Rechercher des worktrees",
+      empty: usesJj ? "Aucun espace de travail jj correspondant." : "Aucun worktree correspondant.",
     },
     launch: {
       title: "Que lancer ?",
@@ -1965,7 +1977,9 @@ export const fr: TranslationResources = {
   workspaceSetup: {
     title: "Créer un espace de travail",
     errors: {
-      failedCreateWorktree: "Impossible de créer le worktree",
+      failedCreateWorktree: usesJj
+        ? "Impossible de créer l’espace de travail jj"
+        : "Impossible de créer le worktree",
       failedOpenProject: "Impossible d’ouvrir le projet",
       selectModel: "Sélectionnez un modèle",
       hostDisconnected: "L’hôte n’est pas connecté",
@@ -3498,7 +3512,7 @@ export const fr: TranslationResources = {
       help: {
         openProject: "Ouvrir un projet",
         newWorkspace: "Nouvel espace de travail",
-        newWorktree: "Nouveau worktree",
+        newWorktree: usesJj ? "Nouvel espace de travail jj" : "Nouveau worktree",
         archiveWorkspace: "Archiver l’espace de travail",
         newTab: "Nouvel onglet",
         closeCurrentTab: "Fermer l’onglet actuel",
@@ -4103,18 +4117,27 @@ export const fr: TranslationResources = {
         failedDescription: "Rechargez pour réessayer.",
       },
       worktree: {
-        title: "Hooks de cycle de vie des worktrees",
-        info: "Commandes exécutées à la création ou à la suppression d’un worktree de ce projet",
+        title: usesJj
+          ? "Hooks de cycle de vie des espaces de travail jj"
+          : "Hooks de cycle de vie des worktrees",
+        info: usesJj
+          ? "Commandes exécutées à la création ou à la suppression d’un espace de travail jj de ce projet"
+          : "Commandes exécutées à la création ou à la suppression d’un worktree de ce projet",
         docs: "Documentation",
         docsTooltip:
           "Consultez la documentation pour plus de détails et la liste des variables d’environnement disponibles pour ces commandes",
         setup: "Configuration",
-        setupAccessibility: "Commandes de configuration du worktree",
+        setupAccessibility: usesJj
+          ? "Commandes de configuration de l’espace de travail jj"
+          : "Commandes de configuration du worktree",
         uncommittedTitle: "Commitez les modifications de paseo.json",
-        uncommittedDescription:
-          "Les nouveaux worktrees utilisent le script de configuration de la branche de base sélectionnée.",
+        uncommittedDescription: usesJj
+          ? "Les nouveaux espaces de travail jj utilisent le script de configuration de la branche de base sélectionnée."
+          : "Les nouveaux worktrees utilisent le script de configuration de la branche de base sélectionnée.",
         teardown: "Démontage",
-        teardownAccessibility: "Commandes de démontage du worktree",
+        teardownAccessibility: usesJj
+          ? "Commandes de démontage de l’espace de travail jj"
+          : "Commandes de démontage du worktree",
       },
       scripts: {
         title: "Scripts",

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import equal from "fast-deep-equal";
 import {
   useCallback,
@@ -830,28 +831,32 @@ function ScheduleIsolationField({
   state: ScheduleFormState;
   size: ControlSize;
 }): ReactElement {
+  const { t } = useTranslation();
   const options = useMemo<SelectFieldOption<"local" | "worktree">[]>(
     () => [
       {
         id: "local",
         value: "local",
-        label: "Project directory",
+        label: t("newWorkspace.isolation.local"),
         testID: "schedule-isolation-local",
       },
       {
         id: "worktree",
         value: "worktree",
-        label: "New worktree",
+        label: t("newWorkspace.isolation.worktree"),
         testID: "schedule-isolation-worktree",
       },
     ],
-    [],
+    [t],
   );
   const selectedDisplay = useMemo<SelectFieldDisplay>(
     () => ({
-      label: state.effectiveIsolation === "worktree" ? "New worktree" : "Project directory",
+      label:
+        state.effectiveIsolation === "worktree"
+          ? t("newWorkspace.isolation.worktree")
+          : t("newWorkspace.isolation.local"),
     }),
-    [state.effectiveIsolation],
+    [state.effectiveIsolation, t],
   );
   const triggerLeading = useMemo(
     () => (

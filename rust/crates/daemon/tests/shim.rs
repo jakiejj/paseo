@@ -240,3 +240,40 @@ fn jj_push_through_the_shim_reaches_the_real_git() -> anyhow::Result<()> {
     assert!(stderr(&direct).contains("jj git push -b"));
     Ok(())
 }
+
+#[test]
+fn team_claims_and_selective_recovery_share_one_checkout() -> anyhow::Result<()> {
+    let Some(e) = setup()? else { return Ok(()) };
+    write_agents(&e.repo, &["agt_a".into(), "agt_b".into()])?;
+    let a = |args: &[&str]| e.agent("agt_a", "jj", args);
+    let b = |args: &[&str]| e.agent("agt_b", "jj", args);
+    std::fs::create_dir(e.repo.join("src"))?;
+    std::fs::write(e.repo.join("src/a"), "original")?;
+    std::fs::write(e.repo.join("b"), "peer")?;
+    assert!(a(&["team", "claim", "src/a"]).status.success());
+    let overlap = b(&["team", "claim", "b", "src"]);
+    assert!(!overlap.status.success() && stderr(&overlap).contains("agt_a"));
+    assert!(!stdout(&a(&["team", "status"])).contains("claim agt_b"));
+    assert!(!b(&["team", "claim", "../outside"]).status.success());
+    assert!(!b(&["commit", "-m", "oops", "./src/a"]).status.success());
+    assert!(b(&["team", "claim", "b"]).status.success());
+    assert!(a(&["team", "save", "start"]).status.success());
+    assert!(!a(&["team", "save", "start"]).status.success());
+    std::fs::write(e.repo.join("src/a"), "new")?;
+    std::fs::write(e.repo.join("b"), "peer updated")?;
+    assert!(b(&["commit", "-m", "peer", "b"]).status.success());
+    let recovered = b(&["team", "recover", "agt_a", "start", "src/a"]);
+    assert!(recovered.status.success(), "{}", stderr(&recovered));
+    assert_eq!(stdout(&recovered), "original");
+    assert_eq!(
+        stdout(&a(&["team", "recover", "agt_a", "start", "b"])),
+        "peer"
+    );
+    assert_eq!(std::fs::read_to_string(e.repo.join("src/a"))?, "new");
+    assert_eq!(std::fs::read_to_string(e.repo.join("b"))?, "peer updated");
+    assert!(a(&["team", "release"]).status.success());
+    assert!(b(&["team", "claim", "src"]).status.success());
+    write_agents(&e.repo, &["agt_a".into()])?;
+    assert!(a(&["team", "claim", "src/a"]).status.success());
+    Ok(())
+}

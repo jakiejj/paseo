@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
@@ -1083,8 +1084,9 @@ export const en = {
           updateCurrent:
             "Update isn't available because this branch is already up to date with {{baseRef}}",
           mergePrNoGithub: "Merge PR isn't available right now because GitHub isn't connected",
-          archiveNotWorktree:
-            "Archive isn't available here because this workspace was not created as a Paseo worktree",
+          archiveNotWorktree: usesJj
+            ? "Only jj workspaces created by Paseo can be archived here"
+            : "Archive isn't available here because this workspace was not created as a Paseo worktree",
           mergePrNoForge:
             "Merge {{noun}} isn't available right now because {{brand}} isn't connected",
           mergePrMissing: "Merge PR isn't available because there isn't a pull request yet",
@@ -1490,9 +1492,10 @@ export const en = {
       schedules: "Schedules",
     },
     worktreeSetup: {
-      title: "Set up worktree scripts",
-      description:
-        "Add setup commands so new worktrees can install dependencies and prepare themselves automatically.",
+      title: usesJj ? "Set up jj workspace scripts" : "Set up worktree scripts",
+      description: usesJj
+        ? "Add setup commands so new jj workspaces can install dependencies and prepare themselves automatically."
+        : "Add setup commands so new worktrees can install dependencies and prepare themselves automatically.",
       openProjectSettings: "Open project settings",
     },
     project: {
@@ -1609,8 +1612,8 @@ export const en = {
     create: "Create",
     isolation: {
       local: "Project directory",
-      worktree: "New worktree",
-      existing: "Existing worktree",
+      worktree: usesJj ? "New jj workspace" : "New worktree",
+      existing: usesJj ? "Existing jj workspace" : "Existing worktree",
       label: "Isolation",
     },
     fields: {
@@ -1623,13 +1626,16 @@ export const en = {
     titlePlaceholder: "Title (optional)",
     errors: {
       hostDisconnected: "Host is not connected",
-      createWorktreeFailed: "Failed to create worktree",
+      createWorktreeFailed: usesJj
+        ? "Failed to create a jj workspace"
+        : "Failed to create worktree",
       composerStateRequired: "Composer state is required",
       selectModel: "Select a model",
       branchInProjectDirectory:
         "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
-      branchInWorktree:
-        "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
+      branchInWorktree: usesJj
+        ? "{{branch}} is checked out in {{path}}. Select it under Existing jj workspace or choose another starting point."
+        : "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
       noProjectUnsupported: "Update the host to start a workspace with no project.",
     },
     tooltips: {
@@ -1637,7 +1643,7 @@ export const en = {
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "Choose where to start from",
-      worktree: "Choose the worktree to work in",
+      worktree: usesJj ? "Choose a jj workspace" : "Choose the worktree to work in",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1663,13 +1669,13 @@ export const en = {
       pullRequest: "Pull request",
       pullRequest_mr: "Merge request",
       inProjectDirectory: "In project directory",
-      inWorktree: "In a worktree",
+      inWorktree: usesJj ? "In a jj workspace" : "In a worktree",
       title: "Start from",
     },
     worktreePicker: {
-      title: "Worktree",
-      searchPlaceholder: "Search worktrees",
-      empty: "No matching worktrees.",
+      title: usesJj ? "jj workspace" : "Worktree",
+      searchPlaceholder: usesJj ? "Search jj workspaces" : "Search worktrees",
+      empty: usesJj ? "No matching jj workspaces." : "No matching worktrees.",
     },
     launch: {
       title: "What to launch",
@@ -1949,7 +1955,9 @@ export const en = {
   workspaceSetup: {
     title: "Create workspace",
     errors: {
-      failedCreateWorktree: "Failed to create worktree",
+      failedCreateWorktree: usesJj
+        ? "Failed to create a jj workspace"
+        : "Failed to create worktree",
       failedOpenProject: "Failed to open project",
       selectModel: "Select a model",
       hostDisconnected: "Host is not connected",
@@ -3582,7 +3590,7 @@ export const en = {
       help: {
         openProject: "Open project",
         newWorkspace: "New workspace",
-        newWorktree: "New worktree",
+        newWorktree: usesJj ? "New jj workspace" : "New worktree",
         archiveWorkspace: "Archive workspace",
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
@@ -4177,18 +4185,23 @@ export const en = {
         failedDescription: "Reload to try again.",
       },
       worktree: {
-        title: "Worktree lifecycle hooks",
-        info: "Commands that run when a worktree is created or torn down for this project",
+        title: usesJj ? "jj workspace lifecycle hooks" : "Worktree lifecycle hooks",
+        info: usesJj
+          ? "Commands that run when a jj workspace is created or torn down for this project"
+          : "Commands that run when a worktree is created or torn down for this project",
         docs: "Docs",
         docsTooltip:
           "See docs for more details and the environment variables available to these commands",
         setup: "Setup",
-        setupAccessibility: "Worktree setup commands",
+        setupAccessibility: usesJj ? "jj workspace setup commands" : "Worktree setup commands",
         uncommittedTitle: "Commit paseo.json changes",
-        uncommittedDescription:
-          "New worktrees use the setup script from the base branch you select.",
+        uncommittedDescription: usesJj
+          ? "New jj workspaces use the setup script from the base branch you select."
+          : "New worktrees use the setup script from the base branch you select.",
         teardown: "Teardown",
-        teardownAccessibility: "Worktree teardown commands",
+        teardownAccessibility: usesJj
+          ? "jj workspace teardown commands"
+          : "Worktree teardown commands",
       },
       scripts: {
         title: "Scripts",

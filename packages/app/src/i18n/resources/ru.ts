@@ -1,3 +1,4 @@
+import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
@@ -1093,8 +1094,9 @@ export const ru: TranslationResources = {
             "Обновление недоступно при наличии локальных изменений. Сначала создайте коммит или сохраните изменения в stash.",
           updateCurrent: "Обновление недоступно: эта ветка уже синхронизирована с {{baseRef}}.",
           mergePrNoGithub: "Слияние PR сейчас недоступно: GitHub не подключён.",
-          archiveNotWorktree:
-            "Архивирование недоступно: это рабочее пространство не было создано как worktree Paseo.",
+          archiveNotWorktree: usesJj
+            ? "Архивирование недоступно: это рабочее пространство не было создано как пространство jj Paseo."
+            : "Архивирование недоступно: это рабочее пространство не было создано как worktree Paseo.",
           mergePrNoForge: "Слияние {{noun}} сейчас недоступно: {{brand}} не подключён.",
           mergePrMissing: "Слияние PR недоступно: PR ещё не создан.",
           mergePrDraft: "Слияние PR недоступно: PR всё ещё является черновиком.",
@@ -1502,9 +1504,10 @@ export const ru: TranslationResources = {
       schedules: "Расписания",
     },
     worktreeSetup: {
-      title: "Настроить скрипты worktree",
-      description:
-        "Добавьте команды настройки для автоматической установки зависимостей и подготовки новых worktree.",
+      title: usesJj ? "Настроить скрипты пространства jj" : "Настроить скрипты worktree",
+      description: usesJj
+        ? "Добавьте команды настройки для автоматической установки зависимостей и подготовки новых пространств jj."
+        : "Добавьте команды настройки для автоматической установки зависимостей и подготовки новых worktree.",
       openProjectSettings: "Открыть настройки проекта",
     },
     project: {
@@ -1627,8 +1630,8 @@ export const ru: TranslationResources = {
     create: "Создать",
     isolation: {
       local: "Папка проекта",
-      worktree: "Новый worktree",
-      existing: "Существующий worktree",
+      worktree: usesJj ? "Новое пространство jj" : "Новый worktree",
+      existing: usesJj ? "Существующее пространство jj" : "Существующий worktree",
       label: "Изоляция",
     },
     fields: {
@@ -1641,13 +1644,16 @@ export const ru: TranslationResources = {
     titlePlaceholder: "Заголовок (необязательно)",
     errors: {
       hostDisconnected: "Хост не подключён",
-      createWorktreeFailed: "Не удалось создать worktree.",
+      createWorktreeFailed: usesJj
+        ? "Не удалось создать пространство jj."
+        : "Не удалось создать worktree.",
       composerStateRequired: "Редактор сообщения ещё не готов.",
       selectModel: "Выберите модель",
       branchInProjectDirectory:
         "Ветка {{branch}} уже открыта в папке проекта. Выберите «Папка проекта», чтобы работать в ней, или создайте от неё новую ветку.",
-      branchInWorktree:
-        "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
+      branchInWorktree: usesJj
+        ? "Ветка {{branch}} уже открыта в {{path}}. Выберите это пространство jj в «Существующее пространство jj» или создайте от неё новую ветку."
+        : "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
       noProjectUnsupported: "Обновите хост, чтобы начать рабочее пространство без проекта.",
     },
     tooltips: {
@@ -1655,7 +1661,7 @@ export const ru: TranslationResources = {
       host: "Выберите хост",
       isolation: "Выберите уровень изоляции",
       startingRef: "Выберите, с чего начать",
-      worktree: "Выберите worktree для работы",
+      worktree: usesJj ? "Выберите пространство jj для работы" : "Выберите worktree для работы",
       launch: "Выберите, что запустить",
     },
     refPicker: {
@@ -1681,13 +1687,13 @@ export const ru: TranslationResources = {
       pullRequest: "Pull request",
       pullRequest_mr: "Merge request",
       inProjectDirectory: "В папке проекта",
-      inWorktree: "В worktree",
+      inWorktree: usesJj ? "В пространстве jj" : "В worktree",
       title: "Начать с",
     },
     worktreePicker: {
-      title: "Worktree",
-      searchPlaceholder: "Поиск worktree",
-      empty: "Нет подходящих worktree.",
+      title: usesJj ? "Пространство jj" : "Worktree",
+      searchPlaceholder: usesJj ? "Поиск пространств jj" : "Поиск worktree",
+      empty: usesJj ? "Нет подходящих пространств jj." : "Нет подходящих worktree.",
     },
     launch: {
       title: "Что запустить",
@@ -1962,7 +1968,9 @@ export const ru: TranslationResources = {
   workspaceSetup: {
     title: "Создать рабочее пространство",
     errors: {
-      failedCreateWorktree: "Не удалось создать worktree.",
+      failedCreateWorktree: usesJj
+        ? "Не удалось создать пространство jj."
+        : "Не удалось создать worktree.",
       failedOpenProject: "Не удалось открыть проект",
       selectModel: "Выберите модель",
       hostDisconnected: "Хост не подключён",
@@ -2701,7 +2709,7 @@ export const ru: TranslationResources = {
     diff: {
       changesLabel: "Изменения",
       diffLabel: "Дифф",
-      changesSubtitle: "Изменения в worktree",
+      changesSubtitle: usesJj ? "Изменения в пространстве jj" : "Изменения в worktree",
       commitSubtitle: "Изменения в коммите",
       uncommittedSubtitle: "Незафиксированные изменения",
       baseSubtitle: "Сравнение с {{baseRef}}",
@@ -3490,7 +3498,7 @@ export const ru: TranslationResources = {
       help: {
         openProject: "Открыть проект",
         newWorkspace: "Новое рабочее пространство",
-        newWorktree: "Новый worktree",
+        newWorktree: usesJj ? "Новое пространство jj" : "Новый worktree",
         archiveWorkspace: "Архивировать рабочее пространство",
         newTab: "Новая вкладка",
         closeCurrentTab: "Закрыть текущую вкладку",
@@ -4091,18 +4099,25 @@ export const ru: TranslationResources = {
         failedDescription: "Загрузите данные заново, чтобы повторить попытку.",
       },
       worktree: {
-        title: "Хуки жизненного цикла worktree",
-        info: "Команды, которые выполняются при создании или удалении worktree для этого проекта.",
+        title: usesJj ? "Хуки жизненного цикла пространства jj" : "Хуки жизненного цикла worktree",
+        info: usesJj
+          ? "Команды, которые выполняются при создании или удалении пространства jj для этого проекта."
+          : "Команды, которые выполняются при создании или удалении worktree для этого проекта.",
         docs: "Документация",
         docsTooltip:
           "Дополнительную информацию и переменные среды, доступные для этих команд, см. в документации.",
         setup: "Настройка",
-        setupAccessibility: "Команды настройки worktree",
+        setupAccessibility: usesJj
+          ? "Команды настройки пространства jj"
+          : "Команды настройки worktree",
         uncommittedTitle: "Закоммитьте изменения в paseo.json",
-        uncommittedDescription:
-          "Новые worktree используют скрипт настройки из выбранной базовой ветки.",
+        uncommittedDescription: usesJj
+          ? "Новые пространства jj используют скрипт настройки из выбранной базовой ветки."
+          : "Новые worktree используют скрипт настройки из выбранной базовой ветки.",
         teardown: "Удаление",
-        teardownAccessibility: "Команды удаления worktree",
+        teardownAccessibility: usesJj
+          ? "Команды удаления пространства jj"
+          : "Команды удаления worktree",
       },
       scripts: {
         title: "Скрипты",

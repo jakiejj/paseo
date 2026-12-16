@@ -12,6 +12,8 @@
 //!
 //! The shims are guidance, not a sandbox: an agent can run `/usr/bin/git`.
 
+mod team;
+
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -77,13 +79,26 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
         return 127;
     };
     let strs = lossy(args);
+    let agent = std::env::var(ENV_AGENT).ok().filter(|a| !a.is_empty());
+    if strs.first().is_some_and(|s| s == "team") {
+        let (Some(root), Some(agent)) = (workspace_root(cwd), agent.as_deref()) else {
+            eprintln!("jj team requires a Paseo agent in a jj checkout");
+            return 1;
+        };
+        return match team::run(&root, cwd, &real, agent, &strs[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("jj team: {e:#}");
+                1
+            }
+        };
+    }
     let parsed = JjArgs::parse(&strs);
     let start = parsed
         .repository
         .as_deref()
         .map_or_else(|| cwd.to_path_buf(), |r| cwd.join(r));
     let root = workspace_root(&start);
-    let agent = std::env::var(ENV_AGENT).ok().filter(|a| !a.is_empty());
     if let Some(root) = &root {
         let shared = is_shared(root);
         if let Err(msg) = jj_verdict(&parsed, shared) {
@@ -118,6 +133,13 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
         }
         _ => None,
     };
+    if let (Some(root), Some(agent)) = (&root, agent.as_deref())
+        && matches!(parsed.command(), Some("commit" | "squash" | "split"))
+        && let Err(e) = team::check_paths(root, cwd, agent, parsed.rest())
+    {
+        eprintln!("jj team: {e:#}");
+        return 1;
+    }
     exec_holding(cmd, lock)
 }
 

@@ -9,10 +9,15 @@ let bundle: string;
 // Exercise the bundled entry in fresh processes so the test runner's module cache
 // cannot hide eager evaluation. The probe only records resource module execution.
 beforeAll(async () => {
+  bundle = await bundleTranslations(false);
+});
+
+async function bundleTranslations(rust: boolean) {
   const result = await build({
     entryPoints: [path.join(import.meta.dirname, "i18next.ts")],
     bundle: true,
     platform: "node",
+    resolveExtensions: rust ? [".rust.ts", ".ts", ".js", ".json"] : undefined,
     format: "cjs",
     external: ["i18next", "react-i18next"],
     write: false,
@@ -31,16 +36,16 @@ beforeAll(async () => {
       },
     ],
   });
-  bundle = result.outputFiles[0].text;
-});
+  return result.outputFiles[0].text;
+}
 
-function runStartupProbe(actions = "") {
+function runStartupProbe(actions = "", source = bundle) {
   return JSON.parse(
     execFileSync(process.execPath, ["-"], {
       cwd: path.resolve(import.meta.dirname, "../.."),
       encoding: "utf8",
       input: `globalThis.evaluatedLocales = [];
-         (function () { ${bundle} })();
+         (function () { ${source} })();
          const { i18n, loadLocale } = module.exports;
          (async () => {
            ${actions}
@@ -57,6 +62,24 @@ function runStartupProbe(actions = "") {
 }
 
 describe("bundled translation startup", () => {
+  it("uses jj workspace labels only in the Rust app", async () => {
+    runStartupProbe(`
+      if (i18n.t("newWorkspace.isolation.worktree") !== "New worktree") throw new Error("Git label changed");
+    `);
+    runStartupProbe(
+      `
+      for (const locale of ["en", "ar", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"]) {
+        await i18n.changeLanguage(locale);
+        for (const key of ["isolation.worktree", "isolation.existing", "worktreePicker.title"]) {
+          const label = i18n.t("newWorkspace." + key);
+          if (!label.includes("jj") || /worktree/i.test(label)) throw new Error(locale + " " + label);
+        }
+      }
+    `,
+      await bundleTranslations(true),
+    );
+  });
+
   it("evaluates and registers only English before a language is selected", () => {
     expect(runStartupProbe()).toMatchObject({
       evaluated: ["en"],
