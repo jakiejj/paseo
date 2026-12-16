@@ -28,6 +28,9 @@ extraResources:
   - from: assets/rs/icon.png # FORK(rs-icon)
     to: icon.png
 mac:
+  extendInfo:
+    NSLocalNetworkUsageDescription: "Allow paired iPhones to reach Paseo over your local network."
+    NSBonjourServices: ["_paseo-rs._tcp"]
   artifactName: "Paseo-RS-${version}-${arch}.${ext}"
   minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools

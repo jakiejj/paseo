@@ -130,6 +130,7 @@ import {
   installAppUpdateOnQuit,
   startAppUpdatePacing,
 } from "./features/auto-updater.js";
+import { installLanMenu } from "./features/lan-menu.js";
 import { isRustDesktopDaemon } from "./daemon/daemon-flavor.js";
 import {
   createRustDaemonCommandHandlers,
@@ -1257,6 +1258,7 @@ async function bootstrap(): Promise<void> {
 
   await applyAppIcon();
   setupApplicationMenu({
+    ...(isRustDesktopDaemon && process.platform === "darwin" ? { onLan: installLanMenu() } : {}),
     onNewWindow: () => {
       void desktopWindowOwner.openAdditional().catch((error) => {
         log.error("[window] failed to create window from menu", error);

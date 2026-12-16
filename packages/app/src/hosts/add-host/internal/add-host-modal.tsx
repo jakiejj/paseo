@@ -1,3 +1,4 @@
+import { hasLan, nearbyMacs, pairMac } from "@/rust-host/lan";
 import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -157,6 +158,68 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
 
   const [input, setInput] = useState<DirectConnectionInput>(openDirectConnection);
   const [isSaving, setIsSaving] = useState(false);
+  const [lanStatus, setLanStatus] = useState("");
+  const pairNearby = useCallback(
+    async (name: string) => {
+      setIsSaving(true);
+      setLanStatus("Connecting…");
+      try {
+        const endpoint = await pairMac(
+          name,
+          (code) => setLanStatus("Match on Mac · " + code),
+          (code) =>
+            new Promise<boolean>((resolve) => {
+              Alert.alert("Trust this Mac?", "Confirm you approved " + code + " on your Mac.", [
+                { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+                { text: "Codes matched", onPress: () => resolve(true) },
+              ]);
+            }),
+        );
+        setLanStatus("Connecting to paired Mac…");
+        const result = await probeAndUpsertDirectConnection({ endpoint, useTls: true });
+        const { profile, serverId, hostname } = result;
+        onSaved?.({
+          profile,
+          serverId,
+          hostname,
+          isNewHost: !daemons.some((d) => d.serverId === serverId),
+        });
+        onClose();
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : "LAN pairing failed");
+      } finally {
+        setLanStatus("");
+        setIsSaving(false);
+      }
+    },
+    [daemons, onClose, onSaved, probeAndUpsertDirectConnection],
+  );
+  const discover = useCallback(async () => {
+    setErrorMessage("");
+    setIsSaving(true);
+    setLanStatus("Searching Wi-Fi…");
+    try {
+      const names = await nearbyMacs();
+      Alert.alert(
+        "Nearby Macs",
+        names.length
+          ? "Choose a Mac with pairing open."
+          : "On the Mac, choose Paseo RS → LAN & Trusted Devices → Pair iPhone. Check Wi-Fi and Local Network permission.",
+        [
+          ...names.map((name) => ({
+            text: name.slice(0, -33) + " · " + name.slice(-4),
+            onPress: () => void pairNearby(name),
+          })),
+          { text: "Cancel", style: "cancel" },
+        ],
+      );
+    } catch {
+      setErrorMessage("Allow Local Network access in iPhone Settings and try again.");
+    } finally {
+      setIsSaving(false);
+      setLanStatus("");
+    }
+  }, [pairNearby]);
   const [errorMessage, setErrorMessage] = useState("");
   const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
     null,
@@ -405,6 +468,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       snapPoints={SNAP_POINTS}
       testID="add-host-modal"
     >
+      {hasLan() ? (
+        <Button variant="secondary" disabled={isSaving} onPress={discover}>
+          {lanStatus || "Find nearby Macs"}
+        </Button>
+      ) : null}
       <SegmentedControl
         options={modeOptions}
         value={input.mode}

@@ -1,6 +1,6 @@
 import { connect } from "node:net";
 import { type Server, createServer } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createEtTransportFactory, type EtTransportDeps } from "./et-transport";
 import { nodeByteStream } from "./node-byte-stream.testutil";
@@ -138,4 +138,47 @@ describe("createEtTransportFactory", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(t.events).toEqual([{ close: { code: 1000, reason: "connect timeout" } }]);
   });
+});
+
+it("keeps paired LAN identities stable through direct host normalization", async () => {
+  const { lanService } = await import("../lan-address");
+  const { normalizeDirectEndpoint } = await import("@/types/host-connection");
+  const name = "macbook-" + "b".repeat(32);
+  const endpoint = name + ".paseo.invalid:443";
+  expect(lanService(normalizeDirectEndpoint(endpoint))).toBe(name);
+  expect(lanService(endpoint + ".example.com")).toBeNull();
+  expect(lanService("mac.paseo.invalid:443")).toBeNull();
+  expect(lanService("mac.local:7767")).toBeNull();
+});
+
+it("only saves the LAN token to Keychain after the phone confirms the matching code", async () => {
+  const pin = "a".repeat(32);
+  const name = "studio-" + pin;
+  const token = "psk_" + "b".repeat(48);
+  const bridge = {
+    browseLan: async () => [name, "bogus"],
+    openLan: async () => ({ id: 1, code: "1234ABCD" }),
+    secretSet: vi.fn(),
+    close: vi.fn(),
+    read: async () => new TextEncoder().encode(token + "\n"),
+    write: vi.fn(),
+  };
+  vi.doMock("../adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+  vi.doMock("expo-modules-core", () => ({ requireOptionalNativeModule: () => bridge }));
+  try {
+    const { nearbyMacs, pairMac } = await import("../lan");
+    expect(await nearbyMacs()).toEqual([name]);
+    const display = vi.fn();
+    await expect(pairMac(name, display, async () => false)).rejects.toThrow("cancelled");
+    expect(bridge.secretSet).not.toHaveBeenCalled();
+    expect(display).toHaveBeenCalledWith("1234ABCD");
+    expect(await pairMac(name, display, async (code) => code === "1234ABCD")).toBe(
+      name + ".paseo.invalid:443",
+    );
+    expect(bridge.secretSet).toHaveBeenCalledWith("lan." + pin, token);
+    expect(bridge.close).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.doUnmock("expo-modules-core");
+    vi.doUnmock("../adapter-build");
+  }
 });

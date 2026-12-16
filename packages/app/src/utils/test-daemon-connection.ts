@@ -1,3 +1,5 @@
+import { lanService } from "@/rust-host/lan-address";
+import { lanClientConfig } from "@/rust-host/lan";
 import {
   DaemonClient,
   createHelloRejectedError,
@@ -180,6 +182,15 @@ function optionalClientConfig(options: {
   };
 }
 
+function directClientConfig(connection: Extract<HostConnection, { type: "directTcp" }>) {
+  return (
+    lanClientConfig(connection.endpoint) ?? {
+      ...rustDesktopClientConfig(connection),
+      url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
+    }
+  );
+}
+
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
@@ -242,11 +253,7 @@ export async function buildClientConfig(
   }
 
   if (connection.type === "directTcp") {
-    return {
-      ...base,
-      ...rustDesktopClientConfig(connection),
-      url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
-    };
+    return { ...base, ...directClientConfig(connection) };
   }
 
   if (connection.type === "et") {
@@ -373,6 +380,7 @@ interface ProbeOptions {
 
 function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {
   if (options?.timeoutMs) return options.timeoutMs;
+  if (connection.type === "directTcp" && lanService(connection.endpoint)) return 15_000;
   if (connection.type === "relay") return 10_000;
   if (isRemoteHostConnection(connection)) return 15_000;
   // SSH bootstrap, ET session and, on first use, `paseo token issue` over SSH.

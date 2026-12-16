@@ -781,3 +781,27 @@ export function createRustDaemonCommandHandlers(): Record<string, DesktopCommand
     uninstall_cli: () => ({ installed: false }),
   };
 }
+
+export const lanDaemon = {
+  async port() {
+    const listen = primaryListen((await cliStatus(resolveRustDaemonHome())).listen);
+    const match = /^(?:127\.0\.0\.1|localhost):(\d+)$/.exec(listen ?? "");
+    if (!match) throw new Error("LAN pairing requires a loopback daemon");
+    return Number(match[1]);
+  },
+  async issue(name: string) {
+    const result = await runCliJson(resolveRustDaemonHome(), ["token", "issue", "--name", name]);
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("token" in result) ||
+      typeof result.token !== "string" ||
+      !/^psk_[a-f0-9]{48}$/.test(result.token)
+    )
+      throw new Error("Could not issue device token");
+    return result.token;
+  },
+  async revoke(name: string) {
+    await runCliJson(resolveRustDaemonHome(), ["token", "revoke", name]);
+  },
+};

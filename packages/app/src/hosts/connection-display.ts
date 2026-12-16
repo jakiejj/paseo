@@ -1,3 +1,4 @@
+import { lanService } from "@/rust-host/lan-address";
 import type { ActiveConnection } from "@/runtime/host-runtime";
 import type { HostConnection } from "@/types/host-connection";
 
@@ -19,6 +20,8 @@ export interface HostConnectionDisplay {
 // Standard secure/plain web ports carry no information in the host display, so
 // "relay.paseo.sh:443" reads as "relay.paseo.sh" while "127.0.0.1:6767" is kept.
 export function formatConnectionEndpoint(endpoint: string): string {
+  const lan = lanService(endpoint);
+  if (lan) return lan.slice(0, -33) + " · LAN";
   return endpoint.replace(/:(?:443|80)$/, "");
 }
 

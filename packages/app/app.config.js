@@ -200,6 +200,13 @@ module.exports = ({ config } = {}) => {
         appVariant === "rust" ? "./assets/images/rs/Paseo-rs.icon" : "./assets/images/Paseo.icon",
       supportsTablet: true,
       infoPlist: {
+        ...(appVariant === "rust"
+          ? {
+              NSBonjourServices: ["_paseo-rs._tcp"],
+              NSLocalNetworkUsageDescription:
+                "Discover and connect to nearby Macs running Paseo RS.",
+            }
+          : {}),
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
         ITSAppUsesNonExemptEncryption: false,
       },

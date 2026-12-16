@@ -7,6 +7,7 @@ interface ShowContextMenuInput {
 }
 
 interface ApplicationMenuOptions {
+  onLan?: () => void;
   onNewWindow: () => void;
 }
 
@@ -78,6 +79,7 @@ function buildApplicationMenuTemplate(
             label: app.name,
             submenu: [
               { role: "about" as const },
+              ...(options.onLan ? [{ label: "LAN & Trusted Devices…", click: options.onLan }] : []),
               { type: "separator" as const },
               { role: "services" as const },
               { type: "separator" as const },

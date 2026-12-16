@@ -1,3 +1,4 @@
+import { lanClientConfig } from "@/rust-host/lan";
 import { i18n } from "@/i18n/i18next";
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -815,6 +816,10 @@ function createDefaultDeps(
           transportFactory: createEtClientTransportFactory(connection.address),
           connectTimeoutMs: ET_CONNECT_TIMEOUT_MS,
         });
+      }
+      if (connection.type === "directTcp") {
+        const lan = lanClientConfig(connection.endpoint);
+        if (lan) return new DaemonClient({ ...base, ...lan });
       }
       return new DaemonClient({
         ...base,

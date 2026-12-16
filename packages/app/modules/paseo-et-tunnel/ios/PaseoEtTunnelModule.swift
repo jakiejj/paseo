@@ -54,6 +54,15 @@ public class PaseoEtTunnelModule: Module, @unchecked Sendable {
       return ["seed": key.rawRepresentation, "publicKey": key.publicKey.rawRepresentation]
     }
 
+    AsyncFunction("browseLan") { () async throws -> [String] in
+      try await LanStream.browse()
+    }
+    AsyncFunction("openLan") { (name: String) async throws -> [String: Any] in
+      let stream = try await LanStream.open(name)
+      let code = try stream.code()
+      return ["id": self.streams.add(stream), "code": code]
+    }
+
     AsyncFunction("openTcp") { (host: String, port: Int, timeoutMs: Int) async throws -> Int in
       let stream = try await TcpByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
       return self.streams.add(stream)

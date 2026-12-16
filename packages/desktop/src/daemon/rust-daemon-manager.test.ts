@@ -316,3 +316,102 @@ describe.skipIf(!existsSync(binary) || !hasFlock)("rust daemon manager with a st
     }
   }, 60_000);
 });
+
+describe("RS LAN pairing", () => {
+  it("accepts only peers on a directly attached Mac LAN", async () => {
+    const { onLan } = await import("../features/lan.js");
+    const entry = {
+      address: "192.168.5.8",
+      family: "IPv4" as const,
+      netmask: "255.255.255.0",
+      internal: false,
+      mac: "",
+      cidr: "192.168.5.8/24",
+    };
+    expect(onLan(entry.address, "192.168.5.9", { en0: [entry] })).toBe(true);
+    expect(onLan(entry.address, "192.168.6.9", { en0: [entry] })).toBe(false);
+    expect(onLan(entry.address, "192.168.5.9", { utun1: [entry] })).toBe(false);
+    expect(onLan("127.0.0.1", "127.0.0.1", { en0: [entry] })).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "binds approval to TLS and rejects unpaired or revoked devices",
+    async () => {
+      const { LanGateway } = await import("../features/lan.js");
+      const tls = await import("node:tls");
+      const dir = mkdtempSync(path.join(os.tmpdir(), "lan-"));
+      const target = net.createServer((socket) => socket.pipe(socket));
+      await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+      let port = 0;
+      let approve = false;
+      const token = "psk_" + "a".repeat(48);
+      const issue = vi.fn(async () => token);
+      const revoke = vi.fn(async () => {});
+      let code = "";
+      const actions = {
+        approve: async (c: string) => {
+          code = c;
+          return approve;
+        },
+        issue,
+        revoke,
+        port: async () => (target.address() as net.AddressInfo).port,
+        failure: () => {
+          throw new Error("gateway failed");
+        },
+      };
+      const network = {
+        host: "127.0.0.1",
+        accept: () => true,
+        advertise: (_name: string, p: number) => {
+          port = p;
+          return () => {};
+        },
+      };
+      let gateway = new LanGateway(dir, actions, network);
+      let expected = "";
+      const request = (line: string) =>
+        new Promise<string>((resolve, reject) => {
+          const socket = tls.connect({ host: "127.0.0.1", port, rejectUnauthorized: false }, () => {
+            expected = socket
+              .exportKeyingMaterial(4, "EXPORTER-Paseo-LAN-v1", Buffer.alloc(0))
+              .toString("hex")
+              .toUpperCase();
+            socket.write(line + "\n");
+          });
+          socket.once("error", reject);
+          socket.once("data", (bytes) => {
+            resolve(bytes.toString());
+            socket.destroy();
+          });
+          socket.once("close", () => resolve(""));
+        });
+      try {
+        await gateway.start();
+        expect(await request("PAIR")).toBe("");
+        expect(code).toBe("");
+        await gateway.start(true);
+        expect(await request("PAIR")).toBe("");
+        expect(issue).not.toHaveBeenCalled();
+        approve = true;
+        expect(await request("PAIR")).toBe(token + "\n");
+        expect(code).toBe(expected);
+        expect(await request("PAIR")).toBe("");
+        expect(issue).toHaveBeenCalledTimes(1);
+        expect(readFileSync(path.join(dir, "devices.json"), "utf8")).not.toContain(token);
+        gateway.stop();
+        gateway = new LanGateway(dir, actions, network);
+        await gateway.start();
+        expect(await request("OPEN psk_00")).toBe("");
+        expect(await request("OPEN " + token)).toBe("OK\n");
+        await gateway.revoke(gateway.devices[0].name);
+        expect(revoke).toHaveBeenCalledOnce();
+        expect(await request("OPEN " + token)).toBe("");
+      } finally {
+        gateway.stop(true);
+        target.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
