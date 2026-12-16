@@ -539,3 +539,57 @@ async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn nested_checkout_blocks_archive_before_any_workspace_is_stopped() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (project, main) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id":project,"branch":"nested"}),
+        )
+        .await?;
+    let params = json!({"id":w["id"]});
+    let root = PathBuf::from(w["path"].as_str().expect("workspace path"));
+    let child = root.join(".claude/worktrees/agent-x");
+    std::fs::create_dir_all(&child)?;
+    std::fs::write(child.join(".git"), "gitdir: /missing/worktrees/agent-x\n")?;
+    std::fs::write(child.join("draft"), "unique")?;
+    for (method, p) in [
+        ("workspace.archive", params.clone()),
+        ("project.remove", json!({"id":project})),
+    ] {
+        let error = e
+            .call(method, p)
+            .await
+            .expect_err("must keep the nested checkout");
+        assert!(
+            error.message.contains(".claude/worktrees/agent-x"),
+            "{error:?}"
+        );
+        for id in [json!(main), w["id"].clone()] {
+            assert_eq!(
+                e.call("workspace.get", json!({"id":id})).await?["archived"],
+                false
+            );
+        }
+        assert_eq!(std::fs::read_to_string(child.join("draft"))?, "unique");
+    }
+    std::fs::remove_file(child.join(".git"))?;
+    std::fs::create_dir_all(root.join("other/.git"))?;
+    std::fs::create_dir_all(root.join("third/.jj"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&root, root.join("loop"))?;
+    let report = e.call("workspace.nested", params.clone()).await?;
+    assert_eq!(
+        report["paths"],
+        json!([".claude/worktrees/agent-x", "other", "third"])
+    );
+    for dir in [child, root.join("other"), root.join("third")] {
+        std::fs::remove_dir_all(dir)?;
+    }
+    e.call("workspace.archive", params).await?;
+    assert!(!root.exists());
+    Ok(())
+}

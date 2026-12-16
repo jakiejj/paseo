@@ -9,7 +9,15 @@ From the project root, run `paseo-build list` and read the matching recipe in
 `paseo.json`. Use the project's test scope and approval rules. If the helper is
 unavailable, follow the project's documented commands and serialize heavy jobs.
 
-- When parallel work is requested, split ownership by files or packages. Give each
+- For parallel work, share the current workspace by default and split ownership
+  by files or packages. If edits need isolation, use a Paseo-managed workspace.
+  Avoid Claude's `isolation: "worktree"`, `EnterWorktree` and direct
+  `git worktree add`. Use the same host build pool in either case.
+- Before cleaning up an authorized temporary workspace, verify the work landed,
+  check for active agents, terminals and local edits, and run
+  `paseo workspace nested <id>`. Leave any nested checkout for review, even if
+  Git cannot read it. Archive through Paseo only after these checks pass.
+- Give each
   agent a focused check. Keep editing, reviewing and running small independent
   tests while larger checks queue. Name one owner for integrated verification.
 - Submit `paseo-build run <recipe>` as soon as the relevant edits are ready.

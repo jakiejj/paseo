@@ -249,6 +249,8 @@ enum WorkspaceCmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// List nested checkouts inside a workspace, including orphaned Claude worktrees.
+    Nested { id: String },
     /// Archive a workspace: its agents and terminals stop; a daemon-made one is
     /// forgotten by jj (its changes stay) and its directory removed.
     Archive { id: String },
@@ -1745,6 +1747,10 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             WorkspaceCmd::CacheRules { project } => {
                 let p = json!({ "project_id": project });
                 api.show(View::CacheRules, "workspace.cache_rules", p)
+                    .await?
+            }
+            WorkspaceCmd::Nested { id } => {
+                api.show(View::Json, "workspace.nested", json!({ "id": id }))
                     .await?
             }
             WorkspaceCmd::Archive { id } => {

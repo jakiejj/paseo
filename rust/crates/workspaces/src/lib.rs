@@ -7,6 +7,7 @@ mod entries;
 mod fileops;
 mod files;
 mod git;
+mod nested;
 pub mod populate;
 mod reconcile;
 mod remote;
@@ -911,6 +912,7 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     if before.archived && !leftover {
         return Ok(before);
     }
+    nested::guard(&before).await?;
     let w = if before.archived {
         before
     } else {
@@ -955,6 +957,8 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
             if dir.exists() {
                 run_teardown(ctx, &project, &w.id, &dir).await;
             }
+            // Agents or teardown may have created a checkout during shutdown.
+            nested::guard(&w).await?;
             remove_added(ctx, &project, &w, &dir).await?;
         }
     }
@@ -1784,7 +1788,12 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             let project = store::project(&req.ctx, &p.id).await?;
             tracing::info!(project_id = %p.id, path = %project.path, "project remove started");
             let res = async {
-                for w in store::workspaces(&req.ctx, Some(p.id.clone()), None).await? {
+                let workspaces = store::workspaces(&req.ctx, Some(p.id.clone()), None).await?;
+                // Check the entire project before stopping even the first workspace.
+                for w in &workspaces {
+                    nested::guard(w).await?;
+                }
+                for w in workspaces {
                     archive_workspace(&req.ctx, &w.id).await?;
                 }
                 store::remove_project(&req.ctx, &p.id).await
@@ -1854,6 +1863,16 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from",
         ),
         |req, p: caches::RulesParams| async move { cache_rules(&req.ctx, p).await },
+    );
+    reg.method(
+        "workspace.nested",
+        MethodOpts::client(
+            "List nested checkouts that would be lost if the workspace directory were removed",
+        ),
+        |req, p: IdParams| async move {
+            let w = ws_for(&req.ctx, &req.caller, &p.id).await?;
+            nested::inspect(&w).await
+        },
     );
     reg.method(
         "workspace.archive",
