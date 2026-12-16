@@ -6,6 +6,7 @@
   "scripts": {
     "start": "npm run start:expo",
     "start:expo": "cross-env APP_VARIANT=development expo start",
+    "dev:web:rs": "cross-env APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 expo start --web --localhost --port 8091",
     "reset-project": "node ./scripts/reset-project.js",
     "eas-build-post-install": "npm --prefix ../.. run build:app-deps",
     "android": "npm run dev:android",

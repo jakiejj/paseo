@@ -29,6 +29,10 @@ the titlebar row. Production builds leave the variable unset and show no label.
 
 `npm run dev` is only a shorthand for `npm run dev:server`. Keep `127.0.0.1:6767` for the packaged app and production-style `~/.paseo` state.
 
+On macOS, double-click [Launch Paseo RS.command](../Launch%20Paseo%20RS.command) from Finder. With Node.js and Paseo RS installed, it prepares missing workspace dependencies, allows the Expo origin on the local RS daemon, and opens a signed-in browser at `http://localhost:8091`. Setup restarts the daemon on port `7767` only when it needs to apply the origin.
+
+If the daemon already allows the Expo origin, you can also run `npm run dev:app:rs` from the repo root. Both launchers reuse a running workspace Expo server and preserve Metro's cache. Set `PASEO_RS_BIN` to use a specific Rust CLI, or `BROWSER=none` for a server-only launch. See the [Rust adapter setup](../rust/app-adapter/README.md#point-the-app-at-the-adapter).
+
 ## Experimental GPUI client
 
 The opt-in [GPUI target](../packages/app/gpui/README.md) runs the existing React
