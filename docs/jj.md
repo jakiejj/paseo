@@ -313,6 +313,8 @@ Replaces the Checkpoints sheet, from the same workspace menu row, now called "Hi
 
 For agents in jj projects, the daemon puts `$PASEO_RS_HOME/shims` first on the adapter's `PATH` (`agents/src/acp.rs:184`). The directory holds `jj` and `git`, both links to the daemon binary, which dispatches on `argv[0]`. The launch env also carries `PASEO_JJ_AGENT=<agent id>` and `PASEO_JJ_REAL=<path to jj>`. The real jj and git paths are resolved at daemon start from `PATH` minus every Paseo shim directory, any home's: a directory whose `jj` and `git` link to one binary (`jj/src/version.rs`, `is_shim_dir`). A daemon started from an agent's shell (a preflight or dev daemon, `daemon run`, or `daemon install`, which writes the shell's `PATH` into the service) has shims on its `PATH`. Its jj writes would otherwise run through a shim that waits for the working-copy lock the daemon already holds, and its pushes through the git shim, which refuses writes.
 
+A login profile can move Homebrew ahead of the shims before a provider snapshots its shell. For jj agents on Unix, Paseo wraps zsh startup and noninteractive Bash's `BASH_ENV` inside the daemon home. The wrappers source the user's files before restoring PATH precedence. Personal dotfiles stay untouched. If a provider replaces PATH afterward, invoke `"$PASEO_AGENT_SHIMS/jj"` or `"$PASEO_AGENT_SHIMS/git"` explicitly. Existing provider processes need a new connection to inherit the launch environment.
+
 The `jj` shim:
 
 1. Find the workspace root (nearest `.jj`).

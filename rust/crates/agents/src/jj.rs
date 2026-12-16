@@ -4,6 +4,9 @@
 //!
 //! Provider-agnostic: every adapter gets the same env and the same text.
 
+#[cfg(unix)]
+mod shell;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,6 +26,8 @@ working-copy change (@); jj records it the next time any jj command runs. Change
 change id (like kpqxywon) that stays the same when the change is rewritten. Use change ids
 rather than commit hashes.
 
+- If shell startup shadows the shims, use `"$PASEO_AGENT_SHIMS/jj"` and
+  `"$PASEO_AGENT_SHIMS/git"` directly. Never bypass a missing team command.
 - Prefer this checkout for collaborating agents. Use separate jj workspaces for incompatible work.
 - Use the Paseo shim's `jj team status` to see claims, saved snapshots and verification.
   Before editing, run `jj team claim <paths>`. Coordinate overlaps and run `jj team release`
@@ -141,6 +146,14 @@ impl JjAgents {
         // `exists` follows the link: one to a binary that's gone counts as missing.
         if self.shims.join(shim).exists() {
             prepend_path(env, &self.shims);
+            env.insert(
+                "PASEO_AGENT_SHIMS".into(),
+                self.shims.to_string_lossy().into_owned(),
+            );
+            #[cfg(unix)]
+            if let Err(e) = shell::configure(env, &self.shims) {
+                tracing::warn!(agent_id, "could not install agent shell startup files: {e}");
+            }
         } else {
             // Without the shims the agent's jj runs unlocked, as the user,
             // and may run the commands Paseo owns (`jj workspace forget`).
