@@ -1,4 +1,5 @@
 import { lanClientConfig } from "@/rust-host/lan";
+import { DEFAULT_DAEMON_PORT } from "@/hosts/daemon-port";
 import { i18n } from "@/i18n/i18next";
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -2152,7 +2153,7 @@ export class HostRuntimeController {
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
 const hostPasswordKey = (serverId: string) => `paseo:host-password:${serverId}`;
-const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
+const LOCALHOST_FALLBACK_ENDPOINT = `localhost:${DEFAULT_DAEMON_PORT}`;
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
 const E2E_STORAGE_KEY = "@paseo:e2e";

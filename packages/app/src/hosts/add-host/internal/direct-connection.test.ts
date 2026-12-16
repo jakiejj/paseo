@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canSwitchToForm,
   commitHost,
@@ -49,6 +49,26 @@ function uri(text: string): DirectConnectionInput {
 }
 
 describe("opening Direct connection", () => {
+  it("uses the Rust port for new connections and preserves explicit ports", async () => {
+    vi.resetModules();
+    vi.doMock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+    try {
+      const direct = await import("./direct-connection");
+      const initial = direct.openDirectConnection();
+      expect(initial.port).toBe("7767");
+      expect(direct.switchMode(uri("tcp://m1.local"), "form")).toMatchObject({ port: "7767" });
+      expect(direct.resolveConnection({ ...initial, host: "m1.local" }, LABELS)).toMatchObject({
+        endpoint: "m1.local:7767",
+      });
+      expect(direct.pasteDirectConnection(initial, "m1.local:6767")).toMatchObject({
+        port: "6767",
+      });
+    } finally {
+      vi.doUnmock("@/rust-host/adapter-build");
+      vi.resetModules();
+    }
+  });
+
   it("opens as an empty form on the default port", () => {
     expect(openDirectConnection()).toEqual({
       mode: "form",

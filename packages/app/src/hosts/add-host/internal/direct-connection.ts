@@ -1,3 +1,4 @@
+import { DEFAULT_DAEMON_PORT } from "@/hosts/daemon-port";
 import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
@@ -42,10 +43,8 @@ export type ResolvedDirectConnection =
   | { kind: "direct"; uri: string; endpoint: string; useTls: boolean; password?: string }
   | { kind: "relay"; link: string; password?: string };
 
-const DEFAULT_PORT = "6767";
-
 export function openDirectConnection(): DirectConnectionForm {
-  return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
+  return { mode: "form", host: "", port: DEFAULT_DAEMON_PORT, useTls: false, password: "" };
 }
 
 /** Converts the input to the other mode. A pairing link stays a URI; see `canSwitchToForm`. */
@@ -276,7 +275,7 @@ function uriToForm(uri: string): DirectConnectionForm {
   const port =
     (address.port && address.port.length > 0 ? address.port : null) ??
     defaultPortForDirectScheme(address.scheme) ??
-    DEFAULT_PORT;
+    DEFAULT_DAEMON_PORT;
   return {
     mode: "form",
     host: address.host,

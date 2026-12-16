@@ -1,4 +1,5 @@
 import { hasLan, nearbyMacs, pairMac } from "@/rust-host/lan";
+import { DEFAULT_DAEMON_PORT } from "@/hosts/daemon-port";
 import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -782,7 +783,7 @@ function DirectFormFields({
               onSelectionChange={handlePortSelectionChange}
               onFocus={fieldEvents.onFocus}
               onBlur={fieldEvents.onBlur}
-              placeholder="6767"
+              placeholder={DEFAULT_DAEMON_PORT}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="number-pad"
@@ -876,7 +877,7 @@ function DirectUriFields({
           onFocus={fieldEvents.onFocus}
           onBlur={fieldEvents.onBlur}
           autoFocus={fieldEvents.autoFocus}
-          placeholder="tcp://localhost:6767?ssl=true"
+          placeholder={`tcp://localhost:${DEFAULT_DAEMON_PORT}?ssl=true`}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
