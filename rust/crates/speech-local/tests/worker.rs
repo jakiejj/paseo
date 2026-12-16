@@ -12,6 +12,7 @@ use paseo_speech_local::{InstallState, LocalSpeech, ModelLibrary, WorkerCommand,
 fn worker() -> WorkerCommand {
     WorkerCommand {
         program: PathBuf::from(env!("CARGO_BIN_EXE_paseo-speech-worker")),
+        installed: None,
         args: Vec::new(),
     }
 }
@@ -83,6 +84,27 @@ async fn a_spoken_sentence_round_trips() -> anyhow::Result<()> {
     // Silence transcribes to nothing without loading anything.
     let quiet = speech.transcribe(stt, &[0i16; 16_000]).await?;
     assert_eq!(quiet.text, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_detection_survives_moving_the_candidate_before_first_use() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let staged = dir.path().join("candidate");
+    let installed = dir.path().join("installed");
+    std::fs::copy(worker().program, &staged)?;
+    let library = ModelLibrary::new(dir.path().to_owned(), reqwest::Client::new());
+    let speech = LocalSpeech::new(
+        library,
+        WorkerCommand {
+            program: staged.clone(),
+            installed: Some(installed.clone()),
+            args: Vec::new(),
+        },
+    );
+    std::fs::rename(staged, installed)?;
+    let vad = speech.vad_session().await?;
+    assert!(vad.push(&[0i16; 16_000]).await?.is_empty());
     Ok(())
 }
 

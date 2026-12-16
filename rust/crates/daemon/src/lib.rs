@@ -304,6 +304,10 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     // probes its holder before it drains.
     update::init(ctx, &mut reg);
     if let Some(installed) = &process.exe {
+        if let Some(worker) = paseo_speech_local::WorkerCommand::for_daemon(Some(installed.clone()))
+        {
+            ctx.services.put(std::sync::Arc::new(worker));
+        }
         let mut settings = paseo_terminals::HolderSettings::default();
         if let paseo_terminals::Launch::Exe {
             installed: path, ..

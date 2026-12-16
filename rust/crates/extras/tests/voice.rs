@@ -638,6 +638,7 @@ async fn local_host(archives: &str) -> anyhow::Result<(tempfile::TempDir, Ctx, A
     );
     let worker = paseo_speech_local::WorkerCommand {
         program: "/nonexistent/paseo-speech-worker".into(),
+        installed: None,
         args: Vec::new(),
     };
     let local = paseo_plugins::builtin::speech::local::LocalEngine::new(
@@ -868,6 +869,7 @@ async fn voice_mode_on_local_models() -> anyhow::Result<()> {
         library,
         paseo_speech_local::WorkerCommand {
             program: worker.into(),
+            installed: None,
             args: Vec::new(),
         },
     );

@@ -23,21 +23,29 @@ use crate::protocol::{Op, Request, Response};
 #[derive(Debug, Clone)]
 pub struct WorkerCommand {
     pub program: PathBuf,
+    /// A successful daemon upgrade moves the running binary here.
+    pub installed: Option<PathBuf>,
     pub args: Vec<OsString>,
 }
 
 impl WorkerCommand {
     /// `$PASEO_SPEECH_WORKER` when set, else this executable's `speech-worker` subcommand.
     pub fn from_env() -> Option<Self> {
+        Self::for_daemon(None)
+    }
+
+    pub fn for_daemon(installed: Option<PathBuf>) -> Option<Self> {
         if let Some(p) = std::env::var_os("PASEO_SPEECH_WORKER").filter(|p| !p.is_empty()) {
             return Some(Self {
                 program: p.into(),
+                installed: None,
                 args: Vec::new(),
             });
         }
-        let exe = std::env::current_exe().ok()?;
+        let exe = std::env::current_exe().ok().or_else(|| installed.clone())?;
         Some(Self {
             program: exe,
+            installed,
             args: vec!["speech-worker".into()],
         })
     }
@@ -73,18 +81,31 @@ impl WorkerClient {
     }
 
     fn spawn(&self) -> anyhow::Result<Running> {
-        let mut child = Command::new(&self.command.program)
-            .args(&self.command.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
+        let start = |program: &std::path::Path| {
+            Command::new(program)
+                .args(&self.command.args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true)
+                .spawn()
+        };
+        // Prefer the candidate during trial. Retry at the install path only
+        // after the move, including a move racing the first spawn.
+        let mut program = &self.command.program;
+        let mut child = start(program)
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && let Some(installed) = &self.command.installed
+                    && installed != program
+                {
+                    program = installed;
+                    return start(program);
+                }
+                Err(e)
+            })
             .map_err(|e| {
-                anyhow::anyhow!(
-                    "speech worker {} failed to start: {e}",
-                    self.command.program.display()
-                )
+                anyhow::anyhow!("speech worker {} failed to start: {e}", program.display())
             })?;
         let mut stdin = child
             .stdin
@@ -128,7 +149,7 @@ impl WorkerClient {
             }
             tracing::warn!("speech worker exited");
         });
-        tracing::info!(program = %self.command.program.display(), "speech worker started");
+        tracing::info!(program = %program.display(), "speech worker started");
         Ok(Running {
             lines,
             pending,

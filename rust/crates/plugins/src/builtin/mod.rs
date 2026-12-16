@@ -10,11 +10,14 @@ pub mod codex_usage;
 pub mod speech;
 
 /// The built-ins; `home` is the daemon's home, where the speech plugin keeps its models.
-pub fn all(home: &std::path::Path) -> Vec<Arc<dyn Plugin>> {
+pub fn all(
+    home: &std::path::Path,
+    worker: Option<paseo_speech_local::WorkerCommand>,
+) -> Vec<Arc<dyn Plugin>> {
     vec![
         claude_usage::plugin(),
         codex_usage::plugin(),
         antigravity::plugin(),
-        speech::plugin(speech::models_dir(home), None),
+        speech::plugin(speech::models_dir(home), worker),
     ]
 }

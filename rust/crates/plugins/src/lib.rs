@@ -35,7 +35,13 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     init_with(
         ctx,
         reg,
-        builtin::all(&ctx.config.home),
+        builtin::all(
+            &ctx.config.home,
+            ctx.services
+                .get::<paseo_speech_local::WorkerCommand>()
+                .as_deref()
+                .cloned(),
+        ),
         external::Timeouts::default(),
     )
 }
