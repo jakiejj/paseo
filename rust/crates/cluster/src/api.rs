@@ -358,6 +358,7 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             address: p.address.map(|a| ws_url(&a)),
         });
         cmds.push(ClusterCmd::AddLink {
+            dial_address: None,
             a: c.me().into(),
             b: p.host_id,
         });
@@ -579,7 +580,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 let secret = c
                     .link_secret()
                     .ok_or_else(|| ApiError::internal("this host has no link token"))?;
-                let client = dial(&c.ctx.config.home, &ws_url(&p.address), &secret).await?;
+                let address = ws_url(&p.address);
+                let client = dial(&c.ctx.config.home, &address, &secret).await?;
                 let peer = client.welcome.host.clone();
                 if peer == c.me() {
                     return Err(ApiError::bad_request("that address is this host"));
@@ -592,6 +594,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 let key = link_key(c.me(), &peer);
                 c.log
                     .propose(ClusterCmd::AddLink {
+                        dial_address: Some(address),
                         a: c.me().into(),
                         b: peer.clone(),
                     })

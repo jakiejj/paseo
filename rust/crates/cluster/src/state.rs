@@ -86,6 +86,8 @@ pub enum ClusterCmd {
         host_id: String,
     },
     AddLink {
+        /// Only the initiating daemon can use this route. Never replicate it.
+        dial_address: Option<String>,
         a: String,
         b: String,
     },
@@ -164,10 +166,10 @@ impl ClusterCmd {
                     });
                 entry(member_key(&host_id), value, true)
             }
-            ClusterCmd::AddLink { a, b } | ClusterCmd::RemoveLink { a, b } if a == b => {
+            ClusterCmd::AddLink { a, b, .. } | ClusterCmd::RemoveLink { a, b } if a == b => {
                 return Err("a host cannot link to itself".into());
             }
-            ClusterCmd::AddLink { a, b } => {
+            ClusterCmd::AddLink { a, b, .. } => {
                 let (x, y) = sorted(&a, &b);
                 entry(
                     link_key(x, y),
@@ -235,6 +237,7 @@ pub struct LinkInfo {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClusterState {
     entries: BTreeMap<String, Entry>,
+    pub(crate) local_dials: BTreeMap<String, String>,
 }
 
 impl ClusterState {
@@ -250,6 +253,9 @@ impl ClusterState {
             },
         };
         if wins {
+            if e.removed {
+                self.local_dials.remove(&e.key);
+            }
             self.entries.insert(e.key.clone(), e);
         }
         wins
@@ -647,6 +653,7 @@ mod tests {
                 }
             } else {
                 ClusterCmd::AddLink {
+                    dial_address: None,
                     a: "b".into(),
                     b: "a".into(),
                 }
@@ -732,6 +739,7 @@ mod tests {
             apply(
                 &mut s,
                 ClusterCmd::AddLink {
+                    dial_address: None,
                     a: x.into(),
                     b: y.into(),
                 },
@@ -776,6 +784,7 @@ mod tests {
         assert!(!r.contains_key("d"));
         assert!(
             ClusterCmd::AddLink {
+                dial_address: None,
                 a: "a".into(),
                 b: "a".into()
             }

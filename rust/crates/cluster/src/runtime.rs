@@ -927,14 +927,18 @@ impl Cluster {
     }
 
     /// Start or stop outbound link tasks for live neighbours with addresses,
-    /// and drop reverse halves of former neighbours. A neighbour without an
-    /// address is never dialed: it dials in.
+    /// and drop reverse halves of former neighbours. An explicit local route
+    /// can reach a peer even when it advertises no address to the cluster.
     fn reconcile(self: &Arc<Self>, state: &ClusterState) {
         let neighbours = self.linkable(state);
         let desired: HashMap<String, String> = neighbours
             .iter()
             .filter_map(|peer| {
-                let addr = state.member(peer)?.address?;
+                let addr = state
+                    .local_dials
+                    .get(&crate::state::link_key(self.me(), peer))
+                    .cloned()
+                    .or_else(|| state.member(peer)?.address)?;
                 Some((peer.clone(), ws_url(&addr)))
             })
             .collect();

@@ -406,6 +406,8 @@ paseo hosts                                  # members, reachability, hops, erro
 paseo --host B ls                            # any command, run on B
 ```
 
+The host running `cluster link` remembers the verified address across restarts. Use an address reachable from that host, even if the peer advertises loopback to the cluster. Other members keep their own routes. Run `cluster link` again to change the address or unlink to forget it.
+
 Remove a member with `paseo cluster remove <host id>`. Removal is permanent, so the host cannot rejoin with its old id. Drop a single link with `paseo cluster unlink <host id> [--peer <host id>]`. `paseo cluster join --address` reaches the inviting host by another route, and `--self-address` sets the address the cluster dials for this host (`none` for a host nobody can dial). `paseo cluster leave [--force]` asks a neighbour to remove this host, then forgets the cluster here; client tokens it already has keep working. The last member leaves without asking anyone, and `--force` leaves even when no member answers. A host that left is removed like any other, so it cannot rejoin that cluster with its old id.
 
 **Linking over ET.** Advertise an `et://` address and members dial it over Eternal Terminal, as the CLI does. Each host advertises the address its neighbours SSH to:

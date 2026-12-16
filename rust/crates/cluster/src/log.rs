@@ -69,6 +69,16 @@ pub struct Flood {
     pub from: Option<String>,
 }
 
+// Keep the address in the same SQLite row as the link. Older builds read
+// the flattened Entry and ignore the extra field. Only Entry goes on the wire.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct StoredEntry {
+    #[serde(flatten)]
+    entry: Entry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_dial: Option<String>,
+}
+
 struct Inner {
     state: ClusterState,
     last_at: i64,
@@ -99,9 +109,12 @@ impl LwwLog {
             let rows = s.query_map([], |r| r.get::<_, String>(0))?;
             let mut state = ClusterState::default();
             for row in rows {
-                match serde_json::from_str::<Entry>(&row?) {
-                    Ok(e) => {
-                        state.merge(e);
+                match serde_json::from_str::<StoredEntry>(&row?) {
+                    Ok(StoredEntry { entry, local_dial }) => {
+                        if let Some(address) = local_dial {
+                            state.local_dials.insert(entry.key.clone(), address);
+                        }
+                        state.merge(entry);
                     }
                     Err(e) => tracing::warn!("skipping unreadable cluster entry: {e}"),
                 }
@@ -141,7 +154,13 @@ impl LwwLog {
             .call(move |c| {
                 let tx = c.transaction()?;
                 for k in keys {
-                    let cur = lock(&inner).state.get(&k).cloned();
+                    let cur = {
+                        let g = lock(&inner);
+                        g.state.get(&k).map(|entry| StoredEntry {
+                            entry: entry.clone(),
+                            local_dial: g.state.local_dials.get(&k).cloned(),
+                        })
+                    };
                     if let Some(e) = cur {
                         tx.execute(
                             "INSERT OR REPLACE INTO cluster_entries (key, entry) VALUES (?1, ?2)",
@@ -167,11 +186,18 @@ impl ClusterLog for LwwLog {
             for cmd in cmds {
                 // Monotonic per host, so two writes in one millisecond still order.
                 let at = now_ms().max(last_at + 1);
+                let local_dial = match &cmd {
+                    ClusterCmd::AddLink { dial_address, .. } => dial_address.clone(),
+                    _ => None,
+                };
                 let entry = cmd
                     .into_entry(&next, at, &self.host_id)
                     .map_err(ProposeError::Rejected)?;
                 last_at = at;
                 if next.merge(entry.clone()) {
+                    if let Some(address) = local_dial {
+                        next.local_dials.insert(entry.key.clone(), address);
+                    }
                     changed.push(entry);
                 }
             }

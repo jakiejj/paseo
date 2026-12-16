@@ -380,6 +380,48 @@ async fn chain_routes_replicates_and_tombstones() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn link_remembers_the_verified_local_address_across_restart() -> anyhow::Result<()> {
+    let hub = host("hub").await?;
+    create(&hub).await?;
+    let db = Db::open_in_memory()?;
+    let a = host_db("alpha", db.clone()).await?;
+    let b = host("beta").await?;
+    for h in [&a, &b] {
+        let code = invite(&hub).await?;
+        call(
+            h,
+            "cluster.join",
+            json!({"code": code, "self_address": "none"}),
+        )
+        .await?;
+    }
+    eventually("members learned through hub", || all_reachable(&a, 3)).await?;
+    let (a_id, b_id) = (a.id(), b.id());
+    drop(hub);
+    call(&a, "cluster.link", json!({"address": b.url})).await?;
+    eventually("direct path without hub", || reaches(&a, &b_id)).await?;
+    eventually("reverse path without hub", || reaches(&b, &a_id)).await?;
+    assert!(
+        b.cluster()?
+            .log
+            .state()
+            .member(&b_id)
+            .unwrap()
+            .address
+            .is_none()
+    );
+    drop(a);
+    let restarted = host_db("alpha", db).await?;
+    eventually("direct path after restart", || reaches(&restarted, &b_id)).await?;
+    call(&restarted, "cluster.unlink", json!({"host": b_id})).await?;
+    eventually("direct path removed", || async {
+        !reaches(&restarted, &b_id).await
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn link_adds_a_direct_path() -> anyhow::Result<()> {
     let (a, _b, c) = chain().await?;
     let c_id = c.id();
