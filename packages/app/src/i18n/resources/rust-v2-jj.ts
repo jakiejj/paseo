@@ -74,6 +74,7 @@ const en = {
     submitting: "Splitting...",
   },
   commit: {
+    claimedBy: "Claimed by {{agents}}",
     title: "Commit",
     messageLabel: "Message",
     messagePlaceholder: "What this change does",
@@ -160,6 +161,7 @@ const en = {
     },
   },
   actions: {
+    pushTo: "Push to {{bookmark}}",
     commit: "Commit",
     push: "Push",
     pushing: "Pushing...",
@@ -263,6 +265,7 @@ const ar: RustV2JjResources = {
     submitting: "جارٍ التقسيم...",
   },
   commit: {
+    claimedBy: "محجوز بواسطة {{agents}}",
     title: "إيداع",
     messageLabel: "الرسالة",
     messagePlaceholder: "ما الذي يفعله هذا التغيير",
@@ -348,6 +351,7 @@ const ar: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "الدفع إلى {{bookmark}}",
     commit: "إيداع",
     push: "Push",
     pushing: "جارٍ Push...",
@@ -451,6 +455,7 @@ const es: RustV2JjResources = {
     submitting: "Dividiendo...",
   },
   commit: {
+    claimedBy: "Reclamado por {{agents}}",
     title: "Confirmar",
     messageLabel: "Mensaje",
     messagePlaceholder: "Qué hace este cambio",
@@ -537,6 +542,7 @@ const es: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "Enviar a {{bookmark}}",
     commit: "Confirmar",
     push: "Push",
     pushing: "Enviando...",
@@ -641,6 +647,7 @@ const fr: RustV2JjResources = {
     submitting: "Scission...",
   },
   commit: {
+    claimedBy: "Réservé par {{agents}}",
     title: "Valider",
     messageLabel: "Message",
     messagePlaceholder: "Ce que fait ce changement",
@@ -727,6 +734,7 @@ const fr: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "Pousser vers {{bookmark}}",
     commit: "Valider",
     push: "Push",
     pushing: "Envoi...",
@@ -830,6 +838,7 @@ const ja: RustV2JjResources = {
     submitting: "分割中...",
   },
   commit: {
+    claimedBy: "{{agents}} が作業中",
     title: "コミット",
     messageLabel: "メッセージ",
     messagePlaceholder: "この変更の内容",
@@ -916,6 +925,7 @@ const ja: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "{{bookmark}} にプッシュ",
     commit: "コミット",
     push: "Push",
     pushing: "Push 中...",
@@ -1019,6 +1029,7 @@ const ko: RustV2JjResources = {
     submitting: "분할 중...",
   },
   commit: {
+    claimedBy: "{{agents}} 님이 작업 중",
     title: "커밋",
     messageLabel: "메시지",
     messagePlaceholder: "이 변경이 하는 일",
@@ -1104,6 +1115,7 @@ const ko: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "{{bookmark}}에 푸시",
     commit: "커밋",
     push: "Push",
     pushing: "Push 중...",
@@ -1208,6 +1220,7 @@ const ptBR: RustV2JjResources = {
     submitting: "Dividindo...",
   },
   commit: {
+    claimedBy: "Reservado por {{agents}}",
     title: "Commit",
     messageLabel: "Mensagem",
     messagePlaceholder: "O que esta alteração faz",
@@ -1293,6 +1306,7 @@ const ptBR: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "Enviar para {{bookmark}}",
     commit: "Commit",
     push: "Push",
     pushing: "Enviando...",
@@ -1395,6 +1409,7 @@ const ru: RustV2JjResources = {
     submitting: "Разделение...",
   },
   commit: {
+    claimedBy: "Заявлено агентом {{agents}}",
     title: "Коммит",
     messageLabel: "Сообщение",
     messagePlaceholder: "Что делает это изменение",
@@ -1481,6 +1496,7 @@ const ru: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "Отправить в {{bookmark}}",
     commit: "Коммит",
     push: "Push",
     pushing: "Push...",
@@ -1582,6 +1598,7 @@ const zhCN: RustV2JjResources = {
     submitting: "正在拆分...",
   },
   commit: {
+    claimedBy: "{{agents}} 已认领",
     title: "提交",
     messageLabel: "消息",
     messagePlaceholder: "此变更做了什么",
@@ -1666,6 +1683,7 @@ const zhCN: RustV2JjResources = {
     },
   },
   actions: {
+    pushTo: "推送到 {{bookmark}}",
     commit: "提交",
     push: "Push",
     pushing: "正在推送...",

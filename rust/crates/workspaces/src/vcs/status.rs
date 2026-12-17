@@ -1,7 +1,8 @@
 //! `jj.status`: what a workspace's working copy and stack look like, read
 //! without a snapshot, plus the snapshot the topic takes first.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -38,6 +39,9 @@ pub struct WorkspaceJj {
     pub stale: bool,
     /// `@` or a change in the stack has more than one visible commit.
     pub divergent: bool,
+    /// Destination of jj.git.push when no bookmark is supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_bookmark: Option<String>,
     /// The workspace's own bookmark, once it exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark: Option<Bookmark>,
@@ -46,6 +50,9 @@ pub struct WorkspaceJj {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JjFile {
     pub path: String,
+    /// Live agents claiming this path or its pre-rename path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claimed_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     pub status: FileStatus,
@@ -93,6 +100,7 @@ pub async fn read_status(
             });
         }
     }
+    let push_bookmark = Some(bookmark.to_owned());
     let bookmark = bookmarks.into_iter().find(|b| b.name == bookmark);
     Ok(WorkspaceJj {
         workspace_id: workspace_id.to_string(),
@@ -104,6 +112,7 @@ pub async fn read_status(
         conflicts,
         stale,
         divergent,
+        push_bookmark,
         bookmark,
     })
 }
@@ -128,9 +137,11 @@ async fn working_copy_files(ws: &paseo_jj::Workspace) -> ApiResult<Vec<JjFile>> 
             DIFF_ENTRY.into(),
         ])
         .await?;
+    let claims = live_claims(ws.root());
     Ok(parse_diff_entries(&out)?
         .into_iter()
         .map(|e| JjFile {
+            claimed_by: owners(&claims, &e.path, e.old_path.as_deref()),
             path: e.path,
             old_path: e.old_path,
             status: e.status,
@@ -284,4 +295,64 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         },
     );
     reg.topic_events::<WorkspaceJj, WorkspaceJj>(watch::TOPIC);
+}
+
+// The shim replaces this file atomically. Missing or unreadable advisory
+// metadata must never prevent inspecting or committing the working copy.
+pub(super) const TEAM_FILE: &str = "paseo-team.json";
+
+fn live_claims(root: &Path) -> BTreeMap<PathBuf, String> {
+    #[derive(Deserialize)]
+    struct Team {
+        claims: BTreeMap<PathBuf, String>,
+    }
+    let Some(mut team) = std::fs::read(root.join(".jj").join(TEAM_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Team>(&bytes).ok())
+    else {
+        return BTreeMap::new();
+    };
+    let live = paseo_jj::agents::read_agents(root);
+    team.claims.retain(|_, owner| live.contains(owner));
+    team.claims
+}
+
+fn owners(claims: &BTreeMap<PathBuf, String>, path: &str, old: Option<&str>) -> Vec<String> {
+    let mut ids = Vec::new();
+    for name in std::iter::once(path).chain(old) {
+        for parent in Path::new(name).ancestors() {
+            if let Some(id) = claims.get(parent)
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_claims_follow_directories_and_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".jj")).unwrap();
+        assert!(live_claims(root).is_empty());
+        paseo_jj::agents::write_agents(root, &["a".into(), "b".into()]).unwrap();
+        std::fs::write(
+            root.join(".jj").join(TEAM_FILE),
+            r#"{"claims":{"src":"a","src/new":"a","old":"b","gone":"inactive"}}"#,
+        )
+        .unwrap();
+        let claims = live_claims(root);
+        assert_eq!(owners(&claims, "src/new", Some("old")), ["a", "b"]);
+        assert_eq!(owners(&claims, "src/sub/file", None), ["a"]);
+        assert!(owners(&claims, "src2/file", None).is_empty());
+        assert!(owners(&claims, "gone", None).is_empty());
+        paseo_jj::agents::write_agents(root, &[]).unwrap();
+        assert!(live_claims(root).is_empty());
+    }
 }

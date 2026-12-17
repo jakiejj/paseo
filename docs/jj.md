@@ -265,7 +265,7 @@ These replace, in RS builds, the shared git views the adapter reaches today: the
 
 Replaces the diff panel and the commits section, in the same right-panel slot. It reads `jj.status` and has two sections, as `<SettingsSection>`-style structural labels:
 
-- **Working copy.** File rows (`<PressHighlight>` rows, file-change icons in the status tokens) for `files`. A row opens the file's diff in the existing diff viewer. The row kebab has "Restore" (`jj.change.restore {paths}`, behind `confirmDialog`). The section's trailing slot holds the surface's one accent button, **Commit**. It opens an `<AdaptiveModalSheet>` with a message field (prefilled from `@`'s description) and the file list with checkboxes, then calls `jj.change.commit {paths}`. With nothing changed, the section shows the muted line "No changes".
+- **Working copy.** File rows (`<PressHighlight>` rows, file-change icons in the status tokens) for `files`. A row opens the file's diff in the existing diff viewer. The row kebab has "Restore" (`jj.change.restore {paths}`, behind `confirmDialog`). The section's trailing slot holds the surface's one accent button, **Commit**. It opens an `<AdaptiveModalSheet>` with a message field (prefilled from `@`'s description) and the file list with checkboxes and live agent claims, then calls `jj.change.commit {paths}`. With nothing changed, the section shows the muted line "No changes".
 - **Stack.** One row per change, newest first, ending with the trunk change in `foregroundMuted`. A row reads:
   - leading: `@` for the working copy, or a dot for other changes;
   - the short change id in the code font, unique prefix in `foreground` and the rest in `foregroundMuted`, as jj prints it;
@@ -274,6 +274,8 @@ Replaces the diff panel and the commits section, in the same right-panel slot. I
   - The row expands in place (`SettingsCollapsibleRow` behaviour) to its files.
   - Kebab: Describe…, New change on top, Edit (make it the working copy), Squash into parent, Split…, Rebase onto trunk, Set bookmark…, Push, Abandon (`confirmDialog`).
   - Another workspace's working copy shows that workspace's name in `foregroundMuted` on the row.
+
+The workspace header’s Push action names the default bookmark from `jj.status`, even before the first push. Keep the request implicit so the daemon advances that bookmark to the top non-empty committed change.
 
 Header line above both sections: the workspace bookmark (or "Not pushed"), and "3 changes". With the remote ahead, it reads "trunk moved" plus an outline **Rebase** button. Changing state must not move the layout: reserve the badge and stat slots.
 

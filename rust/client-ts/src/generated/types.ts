@@ -1354,6 +1354,8 @@ export interface JjDiffFile {
 }
 
 export interface JjFile {
+  /** Live agents claiming this path or its pre-rename path. */
+  claimed_by?: string[];
   conflict: boolean;
   old_path?: string;
   path: string;
@@ -3612,6 +3614,8 @@ export interface WorkspaceJj {
   files: JjFile[];
   /** The repo's current operation. */
   op_id: string;
+  /** Destination of jj.git.push when no bookmark is supplied. */
+  push_bookmark?: string;
   /** `trunk()..@-`, newest first, at most [`STACK_LIMIT`]. */
   stack: Change[];
   /**

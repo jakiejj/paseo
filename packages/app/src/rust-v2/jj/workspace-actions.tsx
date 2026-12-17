@@ -88,8 +88,11 @@ export function useJjWorkspaceActions(
       icon: GIT_ACTION_ICONS.commit,
       handler: openCommit,
     });
+    const destination = status?.push_bookmark ?? status?.bookmark?.name;
     const pushAction = action("push", {
-      label: t("rustV2.jj.actions.push"),
+      label: destination
+        ? t("rustV2.jj.actions.pushTo", { bookmark: destination })
+        : t("rustV2.jj.actions.push"),
       pendingLabel: t("rustV2.jj.actions.pushing"),
       disabled: !pushable || git.push.isPending,
       status: statusOf(git.push),
@@ -137,6 +140,7 @@ export function useJjWorkspaceActions(
   const sheet =
     committing && source && status ? (
       <CommitSheet
+        serverId={serverId}
         source={source}
         workspaceId={workspaceId}
         files={status.files}

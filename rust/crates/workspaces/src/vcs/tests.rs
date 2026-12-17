@@ -198,6 +198,28 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
         "{snap}"
     );
 
+    assert_eq!(snap["push_bookmark"], json!("myrepo"));
+    // Claims can change without changing files or advancing the operation log.
+    paseo_jj::agents::write_agents(&e.repo, &["agt_a".into()])?;
+    let team = e.repo.join(".jj/paseo-team.json");
+    write(&team, r#"{"claims":{"b.txt":"agt_a"}}"#);
+    loop {
+        let d = next_delta(&mut sub).await?;
+        if d["files"][0]["claimed_by"] == json!(["agt_a"]) {
+            assert_eq!(d["op_id"], snap["op_id"]);
+            break;
+        }
+    }
+    write(&team, r#"{"claims":{}}"#);
+    loop {
+        let d = next_delta(&mut sub).await?;
+        if d["files"] == snap["files"] {
+            assert_eq!(d["op_id"], snap["op_id"]);
+            break;
+        }
+    }
+    paseo_jj::agents::write_agents(&e.repo, &[])?;
+
     // An operation made outside Paseo reaches the topic as a delta.
     jj(&e.repo, &["describe", "-m", "hello from outside"]);
     let delta = loop {

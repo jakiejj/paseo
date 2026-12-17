@@ -1,7 +1,8 @@
 //! The `jj.status` watcher (docs/jj.md, "Watching"). One watcher per
 //! workspace, alive only while some `jj.status` subscription holds it.
 //!
-//! Two sources:
+//! Three sources:
+//! - **Claims.** Changes to team metadata refresh status without taking a snapshot.
 //! - **Files.** The workspace's directories (non-recursive watches, like the
 //!   old `git.status` watcher) and the colocated git dir's HEAD and refs. A
 //!   change takes a debounced snapshot, and the snapshot's operation comes back
@@ -95,6 +96,7 @@ impl Watchers {
 enum Source {
     Files(notify::Event),
     Operation,
+    Claims,
 }
 
 /// `.git` of a colocated checkout: the git dir (a directory, or a file that
@@ -281,15 +283,30 @@ fn setup(
         let _ = watcher.watch(&git_dir, RecursiveMode::NonRecursive);
         let _ = watcher.watch(&common.join("refs"), RecursiveMode::Recursive);
     }
+    let metadata = root.join(".jj");
+    let team = metadata.join(super::status::TEAM_FILE);
+    let agents = metadata.join(paseo_jj::agents::AGENTS_FILE);
+    let heads = op_heads_dir(&root);
+    let op_dir = heads.clone();
     let mut ops_watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res
                 && changes_something(&ev.kind)
             {
-                let _ = tx.send(Source::Operation);
+                if ev.paths.iter().any(|p| p == &team || p == &agents) {
+                    let _ = tx.send(Source::Claims);
+                } else if ev.paths.is_empty()
+                    || ev
+                        .paths
+                        .iter()
+                        .any(|p| op_dir.as_ref().is_some_and(|dir| p.starts_with(dir)))
+                {
+                    let _ = tx.send(Source::Operation);
+                }
             }
         })?;
-    if let Some(heads) = op_heads_dir(&root) {
+    let _ = ops_watcher.watch(&metadata, RecursiveMode::NonRecursive);
+    if let Some(heads) = heads {
         let _ = ops_watcher.watch(&heads, RecursiveMode::NonRecursive);
     }
     Ok((
@@ -310,6 +327,7 @@ async fn note(watches: &mut DirWatches, ev: Source, files: &mut bool, ops: &mut 
             *files = true;
             watch_new_dirs(watches, &ev).await;
         }
+        Source::Claims => {}
         Source::Operation => *ops = true,
     }
 }

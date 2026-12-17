@@ -348,6 +348,7 @@ export const jjFileSchema = parses<GeneratedJjFile>()(
   z.object({
     path: z.string(),
     old_path: optionalString,
+    claimed_by: z.array(z.string()).optional(),
     status: z.string(),
     conflict: z.boolean(),
   }),
@@ -367,6 +368,7 @@ export const workspaceJjSchema = parses<GeneratedWorkspaceJj>()(
     stale: z.boolean(),
     divergent: z.boolean(),
     bookmark: bookmarkSchema.optional(),
+    push_bookmark: optionalString,
   }),
 );
 export type WorkspaceJj = z.infer<typeof workspaceJjSchema>;

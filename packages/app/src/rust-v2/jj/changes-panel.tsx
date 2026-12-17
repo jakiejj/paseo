@@ -685,6 +685,7 @@ function LoadedChangesPanel({
   if (sheet?.kind === "commit") {
     sheetNode = (
       <CommitSheet
+        serverId={serverId}
         {...formProps}
         files={status.files}
         initialMessage={status.working_copy.description}

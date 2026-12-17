@@ -8,30 +8,38 @@ import cleanFixture from "../fixtures/jj/status-clean.json";
 import statusFixture from "../fixtures/jj/status.json";
 import { workspaceJjSchema, type WorkspaceJj } from "../wire";
 import { ChangesPanelView, type ChangesPanelViewProps } from "./changes-panel";
+import { FileChecklist, useFilePicker } from "./commit-sheet";
+import { useJjWorkspaceActions } from "./workspace-actions";
 import { ConflictView } from "./conflict-view";
 
 vi.mock("react-i18next", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-i18next")>()),
   useTranslation: () => ({
-    t: (key: string, options?: { count?: number }) =>
-      options?.count === undefined ? key : `${key}:${options.count}`,
+    t: (key: string, options?: { count?: number; agents?: string; bookmark?: string }) => {
+      const value = options?.agents ?? options?.bookmark ?? options?.count;
+      return value === undefined ? key : `${key}:${value}`;
+    },
   }),
 }));
 
 // The view takes everything through props; the container's data layer stays out of the test.
 const conflictHooks = vi.hoisted(() => ({
+  status: vi.fn(),
+  push: vi.fn(),
   diff: vi.fn(),
   actions: vi.fn(),
 }));
 
 vi.mock("../hooks", () => ({
   useJjDiff: conflictHooks.diff,
+  useJjStatus: conflictHooks.status,
+  useJjGitActions: () => ({ push: { mutate: conflictHooks.push }, fetch: {} }),
   useJjChangeActions: conflictHooks.actions,
 }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock("../use-topic", () => ({ topicValue: () => null }));
+vi.mock("../use-topic", () => ({ topicValue: (value: unknown) => value }));
 vi.mock("../source", () => ({
   toRustCallError: (error: unknown) => error,
   useRustSource: () => null,
@@ -258,4 +266,53 @@ describe("ConflictView", () => {
     expect(byTestId("jj-conflict-side-0")).toBeNull();
     expect(byTestId("jj-conflict-take-0")).toBeNull();
   });
+});
+
+it("names the default push destination before the bookmark exists and keeps implicit push semantics", () => {
+  conflictHooks.status.mockReturnValue(
+    workspaceJjSchema.parse({ ...clean, bookmark: undefined, push_bookmark: "paseo" }),
+  );
+  conflictHooks.actions.mockReturnValue({ rebase: {} });
+  function Header() {
+    const { actions } = useJjWorkspaceActions("server", "workspace", null);
+    const push = actions.menu.find((item) => item.id === "push");
+    return (
+      <button type="button" data-testid="push" onClick={push?.handler}>
+        {push?.label}
+      </button>
+    );
+  }
+  act(() => root?.render(<Header />));
+  expect(byTestId("push")?.textContent).toBe("rustV2.jj.actions.pushTo:paseo");
+  act(() => byTestId("push")?.click());
+  expect(conflictHooks.push).toHaveBeenCalledWith({}, expect.any(Object));
+});
+
+function agentName(id: string) {
+  return id === "a" ? "Atlas" : id;
+}
+
+it("shows live claims without changing the commit selection", () => {
+  const file = { path: "src/file", status: "modified", conflict: false };
+  function Checklist({ ids }: { ids: string[] }) {
+    const { files } = workspaceJjSchema.parse({ ...clean, files: [{ ...file, claimed_by: ids }] });
+    const picker = useFilePicker(files);
+    return (
+      <>
+        <FileChecklist files={files} picker={picker} testIDPrefix="pick" agentName={agentName} />
+        <span data-testid="selected">{picker.selected.size}</span>
+      </>
+    );
+  }
+  const ids = ["a", "agt_b"];
+  const released: string[] = [];
+  act(() => root?.render(<Checklist ids={ids} />));
+  expect(byTestId("pick-src/file")?.textContent).toContain(
+    "rustV2.jj.commit.claimedBy:Atlas, agt_b",
+  );
+  expect(byTestId("selected")?.textContent).toBe("1");
+  act(() => byTestId("pick-src/file")?.click());
+  act(() => root?.render(<Checklist ids={released} />));
+  expect(byTestId("pick-src/file")?.textContent).not.toContain("claimedBy");
+  expect(byTestId("selected")?.textContent).toBe("0");
 });

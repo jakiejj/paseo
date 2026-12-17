@@ -12,13 +12,18 @@ import { CheckboxRow } from "@/components/ui/checkbox";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import type { TopicSource } from "@/subscriptions/source";
+import { agentsTopic } from "@/subscriptions/topics";
+import { topicValue, useRustTopic } from "../use-topic";
 import { useJjChangeActions } from "../hooks";
 import { changeIdParts } from "../model";
 import { toRustCallError } from "../source";
 import type { JjFile } from "../wire";
 import { FileStatusIcon } from "./file-status-icon";
 
+const NO_PARAMS = {};
+
 interface CommitSheetProps {
+  serverId: string;
   source: TopicSource;
   workspaceId: string;
   files: readonly JjFile[];
@@ -28,6 +33,7 @@ interface CommitSheetProps {
 }
 
 export function CommitSheet({
+  serverId,
   source,
   workspaceId,
   files,
@@ -35,6 +41,8 @@ export function CommitSheet({
   onClose,
 }: CommitSheetProps): ReactElement {
   const { t } = useTranslation();
+  const agents = topicValue(useRustTopic(serverId, source, agentsTopic, NO_PARAMS));
+  const agentName = useCallback((id: string) => agents?.get(id)?.title || id, [agents]);
   const toast = useToast();
   const { commit } = useJjChangeActions(source, workspaceId);
   const [message, setMessage] = useState(initialMessage.trim());
@@ -93,7 +101,12 @@ export function CommitSheet({
         </Field>
         {files.length > 0 ? (
           <Field label={t("rustV2.jj.commit.filesLabel")}>
-            <FileChecklist files={files} picker={picker} testIDPrefix="jj-commit-file" />
+            <FileChecklist
+              agentName={agentName}
+              files={files}
+              picker={picker}
+              testIDPrefix="jj-commit-file"
+            />
           </Field>
         ) : null}
       </View>
@@ -129,11 +142,13 @@ export function useFilePicker(files: readonly JjFile[]): FilePicker {
 }
 
 export function FileChecklist({
+  agentName,
   files,
   picker,
   testIDPrefix,
 }: {
   files: readonly JjFile[];
+  agentName?: (id: string) => string;
   picker: FilePicker;
   testIDPrefix: string;
 }): ReactElement {
@@ -143,6 +158,7 @@ export function FileChecklist({
         <FileCheckRow
           key={file.path}
           file={file}
+          claimants={file.claimed_by?.map((id) => agentName?.(id) ?? id).join(", ")}
           checked={picker.selected.has(file.path)}
           onToggle={picker.toggle}
           isFirst={index === 0}
@@ -154,6 +170,7 @@ export function FileChecklist({
 }
 
 function FileCheckRow({
+  claimants,
   file,
   checked,
   onToggle,
@@ -161,24 +178,30 @@ function FileCheckRow({
   testID,
 }: {
   file: JjFile;
+  claimants?: string;
   checked: boolean;
   onToggle: (path: string) => void;
   isFirst: boolean;
   testID: string;
 }): ReactElement {
+  const { t } = useTranslation();
+  const claim = claimants ? t("rustV2.jj.commit.claimedBy", { agents: claimants }) : null;
   const handleToggle = useCallback(() => onToggle(file.path), [file.path, onToggle]);
   return (
     <CheckboxRow
       checked={checked}
       onToggle={handleToggle}
-      accessibilityLabel={file.path}
+      accessibilityLabel={claim ? `${file.path}, ${claim}` : file.path}
       style={[styles.checkRow, !isFirst && styles.rowBorder]}
       testID={testID}
     >
       <FileStatusIcon file={file} />
-      <Text style={styles.path} numberOfLines={1}>
-        {file.path}
-      </Text>
+      <View style={styles.details}>
+        <Text style={styles.path} numberOfLines={1}>
+          {file.path}
+        </Text>
+        {claim ? <Text style={styles.claim}>{claim}</Text> : null}
+      </View>
     </CheckboxRow>
   );
 }
@@ -206,9 +229,9 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
   },
+  details: { flex: 1, minWidth: 0 },
+  claim: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   path: {
-    flex: 1,
-    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontFamily: theme.fontFamily.mono,
