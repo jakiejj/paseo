@@ -348,6 +348,25 @@ async fn watches_only_flagged_workspaces() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn create_rejects_main_before_pushing_to_it() -> anyhow::Result<()> {
+    let e = env().await?;
+    let opened = e.call("project.open", json!({"path": e.repo})).await?;
+    let before = bookmark_commit(&e.repo, "main");
+    std::fs::write(e.repo.join("b.txt"), "two\n")?;
+    jj(&e.repo, &["commit", "-m", "Unpublished"]);
+    let error = e
+        .call(
+            "forge.pr.create",
+            json!({"workspace": opened["workspace"]["id"]}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("separate bookmark"), "{error:?}");
+    assert_eq!(bookmark_commit(&e.repo, "main"), before);
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_pushes_and_generates_title_and_body() -> anyhow::Result<()> {
     let e = env().await?;
     let (id, path) = e.unpushed("feat/gen").await?;

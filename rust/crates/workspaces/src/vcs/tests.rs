@@ -198,7 +198,7 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
         "{snap}"
     );
 
-    assert_eq!(snap["push_bookmark"], json!("myrepo"));
+    assert_eq!(snap["push_bookmark"], json!("main"));
     // Claims can change without changing files or advancing the operation log.
     paseo_jj::agents::write_agents(&e.repo, &["agt_a".into()])?;
     let team = e.repo.join(".jj/paseo-team.json");
@@ -363,10 +363,16 @@ async fn push_a_bookmark_to_a_local_bare_remote() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     let bare = tempfile::tempdir()?;
     let remote = bare.path().join("origin.git");
-    std::process::Command::new("git")
+    let init = std::process::Command::new("git")
+        .current_dir(bare.path())
         .args(["init", "-q", "--bare"])
         .arg(&remote)
         .output()?;
+    anyhow::ensure!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
     jj(
         &e.repo,
         &[
@@ -701,14 +707,34 @@ async fn bookmarks_are_set_renamed_and_deleted() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn default_push_respects_workspace_kind_and_explicit_bookmarks() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    let mut w = store::workspace(&e.ctx, &wid).await?;
+    assert_eq!(super::default_bookmark(&w), "main");
+    w.bookmark = Some("review".into());
+    assert_eq!(super::default_bookmark(&w), "review");
+    w.kind = paseo_protocol::types::WorkspaceKind::Added;
+    assert_eq!(super::default_bookmark(&w), "review");
+    w.bookmark = None;
+    assert_eq!(super::default_bookmark(&w), "myrepo");
+    Ok(())
+}
+
+#[tokio::test]
 async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     let bare = tempfile::tempdir()?;
     let remote = bare.path().join("origin.git");
-    std::process::Command::new("git")
+    let init = std::process::Command::new("git")
+        .current_dir(bare.path())
         .args(["init", "-q", "--bare"])
         .arg(&remote)
         .output()?;
+    anyhow::ensure!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
     jj(
         &e.repo,
         &[
@@ -722,8 +748,7 @@ async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow:
     commit_file(&e.repo, "f.txt", "x\n", "to push");
     let mut events = e.ctx.events.subscribe();
     let pushed = e.call("jj.git.push", json!({"workspace_id": wid})).await?;
-    // The Main workspace has no bookmark of its own: the directory name.
-    assert_eq!(pushed["bookmark"], json!("myrepo"), "{pushed}");
+    assert_eq!(pushed["bookmark"], json!("main"), "{pushed}");
     assert_eq!(
         pushed["commit_id"],
         json!(
@@ -749,7 +774,7 @@ async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow:
         }
     };
     assert_eq!(ev.data["workspace_id"], json!(wid));
-    assert_eq!(ev.data["bookmark"], json!("myrepo"));
+    assert_eq!(ev.data["bookmark"], json!("main"));
     // `jj.git.fetch` is not exercised: jj's fetch needs git >= 2.42
     // (docs/jj.md decision 8), and the test hosts don't all have it yet.
     Ok(())

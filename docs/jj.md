@@ -275,6 +275,8 @@ Replaces the diff panel and the commits section, in the same right-panel slot. I
   - Kebab: Describe…, New change on top, Edit (make it the working copy), Squash into parent, Split…, Rebase onto trunk, Set bookmark…, Push, Abandon (`confirmDialog`).
   - Another workspace's working copy shows that workspace's name in `foregroundMuted` on the row.
 
+An explicit workspace bookmark takes precedence. Otherwise Main pushes to `main` and an added workspace uses its directory name. Use a separate bookmark for pull requests.
+
 The workspace header’s Push action names the default bookmark from `jj.status`, even before the first push. Keep the request implicit so the daemon advances that bookmark to the top non-empty committed change.
 
 Header line above both sections: the workspace bookmark (or "Not pushed"), and "3 changes". With the remote ahead, it reads "trunk moved" plus an outline **Rebase** button. Changing state must not move the layout: reserve the badge and stat slots.

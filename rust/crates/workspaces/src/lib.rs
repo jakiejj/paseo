@@ -44,6 +44,7 @@ pub use remote::normalize as normalize_remote;
 pub use setup::{SetupCommand, SetupState, SetupSummary, WorkspaceSetup};
 pub use slug::slugify;
 pub use store::{MIGRATIONS, read_created_by, read_workspace};
+pub use vcs::default_bookmark;
 
 /// `[workspaces]` in the daemon config.
 #[derive(Debug, Clone, Default, Deserialize)]

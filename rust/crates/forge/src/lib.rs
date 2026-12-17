@@ -421,16 +421,22 @@ impl Forge {
 
     async fn create(&self, caller: &Caller, p: CreateParams) -> ApiResult<Created> {
         let w = self.workspace(caller, &p.workspace).await?;
+        // Creating a PR must not publish directly to its base before gh runs.
+        let base = clean(p.base.clone());
+        if base.as_deref().is_some_and(|b| b.starts_with('-')) {
+            return Err(ApiError::bad_request("base must be a branch name"));
+        }
+        if paseo_workspaces::default_bookmark(&w) == base.as_deref().unwrap_or("main") {
+            return Err(ApiError::bad_request(
+                "Create the pull request from a workspace with a separate bookmark",
+            ));
+        }
         // gh needs the head on the remote: set the workspace's bookmark on the
         // top of its stack and push it.
         let pushed: Pushed = self
             .ctx
             .call_internal("jj.git.push", json!({ "workspace_id": w.id }))
             .await?;
-        let base = clean(p.base.clone());
-        if base.as_deref().is_some_and(|b| b.starts_with('-')) {
-            return Err(ApiError::bad_request("base must be a branch name"));
-        }
         let (title, body) = match (clean(p.title), p.body) {
             (Some(t), Some(b)) => (t, b),
             (title, body) => {
@@ -586,19 +592,12 @@ async fn jj_workspace(w: &Workspace) -> ApiResult<paseo_jj::Workspace> {
 }
 
 /// The workspace's bookmark as jj has it; `None` before jj knows it (it
-/// exists once pushed or set) or when `w` is not a jj workspace. Main has no
-/// stored bookmark and pushes under its directory name, as `jj.git.push`
-/// does.
+/// exists once pushed or set) or when `w` is not a jj workspace.
 async fn bookmark(w: &Workspace) -> ApiResult<Option<Bookmark>> {
     if w.jj.is_none() {
         return Ok(None);
     }
-    let name = w.bookmark.clone().unwrap_or_else(|| {
-        Path::new(&w.path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
+    let name = paseo_workspaces::default_bookmark(w);
     let ws = jj_workspace(w).await?;
     Ok(ws.bookmarks().await?.into_iter().find(|b| b.name == name))
 }

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Registry};
 use paseo_jj::model::Change;
 use paseo_jj::{Jj, Tools};
-use paseo_protocol::types::Workspace;
+use paseo_protocol::types::{Workspace, WorkspaceKind};
 use serde::Deserialize;
 
 use crate::store;
@@ -136,10 +136,12 @@ impl JjWs {
     }
 }
 
-/// The bookmark a workspace pushes when the caller names none: its own,
-/// else (the Main workspace, a workspace the user added) the directory's name.
-pub(crate) fn default_bookmark(w: &Workspace) -> String {
-    w.bookmark.clone().unwrap_or_else(|| dir_name(&w.path))
+/// The destination of an implicit push, shared by status, push and forge.
+pub fn default_bookmark(w: &Workspace) -> String {
+    w.bookmark.clone().unwrap_or_else(|| match w.kind {
+        WorkspaceKind::Main => "main".into(),
+        WorkspaceKind::Added => dir_name(&w.path),
+    })
 }
 
 fn dir_name(path: &str) -> String {
