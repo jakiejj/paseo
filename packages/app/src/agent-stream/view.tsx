@@ -1,6 +1,8 @@
 import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
 import {
   QuoteRepliesContext,
+  indexAnswerQuotes,
+  type AnswerQuote,
   reuseIdSet,
   reuseQuoteReplies,
   scanQuoteReplies,
@@ -105,7 +107,12 @@ import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
-import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
+import { AnswerQuoteChips } from "@/components/answer-quote-chips";
+import {
+  type ScrollToMessageOccurrence,
+  type StreamSegmentRenderers,
+  type StreamViewportHandle,
+} from "./strategy";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
@@ -956,6 +963,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
           >
+            <AnswerQuoteChips answerId={item.id} />
             <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
               {(renderFullContent) => (
                 <AssistantMessage
@@ -1435,20 +1443,63 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [effectiveStreamItems, effectiveStreamHead, quoteReplyScan.hidden]);
     // A reply's message may sit in a folded turn or outside the mounted history window: reveal it
     // first, then scroll once it is mounted.
-    const [pendingReplyJump, setPendingReplyJump] = useState<string | null>(null);
+    const answers = useMemo(
+      () => indexAnswerQuotes(quoteReplyScan.replies),
+      [quoteReplyScan.replies],
+    );
+    const [pendingReplyJump, setPendingReplyJump] = useState<{
+      target: string;
+      occurrence?: ScrollToMessageOccurrence;
+    } | null>(null);
+    const [original, setOriginal] = useState<{
+      replyId: string;
+      line: { current: View | null };
+      controller: AbortController;
+    } | null>(null);
+    useEffect(() => {
+      if (!original) return;
+      const timer = setTimeout(() => setOriginal(null), 2200);
+      return () => {
+        clearTimeout(timer);
+        original.controller.abort();
+      };
+    }, [original]);
+    const jumpToMessage = useStableEvent(
+      (target: string, occurrence?: ScrollToMessageOccurrence) => {
+        if (revealLoadedMessage(target)) {
+          setPendingReplyJump({ target, occurrence });
+          return;
+        }
+        setPendingReplyJump(null);
+        viewportRef.current?.scrollToMessage?.(target, occurrence);
+      },
+    );
     const jumpToReply = useStableEvent((answered: QuoteJumpTarget) => {
-      const target = answered.responseId;
-      if (!target) return;
-      if (revealLoadedMessage(target)) {
-        setPendingReplyJump(target);
-        return;
-      }
-      viewportRef.current?.scrollToMessage?.(target);
+      if (!answered.responseId) return;
+      setOriginal(null);
+      jumpToMessage(answered.responseId);
+    });
+    const jumpToOriginal = useStableEvent(({ sourceMessageId, reply }: AnswerQuote) => {
+      // Source chips use the provider message id. The viewport addresses timeline rows.
+      const matches = (item: StreamItem) =>
+        item.kind === "assistant_message" && item.messageId === sourceMessageId;
+      const source = effectiveStreamItems.find(matches) ?? effectiveStreamHead?.find(matches);
+      if (!source) return;
+      const line: { current: View | null } = { current: null };
+      const controller = new AbortController();
+      setOriginal({ replyId: reply.id, line, controller });
+      jumpToMessage(source.id, {
+        signal: controller.signal,
+        targetTop: () => line.current?.getBoundingClientRect().top ?? null,
+      });
     });
     useEffect(() => {
-      if (!pendingReplyJump || !mountedMessageIds.has(pendingReplyJump)) return;
+      if (!pendingReplyJump || !mountedMessageIds.has(pendingReplyJump.target)) return;
       const frame = requestAnimationFrame(() => {
-        viewportRef.current?.scrollToMessage?.(pendingReplyJump);
+        viewportRef.current?.scrollToMessage?.(
+          pendingReplyJump.target,
+          pendingReplyJump.occurrence,
+        );
         setPendingReplyJump(null);
       });
       return () => cancelAnimationFrame(frame);
@@ -1458,8 +1509,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         replies: quoteReplyScan.replies,
         reactions: quoteReplyScan.reactions,
         jumpToReply,
+        answers,
+        jumpToOriginal,
+        original,
       }),
-      [quoteReplyScan.replies, quoteReplyScan.reactions, jumpToReply],
+      [
+        quoteReplyScan.replies,
+        quoteReplyScan.reactions,
+        jumpToReply,
+        answers,
+        jumpToOriginal,
+        original,
+      ],
     );
     return (
       <ChatFind

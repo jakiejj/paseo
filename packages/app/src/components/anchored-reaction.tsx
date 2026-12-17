@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import {
+  QuoteRepliesContext,
   hasPendingReply,
   quoteCardEntries,
   type QuoteReaction,
@@ -58,7 +67,9 @@ export function AnchoredReaction({
   const handleFocus = useCallback(() => setFocused(true), []);
   const handleBlur = useCallback(() => setFocused(false), []);
 
-  const highlighted = hovered || focused || flashed || repliesOpen;
+  const original = useContext(QuoteRepliesContext)?.original;
+  const selected = original && group.replies.some((reply) => reply.id === original.replyId);
+  const highlighted = selected || hovered || focused || flashed || repliesOpen;
   let label = t("message.actions.showReactionQuote", { reactions: group.emojis.join(" ") });
   if (hasReplies) {
     label = hasPendingReply(group.replies)
@@ -68,8 +79,13 @@ export function AnchoredReaction({
   return (
     <>
       <View pointerEvents="none" style={styles.decoration} accessible={false}>
-        {group.highlights.map(({ left, top, width, height }) => (
-          <View key={`${left}:${top}`} style={[styles.line, { left, top, width, height }]}>
+        {group.highlights.map(({ left, top, width, height }, index) => (
+          <View
+            ref={selected && index === 0 ? original.line : undefined}
+            collapsable={false}
+            key={`${left}:${top}`}
+            style={[styles.line, { left, top, width, height }]}
+          >
             {highlighted ? (
               <View style={styles.highlight} testID="assistant-reaction-highlight" />
             ) : null}

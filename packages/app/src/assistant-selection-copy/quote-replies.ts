@@ -4,7 +4,8 @@
 // on the quoted text that lists it, and leaves the prompt out of the chat
 // (docs/in-place-quoted-replies.md).
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, type RefObject } from "react";
+import type { View } from "react-native";
 import type { ReplyReaction, StreamItem } from "@/types/stream";
 import { findQuoteSpans, nativeReplyText, normalizeQuoteText, QUICK_EMOJIS } from "./quote";
 
@@ -411,7 +412,31 @@ export interface QuoteJumpTarget {
   responseId?: string;
 }
 
+export interface AnswerQuote {
+  sourceMessageId: string;
+  reply: QuoteReply;
+}
+
+/** The scan groups by source. Restore the order of quotes within each prompt for its answer. */
+export function indexAnswerQuotes(replies: ReadonlyMap<string, QuoteReply[]>) {
+  const answers = new Map<string, AnswerQuote[]>();
+  for (const [sourceMessageId, entries] of replies) {
+    for (const reply of entries) {
+      if (!reply.responseId) continue;
+      const group = answers.get(reply.responseId) ?? [];
+      group.push({ sourceMessageId, reply });
+      answers.set(reply.responseId, group);
+    }
+  }
+  const position = (entry: AnswerQuote) => Number(entry.reply.id.split(":").at(-1));
+  for (const group of answers.values()) group.sort((a, b) => position(a) - position(b));
+  return answers;
+}
+
 export interface QuoteRepliesValue {
+  answers?: ReadonlyMap<string, AnswerQuote[]>;
+  jumpToOriginal?: (quote: AnswerQuote) => void;
+  original?: { replyId: string; line: RefObject<View | null> } | null;
   /** Your replies, keyed by the agent reply they quote. */
   replies: ReadonlyMap<string, QuoteReply[]>;
   /** The emoji you sent on quotes, keyed the same way. */

@@ -13,6 +13,7 @@ import {
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
+import { AnswerQuoteChips } from "./answer-quote-chips";
 import { AnchoredReaction } from "./anchored-reaction";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
 
@@ -35,7 +36,12 @@ const reply = (n: number, text: string): QuoteReply => ({
   text,
 });
 
-function mount(group: AnchoredReactionGroup, sent: QuoteReaction[], jumpToReply: () => void) {
+function mount(
+  group: AnchoredReactionGroup,
+  sent: QuoteReaction[],
+  jumpToReply: () => void,
+  answer?: { entry: { sourceMessageId: string; reply: QuoteReply }; jump: () => void },
+) {
   host = document.createElement("div");
   document.body.append(host);
   const mounted = createRegistriesRoot(host);
@@ -50,11 +56,20 @@ function mount(group: AnchoredReactionGroup, sent: QuoteReaction[], jumpToReply:
           null,
           h(
             QuoteRepliesContext.Provider,
-            { value: { replies: new Map(), jumpToReply } },
+            {
+              value: {
+                replies: new Map(),
+                jumpToReply,
+                answers: answer ? new Map([["a1", [answer.entry]]]) : undefined,
+                jumpToOriginal: answer?.jump,
+              },
+            },
             h(
               "div",
               { style: { position: "relative", width: 400, height: 200, marginTop: 200 } },
-              h(AnchoredReaction, { group, sent, children: h("span", null, "👍💬") }),
+              answer
+                ? h(AnswerQuoteChips, { answerId: "a1" })
+                : h(AnchoredReaction, { group, sent, children: h("span", null, "👍💬") }),
             ),
           ),
           h(FloatingPanelPortalHost),
@@ -135,4 +150,18 @@ it("previews an emoji chip the same way: who reacted, when, and the jump or why 
   expect(card.getByTestId("quote-reply-jump").elements()).toHaveLength(1);
   await card.getByRole("button", { name: "Jump to answer: 👍 You" }).click();
   expect(jumpToReply).toHaveBeenCalledWith(expect.objectContaining({ responseId: "a1" }));
+});
+
+it("previews the source and question on hover and jumps on click", async () => {
+  const entry = { sourceMessageId: "source", reply: reply(1, "Why shared?") };
+  const jump = vi.fn();
+  mount(groupOf([]), [], vi.fn(), { entry, jump });
+  const chip = page.getByTestId("answer-quote-chip");
+  await chip.hover();
+  const card = page.getByTestId("answer-quote-preview");
+  await expect.element(card.getByText("the cache is shared")).toBeVisible();
+  await expect.element(card.getByText("Why shared?")).toBeVisible();
+  expect(jump).not.toHaveBeenCalled();
+  await chip.click();
+  expect(jump).toHaveBeenCalledWith(entry);
 });

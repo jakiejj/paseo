@@ -13,7 +13,8 @@
 - Use one quote-chip component for reactions and replies. It owns placement, the shared dotted underline, span highlighting, and mouse, keyboard, and touch interaction. Use the same positioning and fallback rules for both. When a span cannot be located reliably, place its chip below the source message.
 - Every chip on a span, emoji or 💬, highlights the source span on hover, focus, or activation, and opens the same card: the quote, then each reply and each reaction sent on it. The **reply chip** uses 💬. Distinguish them by stored type so 💬 can still be an ordinary reaction.
 - The reply chip is labeled **View quoted reply** for assistive technology. Hover or focus previews the text. Click, keyboard activation, or tap pins the popover open so the text can be selected. Escape, outside click, or **Close** dismisses it. Use a sheet on a narrow screen.
-- The source chip and a compact 💬 reference at the send position point to the same outgoing message. The chronological reference preserves turn order and opens the same preview.
+- The first assistant message that answers a quoted reply shows a ↩ chip with the user’s question above the answer. Show one chip per quoted reply in prompt order. Emoji reactions keep their source chips only.
+- Hover or focus the answer chip to preview the original passage and reply. Click to jump back. On touch, tap for a sheet with **Jump to original**. Highlight the quoted span briefly. When the span has no measured position, land on its message.
 
 ### Persistence and acceptance
 
@@ -76,5 +77,5 @@ for an emoji chip with no prompt left in the chat (removed from the queue), neve
 - [ ] Add durable quote-reply metadata to the accepted user message and its timeline projection. Keep metadata separate from provider prompt text and gate direct in-place submission on host support.
 - [ ] Route the inline editor through the main chat submit path without changing the main draft, attachments, or focus. Switch Enter to direct send when the host can preserve the reply and its anchor.
 - [x] Render the reply and reaction chips through the same placement and interaction code (derived from history, above).
-- [ ] Link the source chip and a chronological reference to one preview.
+- [x] Link the original passage and the first answer in both directions for loaded quote replies.
 - [ ] Verify reload, history paging, wrapped spans, and typed and dictated sends on desktop and mobile. Verify rollout.

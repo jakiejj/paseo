@@ -55,6 +55,7 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
+  ScrollToMessageOccurrence,
   StreamRenderInput,
   StreamStrategy,
   StreamViewportHandle,
@@ -525,12 +526,39 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
   // Brings a message near the top of the viewport and stops following output, as web's jump does.
-  const scrollToMessage = useStableEvent((messageId: string) => {
-    const index = rows.findIndex((row) => getStreamItemMessageId(row) === messageId);
-    if (index < 0) return;
-    bottomAnchorController.detachByUser();
-    void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.2 });
-  });
+  const quoteFrame = useRef<number | null>(null);
+  const cancelQuoteScroll = useCallback(() => {
+    if (quoteFrame.current !== null) cancelAnimationFrame(quoteFrame.current);
+    quoteFrame.current = null;
+  }, []);
+  useEffect(() => cancelQuoteScroll, [cancelQuoteScroll]);
+  const scrollToMessage = useStableEvent(
+    (messageId: string, occurrence?: ScrollToMessageOccurrence) => {
+      cancelQuoteScroll();
+      const index = rows.findIndex((row) => getStreamItemMessageId(row) === messageId);
+      if (index < 0) return;
+      bottomAnchorController.detachByUser();
+      void listRef.current?.scrollToIndex({ index, animated: !occurrence, viewPosition: 0.2 });
+      if (!occurrence) return;
+      // LegendList must mount the row and native markdown must measure the span first.
+      let frames = 0;
+      const align = () => {
+        quoteFrame.current = null;
+        if (occurrence.signal.aborted || !isActive) return;
+        const top = occurrence.targetTop();
+        const bounds = viewportViewRef.current?.getBoundingClientRect();
+        if (top == null || !bounds || bounds.height <= 0) {
+          if (++frames < 45) quoteFrame.current = requestAnimationFrame(align);
+          return;
+        }
+        const y = scrollOffsetYRef.current + top - bounds.top - bounds.height * 0.2;
+        const scroll = listRef.current?.getNativeScrollRef() as ScrollView | undefined;
+        listRef.current?.cancelScroll();
+        scroll?.scrollTo({ y: Math.max(0, y), animated: true });
+      };
+      quoteFrame.current = requestAnimationFrame(align);
+    },
+  );
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
@@ -692,6 +720,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    cancelQuoteScroll();
     finishInitialFill();
     clearPendingUserScrollEnd();
     isUserScrollActiveRef.current = true;

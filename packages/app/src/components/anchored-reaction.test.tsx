@@ -9,6 +9,7 @@ import {
 } from "@/assistant-selection-copy/quote-replies";
 import type { ReplyReaction } from "@/types/stream";
 import type { AnchoredReactionGroup } from "./assistant-reaction-anchors";
+import { AnswerQuoteChips } from "./answer-quote-chips";
 import { AnchoredReaction } from "./anchored-reaction";
 
 vi.mock("react-native", async (importOriginal) => {
@@ -67,10 +68,12 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
     onClose,
     header,
     children,
+    footer,
   }: {
     visible: boolean;
     onClose: () => void;
     header: { title: string };
+    footer?: React.ReactNode;
     children: React.ReactNode;
   }) =>
     visible
@@ -78,6 +81,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
           "div",
           { role: "dialog", "aria-label": header.title },
           children,
+          footer,
           React.createElement("button", { type: "button", onClick: onClose }, "close"),
         )
       : null,
@@ -264,4 +268,65 @@ it("says a settled reply got no answer, and does not jump", () => {
   expect(view.getByTestId("quote-reply-unanswered").textContent).toBe(
     "message.actions.quotedReplyUnanswered",
   );
+});
+
+vi.mock("@/hooks/pointer-capabilities", () => ({
+  usePointerCapabilities: () => ({ finePointer: false }),
+}));
+vi.mock("./ui/button", () => ({
+  Button: ({ children, onPress }: { children: React.ReactNode; onPress: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+
+it("previews a quoted answer on touch and jumps only on request", () => {
+  const entry = { sourceMessageId: "source", reply: reply(1, "Why shared?") };
+  const jumpToOriginal = vi.fn();
+  const context = {
+    replies: new Map(),
+    answers: new Map([["a1", [entry]]]),
+    jumpToOriginal,
+    jumpToReply: vi.fn(),
+  };
+  const view = render(
+    React.createElement(
+      QuoteRepliesContext.Provider,
+      { value: context },
+      <>
+        <AnswerQuoteChips answerId="a1" />
+        <AnswerQuoteChips answerId="unrelated" />
+      </>,
+    ),
+  );
+  const answerChip = view.getByTestId("answer-quote-chip");
+  fireEvent.click(answerChip);
+  expect(view.getByRole("dialog").textContent).toContain("the cache");
+  expect(view.getByRole("dialog").textContent).toContain("Why shared?");
+  fireEvent.click(view.getByText("close"));
+  expect(jumpToOriginal).not.toHaveBeenCalled();
+  fireEvent.click(answerChip);
+  fireEvent.click(view.getByText("message.actions.jumpToOriginal"));
+  expect(jumpToOriginal).toHaveBeenCalledWith(entry);
+  expect(view.queryByRole("dialog")).toBeNull();
+});
+
+it("highlights just the requested original passage", () => {
+  const context = {
+    replies: new Map(),
+    jumpToReply: vi.fn(),
+    original: { replyId: "u2:0", line: { current: null } },
+  };
+  const view = render(
+    React.createElement(
+      QuoteRepliesContext.Provider,
+      { value: context },
+      <>
+        <AnchoredReaction group={group([reply(1, "One")])}>one</AnchoredReaction>
+        <AnchoredReaction group={group([reply(2, "Two")])}>two</AnchoredReaction>
+      </>,
+    ),
+  );
+  expect(view.getAllByTestId("assistant-reaction-highlight")).toHaveLength(1);
 });

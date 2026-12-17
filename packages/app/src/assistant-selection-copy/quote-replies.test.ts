@@ -3,6 +3,7 @@ import type { ReplyReaction, StreamItem, UserMessageImageAttachment } from "@/ty
 import { appendQuoteReply, formatReactionReply } from "./quote";
 import {
   deriveQuoteReplies,
+  indexAnswerQuotes,
   hasPendingReply,
   quoteCardEntries,
   quoteReplyChipLabel,
@@ -418,4 +419,30 @@ describe("quoteCardEntries", () => {
     );
     expect(rows).toMatchObject([{ id: "u1:0", state: "answered", responseId: "a1" }]);
   });
+});
+
+it("links the first answer to the matching sources in prompt order and skips reactions", () => {
+  const replies = deriveQuoteReplies([
+    assistant("one", "First passage"),
+    assistant("two", "Second passage"),
+    inTurn(
+      user(
+        "u:1",
+        "> Second passage\n\nWhy?\n\n> First passage\n\nWhen?\n\n> Second passage\n\nHow?\n\n> First passage\n\n👍",
+      ),
+      "t",
+    ),
+    inTurn(assistant("answer", "Answer"), "t"),
+    inTurn(assistant("followup", "More"), "t"),
+    inTurn(user("pending", "> First passage\n\nLater?"), "later"),
+  ]);
+  const answers = indexAnswerQuotes(replies);
+  expect([...answers.keys()]).toEqual(["a-answer"]);
+  expect(
+    answers.get("a-answer")?.map(({ sourceMessageId, reply }) => [sourceMessageId, reply.text]),
+  ).toEqual([
+    ["two", "Why?"],
+    ["one", "When?"],
+    ["two", "How?"],
+  ]);
 });
