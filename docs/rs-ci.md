@@ -1,6 +1,6 @@
 # Continuous build and deploy of Paseo RS
 
-Timers on the Macs and Bakery target the newest `fork/main` commit and deploy it with `paseo daemon upgrade`. The M1 also builds the RS iOS app and coordinates signing and installation. The upgrade mechanics (drain, handover, trial, anchor) are in [rs-deploy.md](rs-deploy.md); this page covers the loop around them.
+Timers on the Macs and Bakery target the newest commit on the fork’s `main` branch and deploy it with `paseo daemon upgrade`. The M1 also builds the RS iOS app and coordinates signing and installation. The upgrade mechanics (drain, handover, trial, anchor) are in [rs-deploy.md](rs-deploy.md); this page covers the loop around them.
 
 ## Hosts
 
@@ -48,7 +48,7 @@ The next build then targets the slot opposite the recorded known-good one. Other
 `scripts/rs-ci.sh <host> run` runs every five minutes (launchd `StartInterval` on the Macs, the `paseo-rs-ci.timer` user timer on bakery). Each run:
 
 1. Takes a lock. A run that finds a build or trial still going exits.
-2. Fetches `fork/main`. If it has not moved since the last run, it exits.
+2. Fetches `main` from `RS_CI_REMOTE`. The M2 uses `origin` in `~/github/paseo`. The M1 and Bakery default to `fork`. If it has not moved since the last run, it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest.
 4. On M1, before checking for a daemon bundle, the loop kickstarts the separate iOS LaunchAgent. That agent owns the build and M2 handoff, so it remains alive after the daemon loop exits. Launchd sends `SIGTERM` to background children when the daemon job exits, so the iOS build must run as its own job. Its five-minute interval retries builds, uploads, or installs that have not completed.
 5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.

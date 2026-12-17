@@ -3,7 +3,7 @@
 #
 #   paseo-rs-deploy-mac [commit | path/to/Paseo RS.app]
 #
-# With a commit (default fork/main) it builds the bundle in its own worktree
+# With a commit (default origin/main) it builds the bundle in its own worktree
 # of $REPO. The bundle is staged in ~/.paseo-rs-deploy (same volume as
 # /Applications, so the install is a rename), then `daemon upgrade` runs:
 # preflight, drain, handover with the old daemon standing by, a trial on the
@@ -26,7 +26,8 @@ build_phase() {
   fi
 }
 
-REPO=${PASEO_DEPLOY_REPO:-$HOME/github/paseo-rs-v123}
+REPO=${PASEO_DEPLOY_REPO:-$HOME/github/paseo}
+REMOTE=${PASEO_DEPLOY_REMOTE:-origin}
 WORK=${PASEO_DEPLOY_WORK:-$HOME/.paseo-rs-deploy}
 APP=${PASEO_DEPLOY_APP:-/Applications/Paseo RS.app}
 LIVE_BIN="$APP/Contents/Resources/bin/paseo"
@@ -174,12 +175,12 @@ fi
 exec 3>&1 1>>"$LOG"
 
 mkdir -p "$WORK"
-ARG=${1:-fork/main}
+ARG=${1:-$REMOTE/main}
 if [ -d "$ARG" ]; then
   C=$(basename "$(dirname "$ARG")")
   BUILT=$ARG
 else
-  git -C "$REPO" fetch -q fork
+  jj -R "$REPO" git fetch --remote "$REMOTE" -b main
   C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
   export PASEO_BUILD_REVISION="$C"
   SRC="$WORK/src"

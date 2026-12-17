@@ -12,7 +12,8 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>RS_CI_REPO</key><string>__HOME__/github/paseo-rs-v123</string>
+    <key>RS_CI_REPO</key><string>__HOME__/github/paseo</string>
+    <key>RS_CI_REMOTE</key><string>origin</string>
     <key>HOME</key><string>__HOME__</string>
     <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:__HOME__/.cargo/bin:__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

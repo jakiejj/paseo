@@ -4,7 +4,7 @@
 #
 #   rs-ci.sh <m2|bakery|m1> [run|status|rollback]
 #
-#   run       (default) fetch fork/main; if it moved, build the newest commit and deploy it
+#   run       (default) fetch the configured main branch; if it moved, build the newest commit and deploy it
 #             with `paseo daemon upgrade`, then wait for the verdict and record it.
 #   status    this host's commit, verdict and age; `status` on bakery also lists the Macs
 #             from their state files when they are reachable over ssh (RS_CI_PEERS).
@@ -24,6 +24,7 @@ build_phase() {
 ROLE=${1:?role: m2 | bakery | m1}
 CMD=${2:-run}
 REPO=${RS_CI_REPO:-$HOME/github/paseo}
+REMOTE=${RS_CI_REMOTE:-fork}
 STATE=${RS_CI_STATE:-$HOME/.paseo-rs/ci}
 MIN_GAP=${RS_CI_MIN_GAP:-1800}        # at most one deploy per host per 30 min
 MAX_FAILS=3                           # consecutive failures before deploys pause
@@ -370,15 +371,17 @@ if [ "$ROLE" = m1 ]; then
   else
     log "M1 iOS CI helper is missing: $IOS_CI"
   fi
-  jj -R "$REPO" git fetch --remote fork -b main || { log "fetch failed"; exit 0; }
+fi
+if [ "$ROLE" != bakery ]; then
+  jj -R "$REPO" git fetch --remote "$REMOTE" -b main || { log "fetch failed"; exit 0; }
 else
-  git -C "$REPO" fetch -q fork || { log "fetch failed"; exit 0; }
+  git -C "$REPO" fetch -q "$REMOTE" || { log "fetch failed"; exit 0; }
 fi
 # The build's revision comes from jj, the same way every other build names itself
 # (scripts/build-revision.mjs). Builds read it from PASEO_BUILD_REVISION, so the daemon, the
 # app and the verdict all carry one string.
-TARGET=$(jj -R "$REPO" log -r 'main@fork' --no-graph -T 'commit_id.short(9)' 2>/dev/null)
-[ -n "$TARGET" ] || { log "jj could not name fork/main; not building"; exit 0; }
+TARGET=$(jj -R "$REPO" log -r "main@$REMOTE" --no-graph -T 'commit_id.short(9)' 2>/dev/null)
+[ -n "$TARGET" ] || { log "jj could not name $REMOTE/main; not building"; exit 0; }
 if [ "$ROLE" != bakery ]; then
   [[ "$TARGET" =~ ^[a-f0-9]{9}$ ]] || { log "invalid Mac revision"; exit 1; }
   [ ! -e "$STATE/skipped.$TARGET" ] || exit 0
@@ -412,6 +415,7 @@ fi
 
 INPUT=$TARGET
 if [ "$ROLE" != bakery ]; then
+  export PASEO_DEPLOY_REMOTE="${PASEO_DEPLOY_REMOTE:-$REMOTE}"
   export PASEO_DEPLOY_REPO="${PASEO_DEPLOY_REPO:-$REPO}"
   if bundle=$(pull_bundle "$TARGET"); then
     INPUT=$bundle

@@ -2456,6 +2456,40 @@ test("M2 installs a daily slot A profile check in the Aqua session without --for
   assert.match(m2, /launchctl bootstrap "gui\/\$\(id -u\)" "\$PROFILE_PLIST"/);
 });
 
+test("M2 CI fetches and reads main from the configured remote", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ci-remote-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  try {
+    writeFileSync(join(root, "seen"), "123456789\n");
+    const run = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+jj() {
+  echo "$*" >> "$RS_CI_STATE/calls"
+  if [ "$3" = log ]; then echo 123456789; fi
+}
+export -f jj
+bash "$1" m2 run
+`,
+        "test",
+        ci.pathname,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, RS_CI_STATE: root, RS_CI_REMOTE: "origin", RS_CI_REPO: root },
+      },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    const calls = readFileSync(join(root, "calls"), "utf8");
+    assert.match(calls, /git fetch --remote origin -b main/);
+    assert.match(calls, /log -r main@origin/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rs-ci reports a failed build with the error from the deploy log", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-rs-ci-build-fail-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
