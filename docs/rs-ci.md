@@ -8,15 +8,15 @@ Timers on the Macs and Bakery target the newest `fork/main` commit and deploy it
 | ------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- | ------- |
 | M2     | Mac daemon and Paseo RS.app (arm64, `PASEO_RS_CARGO_PROFILE=deploy`) | `daemon upgrade` with the bundle; the app is relaunched after a pass | enabled |
 | bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled |
-| M1 Pro | Mac build fallback and unsigned Paseo RS A and B iOS apps            | Publishes both slots; asks M2 to install the inactive slot on iFirst | enabled |
+| M1 Pro | Unsigned Paseo RS A and B iOS apps                                   | Deploys the M2 desktop bundle and publishes both iOS slots           | enabled |
 
 Before the holder test or app deployment on each host, CI asks the live daemon to update each enabled, installed provider CLI with a built-in updater (currently Claude and Codex). Check `rs-ci.log` for versions and failures. An unavailable daemon or updater leaves deployment running so you can ship fixes during an outage. A rollback rolls back Paseo only. Timer ticks with no deployment and iOS-only jobs leave providers alone.
 
-Each Mac keeps its last two passed local desktop builds in `~/.paseo-rs/ci/mac-bundles/<revision>`. Both Macs look up the requested nine-character revision on the other Mac. They check the archive checksum, arm64 support, linked libraries and daemon version before staging it. Each host runs its own upgrade trial. Only a locally built bundle that passes gets published.
+M2 publishes its last two passed desktop builds in `~/.paseo-rs/ci/mac-bundles/<revision>`. M1 requests the exact nine-character revision from M2. It checks the archive checksum, arm64 support, linked libraries and daemon version before staging it. Each host runs its own upgrade trial.
 
 Desktop transfers require direct SSH between `m1.local` and `m2.local` with existing host trust and noninteractive login. CI binds to the local address on a directly connected Ethernet or Wi-Fi interface. A gateway, tunnel, missing Bonjour record or unavailable peer means a cache miss. Desktop archives never travel through Bakery. The separate iOS pipeline still uses Bakery.
 
-On a miss M2 builds immediately. M1 gives M2 a 15-minute head start (`RS_CI_MAC_GRACE` in seconds) and checks again on each timer tick. After that it can build and publish the same Mac app itself. Slow builds can overlap. The iOS job runs independently.
+On a miss M2 builds immediately. M1 waits for a verified M2 bundle and retries on each timer tick, even if the revision stays the same. A missing or invalid archive leaves the installed app running. The iOS job runs independently.
 
 The M1 Pro's daemon unit ships disabled (`scripts/ci/sh.paseo.rs.ci-m1.plist`). Its CI role also owns iOS distribution:
 

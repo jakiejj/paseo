@@ -416,17 +416,10 @@ if [ "$ROLE" != bakery ]; then
   if bundle=$(pull_bundle "$TARGET"); then
     INPUT=$bundle
   elif [ "$ROLE" = m1 ]; then
-    # Give M2 a head start. Poll on subsequent ticks without holding a build slot.
-    now=$(date +%s)
-    if [ "$(get waiting_for)" != "$TARGET" ]; then
-      put waiting_since "$now"
-      put waiting_for "$TARGET"
-    fi
-    if [ $((now - $(get waiting_since || echo "$now"))) -lt "${RS_CI_MAC_GRACE:-900}" ]; then
-      log "waiting for a passed Mac bundle for $TARGET"
-      put seen "$SEEN"
-      exit 0
-    fi
+    # M1 only deploys a verified desktop bundle. Retry even if main stays put.
+    log "waiting for a passed Mac bundle for $TARGET from M2"
+    put seen "$SEEN"
+    exit 0
   fi
 fi
 

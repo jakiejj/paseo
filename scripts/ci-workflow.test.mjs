@@ -2590,7 +2590,7 @@ bash "$1" "$2" run
   }
 });
 
-test("Mac CI shares a passed build by revision in either direction and rejects corrupt bundles", () => {
+test("Mac CI shares verified bundles and M1 waits for M2 without building locally", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-share-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
   const revision = "123456789";
@@ -2638,7 +2638,7 @@ lipo() { return 0; }
 export -f git jj ssh ditto otool lipo
 bash "$1" "$2" run
 `;
-  const tick = (role, name, grace = "0") => {
+  const tick = (role, name) => {
     const home = join(root, name);
     mkdirSync(join(home, ".paseo-rs/upgrade"), { recursive: true });
     writeFileSync(
@@ -2651,7 +2651,7 @@ bash "$1" "$2" run
       env: {
         ...process.env,
         HOME: home,
-        BAD_LABEL: name === "wrong" ? "1" : "0",
+        BAD_LABEL: name.startsWith("wrong") ? "1" : "0",
         ROOT: root,
         ROUTED: name === "routed" ? "1" : "0",
         PASEO_RS_HOME: home,
@@ -2660,7 +2660,6 @@ bash "$1" "$2" run
         RS_CI_STATE: join(home, "ci"),
         RS_CI_DEPLOY: deploy,
         RS_CI_PASEO: "/bin/false",
-        RS_CI_MAC_GRACE: grace,
         RS_CI_FETCH_TRIES: "1",
         RS_CI_NTFY: "",
       },
@@ -2670,8 +2669,10 @@ bash "$1" "$2" run
     return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
   };
   try {
-    assert.equal(tick("m1", "first", "900"), "");
-    assert.equal(tick("m1", "first"), revision);
+    assert.equal(tick("m1", "receiver"), "");
+    assert.equal(tick("m1", "receiver"), "");
+    // Simulate a previously cached archive on the peer for the M2 pull checks.
+    assert.equal(tick("m2", "first"), revision);
     const bundles = join(root, "first", ".paseo-rs/ci/mac-bundles");
     assert.equal(tick("m2", "routed"), revision);
     assert.ok(!existsSync(join(root, "routed", "ssh")));
@@ -2683,7 +2684,13 @@ bash "$1" "$2" run
     assert.equal(tick("m2", "wrong"), revision);
     writeFileSync(join(bundles, revision, "bundle.zip"), "corrupt");
     assert.equal(tick("m2", "fallback"), revision);
+    assert.equal(tick("m1", "wrong-m1"), "");
     assert.match(tick("m1", "receiver"), /pull-123456789\/x\/Paseo RS\.app$/);
+    writeFileSync(
+      join(root, "fallback", ".paseo-rs/ci/mac-bundles", revision, "bundle.zip"),
+      "corrupt",
+    );
+    assert.equal(tick("m1", "corrupt-m1"), "");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
