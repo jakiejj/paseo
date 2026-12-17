@@ -15,8 +15,7 @@ import type {
 import {
   deriveAgentStateBucket,
   getAgentWaitingOn,
-  isAgentBusy,
-  isAgentTurnRunning,
+  workspaceAgentContribution,
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
@@ -732,19 +731,18 @@ export class WorkspaceDirectory {
         continue;
       }
       const isWorkspaceRoot = workspaceAgent.id === agent.id;
-      if (!isWorkspaceRoot && !isAgentBusy(agent)) {
-        continue;
-      }
-      const bucket = isWorkspaceRoot
-        ? deriveAgentStateBucket({
-            status: agent.status,
-            pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
-            requiresAttention: agent.requiresAttention,
-            attentionReason: agent.attentionReason ?? null,
-            backgroundWork: agent.backgroundWork,
-            waitingOn: agent.waitingOn,
-          })
-        : descendantBucket(agent);
+      const bucket = workspaceAgentContribution(
+        {
+          status: agent.status,
+          pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
+          requiresAttention: agent.requiresAttention,
+          attentionReason: agent.attentionReason,
+          backgroundWork: agent.backgroundWork,
+          waitingOn: agent.waitingOn,
+        },
+        isWorkspaceRoot,
+      );
+      if (!bucket) continue;
 
       const workspaceId = workspaceAgent.workspaceId;
       if (!workspaceId) {
@@ -1469,10 +1467,6 @@ function groupAgentsByWorkspaceId(
     byWorkspaceId.set(workspaceId, entries);
   }
   return byWorkspaceId;
-}
-
-function descendantBucket(agent: AgentSnapshotPayload): "running" | "waiting" {
-  return isAgentTurnRunning(agent) ? "running" : "waiting";
 }
 
 export function resolveWorkspaceDescriptorName(input: {

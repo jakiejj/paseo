@@ -76,34 +76,69 @@ function terminal(activity: string | undefined): WireTerminal {
   };
 }
 
-function statusFor(
-  agents: readonly WireAgent[],
-  items: readonly WireAttention[],
-  terminals: readonly WireTerminal[],
-) {
-  return workspaceStatus(workspaceLandingTab(agents, terminals, items), items);
-}
-
 describe("workspaceStatus", () => {
-  it("counts terminals like agents and ignores attention about the project or a thread", () => {
-    expect(statusFor([], [attention("project_untrusted")], [])).toBe("done");
-    expect(statusFor([], [attention("thread_post")], [])).toBe("done");
-    expect(statusFor([], [], [terminal("running")])).toBe("running");
-    expect(statusFor([], [], [terminal("needs_input")])).toBe("needs_input");
-    expect(statusFor([], [attention("terminal_waiting")], [terminal("idle")])).toBe("attention");
-    expect(statusFor([], [], [terminal("idle")])).toBe("done");
+  it("keeps same-workspace completions on the parent’s subagents panel", () => {
+    const root = agent("root", "idle");
+    const children = Array.from({ length: 9 }, (_, i) => ({
+      ...agent("child" + i, "idle"),
+      parent: "host/root",
+    }));
+    const items = children.map(({ id }) => ({ ...attention("agent_finished"), id, target: id }));
+    expect(workspaceStatus([root, ...children], items, [])).toBe("done");
+    expect(workspaceStatus(children, items, [])).toBe("attention");
+    expect(
+      workspaceStatus(
+        [root, ...children],
+        [...items, { ...attention("agent_finished"), target: root.id }],
+        [],
+      ),
+    ).toBe("attention");
   });
 
-  it("uses the latest activity after checking for needs input", () => {
+  it("counts a running child but keeps its errors and permissions in the subagents panel", () => {
+    const root = agent("root", "idle");
+    const child = { ...agent("x", "error"), parent: "root" };
+    expect(workspaceStatus([root, child], [attention("agent_error")], [])).toBe("done");
+    expect(
+      workspaceStatus([root, { ...child, status: "idle" }], [attention("permission_pending")], []),
+    ).toBe("done");
+    expect(workspaceStatus([root, { ...child, status: "running" }], [], [])).toBe("running");
+  });
+
+  it("counts terminals like agents and ignores attention about the project or a thread", () => {
+    expect(workspaceStatus([], [attention("project_untrusted")], [])).toBe("done");
+    expect(workspaceStatus([], [attention("thread_post")], [])).toBe("done");
+    expect(workspaceStatus([], [], [terminal("running")])).toBe("running");
+    expect(workspaceStatus([], [], [terminal("needs_input")])).toBe("needs_input");
+    expect(workspaceStatus([], [attention("terminal_waiting")], [terminal("idle")])).toBe(
+      "attention",
+    );
+    expect(workspaceStatus([], [], [terminal("idle")])).toBe("done");
+  });
+
+  it("prioritizes input and unread errors over running and finished work", () => {
     const older = (status: WireAgent["status"]) => ({ ...agent("old", status), last_turn_at: 1 });
     const newer = (status: WireAgent["status"]) => ({ ...agent("new", status), last_turn_at: 9 });
-    expect(statusFor([older("blocked"), newer("idle")], [], [])).toBe("needs_input");
-    expect(statusFor([older("idle"), newer("error")], [], [])).toBe("failed");
-    expect(statusFor([older("idle"), newer("starting")], [attention("agent_finished")], [])).toBe(
-      "running",
-    );
+    expect(workspaceStatus([older("blocked"), newer("idle")], [], [])).toBe("needs_input");
+    expect(workspaceStatus([older("idle"), newer("error")], [], [])).toBe("done");
+    expect(
+      workspaceStatus(
+        [older("running"), newer("error")],
+        [{ ...attention("agent_error"), target: "new" }],
+        [],
+      ),
+    ).toBe("failed");
+    expect(
+      workspaceStatus(
+        [older("idle"), newer("starting")],
+        [{ ...attention("agent_finished"), target: "new" }],
+        [],
+      ),
+    ).toBe("running");
     // A done tab with attention about its work reads as attention.
-    expect(statusFor([newer("idle")], [attention("agent_finished")], [])).toBe("attention");
+    expect(
+      workspaceStatus([newer("idle")], [{ ...attention("agent_finished"), target: "new" }], []),
+    ).toBe("attention");
   });
 });
 
@@ -387,12 +422,12 @@ describe("workspaceLandingTab", () => {
     });
   });
 
-  it("gives the workspace the status of that tab, and nothing else", () => {
+  it("keeps older active work visible even when the landing tab is idle", () => {
     const busy = { ...agent("old", "running"), last_turn_at: 1_000 };
     const idle = { ...agent("new", "idle"), last_turn_at: 5_000 };
-    // The newest tab is idle, so the workspace reads done even though an older tab runs.
-    expect(statusFor([busy, idle], [], [])).toBe("done");
-    expect(statusFor([busy], [], [])).toBe("running");
+    expect(workspaceLandingTab([busy, idle], [], [])?.id).toBe("new");
+    expect(workspaceStatus([busy, idle], [], [])).toBe("running");
+    expect(workspaceStatus([busy], [], [])).toBe("running");
   });
 
   it("shows pending input and lands on the waiting agent even when its lifecycle reports idle", () => {
@@ -413,7 +448,7 @@ describe("workspaceLandingTab", () => {
       latestTab: { kind: "agent", id: waiting.id, status: "needs_input" },
       statusEnteredAt: new Date(5_000),
     });
-    expect(statusFor([waiting, done], [completion], [])).toBe("attention");
+    expect(workspaceStatus([waiting, done], [completion], [])).toBe("attention");
   });
 
   it("ignores archived agents and returns null with no tabs", () => {

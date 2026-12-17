@@ -93,6 +93,16 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   return "done";
 }
 
+/** Same-workspace children surface their unread items in the parent's subagents panel. */
+export function workspaceAgentContribution(
+  input: AgentStateBucketInput,
+  isWorkspaceRoot: boolean,
+): WorkspaceStateBucket | null {
+  if (isWorkspaceRoot) return deriveAgentStateBucket(input);
+  if (!isAgentBusy(input)) return null;
+  return isAgentTurnRunning(input) ? "running" : "waiting";
+}
+
 export function getWorkspaceStateBucketPriority(bucket: WorkspaceStateBucket): number {
   return WORKSPACE_STATE_BUCKET_PRIORITY[bucket];
 }

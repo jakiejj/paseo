@@ -593,6 +593,19 @@ describe("WorkspaceDirectory", () => {
     });
   });
 
+  test("a same-workspace child's unread completion stays on its parent", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "parent-agent", status: "idle" });
+    workspace.hasDelegatedAgent({
+      id: "child-agent",
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+
+    await expect(workspace.workspaceStatus()).resolves.toBe("done");
+  });
+
   test("running same-workspace subagent contributes running to its parent workspace", async () => {
     const workspace = new WorkspaceStatus();
 

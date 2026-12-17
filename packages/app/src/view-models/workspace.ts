@@ -2,6 +2,11 @@
 // stage 2). The TypeScript daemon's path still builds the same descriptors from its payloads
 // (stores/session-store.ts normalize*Descriptor).
 
+import {
+  getWorkspaceStateBucketPriority,
+  workspaceAgentContribution,
+} from "@getpaseo/protocol/agent-state-bucket";
+import { attentionByAgent } from "./attention";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import type {
   WireAgent,
@@ -11,20 +16,13 @@ import type {
   WireTerminal,
   WireWorkspace,
 } from "@/subscriptions/wire";
-import { workspacePlacement } from "./agent";
+import { agentStatus, workspacePlacement } from "./agent";
 import { isAddedWorkspace, isVcsProject, isVcsWorkspace, workspaceBookmark } from "./workspace-vcs";
 
 export type WorkspaceStatus = WorkspaceDescriptor["status"];
 type SetupStatus = NonNullable<WorkspaceDescriptor["setupStatus"]>;
 
-/** Attention about the project (`project_untrusted`) or a thread, not the work in the workspace. */
-const NOT_WORKSPACE_WORK = new Set(["project_untrusted", "thread_post"]);
-
-/**
- * One tab of a workspace that can carry activity: an agent (root or child) or a terminal. The
- * sidebar's dot and a click's landing tab both come from the same one (`workspaceLandingTab`), so they
- * cannot disagree.
- */
+/** The tab to open is independent of the aggregate workspace status. */
 export type WorkspaceTab =
   | { kind: "agent"; id: string; status: WorkspaceStatus; activityAt: number }
   | { kind: "terminal"; id: string; status: WorkspaceStatus; activityAt: number };
@@ -86,16 +84,47 @@ export function workspaceLandingTab(
   return best;
 }
 
-/**
- * A done landing tab still reads as attention while the workspace has unread work.
- */
+/** As in the TS daemon, the highest-priority contribution wins across the workspace. */
 export function workspaceStatus(
-  tab: WorkspaceTab | null,
+  agents: readonly WireAgent[],
   attention: readonly WireAttention[],
+  terminals: readonly WireTerminal[],
 ): WorkspaceStatus {
-  if (tab && tab.status !== "done") return tab.status;
-  if (attention.some((a) => !NOT_WORKSPACE_WORK.has(a.kind))) return "attention";
-  return "done";
+  const active = new Set(agents.filter((agent) => !agent.archived).map((agent) => agent.id));
+  const unread = attentionByAgent(attention);
+  const pending = new Set(
+    attention.filter((item) => item.kind === "permission_pending").map((item) => item.target),
+  );
+  let status: WorkspaceStatus = attention.some((item) => item.kind === "terminal_waiting")
+    ? "attention"
+    : "done";
+  function consider(bucket: WorkspaceStatus | null) {
+    if (
+      bucket &&
+      getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(status)
+    ) {
+      status = bucket;
+    }
+  }
+  for (const agent of agents) {
+    if (agent.archived) continue;
+    // The directory groups agents by workspace. A missing or archived parent leaves a root.
+    const parentId = agent.parent?.slice(agent.parent.lastIndexOf("/") + 1);
+    const reason = unread.get(agent.id)?.reason;
+    consider(
+      workspaceAgentContribution(
+        {
+          status: agent.status === "starting" ? "running" : agentStatus(agent.status),
+          pendingPermissionCount: agent.status === "blocked" || pending.has(agent.id) ? 1 : 0,
+          requiresAttention: reason != null,
+          attentionReason: reason,
+        },
+        !parentId || !active.has(parentId),
+      ),
+    );
+  }
+  for (const terminal of terminals) consider(terminalTabStatus(terminal));
+  return status;
 }
 
 /** The app's setup words: `succeeded` is `completed`. */
@@ -209,7 +238,7 @@ export function toWorkspaceDescriptor(
     title: workspace.title || null,
     pinnedAt: null,
     labels: [],
-    status: workspaceStatus(landingTab, ctx.attention),
+    status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
     // A workspace pick opens this tab when it needs input or the workspace has no remembered focus.
     latestTab: landingTab,
     // The sidebar's Recent section reads this as the last agent activity: the newest turn, or null
