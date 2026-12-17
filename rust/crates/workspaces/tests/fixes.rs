@@ -593,3 +593,80 @@ async fn nested_checkout_blocks_archive_before_any_workspace_is_stopped() -> any
     assert!(!root.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn nested_legacy_copies_must_still_match_main_at_archive() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (project, _) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id":project,"branch":"legacy"}),
+        )
+        .await?;
+    let params = json!({"id":w["id"]});
+    let root = PathBuf::from(w["path"].as_str().expect("workspace path"));
+    let rel = "ignored/fixture";
+    let child = root.join(rel);
+    let source = e.repo.join(rel);
+    for dir in [&child, &source] {
+        write(&dir.join(".git/HEAD"), "ref: refs/heads/main");
+        write(&dir.join("draft"), "saved");
+    }
+    let inspect = || e.call("workspace.nested", params.clone());
+    // Matching contents alone cannot exempt a checkout created later.
+    e.ctx
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE workspaces SET populate=?1, created_at=1 WHERE created_by_daemon=1",
+                [r#"{"method":"clonefile","ms":10}"#],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(inspect().await?["paths"], json!([rel]));
+    // Simulate a pre-fix CoW population recorded after the files were cloned.
+    e.ctx
+        .db
+        .call(|c| {
+            c.execute(
+                "UPDATE workspaces SET created_at=?1 WHERE created_by_daemon=1",
+                [paseo_core::ids::now_ms() + 1000],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(inspect().await?["paths"], json!([]));
+    write(&child.join("draft"), "local");
+    assert_eq!(inspect().await?["paths"], json!([rel]));
+    assert!(e.call("workspace.archive", params.clone()).await.is_err());
+    assert!(
+        e.call("project.remove", json!({"id":project}))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(child.join("draft"))?, "local");
+    write(&child.join("draft"), "saved");
+    write(&source.join("extra"), "new");
+    assert_eq!(inspect().await?["paths"], json!([rel]));
+    std::fs::remove_file(source.join("extra"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("draft", child.join("link"))?;
+        symlink("other", source.join("link"))?;
+        assert_eq!(inspect().await?["paths"], json!([rel]));
+        std::fs::remove_file(source.join("link"))?;
+        symlink("draft", source.join("link"))?;
+        std::fs::rename(&source, e.repo.join("original"))?;
+        symlink(&child, &source)?;
+        assert_eq!(inspect().await?["paths"], json!([rel]));
+        std::fs::remove_file(&source)?;
+        std::fs::rename(e.repo.join("original"), &source)?;
+    }
+    e.call("workspace.archive", params).await?;
+    assert!(!root.exists());
+    assert_eq!(std::fs::read_to_string(source.join("draft"))?, "saved");
+    Ok(())
+}

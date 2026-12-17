@@ -254,7 +254,7 @@ async fn adopt_keeps_the_cloned_files_in_place() -> anyhow::Result<()> {
     );
     assert!(!dest.join("a.txt").exists(), "add empty writes no files");
     let none = super::exclude_matcher(&r.main, spec.exclude)?;
-    fill(&COPY, &r.main, &dest, None, &none)?;
+    fill(&COPY, &r.main, &dest, None, &none, &[])?;
     let inode = |p: &str| {
         #[cfg(unix)]
         {
@@ -432,7 +432,7 @@ async fn bench() -> anyhow::Result<()> {
         std::fs::create_dir(&dest)?;
         let none = super::exclude_matcher(&src, &[])?;
         let t = Instant::now();
-        fill(&cloner, &src, &dest, None, &none)?;
+        fill(&cloner, &src, &dest, None, &none, &[])?;
         println!(
             "{:?} clone alone: {} ms",
             cloner.method,
@@ -610,5 +610,33 @@ async fn bases_of_gone_sources_are_removed() -> anyhow::Result<()> {
     std::fs::remove_dir_all(&fork_source)?;
     add_with(&r.jj, &r.spec(&r.root.join("ws"), "paseo-ws"), PLATFORM).await?;
     assert_eq!(bases().len(), 1, "the gone source's base was removed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_checkouts_stay_in_the_source() -> anyhow::Result<()> {
+    let r = repo().await?;
+    let dest = r.root.join("ws");
+    let files = [
+        "node_modules/fixture/.git/HEAD",
+        "node_modules/linked/.git",
+        "node_modules/other/.jj/repo",
+        "node_modules/.claude/worktrees/backup/draft",
+    ];
+    for path in files {
+        write(&r.main.join(path), "source");
+    }
+    add_with(
+        &r.jj,
+        &r.spec(&dest, "nested"),
+        Some(platform_here().unwrap_or(COPY)),
+    )
+    .await?;
+    for path in files {
+        assert_eq!(read(&r.main.join(path)), "source");
+        assert!(!dest.join(path).exists(), "{path}");
+    }
+    assert!(!dest.join("node_modules/fixture").exists());
+    assert!(dest.join("node_modules/pkg/index.js").exists());
     Ok(())
 }

@@ -918,7 +918,7 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
         return Ok(before);
     }
     if before.created_by_daemon && !has_checkout_peer(ctx, &before).await? {
-        nested::guard(&before).await?;
+        nested::guard(ctx, &before).await?;
     }
     let w = if before.archived {
         before
@@ -965,7 +965,7 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
                 run_teardown(ctx, &project, &w.id, &dir).await;
             }
             // Agents or teardown may have created a checkout during shutdown.
-            nested::guard(&w).await?;
+            nested::guard(ctx, &w).await?;
             remove_added(ctx, &project, &w, &dir).await?;
         }
     }
@@ -1818,7 +1818,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 let workspaces = store::workspaces(&req.ctx, Some(p.id.clone()), None).await?;
                 // Check the entire project before stopping even the first workspace.
                 for w in &workspaces {
-                    nested::guard(w).await?;
+                    nested::guard(&req.ctx, w).await?;
                 }
                 for w in workspaces {
                     archive_workspace(&req.ctx, &w.id).await?;
@@ -1898,7 +1898,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         ),
         |req, p: IdParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.id).await?;
-            nested::inspect(&w).await
+            nested::inspect(&req.ctx, &w).await
         },
     );
     reg.method(

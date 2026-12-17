@@ -13,6 +13,7 @@
 //!
 //! [`add_workspace`] runs all four and reports what ran as a [`Populate`].
 
+use super::nested;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,7 +96,17 @@ pub(crate) async fn add_with(
     let source = spec.source.to_path_buf();
     let roots: Option<Vec<PathBuf>> = spec.sparse.map(|s| s.iter().map(PathBuf::from).collect());
     let method = blocking(move || {
-        if let (Some(snapshot), None) = (platform.and_then(|c| c.snapshot), &roots) {
+        let Some(platform) = platform else { return Ok(PopulateMethod::Checkout); };
+        // Whole-tree clones cannot filter individual paths. Walk only the branches
+        // leading to nested checkouts and still bulk-clone their clean siblings.
+        let nested = match nested::scan(&source, &source) {
+            Ok(paths) => paths,
+            Err(e) => {
+                tracing::warn!("cannot check source for nested checkouts, falling back to checkout: {e}");
+                return Ok(PopulateMethod::Checkout);
+            }
+        };
+        if let (Some(snapshot), None) = (platform.snapshot, &roots) && nested.is_empty() {
             match snapshot(&source, &dest, &exclude) {
                 Ok(()) => return Ok(PopulateMethod::Snapshot),
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -106,10 +117,10 @@ pub(crate) async fn add_with(
                 }
             }
         }
-        let Some(cloner) = platform.and_then(|c| detect(c, &source, &dest)) else {
+        let Some(cloner) = detect(platform, &source, &dest) else {
             return Ok(PopulateMethod::Checkout);
         };
-        match fill(&cloner, &source, &dest, roots.as_deref(), &exclude) {
+        match fill(&cloner, &source, &dest, roots.as_deref(), &exclude, &nested) {
             Ok(()) => Ok(cloner.method),
             Err(e) => {
                 tracing::warn!(dest = %dest.display(), method = ?cloner.method, "populate failed, falling back to checkout: {e}");
@@ -313,6 +324,7 @@ pub(crate) fn fill(
     dest: &Path,
     sparse: Option<&[PathBuf]>,
     exclude: &Gitignore,
+    nested: &[PathBuf],
 ) -> io::Result<()> {
     let roots: Vec<PathBuf> = match sparse {
         Some(paths) => paths.to_vec(),
@@ -322,6 +334,9 @@ pub(crate) fn fill(
     };
     for rel in roots {
         if matches!(rel.to_str(), Some(".jj" | ".git" | "" | ".")) {
+            continue;
+        }
+        if nested.iter().any(|path| rel.starts_with(path)) {
             continue;
         }
         let src = source.join(&rel);
@@ -338,7 +353,7 @@ pub(crate) fn fill(
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        copy_entry(cloner, &src, &dst, &rel, exclude)?;
+        copy_entry(cloner, &src, &dst, &rel, exclude, nested)?;
     }
     Ok(())
 }
@@ -349,11 +364,18 @@ fn copy_entry(
     dst: &Path,
     rel: &Path,
     exclude: &Gitignore,
+    nested: &[PathBuf],
 ) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(src)?;
     let kind = meta.file_type();
     if kind.is_dir() {
-        if let (Some(tree), true) = (cloner.tree, exclude.is_empty()) {
+        if nested.iter().any(|path| path == rel) {
+            return Ok(());
+        }
+        if let Some(tree) = cloner.tree
+            && exclude.is_empty()
+            && !nested.iter().any(|path| path.starts_with(rel))
+        {
             return tree(src, dst);
         }
         std::fs::create_dir(dst)?;
@@ -370,6 +392,7 @@ fn copy_entry(
                 &dst.join(entry.file_name()),
                 &rel,
                 exclude,
+                nested,
             )?;
         }
         std::fs::set_permissions(dst, meta.permissions())
@@ -432,12 +455,17 @@ pub(crate) fn clone_into(
     let Some(cloner) = platform.and_then(|c| detect(c, source, dest)) else {
         return Ok(None);
     };
+    let src = source.join(rel);
+    if src.symlink_metadata()?.is_dir() && !nested::scan(source, &src)?.is_empty() {
+        return Err(io::Error::other("cache contains a nested checkout"));
+    }
     fill(
         &cloner,
         source,
         dest,
         Some(&[rel.to_path_buf()]),
         &Gitignore::empty(),
+        &[],
     )?;
     Ok(Some(cloner.method))
 }
