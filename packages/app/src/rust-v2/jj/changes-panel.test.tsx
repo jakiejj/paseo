@@ -26,6 +26,8 @@ vi.mock("react-i18next", async (importOriginal) => ({
 const conflictHooks = vi.hoisted(() => ({
   status: vi.fn(),
   push: vi.fn(),
+  fetch: vi.fn(),
+  error: vi.fn(),
   diff: vi.fn(),
   actions: vi.fn(),
 }));
@@ -33,7 +35,10 @@ const conflictHooks = vi.hoisted(() => ({
 vi.mock("../hooks", () => ({
   useJjDiff: conflictHooks.diff,
   useJjStatus: conflictHooks.status,
-  useJjGitActions: () => ({ push: { mutate: conflictHooks.push }, fetch: {} }),
+  useJjGitActions: () => ({
+    push: { mutateAsync: conflictHooks.push },
+    fetch: { mutateAsync: conflictHooks.fetch },
+  }),
   useJjChangeActions: conflictHooks.actions,
 }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({
@@ -44,7 +49,9 @@ vi.mock("../source", () => ({
   toRustCallError: (error: unknown) => error,
   useRustSource: () => null,
 }));
-vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({}) }));
+vi.mock("@/contexts/toast-context", () => ({
+  useToast: () => ({ show: vi.fn(), error: conflictHooks.error }),
+}));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 
 let root: Root | null = null;
@@ -66,6 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -268,7 +276,9 @@ describe("ConflictView", () => {
   });
 });
 
-it("names the default push destination before the bookmark exists and keeps implicit push semantics", () => {
+it("names the default push destination before the bookmark exists and keeps implicit push semantics", async () => {
+  vi.useFakeTimers();
+  conflictHooks.push.mockResolvedValue({ bookmark: "paseo" });
   conflictHooks.status.mockReturnValue(
     workspaceJjSchema.parse({ ...clean, bookmark: undefined, push_bookmark: "paseo" }),
   );
@@ -284,8 +294,69 @@ it("names the default push destination before the bookmark exists and keeps impl
   }
   act(() => root?.render(<Header />));
   expect(byTestId("push")?.textContent).toBe("rustV2.jj.actions.pushTo:paseo");
-  act(() => byTestId("push")?.click());
-  expect(conflictHooks.push).toHaveBeenCalledWith({}, expect.any(Object));
+  await act(async () => byTestId("push")?.click());
+  expect(conflictHooks.push).toHaveBeenCalledWith({});
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
+});
+
+it("allows Fetch again after the shared success feedback and immediately after an error", async () => {
+  vi.useFakeTimers();
+  conflictHooks.status.mockReturnValue(clean);
+  conflictHooks.actions.mockReturnValue({ rebase: {} });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  conflictHooks.fetch
+    .mockResolvedValueOnce(pending)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({});
+  function Header({ workspaceId }: { workspaceId: string }) {
+    const { actions } = useJjWorkspaceActions("server", workspaceId, null);
+    const fetch = actions.menu.find((item) => item.id === "pull")!;
+    return (
+      <button
+        type="button"
+        data-testid={workspaceId}
+        disabled={fetch.disabled || fetch.status !== "idle"}
+        onClick={fetch.handler}
+      >
+        {fetch.status}
+      </button>
+    );
+  }
+  act(() =>
+    root?.render(
+      <>
+        <Header workspaceId="fetch" />
+        <Header workspaceId="other" />
+      </>,
+    ),
+  );
+  const button = byTestId("fetch")!;
+  act(() => button.click());
+  expect(button.textContent).toBe("pending");
+  expect(byTestId("other")?.textContent).toBe("idle");
+  await act(async () => finish());
+  expect(button.textContent).toBe("success");
+  act(() => {
+    vi.advanceTimersByTime(999);
+  });
+  expect(button.textContent).toBe("success");
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(button.textContent).toBe("idle");
+  await act(async () => button.click());
+  expect(conflictHooks.error).toHaveBeenCalledTimes(1);
+  expect(button.textContent).toBe("idle");
+  await act(async () => button.click());
+  expect(conflictHooks.fetch).toHaveBeenCalledTimes(3);
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
 });
 
 function agentName(id: string) {

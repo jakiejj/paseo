@@ -4,6 +4,7 @@ import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import {
   __resetCheckoutGitActionsStoreForTests,
+  runWithActionStatus,
   useCheckoutGitActionsStore,
 } from "@/git/actions-store";
 
@@ -43,6 +44,20 @@ describe("checkout-git-actions-store", () => {
     useSessionStore.setState((state) => ({ ...state, sessions: {} }));
   });
 
+  it("shares one in-flight operation per action and scope", async () => {
+    const gate = createDeferred<void>();
+    const run = vi.fn(() => gate.promise);
+    const first = runWithActionStatus("workspace", "pull", run);
+    const again = runWithActionStatus("workspace", "pull", run);
+    const other = runWithActionStatus("other", "pull", run);
+    expect(run).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await Promise.all([first, again, other]);
+    expect(useCheckoutGitActionsStore.getState().statusByCheckout.workspace?.pull).toBe("success");
+    vi.advanceTimersByTime(1000);
+    expect(useCheckoutGitActionsStore.getState().statusByCheckout.workspace?.pull).toBe("idle");
+  });
+
   it("shares pending state per checkout and de-dupes in-flight calls", async () => {
     const deferred = createDeferred<unknown>();
     const client = {
@@ -62,6 +77,7 @@ describe("checkout-git-actions-store", () => {
     const first = store.commit({ serverId, cwd });
     const second = store.commit({ serverId, cwd });
 
+    expect(client.checkoutCommit).toHaveBeenCalledTimes(1);
     expect(store.getStatus({ serverId, cwd, actionId: "commit" })).toBe("pending");
 
     deferred.resolve({});
@@ -71,6 +87,8 @@ describe("checkout-git-actions-store", () => {
 
     vi.advanceTimersByTime(1000);
     expect(store.getStatus({ serverId, cwd, actionId: "commit" })).toBe("idle");
+    await store.commit({ serverId, cwd });
+    expect(client.checkoutCommit).toHaveBeenCalledTimes(2);
   });
 
   it("shares pending state and de-dupes in-flight calls across Windows path spellings", async () => {

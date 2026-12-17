@@ -136,7 +136,17 @@ async function runCheckoutAction({
   actionId: CheckoutGitAsyncActionId;
   run: () => Promise<void>;
 }): Promise<void> {
-  const key = checkoutKey(serverId, cwd);
+  await runWithActionStatus(checkoutKey(serverId, cwd), actionId, async () => {
+    await run();
+    await invalidateCheckoutGitQueries(serverId, cwd);
+  });
+}
+
+export async function runWithActionStatus(
+  key: CheckoutKey,
+  actionId: CheckoutGitAsyncActionId,
+  run: () => Promise<void>,
+): Promise<void> {
   const inflightId = inFlightKey(key, actionId);
 
   const existing = inFlight.get(inflightId);
@@ -156,7 +166,6 @@ async function runCheckoutAction({
   const promise = (async () => {
     try {
       await run();
-      await invalidateCheckoutGitQueries(serverId, cwd);
       setStatus(key, actionId, "success");
       const timer = setTimeout(() => {
         setStatus(key, actionId, "idle");
