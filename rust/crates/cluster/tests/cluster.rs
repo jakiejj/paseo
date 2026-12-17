@@ -2087,3 +2087,96 @@ async fn a_routed_call_keeps_its_device_and_names_the_entry_host() -> anyhow::Re
     client.close();
     Ok(())
 }
+
+#[tokio::test]
+async fn lan_pinned_peer_and_paired_phone_share_the_listener() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let dir = tempfile::tempdir()?;
+    let mut config = Config::load(dir.path())?;
+    config.host_name = Some("receiver".into());
+    config.server.listen = addr.to_string().as_str().into();
+    config
+        .sections
+        .insert("cluster".into(), toml::from_str("lan_port = 0")?);
+    let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    paseo_cluster::init(&ctx, &mut reg).await?;
+    ctx.install_registry(reg);
+    paseo_cluster::start(&ctx).await?;
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    let receiver = Host {
+        _dir: dir,
+        ctx,
+        url: format!("ws://{addr}/ws"),
+    };
+    let lan = receiver.ctx.config.home.join("lan");
+    let pin = std::fs::read_to_string(lan.join("peer-address"))?;
+    let port = std::fs::read_to_string(lan.join("peer-port"))?;
+    let endpoint = format!(
+        "lan://127.0.0.1:{port}/{}",
+        pin.trim().trim_start_matches("lan://")
+    );
+    let peer = host("peer").await?;
+    create(&receiver).await?;
+    join(&peer, &receiver).await?;
+    eventually("link credentials replicated", || async {
+        all_reachable(&receiver, 2).await
+    })
+    .await?;
+    let wrong = format!("lan://127.0.0.1:{port}/{}", "0".repeat(64));
+    assert!(
+        call(&peer, "cluster.link", json!({"address":wrong}))
+            .await
+            .is_err()
+    );
+    call(&peer, "cluster.link", json!({"address":endpoint})).await?;
+    eventually("LAN link", || async {
+        host_entry(&peer, &receiver.id()).await["hops"] == 1
+    })
+    .await?;
+    let name = "lan-iphone-test";
+    let (_, token) = receiver.ctx.auth.issue_client(name).await?;
+    let open = || {
+        paseo_cluster::et::connect(
+            &receiver.ctx.config.home,
+            &endpoint,
+            &token,
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+        )
+    };
+    assert!(open().await.is_err());
+    let devices =
+        json!({"enabled":true,"devices":[{"name":name,"hash":paseo_core::auth::hash(&token)}]});
+    std::fs::write(lan.join("devices.json"), devices.to_string())?;
+    let phone = open().await?;
+    assert_eq!(phone.welcome.host, receiver.id());
+    std::fs::write(
+        lan.join("devices.json"),
+        r#"{"enabled":false,"devices":[]}"#,
+    )?;
+    tokio::time::timeout(Duration::from_secs(4), phone.closed()).await?;
+    assert!(open().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn lan_only_peer_does_not_route_through_a_third_host() -> anyhow::Result<()> {
+    let c = host("gamma").await?;
+    let section = format!("[lan_peers]\n{} = 'lan://{}'", c.id(), "a".repeat(64));
+    let a = host_section("alpha", &section).await?;
+    let b = host("beta").await?;
+    create(&a).await?;
+    join(&b, &a).await?;
+    join(&c, &b).await?;
+    eventually(
+        "only the unrestricted direction uses the intermediate host",
+        || async {
+            host_entry(&c, &a.id()).await["hops"] == 2
+                && host_entry(&a, &c.id()).await["reachable"] == false
+                && host_entry(&a, &b.id()).await["hops"] == 1
+        },
+    )
+    .await
+}

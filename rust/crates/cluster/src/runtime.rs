@@ -197,6 +197,9 @@ pub struct ReverseOpen {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClusterConfig {
+    lan_port: Option<u16>,
+    #[serde(default)]
+    lan_peers: HashMap<String, String>,
     /// Address other members dial to reach this host, e.g. `ws://10.0.0.5:7767`;
     /// `none` when they cannot.
     address: Option<String>,
@@ -219,6 +222,8 @@ fn timer(value: Option<u64>, key: &str, default: Duration) -> anyhow::Result<Dur
 }
 
 pub struct Cluster {
+    pub(crate) lan_port: Option<u16>,
+    lan_peers: HashMap<String, String>,
     pub ctx: Ctx,
     pub log: Arc<dyn ClusterLog>,
     /// This host's advertised address: `[cluster] address`, else the listen address.
@@ -263,6 +268,12 @@ pub static MIGRATIONS: paseo_core::db::Migrations = paseo_core::db::Migrations {
 impl Cluster {
     pub fn new(ctx: &Ctx) -> anyhow::Result<Arc<Self>> {
         let cfg: ClusterConfig = ctx.config.section("cluster")?;
+        for address in cfg.lan_peers.values() {
+            anyhow::ensure!(
+                address.starts_with("lan://"),
+                "cluster.lan_peers requires pinned lan:// addresses"
+            );
+        }
         let listen = ctx.config.server.listen.primary();
         let sync_timeout = timer(cfg.sync_timeout_ms, "sync_timeout_ms", SYNC_TIMEOUT)?;
         let anti_entropy = timer(cfg.anti_entropy_ms, "anti_entropy_ms", ANTI_ENTROPY)?;
@@ -275,6 +286,8 @@ impl Cluster {
             ctx: ctx.clone(),
             log: Arc::new(log),
             default_address,
+            lan_port: cfg.lan_port,
+            lan_peers: cfg.lan_peers,
             links: Mutex::new(HashMap::new()),
             reverse: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
@@ -570,7 +583,17 @@ impl Cluster {
             .values()
             .map(|r| (r.host.clone(), r.up.iter().cloned().collect()))
             .collect();
-        state.routes(self.me(), &self.connected(), &reported)
+        let mut routes = state.routes(self.me(), &self.connected(), &reported);
+        // A LAN-only peer must become unreachable while its direct link is down.
+        routes.retain(|peer, (hops, _)| {
+            *hops == 1
+                || !(self.lan_peers.contains_key(peer)
+                    || state
+                        .local_dials
+                        .get(&crate::state::link_key(self.me(), peer))
+                        .is_some_and(|a| a.starts_with("lan://")))
+        });
+        routes
     }
 
     /// Every link report this host knows, its own included.
@@ -934,9 +957,14 @@ impl Cluster {
         let desired: HashMap<String, String> = neighbours
             .iter()
             .filter_map(|peer| {
-                let addr = state
-                    .local_dials
-                    .get(&crate::state::link_key(self.me(), peer))
+                let addr = self
+                    .lan_peers
+                    .get(peer)
+                    .or_else(|| {
+                        state
+                            .local_dials
+                            .get(&crate::state::link_key(self.me(), peer))
+                    })
                     .cloned()
                     .or_else(|| state.member(peer)?.address)?;
                 Some((peer.clone(), ws_url(&addr)))

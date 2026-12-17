@@ -5,6 +5,7 @@ import { createEtTransportFactory } from "./et/et-transport";
 import type { ByteStream } from "./et/byte-stream";
 
 interface LanNative extends PaseoEtTunnelNative {
+  openPairedLan?(name: string): Promise<number>;
   browseLan(): Promise<string[]>;
   openLan(name: string): Promise<{ id: number; code: string }>;
 }
@@ -82,7 +83,9 @@ export function lanClientConfig(endpoint: string) {
       async openStream() {
         const token = await loadToken();
         if (!token) return missing();
-        const { id } = await module.openLan(name);
+        const id = module.openPairedLan
+          ? await module.openPairedLan(name)
+          : (await module.openLan(name)).id;
         const stream = nativeByteStream(module, id);
         try {
           if ((await exchange(stream, "OPEN " + token, 7000)) !== "OK") return missing();

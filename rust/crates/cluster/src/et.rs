@@ -319,6 +319,9 @@ pub async fn connect(
     ping: Duration,
     idle: Duration,
 ) -> anyhow::Result<Client> {
+    if url.starts_with("lan://") {
+        return crate::lan::connect(url, token, ping, idle).await;
+    }
     if is_et(url) {
         connect_client(home, url, token, ping, idle).await
     } else {

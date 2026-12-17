@@ -63,6 +63,11 @@ public class PaseoEtTunnelModule: Module, @unchecked Sendable {
       return ["id": self.streams.add(stream), "code": code]
     }
 
+    AsyncFunction("openPairedLan") { (name: String) async throws -> Int in
+      let stream = try await LanStream.open(name, paired: true)
+      return self.streams.add(stream)
+    }
+
     AsyncFunction("openTcp") { (host: String, port: Int, timeoutMs: Int) async throws -> Int in
       let stream = try await TcpByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
       return self.streams.add(stream)

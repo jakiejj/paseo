@@ -72,6 +72,9 @@ pub fn is_listen_address(address: &str, listen: &str) -> bool {
 
 pub fn ws_url(address: &str) -> String {
     // `et://` addresses are dialed as they are (see [`crate::et`]).
+    if address.starts_with("lan://") {
+        return address.to_owned();
+    }
     if crate::et::is_et(address) {
         return crate::et::normalize(address);
     }

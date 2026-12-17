@@ -202,7 +202,7 @@ module.exports = ({ config } = {}) => {
       infoPlist: {
         ...(appVariant === "rust"
           ? {
-              NSBonjourServices: ["_paseo-rs._tcp"],
+              NSBonjourServices: ["_paseo-rs._tcp", "_paseo-peer._tcp"],
               NSLocalNetworkUsageDescription:
                 "Discover and connect to nearby Macs running Paseo RS.",
             }

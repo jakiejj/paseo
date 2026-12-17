@@ -50,7 +50,16 @@ final class LanStream: EtByteStream, @unchecked Sendable {
     name.range(of: "^[a-z0-9]{1,24}-[0-9a-f]{32}$", options: .regularExpression) != nil
   }
 
-  static func open(_ name: String) async throws -> LanStream {
+  static func open(_ name: String, paired: Bool = false) async throws -> LanStream {
+    // Only a previously paired device has a pinned identity. New approvals
+    // always go to the desktop menu.
+    if paired, let stream = try? await connect("peer-" + name.suffix(32), type: "_paseo-peer._tcp", timeout: 1.5) {
+      return stream
+    }
+    return try await connect(name, type: service, timeout: 7)
+  }
+
+  private static func connect(_ name: String, type: String, timeout: Double) async throws -> LanStream {
     guard valid(name) else { throw URLError(.badURL) }
     let tls = NWProtocolTLS.Options()
     sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
@@ -62,7 +71,7 @@ final class LanStream: EtByteStream, @unchecked Sendable {
     }, queue)
     let parameters = NWParameters(tls: tls)
     parameters.requiredInterfaceType = .wifi
-    let connection = NWConnection(to: .service(name: name, type: service, domain: "local.", interface: nil), using: parameters)
+    let connection = NWConnection(to: .service(name: name, type: type, domain: "local.", interface: nil), using: parameters)
     return try await withCheckedThrowingContinuation { continuation in
       let state = LanCompletion()
       @Sendable func finish(_ result: Result<LanStream, Error>) {
@@ -81,7 +90,7 @@ final class LanStream: EtByteStream, @unchecked Sendable {
         }
       }
       connection.start(queue: queue)
-      queue.asyncAfter(deadline: .now() + 7) { finish(.failure(URLError(.timedOut))) }
+      queue.asyncAfter(deadline: .now() + timeout) { finish(.failure(URLError(.timedOut))) }
     }
   }
 

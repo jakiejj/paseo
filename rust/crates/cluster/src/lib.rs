@@ -41,8 +41,8 @@
 //! - **Removal**: a host that sees itself removed forgets the cluster as
 //!   `cluster.leave` does.
 //!
-//! **Transport.** Addresses are WebSocket URLs (`ws://host:port`, `/ws` is
-//! appended) or `et://[user@]host[:et_port]` ([`et`], feature `et`): the link
+//! **Transport.** Addresses are pinned LAN endpoints (`lan://<fingerprint>`),
+//! WebSocket URLs (`ws://host:port`, `/ws` is appended), or `et://[user@]host[:et_port]` ([`et`], feature `et`): the link
 //! SSHes to the host, opens an Eternal Terminal tunnel to the daemon's
 //! loopback port there and speaks WebSocket over it, so the daemon can stay on
 //! loopback. Each end of a link dials the other when it has an address. A
@@ -55,6 +55,7 @@ pub mod code;
 pub mod et;
 #[cfg(all(feature = "et", unix))]
 pub mod et_server;
+mod lan;
 pub mod log;
 pub mod runtime;
 pub mod state;
@@ -79,6 +80,11 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     if let Some(c) = ctx.services.get::<Cluster>() {
         c.sweep_link_tokens().await?;
         c.start();
+        if let Some(port) = c.lan_port
+            && let Err(e) = lan::start(ctx.clone(), port).await
+        {
+            tracing::warn!(%e, "could not start LAN listener");
+        }
     }
     #[cfg(all(feature = "et", unix))]
     start_et(ctx);

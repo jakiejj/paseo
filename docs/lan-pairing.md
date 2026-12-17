@@ -10,7 +10,7 @@ Use the RS builds on both devices. Keep the Mac app open with the daemon listeni
 
 Approval grants full daemon access, including files, terminals, agents and connected hosts. Treat it like granting someone access to your development machine. If you cancel after Mac approval, revoke the entry on the Mac.
 
-LAN access starts disabled. Once enabled, it resumes when the Mac app starts. Paired phones can reconnect outside the pairing window. Use **Disable LAN** to disconnect everyone while keeping trust. Use **Revoke iPhone** with the pairing time to invalidate one credential and disconnect its sessions. For a lost phone, revoke its credential even if you disabled LAN.
+LAN access starts disabled. Once enabled, it resumes when the Mac app starts. Paired phones can reconnect outside the pairing window. Use **Disable LAN** to disconnect phones while keeping trust. Use **Revoke iPhone** with the pairing time to invalidate one credential and disconnect its sessions. For a lost phone, revoke its credential even if you disabled LAN.
 
 ### Trust and availability
 
@@ -19,6 +19,16 @@ Bonjour advertises a stable Mac label and certificate fingerprint on a changing 
 The Mac gateway accepts same-subnet peers on physical en interfaces. It checks a token digest before forwarding a connection to loopback. The daemon authenticates the WebSocket with the same token. Keep the daemon on loopback. Enabling LAN exposes a separate TLS gateway while the app is open.
 
 For device QA, pair two phones, deny an unexpected request, restart the Mac app and change its DHCP address. Confirm reconnect without a prompt. Revoke one phone while both are connected. Confirm the other stays connected. Check that a changed certificate fails before any credential leaves the phone.
+
+## Direct LAN links between existing cluster members
+
+Keep the daemon on IPv4 loopback. Set `lan_port = 0` under `[cluster]` in the receiving daemon’s config and restart it. Zero chooses a free port. Allow Local Network access. Read `lan/peer-address` from that daemon’s home through a trusted channel. On the other member run `paseo cluster link lan://<fingerprint>` using the complete address. Check for one hop with `paseo hosts`.
+
+The dialer saves the link and looks up the receiver with Bonjour on reconnect. Discovery supplies the address. The saved fingerprint identifies the receiver, and the existing cluster credential identifies the caller. If multicast is blocked, configure a fixed LAN port and use `lan://<private-IPv4>:<port>/<fingerprint>`. No SSH forward is required.
+
+For a LAN-only route on both hosts, enable both listeners and set the other member’s host ID to its pinned address under `[cluster.lan_peers]` on each. This overrides old dial addresses and excludes multi-hop routes to that member. Remove the setting to allow those routes again.
+
+The Rust listener also accepts paired iPhones using the Mac’s LAN certificate and device list. Updated phones try it first and can still use the desktop gateway when it is unavailable. First-time approval stays in the Mac app. Disabling phone access leaves cluster links running. Remove `lan_port` and restart the daemon to stop the shared listener.
 
 ## Proposed VPN support
 
