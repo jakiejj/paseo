@@ -1,3 +1,4 @@
+import { isGroupMarked, setGroupMarked } from "@/projects/group-aliases";
 import { SIDEBAR_SORTS, type SidebarSort } from "@/components/sidebar/sidebar-sort";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
@@ -66,6 +67,8 @@ interface SidebarViewStoreState {
    */
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  projectFavorites: string[];
+  toggleProjectFavorite: (aliases: readonly string[]) => void;
   /** How far back the sidebar's Recent section reaches (Rust builds). */
   recentWindow: RecentWindow;
   setRecentWindow: (window: RecentWindow) => void;
@@ -92,6 +95,7 @@ interface SidebarViewPersistedState {
   hostFilters: string[];
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  projectFavorites?: string[];
   recentWindow?: RecentWindow;
 }
 
@@ -112,6 +116,7 @@ const SidebarViewPersistedStateSchema = z.object({
   labelFilter: SidebarLabelFilterSchema.optional(),
   // COMPAT(sidebarFold): "always" and expandedFoldProjectKeys come from the version 8 fold, read
   // so its state still validates and migrates; remove after 2027-03-01.
+  projectFavorites: z.array(z.string()).optional(),
   recentWindow: z.enum(["24h", "3d", "7d", "off", "always"]).optional(),
   expandedFoldProjectKeys: z.array(z.string()).optional(),
 });
@@ -226,6 +231,14 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
+      projectFavorites: [],
+      toggleProjectFavorite: (aliases) =>
+        set((state) => {
+          const keys = new Set(state.projectFavorites);
+          return {
+            projectFavorites: [...setGroupMarked(keys, aliases, !isGroupMarked(keys, aliases))],
+          };
+        }),
       recentWindow: DEFAULT_RECENT_WINDOW,
       setRecentWindow: (recentWindow) => set({ recentWindow }),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
@@ -287,6 +300,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         hostFilters: state.hostFilters,
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,
+        projectFavorites: state.projectFavorites,
         recentWindow: state.recentWindow,
       }),
       migrate: migrateSidebarViewState,

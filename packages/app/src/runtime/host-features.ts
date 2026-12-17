@@ -1,3 +1,4 @@
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
 import type { DaemonServerInfo } from "@/stores/session-store";
@@ -20,6 +21,7 @@ export function hostSupportsFeature(
   serverInfo: DaemonServerInfo | null | undefined,
   feature: HostFeatureName,
 ): boolean {
+  if (isRustDaemonAdapterBuild && feature === "workspacePinning") return false;
   return serverInfo?.features?.[feature] === true;
 }
 

@@ -146,7 +146,7 @@ export function WorkspaceMetaLine({
 }
 
 /**
- * The line under a From agents row that names the agent that made the workspace, drawn like the
+ * The line under a workspace row that names the agent that made the workspace, drawn like the
  * meta line's identity items. Nothing without an agent, or when this client does not know it.
  */
 export function WorkspaceOriginAgentLine({

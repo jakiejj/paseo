@@ -3,7 +3,7 @@ import { isGroupMarked, setGroupMarked } from "@/projects/group-aliases";
 
 export interface CollapsedProjectsState {
   /**
-   * Projects the user has expanded in Show more, by `projectViewKey`. A project not listed here is
+   * Projects the user has expanded, by `projectViewKey`. A project not listed here is
    * folded: folding is the default, so a project with no saved state starts folded in every section.
    */
   expandedProjectKeys: Set<string>;
@@ -11,13 +11,8 @@ export interface CollapsedProjectsState {
   collapsedPinned: boolean;
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
-  collapsedFromAgents: boolean;
   /** Rust builds: the project groups below Recent are shown (Show more). Off by default. */
   showAllProjects: boolean;
-  /** Projects expanded inside Favorites, Recent and From agents (same default), per section. */
-  expandedFavoriteProjectKeys: Set<string>;
-  expandedRecentProjectKeys: Set<string>;
-  expandedFromAgentsProjectKeys: Set<string>;
   collapsedWorkspaces: boolean;
   /** The phone sidebar's Plugins group. */
   collapsedPlugins: boolean;
@@ -26,26 +21,22 @@ export interface CollapsedProjectsState {
 }
 
 /** The Rust sidebar sections whose project groups fold. */
-export type FoldableSidebarSection = "favorites" | "recent" | "fromAgents";
+export type FoldableSidebarSection = "favorites" | "recent";
 
-/** Every section that folds projects: Favorites, Recent, From agents, and Show more (`expandedProjectKeys`). */
+/** Every section that folds projects: Favorites, Recent, and Show more (`expandedProjectKeys`). */
 export type SidebarFoldSection = FoldableSidebarSection | "projects";
 
 /** The sidebar sections that collapse as a whole, each remembered as one flag. */
-export type CollapsibleSidebarSection = "pinned" | "favorites" | "recent" | "fromAgents";
+export type CollapsibleSidebarSection = "pinned" | "favorites" | "recent";
 
 const SECTION_FLAG = {
   pinned: "collapsedPinned",
   favorites: "collapsedFavorites",
   recent: "collapsedRecent",
-  fromAgents: "collapsedFromAgents",
 } as const satisfies Record<CollapsibleSidebarSection, keyof CollapsedProjectsState>;
 
 export interface PersistedCollapsedProjects {
   expandedProjectKeys?: string[];
-  expandedFavoriteProjectKeys?: string[];
-  expandedRecentProjectKeys?: string[];
-  expandedFromAgentsProjectKeys?: string[];
   /** Before folding was the default: the folded projects. Read so old saves still parse; not used. */
   collapsedProjectKeys?: string[];
   collapsedWorkspaceGroupKeys?: string[];
@@ -53,10 +44,7 @@ export interface PersistedCollapsedProjects {
   collapsedPinned?: boolean;
   collapsedFavorites?: boolean;
   collapsedRecent?: boolean;
-  collapsedFromAgents?: boolean;
   showAllProjects?: boolean;
-  foldedFavoriteProjectKeys?: string[];
-  foldedRecentProjectKeys?: string[];
   collapsedWorkspaces?: boolean;
   collapsedPlugins?: boolean;
   expandedArchived?: boolean;
@@ -66,9 +54,6 @@ export interface PersistedCollapsedProjects {
 // throw away every folded project with them when someone goes back a version.
 export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProjects> = z.object({
   expandedProjectKeys: z.array(z.string()).optional(),
-  expandedFavoriteProjectKeys: z.array(z.string()).optional(),
-  expandedRecentProjectKeys: z.array(z.string()).optional(),
-  expandedFromAgentsProjectKeys: z.array(z.string()).optional(),
   collapsedProjectKeys: z.array(z.string()).optional(),
   collapsedWorkspaceGroupKeys: z.array(z.string()).optional(),
   // COMPAT(sidebarWorkspaceGroupCollapse): added in v0.4.0, remove after 2027-02-14.
@@ -76,10 +61,7 @@ export const PersistedCollapsedProjectsSchema: z.ZodType<PersistedCollapsedProje
   collapsedPinned: z.boolean().optional(),
   collapsedFavorites: z.boolean().optional(),
   collapsedRecent: z.boolean().optional(),
-  collapsedFromAgents: z.boolean().optional(),
   showAllProjects: z.boolean().optional(),
-  foldedFavoriteProjectKeys: z.array(z.string()).optional(),
-  foldedRecentProjectKeys: z.array(z.string()).optional(),
   collapsedWorkspaces: z.boolean().optional(),
   collapsedPlugins: z.boolean().optional(),
   expandedArchived: z.boolean().optional(),
@@ -91,21 +73,6 @@ export function toggleSectionCollapsed(
 ): CollapsedProjectsState {
   const flag = SECTION_FLAG[section];
   return { ...state, [flag]: !state[flag] };
-}
-
-const EXPANDED_FIELD = {
-  favorites: "expandedFavoriteProjectKeys",
-  recent: "expandedRecentProjectKeys",
-  fromAgents: "expandedFromAgentsProjectKeys",
-  projects: "expandedProjectKeys",
-} as const satisfies Record<SidebarFoldSection, keyof CollapsedProjectsState>;
-
-/** The projects a section has expanded; every other project in it is folded. */
-export function expandedKeysOf(
-  state: CollapsedProjectsState,
-  section: SidebarFoldSection,
-): ReadonlySet<string> {
-  return state[EXPANDED_FIELD[section]];
 }
 
 /**
@@ -132,46 +99,6 @@ export function foldedKeysFor(
   );
 }
 
-/** Whether one section's project is folded. */
-export function isSectionProjectFolded(
-  state: CollapsedProjectsState,
-  section: SidebarFoldSection,
-  aliases: readonly string[],
-): boolean {
-  return isProjectFolded(expandedKeysOf(state, section), aliases);
-}
-
-/** Flip one section's project between folded and expanded, under every alias of its group. */
-export function toggleSectionProjectFold(
-  state: CollapsedProjectsState,
-  section: FoldableSidebarSection,
-  aliases: readonly string[],
-): CollapsedProjectsState {
-  const field = EXPANDED_FIELD[section];
-  const expanded = isGroupMarked(state[field], aliases);
-  return { ...state, [field]: setGroupMarked(state[field], aliases, !expanded) };
-}
-
-/** Fold or expand each of `projects` in one section, under every alias; leave the others alone. */
-export function setSectionProjectsFolded(
-  state: CollapsedProjectsState,
-  section: SidebarFoldSection,
-  projects: readonly (readonly string[])[],
-  folded: boolean,
-): CollapsedProjectsState {
-  const field = EXPANDED_FIELD[section];
-  return { ...state, [field]: setGroupMarked(state[field], projects.flat(), !folded) };
-}
-
-/** Replace one section's expanded projects: every other project in it stays folded. */
-export function setSectionProjectExpanded(
-  state: CollapsedProjectsState,
-  section: SidebarFoldSection,
-  projectViewKeys: readonly string[],
-): CollapsedProjectsState {
-  return { ...state, [EXPANDED_FIELD[section]]: new Set(projectViewKeys) };
-}
-
 export function toggleShowAllProjects(state: CollapsedProjectsState): CollapsedProjectsState {
   return { ...state, showAllProjects: !state.showAllProjects };
 }
@@ -188,7 +115,7 @@ export function toggleArchivedExpanded(state: CollapsedProjectsState): Collapsed
   return { ...state, expandedArchived: !state.expandedArchived };
 }
 
-/** Show more: flip a project between folded and expanded, under every alias of its group. */
+/** Flip a project between folded and expanded, under every alias of its group. */
 export function toggleProjectCollapsed(
   state: CollapsedProjectsState,
   aliases: readonly string[],
@@ -226,14 +153,10 @@ export function setProjectCollapsed(
 
 export function serializeCollapsedProjects(state: CollapsedProjectsState): {
   expandedProjectKeys: string[];
-  expandedFavoriteProjectKeys: string[];
-  expandedRecentProjectKeys: string[];
-  expandedFromAgentsProjectKeys: string[];
   collapsedWorkspaceGroupKeys: string[];
   collapsedPinned: boolean;
   collapsedFavorites: boolean;
   collapsedRecent: boolean;
-  collapsedFromAgents: boolean;
   showAllProjects: boolean;
   collapsedWorkspaces: boolean;
   collapsedPlugins: boolean;
@@ -241,14 +164,10 @@ export function serializeCollapsedProjects(state: CollapsedProjectsState): {
 } {
   return {
     expandedProjectKeys: Array.from(state.expandedProjectKeys),
-    expandedFavoriteProjectKeys: Array.from(state.expandedFavoriteProjectKeys),
-    expandedRecentProjectKeys: Array.from(state.expandedRecentProjectKeys),
-    expandedFromAgentsProjectKeys: Array.from(state.expandedFromAgentsProjectKeys),
     collapsedWorkspaceGroupKeys: Array.from(state.collapsedWorkspaceGroupKeys),
     collapsedPinned: state.collapsedPinned,
     collapsedFavorites: state.collapsedFavorites,
     collapsedRecent: state.collapsedRecent,
-    collapsedFromAgents: state.collapsedFromAgents,
     showAllProjects: state.showAllProjects,
     collapsedWorkspaces: state.collapsedWorkspaces,
     collapsedPlugins: state.collapsedPlugins,
@@ -270,15 +189,6 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
   const restoredExpanded = deserializeCollapsedKeys(
     persisted.expandedProjectKeys ?? Array.from(current.expandedProjectKeys),
   );
-  const restoredExpandedFavorites = deserializeCollapsedKeys(
-    persisted.expandedFavoriteProjectKeys ?? Array.from(current.expandedFavoriteProjectKeys),
-  );
-  const restoredExpandedRecent = deserializeCollapsedKeys(
-    persisted.expandedRecentProjectKeys ?? Array.from(current.expandedRecentProjectKeys),
-  );
-  const restoredExpandedFromAgents = deserializeCollapsedKeys(
-    persisted.expandedFromAgentsProjectKeys ?? Array.from(current.expandedFromAgentsProjectKeys),
-  );
   const restoredWorkspaceGroups = deserializeCollapsedKeys(
     persisted.collapsedWorkspaceGroupKeys ??
       persisted.collapsedStatusGroupKeys ??
@@ -287,9 +197,6 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
   const restoredFlags = restoreSectionFlags(persisted, current);
   if (
     areSetsEqual(current.expandedProjectKeys, restoredExpanded) &&
-    areSetsEqual(current.expandedFavoriteProjectKeys, restoredExpandedFavorites) &&
-    areSetsEqual(current.expandedRecentProjectKeys, restoredExpandedRecent) &&
-    areSetsEqual(current.expandedFromAgentsProjectKeys, restoredExpandedFromAgents) &&
     areSetsEqual(current.collapsedWorkspaceGroupKeys, restoredWorkspaceGroups) &&
     SECTION_FLAGS.every((flag) => current[flag] === restoredFlags[flag])
   ) {
@@ -298,9 +205,6 @@ export function mergePersistedCollapsedProjects<S extends CollapsedProjectsState
   return {
     ...current,
     expandedProjectKeys: restoredExpanded,
-    expandedFavoriteProjectKeys: restoredExpandedFavorites,
-    expandedRecentProjectKeys: restoredExpandedRecent,
-    expandedFromAgentsProjectKeys: restoredExpandedFromAgents,
     collapsedWorkspaceGroupKeys: restoredWorkspaceGroups,
     ...restoredFlags,
   };
@@ -312,7 +216,6 @@ const SECTION_FLAGS = [
   "collapsedPlugins",
   "collapsedFavorites",
   "collapsedRecent",
-  "collapsedFromAgents",
   "showAllProjects",
   "collapsedWorkspaces",
   "expandedArchived",

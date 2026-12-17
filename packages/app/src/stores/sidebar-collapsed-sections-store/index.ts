@@ -15,13 +15,8 @@ import {
   toggleWorkspacesCollapsed,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
-  setSectionProjectExpanded,
-  setSectionProjectsFolded,
-  toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
-  type FoldableSidebarSection,
-  type SidebarFoldSection,
 } from "./state";
 
 interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
@@ -33,17 +28,6 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   togglePluginsCollapsed: () => void;
   toggleArchivedExpanded: () => void;
   toggleShowAllProjects: () => void;
-  toggleSectionProjectFold: (section: FoldableSidebarSection, aliases: readonly string[]) => void;
-  setSectionProjectExpanded: (
-    section: SidebarFoldSection,
-    projectViewKeys: readonly string[],
-  ) => void;
-  /** Fold (or expand) one section's given projects, each by its aliases. */
-  setSectionProjectsFolded: (
-    section: SidebarFoldSection,
-    projects: readonly (readonly string[])[],
-    folded: boolean,
-  ) => void;
 }
 
 export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsState>()(
@@ -54,11 +38,7 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       collapsedPinned: false,
       collapsedFavorites: false,
       collapsedRecent: false,
-      collapsedFromAgents: false,
       showAllProjects: false,
-      expandedFavoriteProjectKeys: new Set(),
-      expandedRecentProjectKeys: new Set(),
-      expandedFromAgentsProjectKeys: new Set(),
       collapsedWorkspaces: false,
       collapsedPlugins: false,
       expandedArchived: false,
@@ -72,12 +52,6 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       togglePluginsCollapsed: () => set((state) => togglePluginsCollapsed(state)),
       toggleArchivedExpanded: () => set((state) => toggleArchivedExpanded(state)),
       toggleShowAllProjects: () => set((state) => toggleShowAllProjects(state)),
-      toggleSectionProjectFold: (section, aliases) =>
-        set((state) => toggleSectionProjectFold(state, section, aliases)),
-      setSectionProjectExpanded: (section, projectViewKeys) =>
-        set((state) => setSectionProjectExpanded(state, section, projectViewKeys)),
-      setSectionProjectsFolded: (section, projects, folded) =>
-        set((state) => setSectionProjectsFolded(state, section, projects, folded)),
     }),
     {
       name: "sidebar-collapsed-sections",

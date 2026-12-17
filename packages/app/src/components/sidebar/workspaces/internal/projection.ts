@@ -413,7 +413,7 @@ function appendUpperShortcuts(
       for (const project of section.items)
         sections.push({
           workspaces: project.workspaces,
-          collapsed: section.folded.has(project.viewKey),
+          collapsed: input.collapsedProjectKeys.has(project.viewKey),
         });
     };
     for (const group of special?.upper ?? []) if (group.kind === "favorites") addSection(group);
@@ -594,11 +594,9 @@ function createRowBuilders(args: {
   ): SidebarRowModel =>
     reuseRow(reuse, sectionKey, {
       key: entry.workspaceKey,
-      originAgentId: sectionKey.startsWith("fromAgents:")
-        ? originAgentId(entry.origin ?? null)
-        : null,
+      originAgentId: originAgentId(entry.origin),
       entry:
-        input.workspaceSort === "lastPrompt" && sectionKey.startsWith("project:")
+        input.workspaceSort === "lastPrompt" && input.groupMode === "project" && project === null
           ? { ...entry, trailingTimestamp: entry.lastPromptSortAt ?? null }
           : entry,
       project,
@@ -730,7 +728,7 @@ function buildUpperSections(
   if (showSpecial) {
     for (const section of special?.upper ?? []) {
       if (!section.items.length) continue;
-      const testID = `sidebar-${section.kind === "fromAgents" ? "from-agents" : section.kind}-section`;
+      const testID = `sidebar-${section.kind}-section`;
       const title = input.t(`rustV2.workspaceList.${section.kind}`);
       grouped.push(
         reuseSection(reuse, {
@@ -1279,7 +1277,7 @@ function buildProjectModeBody(args: {
     const projectKey = specialSection
       ? `${specialSection.kind}:project:${project.viewKey}`
       : `project:${project.viewKey}`;
-    const collapsed = (specialSection?.folded ?? input.collapsedProjectKeys).has(project.viewKey);
+    const collapsed = input.collapsedProjectKeys.has(project.viewKey);
     const projectExpanded = input.expanded.has(project.viewKey);
     const visibility = selectSidebarGroupVisibility({
       items: project.workspaces,

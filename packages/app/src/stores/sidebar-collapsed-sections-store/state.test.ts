@@ -4,16 +4,13 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 import {
   type CollapsedProjectsState,
   foldedKeysFor,
-  isSectionProjectFolded,
   mergePersistedCollapsedProjects,
   PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
   setProjectCollapsed,
-  setSectionProjectExpanded,
   toggleArchivedExpanded,
   toggleProjectCollapsed,
   toggleSectionCollapsed,
-  toggleSectionProjectFold,
   toggleShowAllProjects,
   toggleWorkspaceGroupCollapsed,
   toggleWorkspacesCollapsed,
@@ -26,11 +23,7 @@ function emptyState(): CollapsedProjectsState {
     collapsedPinned: false,
     collapsedFavorites: false,
     collapsedRecent: false,
-    collapsedFromAgents: false,
     showAllProjects: false,
-    expandedFavoriteProjectKeys: new Set(),
-    expandedRecentProjectKeys: new Set(),
-    expandedFromAgentsProjectKeys: new Set(),
     collapsedWorkspaces: false,
     collapsedPlugins: false,
     expandedArchived: false,
@@ -40,9 +33,6 @@ function emptyState(): CollapsedProjectsState {
 describe("projects default to folded", () => {
   it("folds every project nothing has expanded, in every section", () => {
     const state = emptyState();
-    for (const section of ["favorites", "recent", "fromAgents", "projects"] as const) {
-      expect(isSectionProjectFolded(state, section, ["alpha"])).toBe(true);
-    }
     expect(
       Array.from(
         foldedKeysFor(state.expandedProjectKeys, [
@@ -54,27 +44,9 @@ describe("projects default to folded", () => {
   });
 
   it("finds an expansion saved under an older alias of the group", () => {
-    const expanded = toggleSectionProjectFold(emptyState(), "favorites", ["root:r1"]);
-    expect(isSectionProjectFolded(expanded, "favorites", ["remote:a/app", "root:r1"])).toBe(false);
-    const folded = toggleSectionProjectFold(expanded, "favorites", ["remote:a/app", "root:r1"]);
-    expect(folded.expandedFavoriteProjectKeys.size).toBe(0);
-  });
-
-  it("keeps only the expanded projects folded-free, and only in their section", () => {
-    const expanded = toggleSectionProjectFold(emptyState(), "favorites", ["alpha"]);
-    expect(isSectionProjectFolded(expanded, "favorites", ["alpha"])).toBe(false);
-    expect(isSectionProjectFolded(expanded, "recent", ["alpha"])).toBe(true);
-    expect(isSectionProjectFolded(expanded, "projects", ["alpha"])).toBe(true);
-    const back = toggleSectionProjectFold(expanded, "favorites", ["alpha"]);
-    expect(isSectionProjectFolded(back, "favorites", ["alpha"])).toBe(true);
-  });
-
-  it("sets a section's expansions, and an empty list folds the whole section", () => {
-    const expanded = setSectionProjectExpanded(emptyState(), "recent", ["alpha", "gamma"]);
-    expect(isSectionProjectFolded(expanded, "recent", ["beta"])).toBe(true);
-    expect(isSectionProjectFolded(expanded, "recent", ["gamma"])).toBe(false);
-    const folded = setSectionProjectExpanded(expanded, "recent", []);
-    expect(folded.expandedRecentProjectKeys.size).toBe(0);
+    const expanded = toggleProjectCollapsed(emptyState(), ["root:r1"]);
+    const folded = toggleProjectCollapsed(expanded, ["remote:a/app", "root:r1"]);
+    expect(folded.expandedProjectKeys.size).toBe(0);
   });
 
   it("Show more toggles and sets its projects the same way", () => {
@@ -105,48 +77,21 @@ describe("persistence", () => {
       expandedProjectKeys: new Set(["project-a"]),
       collapsedWorkspaceGroupKeys: new Set(["running"]),
       collapsedPinned: true,
-      expandedFavoriteProjectKeys: new Set(["alpha"]),
-      expandedRecentProjectKeys: new Set(),
       collapsedWorkspaces: true,
       collapsedPlugins: false,
       expandedArchived: true,
     };
     expect(serializeCollapsedProjects(state)).toEqual({
       expandedProjectKeys: ["project-a"],
-      expandedFavoriteProjectKeys: ["alpha"],
-      expandedRecentProjectKeys: [],
-      expandedFromAgentsProjectKeys: [],
       collapsedWorkspaceGroupKeys: ["running"],
       collapsedPinned: true,
       collapsedFavorites: false,
       collapsedRecent: false,
-      collapsedFromAgents: false,
       showAllProjects: false,
       collapsedWorkspaces: true,
       collapsedPlugins: false,
       expandedArchived: true,
     });
-  });
-
-  it("restores expansions per section", () => {
-    const restored = mergePersistedCollapsedProjects(
-      { expandedRecentProjectKeys: ["beta"] },
-      emptyState(),
-    );
-    expect(Array.from(restored.expandedRecentProjectKeys)).toEqual(["beta"]);
-    expect(restored.expandedFavoriteProjectKeys.size).toBe(0);
-    expect(isSectionProjectFolded(restored, "recent", ["beta"])).toBe(false);
-  });
-
-  it("restores From agents' expansions and collapse on their own", () => {
-    const restored = mergePersistedCollapsedProjects(
-      { expandedFromAgentsProjectKeys: ["gamma"], collapsedFromAgents: true },
-      emptyState(),
-    );
-    expect(isSectionProjectFolded(restored, "fromAgents", ["gamma"])).toBe(false);
-    expect(isSectionProjectFolded(restored, "recent", ["gamma"])).toBe(true);
-    expect(restored.collapsedFromAgents).toBe(true);
-    expect(toggleSectionCollapsed(restored, "fromAgents").collapsedFromAgents).toBe(false);
   });
 
   it("toggles and restores the Workspaces section collapse flag", () => {
@@ -170,8 +115,6 @@ describe("persistence", () => {
       emptyState(),
     );
     expect(restored.expandedProjectKeys.size).toBe(0);
-    expect(restored.expandedFavoriteProjectKeys.size).toBe(0);
-    expect(isSectionProjectFolded(restored, "favorites", ["alpha"])).toBe(true);
   });
 
   it("rejects the whole value when a persisted key is invalid", () => {

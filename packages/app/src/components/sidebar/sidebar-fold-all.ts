@@ -3,16 +3,16 @@
 // expanded ones.
 //
 // The project list publishes visible rows and complete section rows (`publishSidebarFoldTargets`).
-// Section menus use visible rows; global actions also include groups under a collapsed Favorites,
-// Recent or From agents header so unfolding the header restores its groups too. Show more while closed is out of
-// scope. Every question reads row state through `isSectionProjectFolded`, the function rows use.
+// Section menus use visible rows; global actions also include groups under a collapsed Favorites
+// or Recent header so unfolding the header restores its groups too. Show more while closed is out of
+// scope. Every question reads row state through `isProjectFolded`, the function rows use.
 
 import { useCallback } from "react";
 import { create } from "zustand";
 import { recordFeatureUse } from "@/feature-usage";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import {
-  isSectionProjectFolded,
+  isProjectFolded,
   type CollapsedProjectsState,
   type SidebarFoldSection,
 } from "@/stores/sidebar-collapsed-sections-store/state";
@@ -24,32 +24,29 @@ export type SidebarFoldTargets = Record<SidebarFoldSection, readonly SidebarFold
 export const ALL_SIDEBAR_FOLD_SECTIONS: readonly SidebarFoldSection[] = [
   "favorites",
   "recent",
-  "fromAgents",
   "projects",
 ];
 
-const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], fromAgents: [], projects: [] };
+const NO_TARGETS: SidebarFoldTargets = { favorites: [], recent: [], projects: [] };
 
 /** The sections whose header Fold all and Unfold all collapse and open as well. */
-type CollapsibleFoldSection = "favorites" | "recent" | "fromAgents";
+type CollapsibleFoldSection = "favorites" | "recent";
 /** Which of those sections has rows, so its header is on screen. */
 type SectionPresence = Record<CollapsibleFoldSection, boolean>;
 
 const COLLAPSED_FLAG = {
   favorites: "collapsedFavorites",
   recent: "collapsedRecent",
-  fromAgents: "collapsedFromAgents",
 } as const satisfies Record<CollapsibleFoldSection, keyof CollapsedProjectsState>;
 
 const COLLAPSIBLE_FOLD_SECTIONS = Object.keys(COLLAPSED_FLAG) as CollapsibleFoldSection[];
 
-const NO_SECTIONS: SectionPresence = { favorites: false, recent: false, fromAgents: false };
+const NO_SECTIONS: SectionPresence = { favorites: false, recent: false };
 
 function presenceOf(targets: SidebarFoldTargets): SectionPresence {
   return {
     favorites: targets.favorites.length > 0,
     recent: targets.recent.length > 0,
-    fromAgents: targets.fromAgents.length > 0,
   };
 }
 
@@ -99,7 +96,7 @@ export function sidebarFoldAvailability(
   let canUnfold = false;
   for (const section of sections) {
     for (const row of targets[section]) {
-      if (isSectionProjectFolded(state, section, row)) canUnfold = true;
+      if (isProjectFolded(state.expandedProjectKeys, row)) canUnfold = true;
       else canFold = true;
     }
   }
@@ -157,14 +154,14 @@ export function setSidebarRowsFolded(
   const global = ALL_SIDEBAR_FOLD_SECTIONS.every((section) => sections.includes(section));
   const targets = global ? published.globalTargets : published.targets;
   const store = useSidebarCollapsedSectionsStore.getState();
-  for (const section of sections) {
-    store.setSectionProjectsFolded(section, targets[section], folded);
-  }
+  store.setProjectCollapsed(
+    sections.flatMap((section) => targets[section].flat()),
+    folded,
+  );
   if (global) {
     useSidebarCollapsedSectionsStore.setState({
       collapsedFavorites: folded && published.sectionPresence.favorites,
       collapsedRecent: folded && published.sectionPresence.recent,
-      collapsedFromAgents: folded && published.sectionPresence.fromAgents,
     });
   }
 }

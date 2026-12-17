@@ -12,10 +12,10 @@ interface CoreActionDefinition {
  * and the app shell supplies the `run` for the ones no surface owns.
  */
 export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
-  // FORK(fork-shortcuts): Fork navigation history, workspace favorites, and project folding.
+  // FORK(fork-shortcuts): Fork navigation history, project favorites, and project folding.
   { id: "paseo/navigation.back", title: "Go back" },
   { id: "paseo/navigation.forward", title: "Go forward" },
-  { id: "paseo/workspace.favorite", title: "Favorite workspace" },
+  { id: "paseo/workspace.favorite", title: "Favorite project" },
   { id: "paseo/sidebar.projects.toggleFold", title: "Fold or unfold all projects" },
 
   // App shell

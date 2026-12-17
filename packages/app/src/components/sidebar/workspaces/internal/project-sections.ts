@@ -3,7 +3,6 @@ import { useSidebarLocalActivity } from "../../use-sidebar-local-activity";
 import { splitSidebarSections, recentWindowMs } from "../../sidebar-sections";
 import { publishSidebarFoldTargets } from "../../sidebar-fold-all";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
-import { foldedKeysFor } from "@/stores/sidebar-collapsed-sections-store/state";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
@@ -31,6 +30,7 @@ export function useProjectSections({
 >) {
   const enabled = groupMode === "project";
   const rust = enabled && isRustDaemonAdapterBuild;
+  const projectFavorites = useSidebarViewStore((s) => s.projectFavorites);
   const recentWindow = useSidebarViewStore((s) => s.recentWindow);
   const state = useSidebarCollapsedSectionsStore();
   const localActivityAtByKey = useSidebarLocalActivity(workspaceEntriesByKey, rust);
@@ -51,6 +51,7 @@ export function useProjectSections({
       projects: pinned.unpinnedProjects,
       entriesByKey: workspaceEntriesByKey,
       localActivityAtByKey,
+      projectFavorites,
       now,
       recentWindowMs: rust ? recentWindowMs(recentWindow) : null,
       retainedRecentWorkspaceKey,
@@ -66,6 +67,7 @@ export function useProjectSections({
     workspaceEntriesByKey,
     localActivityAtByKey,
     now,
+    projectFavorites,
     recentWindow,
     retainedRecentWorkspaceKey,
   ]);
@@ -85,24 +87,10 @@ export function useProjectSections({
   }, [next]);
   const sections = useMemo(() => {
     if (!groups) return null;
-    const byKey = new Map(projects.map((p) => [p.viewKey, p]));
-    const upper = (["favorites", "recent", "fromAgents"] as const).map((kind) => {
-      const collapsed = {
-        favorites: state.collapsedFavorites,
-        recent: state.collapsedRecent,
-        fromAgents: state.collapsedFromAgents,
-      }[kind];
-      const expanded = {
-        favorites: state.expandedFavoriteProjectKeys,
-        recent: state.expandedRecentProjectKeys,
-        fromAgents: state.expandedFromAgentsProjectKeys,
-      }[kind];
-      const items = groups[kind].map((g) => ({
-        ...byKey.get(g.projectViewKey)!,
-        workspaces: g.workspaces,
-      }));
-      return { kind, collapsed, items, folded: foldedKeysFor(expanded, items) };
-    });
+    const upper = [
+      { kind: "favorites", collapsed: state.collapsedFavorites, items: groups.favorites },
+      { kind: "recent", collapsed: state.collapsedRecent, items: groups.recent },
+    ] as const;
     return {
       rust,
       upper,
@@ -110,19 +98,18 @@ export function useProjectSections({
       showProjects: !rust || state.showAllProjects,
       pinned: groups.pinned,
     };
-  }, [groups, projects, rust, state]);
+  }, [groups, rust, state]);
   useEffect(() => {
     if (!sections) return;
-    const [favorites, recent, fromAgents] = sections.upper;
+    const [favorites, recent] = sections.upper;
     const targets = (all: boolean) => {
-      const aliases = (section: typeof favorites) =>
+      const aliases = (section: (typeof sections.upper)[number]) =>
         !all && (section.collapsed || (rust && workspacesCollapsed))
           ? []
           : section.items.map((p) => p.aliases);
       return {
-        favorites: aliases(favorites!),
-        recent: aliases(recent!),
-        fromAgents: aliases(fromAgents!),
+        favorites: aliases(favorites),
+        recent: aliases(recent),
         projects:
           sections.showProjects && (all || !workspacesCollapsed)
             ? sections.projects.map((p) => p.aliases)

@@ -1,4 +1,3 @@
-import { useGlobalWorkspaceFavoriteAction } from "@/hooks/use-global-workspace-favorite-action";
 import { useGlobalSidebarFoldAction } from "@/hooks/use-global-sidebar-fold-action";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useNavigationHistoryRecorder } from "@/navigation/history/use-navigation-history";
@@ -516,7 +515,6 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   useNavigationHistoryRecorder();
   useMouseNavigationButtons(keyboardShortcutsEnabled);
   useGlobalNewWorkspaceAction();
-  useGlobalWorkspaceFavoriteAction();
   useGlobalSidebarFoldAction();
 
   const desktopSidebarVisible = layout.leading.placement === "dock";

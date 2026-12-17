@@ -1,3 +1,4 @@
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,10 +15,6 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => ({}),
   usePathname: () => "/",
 }));
-vi.mock("@/rust-v2/favorite", () => ({
-  useWorkspaceFavoriteAction: () => null,
-}));
-
 import { SidebarModelProvider, useSidebarDisplayModel } from "@/components/sidebar/workspaces";
 import { SidebarWorkspaceList } from "@/components/sidebar/workspaces";
 import { SidebarWorkspacesFoldMenu } from "@/components/sidebar/sidebar-fold-menu";
@@ -75,13 +72,9 @@ function workspace(
   };
 }
 
-/**
- * alpha: one favorite, one recent and one older workspace, so it heads a group in all three
- * sections. beta: a running workspace (Recent) and an old one (Show more). gamma: Show more only.
- */
 const FIXTURE: WorkspaceDescriptor[] = [
-  workspace("fav-a", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
-  workspace("rec-a", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
+  workspace("fav-a", "alpha", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+  workspace("rec-a", "delta", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
   workspace("old-a", "alpha"),
   workspace("rec-b", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
   workspace("old-b", "beta"),
@@ -240,9 +233,7 @@ async function expandOnly(expanded: {
     new Set((names ?? []).map((name) => projectAliases.get(name)![0]!));
   await act(async () => {
     useSidebarCollapsedSectionsStore.setState({
-      expandedFavoriteProjectKeys: keysOf(expanded.favorites),
-      expandedRecentProjectKeys: keysOf(expanded.recent),
-      expandedProjectKeys: keysOf(expanded.projects),
+      expandedProjectKeys: keysOf(Object.values(expanded).flat()),
     });
   });
   await settle();
@@ -250,13 +241,13 @@ async function expandOnly(expanded: {
 
 const ALL_FOLDED = {
   favorites: { alpha: true },
-  recent: { alpha: true, beta: true },
-  projects: { alpha: true, beta: true, gamma: true },
+  recent: { delta: true, beta: true },
+  projects: { gamma: true },
 };
 const ALL_EXPANDED = {
   favorites: { alpha: false },
-  recent: { alpha: false, beta: false },
-  projects: { alpha: false, beta: false, gamma: false },
+  recent: { delta: false, beta: false },
+  projects: { gamma: false },
 };
 
 function Providers({ children }: { children: React.ReactNode }) {
@@ -283,6 +274,7 @@ async function mount(fixture: WorkspaceDescriptor[] = FIXTURE) {
     setHosts([makeHost()]);
     useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
     useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    useSidebarViewStore.setState({ projectFavorites: ["alpha"] });
     useSidebarOrderStore.setState({ projectOrder: [] });
     useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     seedRuntimeWorkspaces(SERVER_ID, new Map(fixture.map((entry) => [entry.id, entry])));
@@ -319,8 +311,6 @@ describe("sidebar Fold all / Unfold all", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
     useSidebarCollapsedSectionsStore.setState({
       expandedProjectKeys: new Set(),
-      expandedFavoriteProjectKeys: new Set(),
-      expandedRecentProjectKeys: new Set(),
       collapsedFavorites: false,
       collapsedRecent: false,
       collapsedPinned: false,
@@ -340,7 +330,7 @@ describe("sidebar Fold all / Unfold all", () => {
     vi.useRealTimers();
   });
 
-  it("renders alpha in all three sections, beta in two, gamma in Show more, all folded", async () => {
+  it("renders each project once, initially folded", async () => {
     await mount();
     expect(allRowFolds()).toEqual(ALL_FOLDED);
   });
@@ -360,12 +350,12 @@ describe("sidebar Fold all / Unfold all", () => {
 
   it("a section menu with some rows folded and some expanded enables both", async () => {
     await mount();
-    await expandOnly({ recent: ["alpha"] });
-    expect(rowFolds("recent")).toEqual({ alpha: false, beta: true });
+    await expandOnly({ recent: ["delta"] });
+    expect(rowFolds("recent")).toEqual({ delta: false, beta: true });
     expect(await readMenu("recent")).toEqual({ fold: true, unfold: true });
   });
 
-  it("the same project folds separately in each section", async () => {
+  it("sections fold independently", async () => {
     await mount();
     await expandOnly({ favorites: ["alpha"] });
     expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: { alpha: false } });
@@ -399,14 +389,14 @@ describe("sidebar Fold all / Unfold all", () => {
     await mount();
     await openMenu("header");
     expect(openItems("header")).toEqual({ fold: true, unfold: true });
-    await run(() => store().toggleSectionProjectFold("favorites", projectAliases.get("alpha")!));
+    await run(() => store().toggleProjectCollapsed(projectAliases.get("alpha")!));
     expect(rowFolds("favorites")).toEqual({ alpha: false });
     expect(openItems("header")).toEqual({ fold: true, unfold: true });
     await closeMenu("header");
 
     await openMenu("recent");
     expect(openItems("recent")).toEqual({ fold: false, unfold: true });
-    await expandOnly({ recent: ["alpha", "beta"] });
+    await expandOnly({ recent: ["delta", "beta"] });
     await settle();
     expect(openItems("recent")).toEqual({ fold: true, unfold: false });
     await closeMenu("recent");
@@ -414,7 +404,7 @@ describe("sidebar Fold all / Unfold all", () => {
 
   it("the global toggle unfolds every section while any row is folded, then folds them", async () => {
     await mount();
-    await expandOnly({ favorites: ["alpha"], recent: ["alpha", "beta"] });
+    await expandOnly({ favorites: ["alpha"], recent: ["delta", "beta"] });
     await run(toggleFoldAllSidebarProjects);
     expect(allRowFolds()).toEqual(ALL_EXPANDED);
     expect(store()).toMatchObject({ collapsedFavorites: false, collapsedRecent: false });
@@ -437,25 +427,23 @@ describe("sidebar Fold all / Unfold all", () => {
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
   });
 
-  it("a project expanded under another of its aliases reads as expanded everywhere", async () => {
+  it("an alias expands only its own project", async () => {
     await mount();
     const aliases = projectAliases.get("alpha")!;
     expect(aliases.length).toBeGreaterThan(1);
     const other = aliases[aliases.length - 1]!;
     await run(() =>
       useSidebarCollapsedSectionsStore.setState({
-        expandedFavoriteProjectKeys: new Set([other]),
-        expandedRecentProjectKeys: new Set([other]),
         expandedProjectKeys: new Set([other]),
       }),
     );
     expect(allRowFolds()).toEqual({
       favorites: { alpha: false },
-      recent: { alpha: false, beta: true },
-      projects: { alpha: false, beta: true, gamma: true },
+      recent: { delta: true, beta: true },
+      projects: { gamma: true },
     });
     expect(await readMenu("favorites")).toEqual({ fold: true, unfold: false });
-    expect(await readMenu("recent")).toEqual({ fold: true, unfold: true });
+    expect(await readMenu("recent")).toEqual({ fold: false, unfold: true });
     await pick("header", "fold");
     expect(allRowFolds()).toEqual({ ...ALL_FOLDED, favorites: {}, recent: {} });
     expect(await readMenu("header")).toEqual({ fold: false, unfold: true });
@@ -480,7 +468,7 @@ describe("sidebar Fold all / Unfold all", () => {
     await run(() => store().toggleShowAllProjects());
     expect(rowFolds("projects")).toEqual({});
     expect(await readMenu("projects")).toEqual({ fold: false, unfold: false });
-    await expandOnly({ favorites: ["alpha"], recent: ["alpha", "beta"] });
+    await expandOnly({ favorites: ["alpha"], recent: ["delta", "beta"] });
     // Every row on screen is expanded: nothing for the header or the toggle to unfold.
     expect(await readMenu("header")).toEqual({ fold: true, unfold: false });
     await run(toggleFoldAllSidebarProjects);
@@ -490,7 +478,7 @@ describe("sidebar Fold all / Unfold all", () => {
 
   it("the header and the toggle ignore an empty section", async () => {
     // No favorite: Favorites renders nothing.
-    await mount(FIXTURE.filter((entry) => entry.id !== "fav-a"));
+    await mount(FIXTURE.filter((entry) => entry.projectId !== "alpha"));
     expect(byTestId(MENUS.favorites)).toBeNull();
     expect(rowFolds("favorites")).toEqual({});
     expect(await readMenu("header")).toEqual({ fold: true, unfold: true });

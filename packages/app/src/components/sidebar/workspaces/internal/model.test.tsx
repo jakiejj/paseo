@@ -83,12 +83,11 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   beforeEach(() => {
     useSidebarCollapsedSectionsStore.setState({
       expandedProjectKeys: new Set(["prj-1", "prj-2", "prj-b"]),
-      expandedFavoriteProjectKeys: new Set(["prj-1"]),
     });
   });
   afterEach(() => {
     act(() => {
-      useSidebarViewStore.getState().setGroupMode("project");
+      useSidebarViewStore.setState({ groupMode: "project", projectFavorites: [] });
       setHostProfiles([]);
       useSessionStore.getState().clearSession(SERVER_ID);
       useSessionStore.getState().clearSession(SERVER_ID_B);
@@ -111,16 +110,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   it("keeps favorites ahead of projects and in the shortcut order when Recent is unavailable", () => {
     act(() => {
       seedTwoProjects();
-      seedSessionWorkspaces(
-        SERVER_ID,
-        new Map([
-          ["ws-1", makeWorkspace({ favorite: true })],
-          [
-            "ws-2",
-            makeWorkspace({ id: "ws-2", projectId: "prj-2", projectDisplayName: "Project 2" }),
-          ],
-        ]),
-      );
+      useSidebarViewStore.setState({ projectFavorites: ["prj-1"] });
     });
     const { result } = renderHook(() => useSidebarVisualSnapshot(), {
       wrapper: ({ children }: { children: ReactNode }) => (

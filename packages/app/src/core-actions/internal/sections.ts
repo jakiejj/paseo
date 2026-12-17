@@ -70,7 +70,7 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       { actionId: "paseo/workspace.pin", labelKey: "Pin chat" },
       { actionId: "paseo/workspace.archive", labelKey: "settings.shortcuts.help.archiveWorkspace" },
       { actionId: "paseo/workspace.archive.undo", labelKey: "Undo archive workspace" },
-      { actionId: "paseo/workspace.favorite", labelKey: "Favorite workspace" },
+      { actionId: "paseo/workspace.favorite", labelKey: "Favorite project" },
       { actionId: "paseo/sidebar.projects.toggleFold", labelKey: "Fold or unfold all projects" },
     ],
   },

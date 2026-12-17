@@ -32,34 +32,13 @@ import { useSidebarLocalActivityStore } from "@/stores/sidebar-local-activity-st
 import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { createProjectViewKey } from "@/projects/workspace-structure";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
-
-// The star writes workspace.update to a Rust host, which these tests do not run; record the toggles.
-const starToggles = vi.hoisted(() => ({ workspaceIds: [] as string[] }));
-vi.mock("@/rust-v2/favorite", () => ({
-  useWorkspaceFavoriteAction: (
-    _serverId: string | undefined,
-    workspaceId: string | undefined,
-    isFavorite: boolean,
-  ) =>
-    workspaceId
-      ? {
-          isFavorite,
-          toggle: () => {
-            starToggles.workspaceIds.push(workspaceId);
-          },
-        }
-      : null,
-}));
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const SERVER_ID = "sections-host";
-const viewKeyOf = (projectId: string) =>
-  createProjectViewKey({ kind: "placement", serverId: SERVER_ID, projectId });
 function byTestId(id: string): HTMLElement | null {
   return (
     Array.from(document.querySelectorAll<HTMLElement>("[data-testid]")).find(
@@ -198,25 +177,27 @@ describe("sidebar sections", () => {
     workspaces.clear();
     // Projects default to folded: expand them so the layout under test is the one the fixture describes.
     useCollapsedStore.setState({
-      expandedProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
-      expandedFavoriteProjectKeys: new Set([viewKeyOf("alpha")]),
-      expandedRecentProjectKeys: new Set([viewKeyOf("alpha"), viewKeyOf("beta")]),
+      expandedProjectKeys: new Set(["fav", "alpha", "beta", "gamma", "omega"]),
     });
     act(() => {
       setHosts([makeHost()]);
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
       useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
       useSidebarOrderStore.setState({ projectOrder: [] });
-      useSidebarViewStore.setState({ workspaceSort: "created", recentWindow: "24h" });
+      useSidebarViewStore.setState({
+        projectFavorites: ["fav"],
+        workspaceSort: "created",
+        recentWindow: "24h",
+      });
       useSidebarCollapsedSectionsStore.setState({ showAllProjects: false });
       useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     });
     seed([
-      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha"),
-      workspace("old-b", "beta"),
+      workspace("old-a", "gamma"),
+      workspace("old-b", "omega"),
     ]);
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -271,14 +252,17 @@ describe("sidebar sections", () => {
   it("moves a row up when it gets busy and back under Show more once the window passes", async () => {
     click("sidebar-projects-show-more");
     update([
-      workspace("old-b", "beta", { status: "running", statusEnteredAt: new Date(NOW - 72 * HOUR) }),
+      workspace("old-b", "omega", {
+        status: "running",
+        statusEnteredAt: new Date(NOW - 72 * HOUR),
+      }),
     ]);
     await vi.waitFor(() =>
       expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
     );
 
     // Idle again: going idle stamps it, so it stays in Recent.
-    update([workspace("old-b", "beta")]);
+    update([workspace("old-b", "omega")]);
     await vi.waitFor(() =>
       expect(layout().indexOf("old-b")).toBeLessThan(layout().indexOf(SHOW_MORE)),
     );
@@ -286,13 +270,14 @@ describe("sidebar sections", () => {
     // 23 hours on, "touched" (2h old then) has aged out; "old-b", stamped just now, has not.
     act(() => vi.advanceTimersByTime(23 * HOUR));
     await vi.waitFor(() =>
-      expect(layout().slice(0, 8)).toEqual([
+      expect(layout().slice(0, 9)).toEqual([
         "favorites-section",
         "group",
         "starred",
         "recent-section",
         "group",
         "busy",
+        "group",
         "old-b",
         SHOW_MORE,
       ]),
@@ -300,7 +285,7 @@ describe("sidebar sections", () => {
     // "touched" aged out back into its project; the order inside that project is not the point.
     expect(
       layout()
-        .slice(8)
+        .slice(9)
         .filter((item) => item !== "project")
         .sort(),
     ).toEqual(["old-a", "touched"]);
@@ -329,7 +314,7 @@ describe("sidebar sections", () => {
     expect(layout().indexOf("touched")).toBeLessThan(layout().indexOf(SHOW_MORE));
 
     activeRoute.pathname = `/h/${SERVER_ID}/workspace/old-a`;
-    update([workspace("old-a", "alpha", { title: "Another workspace" })]);
+    update([workspace("old-a", "gamma", { title: "Another workspace" })]);
     await vi.waitFor(() =>
       expect(layout().indexOf("touched")).toBeGreaterThan(layout().indexOf(SHOW_MORE)),
     );
@@ -371,38 +356,23 @@ describe("sidebar sections", () => {
     });
   });
 
-  it("moves a row to Favorites when starred and back by its activity when unstarred", async () => {
-    update([workspace("old-a", "alpha", { favorite: true })]);
-    await vi.waitFor(() =>
-      expect(layout().slice(0, 4)).toEqual(["favorites-section", "group", "starred", "old-a"]),
-    );
-
-    expect(
-      byTestId(`sidebar-workspace-favorite-button-${SERVER_ID}:old-a`)?.getAttribute("aria-label"),
-    ).toBe("Remove from favorites");
-
-    // Its last activity is days old, so unstarring drops it under Show more.
-    update([workspace("old-a", "alpha")]);
-    await vi.waitFor(() => expect(layout()).not.toContain("old-a"));
-
-    // Active just now, so unstarring drops "starred" to Recent, into its project's group.
-    update([
-      workspace("starred", "alpha", { favorite: false, statusEnteredAt: new Date(Date.now()) }),
-    ]);
-    await vi.waitFor(() =>
-      expect(layout()).toEqual([
-        "recent-section",
-        "group",
-        "busy",
-        "group",
-        "starred",
-        "touched",
-        SHOW_MORE,
-      ]),
-    );
+  it("stars a whole project and returns it to Recent on unstar", async () => {
+    update([workspace("sibling", "alpha")]);
+    const star = "sidebar-project-favorite-button-alpha";
+    click(star);
+    const rows = (kind: string) =>
+      byTestId(`sidebar-${kind}-section-project-alpha`)?.querySelectorAll(
+        '[data-testid^="sidebar-workspace-row-"]',
+      ).length;
+    await vi.waitFor(() => expect(rows("favorites")).toBe(2));
+    expect(rows("recent")).toBeUndefined();
+    expect(byTestId(star)?.getAttribute("aria-label")).toBe("Remove from favorites");
+    click(star);
+    await vi.waitFor(() => expect(rows("recent")).toBe(2));
+    expect(rows("favorites")).toBeUndefined();
   });
 
-  it("lists agent-made workspaces in From agents, after Recent, naming the agent that made them", async () => {
+  it("keeps agent-made workspaces with their project and names the creating agent", async () => {
     const maker: Agent = {
       serverId: SERVER_ID,
       id: "agt_maker",
@@ -436,9 +406,6 @@ describe("sidebar sections", () => {
     act(() => {
       useSessionStore.getState().setAgents(SERVER_ID, new Map([[maker.id, maker]]));
     });
-    await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("fromAgents", [viewKeyOf("beta")]);
-    });
     update([
       // Busy, so it would be in Recent if no agent had made it.
       workspace("made", "beta", {
@@ -447,25 +414,17 @@ describe("sidebar sections", () => {
         origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_maker` },
       }),
       // Made by an agent this client does not know: listed, with no agent line.
-      workspace("orphan", "beta", { origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_gone` } }),
+      workspace("orphan", "beta", {
+        pinnedAt: new Date(NOW).toISOString(),
+        origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_gone` },
+      }),
     ]);
-    await vi.waitFor(() =>
-      expect(layout()).toEqual([
-        "favorites-section",
-        "group",
-        "starred",
-        "recent-section",
-        "group",
-        "busy",
-        "group",
-        "touched",
-        "from-agents-section",
-        "group",
-        "made",
-        "orphan",
-        SHOW_MORE,
-      ]),
-    );
+    await vi.waitFor(() => {
+      const beta = byTestId("sidebar-recent-section-project-beta");
+      expect(beta?.querySelectorAll('[data-testid^="sidebar-workspace-row-"]')).toHaveLength(3);
+      expect(byTestId("sidebar-from-agents-section")).toBeNull();
+      expect(byTestId("sidebar-pinned-section")).toBeNull();
+    });
     const originLine = (id: string) =>
       byTestId(`sidebar-workspace-row-${SERVER_ID}:${id}`)?.querySelector(
         '[data-testid="sidebar-workspace-origin-agent"]',
@@ -473,89 +432,6 @@ describe("sidebar sections", () => {
     expect(originLine("made")?.textContent).toBe("Plan the release");
     expect(originLine("orphan")).toBeNull();
     expect(originLine("busy")).toBeNull();
-
-    // Starring moves it to Favorites.
-    await act(async () => {
-      useCollapsedStore
-        .getState()
-        .setSectionProjectExpanded("favorites", [viewKeyOf("alpha"), viewKeyOf("beta")]);
-    });
-    update([
-      workspace("made", "beta", {
-        favorite: true,
-        status: "running",
-        statusEnteredAt: new Date(NOW - HOUR),
-        origin: { kind: "agent", sourceId: `${SERVER_ID}/agt_maker` },
-      }),
-    ]);
-    await vi.waitFor(() =>
-      expect(layout()).toEqual([
-        "favorites-section",
-        "group",
-        "starred",
-        "group",
-        "made",
-        "recent-section",
-        "group",
-        "busy",
-        "group",
-        "touched",
-        "from-agents-section",
-        "group",
-        "orphan",
-        SHOW_MORE,
-      ]),
-    );
-  });
-
-  it("gives every row a star that reports its state and toggles that workspace", () => {
-    const starOf = (id: string) =>
-      document.querySelector<HTMLElement>(
-        `[data-testid="sidebar-workspace-favorite-button-${SERVER_ID}:${id}"]`,
-      );
-    expect(starOf("busy")).not.toBeNull();
-    expect(starOf("starred")?.getAttribute("aria-label")).toBe("Remove from favorites");
-    expect(starOf("busy")?.getAttribute("aria-label")).toBe("Add to favorites");
-
-    act(() => starOf("busy")!.click());
-    expect(starToggles.workspaceIds).toEqual(["busy"]);
-  });
-
-  it("shows a hovered row's star beside its archive button, neither covering the other", () => {
-    const key = `${SERVER_ID}:touched`;
-    const row = byTestId(`sidebar-workspace-row-${key}`);
-    act(() => {
-      row!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-    });
-    const star = byTestId(`sidebar-workspace-favorite-button-${key}`);
-    const archive = byTestId(`sidebar-workspace-archive-button-${key}`);
-    const scrim = row!.querySelector<HTMLElement>(
-      '[data-testid="sidebar-workspace-trailing-scrim"]',
-    );
-    expect(star).not.toBeNull();
-    expect(archive).not.toBeNull();
-    expect(scrim, "hovering shows the scrim").toBeTruthy();
-    // The scrim ignores the pointer, so hit testing skips it; let it take hits to see what paints on top.
-    for (const node of [scrim!, ...scrim!.querySelectorAll<HTMLElement>("*")]) {
-      node.style.pointerEvents = "auto";
-    }
-    // The row's own topmost layer at a control's centre; the hover card, a portal, may cover the row.
-    const topmostInRow = (control: HTMLElement) => {
-      const box = control.getBoundingClientRect();
-      return document
-        .elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-        .find((node) => row!.contains(node));
-    };
-    for (const control of [star!, archive!]) {
-      const hit = topmostInRow(control);
-      expect(
-        control.contains(hit ?? null),
-        `${control.dataset.testid}: ${hit?.outerHTML.slice(0, 80)}`,
-      ).toBe(true);
-    }
-    act(() => {
-      row!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
-    });
   });
 
   it("a folded project header shows its host's status while the host is not online", async () => {
@@ -568,14 +444,14 @@ describe("sidebar sections", () => {
     // The fixture hosts are not connected, so their workspaces show the host's dot, not the
     // workspace's own idle dot.
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+      useCollapsedStore.getState().setProjectCollapsed(["fav"], true);
     });
     await vi.waitFor(() => expect(byTestId(hostId)).not.toBeNull());
     expect(byTestId(hostId)?.getAttribute("aria-label")).toBe("Offline");
     expect(byTestId(`sidebar-project-idle-${viewKey}`)).toBeNull();
     // Expanded rows show the offline status, so the header clears its dot.
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("favorites", [viewKey]);
+      useCollapsedStore.getState().setProjectCollapsed([viewKey], false);
     });
     await vi.waitFor(() => expect(byTestId(hostId)).toBeNull());
   });
@@ -583,7 +459,7 @@ describe("sidebar sections", () => {
   it("enables Fold all and Unfold all once the menu opens over listed projects", async () => {
     const menu = "sidebar-favorites-section-fold-menu";
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
+      useCollapsedStore.getState().setProjectCollapsed(["fav"], true);
     });
     await act(async () => {
       byTestId(menu)!.click();
@@ -645,7 +521,7 @@ describe("sidebar sections", () => {
     for (const row of ["busy", "touched"]) expect(layout()).toContain(row);
   });
 
-  it("a project's header shows each section's own status: running in Recent, idle in Show more", async () => {
+  it("folded headers show activity for their own projects", async () => {
     // The fixture host has no connection snapshot; mark it online so the header shows the sections'
     // statuses rather than the host's own dot.
     const runtime = getHostRuntimeStore();
@@ -655,21 +531,20 @@ describe("sidebar sections", () => {
       .mockImplementation(
         (serverId: string) => ({ ...realSnapshot(serverId), connectionStatus: "online" }) as never,
       );
-    // alpha's touched workspace is running and in Recent; its old-a workspace is idle and in Show more.
+    // Alpha is running and gamma has no activity.
     update([
-      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", {
         status: "running",
         statusEnteredAt: new Date(NOW - 2 * HOUR),
       }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha", { statusEnteredAt: null }),
-      workspace("old-b", "beta"),
+      workspace("old-a", "gamma", { statusEnteredAt: null }),
+      workspace("old-b", "omega"),
     ]);
     // Headers show their status only while folded; fold Recent and Show more to read them.
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("recent", []);
-      useCollapsedStore.getState().setSectionProjectExpanded("projects", []);
+      useCollapsedStore.getState().setProjectCollapsed(["alpha", "beta", "gamma", "omega"], true);
     });
     click("sidebar-projects-show-more");
     // This fixture's view keys are the plain project ids, as the rendered test ids show.
@@ -700,25 +575,24 @@ describe("sidebar sections", () => {
       document.querySelectorAll<HTMLElement>(
         `[data-testid^="sidebar-project-idle-"], [data-testid^="sidebar-project-badge-"], [data-testid^="sidebar-project-host-"]`,
       ),
-    ).filter((el) => outsideSections(el) && el.dataset.testid?.endsWith(alpha));
+    ).filter((el) => outsideSections(el) && el.dataset.testid?.endsWith("gamma"));
     expect(showMoreDots).toHaveLength(0);
     online.mockRestore();
   });
 
   it("a project header shows its status dot only while folded, in every section", async () => {
-    // Every section lists alpha with activity: starred (Favorites), touched (Recent), old-a (Show more).
     update([
-      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
-      workspace("old-a", "alpha"),
-      workspace("old-b", "beta"),
+      workspace("old-a", "gamma"),
+      workspace("old-b", "omega"),
     ]);
     click("sidebar-projects-show-more");
     const alpha = "alpha";
-    // Each section's header for alpha, scoped by its own container.
+
     const containers = {
-      favorites: `sidebar-favorites-section-project-${alpha}`,
+      favorites: "sidebar-favorites-section-project-fav",
       recent: `sidebar-recent-section-project-${alpha}`,
     };
     const dotsIn = (scope: HTMLElement) =>
@@ -727,7 +601,12 @@ describe("sidebar sections", () => {
       );
     const setFolded = async (section: "favorites" | "recent" | "projects", folded: boolean) => {
       await act(async () => {
-        useCollapsedStore.getState().setSectionProjectExpanded(section, folded ? [] : [alpha]);
+        useCollapsedStore
+          .getState()
+          .setProjectCollapsed(
+            [{ favorites: "fav", recent: "alpha", projects: "gamma" }[section]],
+            folded,
+          );
       });
     };
     for (const [section, sectionContainer] of [
@@ -742,7 +621,7 @@ describe("sidebar sections", () => {
       await setFolded(section, true);
       await vi.waitFor(() => expect(dotsIn(byTestId(sectionContainer)!).length).toBeGreaterThan(0));
     }
-    // Show more: alpha's block in the list behind the toggle, scoped by its list entry.
+    // Show more: gamma's block in the list behind the toggle, scoped by its list entry.
     const showMore = () =>
       Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-"]'))
         .filter(
@@ -750,7 +629,7 @@ describe("sidebar sections", () => {
             !el.closest('[data-testid^="sidebar-recent-section-"]') &&
             !el.closest('[data-testid^="sidebar-favorites-section-"]'),
         )
-        .filter((el) => /sidebar-project-(idle|badge|host)-alpha$/.test(el.dataset.testid ?? ""));
+        .filter((el) => /sidebar-project-(idle|badge|host)-gamma$/.test(el.dataset.testid ?? ""));
     await setFolded("projects", true);
     await vi.waitFor(() => expect(showMore().length).toBeGreaterThan(0));
     await setFolded("projects", false);
@@ -767,21 +646,20 @@ describe("sidebar sections", () => {
         (serverId: string) => ({ ...realSnapshot(serverId), connectionStatus: status }) as never,
       );
     const current = (): WorkspaceDescriptor[] => [
-      workspace("starred", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", {
         status: "running",
         statusEnteredAt: new Date(NOW - 2 * HOUR),
       }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 4 * HOUR) }),
-      workspace("old-a", "alpha"),
-      workspace("old-b", "beta"),
+      workspace("old-a", "gamma"),
+      workspace("old-b", "omega"),
     ];
     update(current());
     click("sidebar-projects-show-more");
     await act(async () => {
-      useCollapsedStore.getState().setSectionProjectExpanded("favorites", []);
-      useCollapsedStore.getState().setSectionProjectExpanded("recent", [viewKeyOf("beta")]);
-      useCollapsedStore.getState().setSectionProjectExpanded("projects", [viewKeyOf("beta")]);
+      useCollapsedStore.getState().setProjectCollapsed(["fav"], true);
+      useCollapsedStore.getState().setProjectCollapsed(["alpha", "gamma"], true);
     });
     // Online: running workspaces show their own status, not the host's offline dot.
     await vi.waitFor(() =>
@@ -803,14 +681,14 @@ describe("sidebar sections", () => {
         document.querySelector('[data-testid="workspace-status-indicator-host-offline"]'),
       ).not.toBeNull(),
     );
-    // The visible beta rows show the offline state in both sections.
+    // The visible rows show the offline state in both sections.
     expect(document.querySelector('[data-testid="workspace-status-indicator-running"]')).toBeNull();
     expect(
       document.querySelectorAll('[data-testid="workspace-status-indicator-host-offline"]').length,
     ).toBeGreaterThan(1);
-    // Each folded section header for alpha shows the host's offline dot, not its workspace status.
+    // Each folded section header shows the host's offline dot, not its workspace status.
     for (const sectionContainer of [
-      `sidebar-favorites-section-project-alpha`,
+      `sidebar-favorites-section-project-fav`,
       `sidebar-recent-section-project-alpha`,
     ]) {
       const scope = byTestId(sectionContainer);

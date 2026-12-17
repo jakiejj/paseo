@@ -16,9 +16,7 @@ export function toggleSidebarFold(fold: Fold): void {
       collapsed.toggleWorkspacesCollapsed();
       break;
     case "project":
-      if (fold.section)
-        collapsed.toggleSectionProjectFold(fold.section, fold.aliases ?? [fold.viewKey]);
-      else collapsed.toggleProjectCollapsed(fold.aliases ?? [fold.viewKey]);
+      collapsed.toggleProjectCollapsed(fold.aliases ?? [fold.viewKey]);
       break;
     case "group":
       collapsed.toggleWorkspaceGroupCollapsed(fold.key);

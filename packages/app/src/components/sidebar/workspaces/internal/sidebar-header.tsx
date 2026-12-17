@@ -1,3 +1,6 @@
+import Star from "lucide-react-native/icons/star";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useHosts } from "@/runtime/host-runtime";
 import { SidebarFoldMenu, SidebarWorkspacesFoldMenu } from "../../sidebar-fold-menu";
 import { SidebarFoldedHostDot, SidebarFoldedIdleDot } from "../../sidebar-folded-idle-dot";
@@ -78,6 +81,11 @@ import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
+const ThemedStar = withUnistyles(Star);
+const selectedStar = (theme: Theme) => ({
+  color: theme.colors.foreground,
+  fill: theme.colors.foreground,
+});
 const ThemedPlus = withUnistyles(Plus);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedTrash2 = withUnistyles(Trash2);
@@ -371,7 +379,7 @@ function GroupHeaderWithMenu({
       <View
         testID={
           header.fold.kind === "project" && header.fold.section
-            ? `sidebar-${header.fold.section === "fromAgents" ? "from-agents" : header.fold.section}-section-header-project-${menu.viewKey}`
+            ? `sidebar-${header.fold.section}-section-header-project-${menu.viewKey}`
             : undefined
         }
         {...dragAttributes}
@@ -579,6 +587,41 @@ function GroupCreateAction({
   ) : null;
 }
 
+function ProjectStar({
+  project,
+  hovered,
+}: {
+  project: Extract<Fold, { kind: "project" }>;
+  hovered: boolean;
+}) {
+  const { t } = useTranslation();
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const starred = project.section === "favorites";
+  const toggle = useCallback(
+    () =>
+      useSidebarViewStore.getState().toggleProjectFavorite(project.aliases ?? [project.viewKey]),
+    [project],
+  );
+  return (
+    <PressHighlight
+      style={[
+        styles.projectIconActionButton,
+        !starred && !hovered && !revealsWithoutHover && styles.projectIconActionButtonHidden,
+      ]}
+      accessibilityRole={platformIsWeb ? undefined : "button"}
+      accessibilityLabel={
+        starred ? t("rustV2.workspaceList.unfavorite") : t("rustV2.workspaceList.favorite")
+      }
+      testID={`sidebar-project-favorite-button-${project.viewKey}`}
+      onPress={toggle}
+    >
+      {() => (
+        <ThemedStar size={14} uniProps={starred ? selectedStar : foregroundMutedColorMapping} />
+      )}
+    </PressHighlight>
+  );
+}
+
 function GroupHeaderBody({
   header,
   isHovered,
@@ -600,7 +643,11 @@ function GroupHeaderBody({
   const showTrailingChevron =
     header.chevron === "trailing" || (header.chevron === "adaptive" && !isTouchSizing);
   const hasTrailingActions =
-    header.create !== null || showTrailingChevron || header.blocked || header.indicator;
+    header.menu ||
+    header.create !== null ||
+    showTrailingChevron ||
+    header.blocked ||
+    header.indicator;
 
   return (
     <>
@@ -629,6 +676,9 @@ function GroupHeaderBody({
         <View style={sidebarGroupStyles.trailingActions}>
           {header.indicator && header.menu ? (
             <FoldedHeaderStatus indicator={header.indicator} projectViewKey={header.menu.viewKey} />
+          ) : null}
+          {isRustDaemonAdapterBuild && header.fold.kind === "project" ? (
+            <ProjectStar project={header.fold} hovered={isHovered} />
           ) : null}
           <GroupCreateAction
             header={header}

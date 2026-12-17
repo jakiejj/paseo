@@ -1,4 +1,3 @@
-import { SidebarWorkspaceFavoriteButton } from "../../sidebar-workspace-favorite-button";
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
 import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
@@ -413,14 +412,6 @@ function SidebarWorkspaceRowInner({
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
                 titleEditor={titleEditor}
               >
-                <SidebarWorkspaceFavoriteButton
-                  workspaceKey={workspace.workspaceKey}
-                  serverId={workspace.serverId}
-                  workspaceId={workspace.workspaceId}
-                  favorite={workspace.favorite ?? false}
-                  hovered={isHovered}
-                  concealed={showArchiveButton}
-                />
                 {renderSlot ? (
                   <SidebarWorkspaceActionSlot
                     workspace={workspace}
@@ -519,10 +510,6 @@ function SidebarWorkspaceActionSlot({
       </SidebarWorkspaceTrailingActionBase>
       <SidebarWorkspaceTrailingActionOverlay
         visible={kebab.showKebab}
-        showFavoriteButton={showArchiveButton}
-        serverId={workspace.serverId}
-        workspaceId={workspace.workspaceId}
-        favorite={workspace.favorite ?? false}
         scrimBackdrop={showScrim ? backdrop : undefined}
         workspaceKey={workspace.workspaceKey}
         onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
@@ -534,7 +521,6 @@ function SidebarWorkspaceActionSlot({
             workspaceKey={workspace.workspaceKey}
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
-            favorite={workspace.favorite ?? false}
             workspaceLabels={workspace.labels}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}

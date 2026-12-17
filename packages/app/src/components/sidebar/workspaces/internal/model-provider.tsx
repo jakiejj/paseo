@@ -1,3 +1,4 @@
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useProjectSections } from "./project-sections";
 import { foldedKeysFor } from "@/stores/sidebar-collapsed-sections-store/state";
 import React, {
@@ -375,7 +376,7 @@ function useSidebarFilteredData() {
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;
 
-  // Favorites and origin affect shortcuts even with the visual producer detached.
+  // Activity affects shortcuts even with the visual producer detached.
   const workspaceEntriesByKey = useSidebarWorkspaceEntries(list.workspacePlacements, true);
 
   const filteredWorkspaceEntriesByKey = useMemo(() => {
@@ -452,7 +453,7 @@ function useSidebarFilteredData() {
     () => ({ projects: filteredProjects, unownedWorkspaces: filteredUnownedWorkspaces }),
     [filteredProjects, filteredUnownedWorkspaces],
   );
-  const pinnedKeys = usePinnedSidebarKeys(pinnable, { enabled: true });
+  const pinnedKeys = usePinnedSidebarKeys(pinnable, { enabled: !isRustDaemonAdapterBuild });
 
   const projectSections = useProjectSections({
     projects: filteredProjects,
