@@ -6,8 +6,6 @@ Builds from `fork/main` deploy automatically on a timer; see [rs-ci.md](rs-ci.md
 
 ## Deploy
 
-When moving an existing host from 7767 to 6866, set `listen = ["127.0.0.1:6866", "127.0.0.1:7767"]` under `[server]` before the upgrade. Preserve any other configured listeners. The first address is the default for new clients. Keep the old listener until saved direct connections, tunnels and agents using the old MCP URL have moved. For an older ET destination, use `?port=7767` explicitly. Check both loopback health endpoints and cluster reachability after handover.
-
 | Host           | Command                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------- |
 | Linux, systemd | `paseo-rs-deploy [commit]` (`rust/scripts/paseo-rs-deploy-linux`, installed in `~/.local/bin`) |
