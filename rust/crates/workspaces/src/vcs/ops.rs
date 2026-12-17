@@ -164,8 +164,29 @@ pub(crate) fn migrate(c: &Connection) -> anyhow::Result<()> {
 const COLS: &str =
     "op_id, project_id, workspace_id, wc_commit_id, label, kind, agent_id, turn_rev, created_at";
 
+fn sqlite_turn_rev(turn_rev: Option<u64>) -> ApiResult<Option<i64>> {
+    turn_rev
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| internal("turn revision exceeds the SQLite INTEGER range"))
+}
+
+fn turn_rev_from_sqlite(turn_rev: Option<i64>) -> rusqlite::Result<Option<u64>> {
+    turn_rev
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                7,
+                rusqlite::types::Type::Integer,
+                Box::new(error),
+            )
+        })
+}
+
 fn row(r: &Row) -> rusqlite::Result<Label> {
     let kind: String = r.get(5)?;
+    let turn_rev = turn_rev_from_sqlite(r.get(7)?)?;
     Ok(Label {
         op_id: r.get(0)?,
         project_id: r.get(1)?,
@@ -178,7 +199,7 @@ fn row(r: &Row) -> rusqlite::Result<Label> {
             OperationKind::Manual
         },
         agent_id: r.get(6)?,
-        turn_rev: r.get(7)?,
+        turn_rev,
         created_at: r.get(8)?,
     })
 }
@@ -188,6 +209,7 @@ fn row(r: &Row) -> rusqlite::Result<Label> {
 /// the user named keeps its name.
 async fn upsert(ctx: &Ctx, l: Label) -> ApiResult<Label> {
     let l2 = l.clone();
+    let turn_rev = sqlite_turn_rev(l2.turn_rev)?;
     let on_conflict = match l.kind {
         OperationKind::Manual => "label=excluded.label, kind='manual'",
         OperationKind::Turn => "agent_id=excluded.agent_id, turn_rev=excluded.turn_rev",
@@ -208,7 +230,7 @@ async fn upsert(ctx: &Ctx, l: Label) -> ApiResult<Label> {
                     l2.label,
                     l2.kind.as_str(),
                     l2.agent_id,
-                    l2.turn_rev,
+                    turn_rev,
                     l2.created_at
                 ],
             )?;
@@ -1154,5 +1176,24 @@ mod unit {
         assert!(check_op_id("").is_err());
         assert!(check_op_id("--at-op").is_err());
         assert!(check_op_id("@-").is_err());
+    }
+
+    #[test]
+    fn turn_revisions_round_trip_sqlite_integer_range() {
+        assert_eq!(sqlite_turn_rev(None).unwrap(), None);
+        assert_eq!(sqlite_turn_rev(Some(0)).unwrap(), Some(0));
+        assert_eq!(
+            sqlite_turn_rev(Some(i64::MAX as u64)).unwrap(),
+            Some(i64::MAX)
+        );
+        assert!(sqlite_turn_rev(Some(u64::MAX)).is_err());
+
+        assert_eq!(turn_rev_from_sqlite(None).unwrap(), None);
+        assert_eq!(turn_rev_from_sqlite(Some(0)).unwrap(), Some(0));
+        assert_eq!(
+            turn_rev_from_sqlite(Some(i64::MAX)).unwrap(),
+            Some(i64::MAX as u64)
+        );
+        assert!(turn_rev_from_sqlite(Some(-1)).is_err());
     }
 }
