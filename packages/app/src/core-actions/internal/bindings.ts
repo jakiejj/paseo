@@ -240,7 +240,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "workspace-tab-reopen-closed-cmd-shift-t-mac",
     actionId: "paseo/workspace.tab.reopen-closed",
-    combo: "Cmd+Shift+T",
+    combo: "Alt+Shift+T",
     when: { mac: true, desktop: true, commandCenter: false },
   },
   {
@@ -469,11 +469,11 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: true, commandCenter: false },
   },
   // --- New terminal ---
-  // Keep the binding ids stable so saved overrides from the former Cmd/Ctrl+Shift+T defaults survive.
+  // FORK(fork-shortcuts): Keep Cmd+Shift+T for New terminal on Mac and use the web reopen shortcut.
   {
     id: "workspace-terminal-new-cmd-shift-t-mac",
     actionId: "paseo/workspace.terminal.new",
-    combo: "Ctrl+Shift+`",
+    combo: "Cmd+Shift+T",
     when: { mac: true, commandCenter: false },
   },
   {

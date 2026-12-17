@@ -5,6 +5,7 @@ import {
   createWorkspaceLayoutStore,
   collectAllTabs,
   selectExplorerSidebarPaneId,
+  selectRememberedFocusedTabId,
 } from "./workspace-layout-store";
 import { deriveWorkspacePaneState } from "../screens/workspace/workspace-pane-state";
 import { selectVisibleAgentIds } from "../screens/workspace/visible-agent-ids";
@@ -223,6 +224,79 @@ it("keeps the saved layout when the shell publishes its layout mode before hydra
   expect(reloaded.getState().layoutByWorkspace[workspaceKey]).toEqual(
     saved.getState().layoutByWorkspace[workspaceKey],
   );
+});
+
+it("restores each workspace's selected tab after opening a side chat", async () => {
+  const values = new Map<string, string>();
+  const storage: StateStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value);
+    },
+    removeItem: (key) => {
+      values.delete(key);
+    },
+  };
+  const source = createWorkspaceLayoutStore(undefined, storage);
+  await source.persist.rehydrate();
+  const state = source.getState();
+  for (const workspaceKey of ["host:a", "host:b"]) {
+    for (const agentId of ["first", "second"]) {
+      state.openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId: workspaceKey + agentId },
+        intent: "reveal",
+      });
+    }
+  }
+  state.focusTab("host:a", "agent_host:afirst");
+  const chat = state.openTab({
+    workspaceKey: "host:b",
+    target: { kind: "side_chat", serverId: "host", agentId: "host:bsecond" },
+    intent: "reveal",
+  });
+  expect(chat).toBeTruthy();
+
+  const restored = createWorkspaceLayoutStore(undefined, storage);
+  await restored.persist.rehydrate();
+  expect(selectRememberedFocusedTabId(restored.getState(), "host:a")).toBe("agent_host:afirst");
+  expect(selectRememberedFocusedTabId(restored.getState(), "host:b")).toBe(chat);
+});
+
+it("keeps the selected tab when another workspace has an unreadable layout", async () => {
+  const storage: StateStorage = {
+    getItem: () =>
+      JSON.stringify({
+        version: 2,
+        state: {
+          layoutByWorkspace: {
+            "host:broken": { root: null },
+            "host:kept": {
+              focusedPaneId: "main",
+              root: {
+                kind: "pane",
+                pane: {
+                  id: "main",
+                  tabIds: ["agent_a", "agent_b"],
+                  focusedTabId: "agent_b",
+                  tabs: ["a", "b"].map((agentId) => ({
+                    tabId: `agent_${agentId}`,
+                    target: { kind: "agent", agentId },
+                    createdAt: 1,
+                  })),
+                },
+              },
+            },
+          },
+        },
+      }),
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  const restored = createWorkspaceLayoutStore(undefined, storage);
+  await restored.persist.rehydrate();
+  expect(Object.keys(restored.getState().layoutByWorkspace)).toEqual(["host:kept"]);
+  expect(selectRememberedFocusedTabId(restored.getState(), "host:kept")).toBe("agent_b");
 });
 
 it("keeps every saved layout when a draft tab's setup carries a nested provider option", async () => {

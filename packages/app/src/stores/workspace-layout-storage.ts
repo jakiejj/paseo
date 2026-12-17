@@ -29,6 +29,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
     setup: WorkspaceDraftTabSetupStorageSchema.optional(),
   }),
   z.strictObject({ kind: z.literal("agent"), agentId: z.string() }),
+  z.strictObject({ kind: z.literal("side_chat"), serverId: z.string(), agentId: z.string() }),
   z.strictObject({
     kind: z.literal("provider_subagent"),
     parentAgentId: z.string(),
@@ -112,7 +113,15 @@ const WorkspaceLayoutStorageSchema: z.ZodType<WorkspaceLayout> = z.strictObject(
 });
 export const WorkspaceLayoutPersistedStateSchema = z.strictObject({
   pinnedAgentIdsByWorkspace: z.record(z.string(), z.array(z.string())).optional(),
-  layoutByWorkspace: z.record(z.string(), WorkspaceLayoutStorageSchema),
+  // All workspaces share one storage key. An unreadable layout must not erase its peers.
+  layoutByWorkspace: z.record(z.string(), z.unknown()).transform((entries) => {
+    const layouts: Record<string, WorkspaceLayout> = {};
+    for (const [key, value] of Object.entries(entries)) {
+      const layout = WorkspaceLayoutStorageSchema.safeParse(value);
+      if (layout.success) layouts[key] = layout.data;
+    }
+    return layouts;
+  }),
   splitSizesByWorkspace: z.record(z.string(), z.record(z.string(), z.array(z.number()))).optional(),
   explorerSidebarWidthByWorkspace: z.record(z.string(), z.number()).optional(),
   // COMPAT(explorerSidebarWidth): added in v0.6, remove after 2027-08-25.
