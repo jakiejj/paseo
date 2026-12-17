@@ -1,20 +1,18 @@
 #!/bin/bash
-# Install each new RS build into the iPhone app slot not marked known-good.
+# M1 signs and installs on iFirst. M2 can deliver the same signed A build.
 set -euo pipefail
 
-COMMAND=${1:-candidate}
+COMMAND=${1:-ifirst-a}
 if [[ "$COMMAND" =~ ^[A-Fa-f0-9]{9}$ ]]; then
   REVISION=$COMMAND
-  COMMAND=candidate
+  COMMAND=ifirst-a
 else
   REVISION=${2:-}
 fi
 DRY_RUN=0
 for arg in "$@"; do [[ "$arg" = "--dry-run" ]] && DRY_RUN=1; done
 
-BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
-BAKERY_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
+XFER_DIR="$HOME/.ios-xfer"
 UDID_IFIRST=${RS_CI_IOS_UDID_IFIRST:-00008110-00163D522E13601E}
 TEAM_ID=${RS_CI_IOS_TEAM_ID:-82HNL64J77}
 PROFILE_UUID_A=${RS_CI_IOS_PROFILE_UUID_A:-56709a32-0a92-4020-802d-d9a7281bfeff}
@@ -27,7 +25,7 @@ LOCK="$HOME/.ios-xfer/sign.lock"
 LOG="$HOME/.ios-xfer/profile-renew.log"
 KNOWN_GOOD="$STORE/known-good"
 
-log() { printf '%s [m2-ios] %s\n' "$(date '+%F %T')" "$*"; }
+log() { printf '%s [ios-sign] %s\n' "$(date '+%F %T')" "$*"; }
 is_slot() { [[ "$1" = A || "$1" = B ]]; }
 bundle_id() { [[ "$1" = B ]] && printf 'sh.paseo.rs.b' || printf 'sh.paseo.rs'; }
 slot_dir() { printf '%s/slot-%s' "$STORE" "$1"; }
@@ -169,7 +167,7 @@ renew_profile() {
   rmdir "$backup" 2>/dev/null || true
   tail -40 "$XCODE_LOG" >&2
   if (( status != 0 )) && grep -Eqi 'no account|sign in with your apple id|no accounts|account.*(expired|not signed)' "$XCODE_LOG"; then
-    echo "Xcode on this Mac has no usable Apple ID for team $TEAM_ID. In the M2 GUI session open $DEVELOPER_DIR, Settings > Accounts, sign in to the Apple ID for team $TEAM_ID, then rerun: $0 renew-profile $slot" >&2
+    echo "Xcode on this Mac has no usable Apple ID for team $TEAM_ID. In the Mac GUI session open $DEVELOPER_DIR, Settings > Accounts, sign in to the Apple ID for team $TEAM_ID, then rerun: $0 renew-profile $slot" >&2
   fi
   rlog "renewal of $bundle FAILED (xcodebuild exit $status, newest profile $new_uuid expires $new_expiry, not later than $old_expiry); restored $old_uuid. xcodebuild output: $XCODE_LOG"
   echo "Xcode could not refresh the profile for $bundle (log: $LOG)" >&2
@@ -181,6 +179,10 @@ renew_profile() {
 renew_profile_if_needed() {
   local slot=$1 force=${2:-0} expiry
   profile=$(profile_for_slot "$slot" 2>/dev/null || true)
+  if [[ "$COMMAND" = ifirst-a ]] && { [[ -z "$profile" ]] || (( $(profile_field expirationEpoch) < $(date +%s) + 172800 )); }; then
+    import_profile_a
+    profile=$(profile_for_slot A)
+  fi
   if [[ -z "$profile" ]]; then
     echo "no iOS development profile covers $(bundle_id "$slot") and iFirst. Register that bundle ID and create/install a team profile containing iFirst's UDID." >&2
     exit 1
@@ -198,10 +200,71 @@ renew_profile_if_needed() {
   if (( expiry < $(date +%s) + 172800 )); then rlog "refreshed profile $profile_uuid still expires within 48 hours"; echo "refreshed profile $profile_uuid still expires within 48 hours" >&2; exit 1; fi
 }
 
+# M1 owns install state. A failed copy never blocks a local install, and retries
+# send the same signed app until M2 acknowledges it.
+peer() { "$HOME/.local/bin/rs-ci.sh" m1 "$@"; }
+mirror_a() {
+  local app=$1 dir archive sha
+  dir=$(dirname "$app")
+  archive="$dir/signed.tgz"
+  if [[ ! -s "$archive" ]]; then
+    tar -C "$dir" -czf "$archive.tmp" PaseoRS.app || return 1
+    mv "$archive.tmp" "$archive" || return 1
+  fi
+  sha=$(shasum -a 256 "$archive" | awk '{print $1}') || return 1
+  if [[ $(cat "$dir/mirrored" 2>/dev/null) != "$sha" ]]; then
+    peer ios-store "$sha" < "$archive" || return 1
+    printf '%s\n' "$sha" > "$dir/mirrored" || return 1
+  fi
+}
+
+# M2 renews the profile in its signed-in Xcode session. Only the profile crosses
+# the LAN. Validate team, device, app and expiry before installing it on M1.
+import_profile_a() (
+  set -e
+  dir=$(mktemp -d "$XFER_DIR/profile.XXXXXXXX")
+  trap 'rm -rf "$dir"' EXIT
+  peer ios-profile > "$dir/A.mobileprovision"
+  profile=$(python3 "$PROFILE_FINDER" --profile-dir "$dir" --team-id "$TEAM_ID" --bundle-id sh.paseo.rs --udid "$UDID_IFIRST")
+  uuid=$(profile_field uuid)
+  [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ && $(profile_field expirationEpoch) -ge $(( $(date +%s) + 172800 )) ]]
+  mv "$dir/A.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$uuid.mobileprovision"
+)
+
 case "$COMMAND" in
+  export-profile-a)
+    profile=$(profile_for_slot A)
+    cat "$(profile_field path)"
+    ;;
+  ios-store|ios-install)
+    [[ "$REVISION" =~ ^[a-f0-9]{64}$ && "$UDID_IFIRST" = 00008110-00163D522E13601E ]] || exit 2
+    mkdir -p "$XFER_DIR"
+    cache="$XFER_DIR/ifirst-a.tgz"
+    work=$(mktemp -d "$XFER_DIR/incoming.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    if [[ "$COMMAND" = ios-store ]]; then
+      cat > "$work/app.tgz"
+    else
+      cp "$cache" "$work/app.tgz"
+    fi
+    [[ $(shasum -a 256 "$work/app.tgz" | awk '{print $1}') = "$REVISION" ]] || exit 1
+    tar -C "$work" -xzf "$work/app.tgz"
+    app="$work/PaseoRS.app"
+    codesign --verify --deep --strict -R="identifier sh.paseo.rs and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\"" "$app"
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist") = sh.paseo.rs ]] || exit 1
+    if [[ "$COMMAND" = ios-store ]]; then
+      mv "$work/app.tgz" "$cache"
+    else
+      xcrun devicectl device install app --device "$UDID_IFIRST" "$app"
+    fi
+    ;;
+  candidate-slot)
+    is_slot "$(known_good)" || { echo "invalid known-good slot" >&2; exit 1; }
+    inactive_slot
+    ;;
   candidate|ifirst-a)
-    if [[ "$COMMAND" = ifirst-a && "$UDID_IFIRST" != 00008110-00163D522E13601E ]]; then
-      echo "ifirst-a requires the exact iFirst UDID" >&2; exit 2
+    if [[ "$UDID_IFIRST" != 00008110-00163D522E13601E ]]; then
+      echo "installation requires the exact iFirst UDID" >&2; exit 2
     fi
     [[ "$REVISION" =~ ^[A-Fa-f0-9]{9}$ ]] || { echo "usage: $0 [candidate|ifirst-a] <9-char-revision> [--dry-run]" >&2; exit 2; }
     if [[ "$DRY_RUN" != 1 ]]; then
@@ -228,20 +291,24 @@ case "$COMMAND" in
       exit 0
     fi
     if [[ "$COMMAND" = ifirst-a ]]; then slot=A; else slot=$(inactive_slot); fi
-    meta=$(ssh "${BAKERY_SSH_OPTS[@]}" "$BAKERY" \
-      "cat \$HOME/$XFER_DIR/PaseoRS-$slot.app.meta") || {
-      echo "cannot read bakery metadata for slot $slot" >&2; exit 1;
+    meta=$(cat "$XFER_DIR/PaseoRS-$slot.app.meta") || {
+      echo "cannot read local metadata for slot $slot" >&2; exit 1;
     }
     remote_slot=$(sed -n 's/^slot=//p' <<<"$meta" | head -1)
     remote_revision=$(sed -n 's/^revision=//p' <<<"$meta" | head -1)
     expected_build=$(sed -n 's/^build_number=//p' <<<"$meta" | head -1)
     archive_sha=$(sed -n 's/^sha256=//p' <<<"$meta" | head -1)
     [[ "$remote_slot" = "$slot" && "$remote_revision" = "$REVISION" ]] || {
-      echo "bakery slot $slot has revision $remote_revision (slot $remote_slot); expected $REVISION" >&2; exit 1;
+      echo "local slot $slot has revision $remote_revision (slot $remote_slot); expected $REVISION" >&2; exit 1;
     }
     [[ "$archive_sha" =~ ^[A-Fa-f0-9]{64}$ ]] || { echo "invalid archive checksum metadata" >&2; exit 1; }
     [[ "$expected_build" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid archive build number metadata" >&2; exit 1; }
     if [[ "$(slot_field "$slot" revision)" = "$REVISION" && "$(slot_field "$slot" build_number)" = "$expected_build" ]]; then
+      if [[ "$COMMAND" = ifirst-a && "$DRY_RUN" != 1 ]]; then
+        mirror_a "$(slot_dir A)/PaseoRS.app" || { log "retrying LAN copy next tick"; exit 1; }
+        log "slot A build $expected_build installed and mirrored"
+        exit 0
+      fi
       log "slot $slot already contains revision $REVISION; it remains pending until marked good"
       exit 0
     fi
@@ -260,23 +327,40 @@ case "$COMMAND" in
     [[ -f "$PROFILE_FINDER" ]] || { echo "missing profile finder: $PROFILE_FINDER" >&2; exit 1; }
     renew_profile_if_needed "$slot"
     security find-identity -v -p codesigning | grep -Fq "$IDENTITY" || {
-      echo "M2 signing identity $IDENTITY is unavailable" >&2; exit 1;
+      echo "Mac signing identity $IDENTITY is unavailable" >&2; exit 1;
     }
     mkdir -p "$(slot_dir "$slot")"
     slot_app="$(slot_dir "$slot")/PaseoRS.app"
-    stage_dir="$(slot_dir "$slot")/stage.$REVISION"
+    stage_dir="$(slot_dir "$slot")/pending"
     staged_app="$stage_dir/PaseoRS.app"
-    rm -rf "$stage_dir"
-    mkdir -p "$stage_dir"
-    "$SIGN_INSTALL" "$profile_uuid" "$UDID_IFIRST" "$REVISION" "$archive_sha" "$slot" \
-      --save-app "$staged_app" --stage-only
+    # Keep the signed archive and M2 acknowledgement while the phone is away.
+    if [[ ! -d "$staged_app" || $(cat "$stage_dir/source" 2>/dev/null) != "$archive_sha:$profile_uuid" ]]; then
+      rm -rf "$stage_dir"
+      mkdir -p "$stage_dir"
+      "$SIGN_INSTALL" "$profile_uuid" "$UDID_IFIRST" "$REVISION" "$archive_sha" "$slot" \
+        --save-app "$staged_app" --stage-only
+      printf '%s\n' "$archive_sha:$profile_uuid" > "$stage_dir/source"
+    fi
     build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged_app/Info.plist")
     [[ "$build_number" = "$expected_build" ]] || {
       echo "slot $slot archive has build $build_number, expected $expected_build" >&2; exit 1;
     }
-    xcrun devicectl device install app --device "$UDID_IFIRST" "$staged_app"
+    if [[ "$COMMAND" = ifirst-a ]]; then
+      mirror_a "$staged_app" || log "M2 unavailable, retrying LAN copy next tick"
+    fi
+    if ! xcrun devicectl device install app --device "$UDID_IFIRST" "$staged_app"; then
+      [[ "$COMMAND" = ifirst-a && -s "$stage_dir/mirrored" ]] || exit 1
+      peer ios-install "$(cat "$stage_dir/mirrored")"
+    fi
     rm -rf "$slot_app"
     mv "$staged_app" "$slot_app"
+    if [[ "$COMMAND" = ifirst-a ]]; then
+      rm -f "$(slot_dir A)/signed.tgz" "$(slot_dir A)/mirrored"
+      for file in signed.tgz mirrored; do
+        [[ ! -e "$stage_dir/$file" ]] || mv "$stage_dir/$file" "$(slot_dir A)/$file"
+      done
+    fi
+    rm -f "$stage_dir/signed.tgz.tmp" "$stage_dir/source"
     rmdir "$stage_dir"
     cat > "$(slot_dir "$slot")/manifest.tmp" <<EOF
 slot=$slot
@@ -287,7 +371,7 @@ profile_uuid=$profile_uuid
 signed_app=$slot_app
 EOF
     mv "$(slot_dir "$slot")/manifest.tmp" "$(slot_dir "$slot")/manifest"
-    log "installed revision $REVISION (build $build_number) into slot $slot on iFirst; slot $good remains known-good"
+    log "installed revision $REVISION (build $build_number) into slot $slot on iFirst"
     ;;
   renew-profile)
     slot=${2:-A}
@@ -304,6 +388,7 @@ EOF
     fi
     ;;
   mark-good)
+    [[ ! -d "$LOCK" ]] || { echo "signing in progress" >&2; exit 1; }
     slot=${2:-}
     is_slot "$slot" || { echo "usage: $0 mark-good <A|B> [--dry-run]" >&2; exit 2; }
     revision=$(slot_field "$slot" revision)

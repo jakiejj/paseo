@@ -2325,9 +2325,64 @@ bash "$1" m1 run
   }
 });
 
+test("iFirst uses only A by default and restricts signed archive transfers to the LAN", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ios-lan-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const signer = new URL("scripts/ci/rs-ios-sign.sh", repoRoot);
+  const digest = "a".repeat(64);
+  const drive = `
+dscacheutil() { echo 'ip_address: 192.168.1.20'; }
+route() { echo "interface: $IFACE"; }
+ipconfig() { echo 192.168.1.10; }
+ssh() {
+  echo "$*"
+  cat
+}
+export -f dscacheutil route ipconfig ssh
+bash "$1" m1 ios-store "$2"
+`;
+  const run = (iface, hash) =>
+    spawnSync("bash", ["-c", drive, "test", ci.pathname, hash], {
+      env: { ...process.env, HOME: root, RS_CI_STATE: root, IFACE: iface },
+      encoding: "utf8",
+      input: "signed bytes",
+    });
+  try {
+    const ok = run("en0", digest);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /HostKeyAlias=m2.local/);
+    assert.match(ok.stdout, /ios-store a{64}\nsigned bytes/);
+    assert.doesNotMatch(ok.stdout, / -n |bakery/);
+    for (const denied of [run("utun0", digest), run("en0", "bad")]) {
+      assert.notEqual(denied.status, 0);
+      assert.equal(denied.stdout, "");
+    }
+    const home = join(root, ".ios-xfer");
+    mkdirSync(home);
+    writeFileSync(
+      join(home, "PaseoRS-A.app.meta"),
+      "slot=A\nrevision=123456789\nbuild_number=19003172\nsha256=" + digest + "\n",
+    );
+    const preview = spawnSync("bash", [signer.pathname, "123456789", "--dry-run"], {
+      env: { ...process.env, HOME: root },
+      encoding: "utf8",
+    });
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /into slot A .* on iFirst only/);
+    const bad = spawnSync("bash", [signer.pathname, "ios-store", digest], {
+      env: { ...process.env, HOME: root },
+      input: "corrupt",
+    });
+    assert.notEqual(bad.status, 0);
+    assert.ok(!existsSync(join(home, "ifirst-a.tgz")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("M2 renews an iOS profile with a throwaway project and restores it when none appears", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-ios-renew-"));
-  const signer = new URL("scripts/ci/rs-ios-sign-m2.sh", repoRoot);
+  const signer = new URL("scripts/ci/rs-ios-sign.sh", repoRoot);
   const bin = join(root, "bin");
   const home = join(root, "home");
   const profiles = join(root, "profiles");
@@ -2714,6 +2769,11 @@ bash "$1" "$2" run
     const calls = readFileSync(join(root, "second", "ssh"), "utf8");
     assert.match(calls, /-F \/dev\/null -b 10\.0\.0\.12 -o HostName=10\.0\.0\.11/);
     assert.doesNotMatch(calls, /bakery|latest/);
+    tick("m2", "second");
+    assert.doesNotMatch(
+      readFileSync(join(root, "second", "ssh"), "utf8"),
+      /-L |ExitOnForwardFailure/,
+    );
     assert.ok(!existsSync(join(root, "second", ".paseo-rs/ci/mac-bundles")));
     assert.equal(tick("m2", "wrong"), revision);
     writeFileSync(join(bundles, revision, "bundle.zip"), "corrupt");

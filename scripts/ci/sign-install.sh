@@ -1,5 +1,5 @@
 #!/bin/bash
-# Re-sign one unsigned A/B Paseo RS app from bakery and install it on one iPhone.
+# Re-sign one unsigned A/B Paseo RS app from the local build cache and install it on one iPhone.
 # Usage: sign-install.sh <profile-uuid> <udid> <revision> <sha256> <A|B> [options]
 set -euo pipefail
 
@@ -20,8 +20,6 @@ for ((i=6; i<=$#; i++)); do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
-XFER_DIR=${RS_CI_XFER_DIR:-.ios-xfer}
 TEAM_ID=${RS_CI_IOS_TEAM_ID:-82HNL64J77}
 IDENTITY=${RS_CI_IOS_SIGNING_IDENTITY:-403AF9D5998C138C86448DB4F54F9E2029ED3D1C}
 PROFILE="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
@@ -55,7 +53,7 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/paseo-rs-sign-install.XXXXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
-scp -q "$BAKERY:$XFER_DIR/PaseoRS-$SLOT.app.tgz" PaseoRS.app.tgz
+cp "$HOME/.ios-xfer/PaseoRS-$SLOT.app.tgz" PaseoRS.app.tgz
 if [[ -n "$EXPECTED_SHA" ]]; then
   ACTUAL_SHA=$(shasum -a 256 PaseoRS.app.tgz | awk '{print $1}')
   [[ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]] || { echo "archive checksum mismatch" >&2; exit 1; }

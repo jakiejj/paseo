@@ -30,7 +30,7 @@ MIN_GAP=${RS_CI_MIN_GAP:-1800}        # at most one deploy per host per 30 min
 MAX_FAILS=3                           # consecutive failures before deploys pause
 LOG=$STATE/rs-ci.log
 mkdir -p "$STATE"
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:$PATH"
 
 case $ROLE in
   m2)     PASEO=${RS_CI_PASEO:-/Applications/Paseo RS.app/Contents/Resources/bin/paseo}
@@ -78,10 +78,14 @@ peer_ssh() {
   [ -n "$source" ] && [ "$source" != "$address" ] || return 1
   # Ignore host aliases, jump hosts and multiplexed connections. Require an
   # already trusted host key for the peer's name, including after DHCP changes.
-  ssh -4 -n -F /dev/null -b "$source" -o "HostName=$address" -o "HostKeyAlias=$peer" -o StrictHostKeyChecking=yes \
+  # Only the signed iFirst archive is streamed on stdin.
+  local stdin_flag=-n
+  if [ "$CMD" = ios-store ]; then stdin_flag=; fi
+  ssh -4 $stdin_flag -F /dev/null -b "$source" -o "HostName=$address" -o "HostKeyAlias=$peer" -o StrictHostKeyChecking=yes \
     -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
     "$peer" "$@"
 }
+
 FETCH_CAP=${RS_CI_FETCH_CAP:-600}     # wall-clock seconds for one bundle download
 FETCH_TRIES=${RS_CI_FETCH_TRIES:-3}
 
@@ -311,6 +315,19 @@ record() { # commit verdict detail
   put "verdict.$1" "$2 ${LABEL:--} $(date +%s) $3"
 }
 
+case "$CMD" in
+  ios-profile|ios-store|ios-install)
+    [[ "$ROLE" = m1 ]] || exit 2
+    if [[ "$CMD" = ios-profile ]]; then
+      peer_ssh '~/.local/bin/paseo-rs-ios-sign-m2 export-profile-a'
+    else
+      [[ "${3:-}" =~ ^[a-f0-9]{64}$ ]] || exit 2
+      peer_ssh "~/.local/bin/paseo-rs-ios-sign-m2 $CMD $3"
+    fi
+    exit $?
+    ;;
+esac
+
 if [ "$CMD" = status ]; then
   echo "[$ROLE] last: $(get last || echo none)"
   "$PASEO" daemon upgrades --last 3 2>/dev/null | sed 's/^/  /'
@@ -332,6 +349,7 @@ if [ "$CMD" = rollback ]; then
 fi
 
 # ---- run ----
+[ "$CMD" = run ] || { echo "unknown CI command: $CMD" >&2; exit 2; }
 # One run at a time. The lock records the owner's pid; a lock whose pid is gone (a killed run) is reclaimed.
 # A live owner older than STALE_AFTER is assumed hung: kill it (and its process group) and go on.
 STALE_AFTER=${RS_CI_STALE_AFTER:-2700}

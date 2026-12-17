@@ -32,7 +32,7 @@ P=$(tool_path)
 case $ROLE in
   m2)
     mkdir -p "$HOME/.ios-xfer" "$HOME/.local/libexec/paseo-rs"
-    install -m 755 "$HERE/rs-ios-sign-m2.sh" "$HOME/.local/bin/paseo-rs-ios-sign-m2"
+    install -m 755 "$HERE/rs-ios-sign.sh" "$HOME/.local/bin/paseo-rs-ios-sign-m2"
     install -m 755 "$HERE/sign-install.sh" "$HOME/.ios-xfer/sign-install.sh"
     install -m 644 "$HERE/find-ios-profile.py" "$HOME/.local/libexec/paseo-rs/find-ios-profile.py"
     PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m2.plist"
@@ -55,11 +55,14 @@ case $ROLE in
     IOS_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist"
     REPO=$(cd "$HERE/../.." && pwd)
     STATE="$HOME/.paseo-rs/ci"
-    BAKERY=${RS_CI_BAKERY:-jakie@bakery.entercontinuum.ai}
-    IOS_MODE=${RS_CI_IOS_MODE:-ab}
+    mkdir -p "$HOME/.ios-xfer" "$HOME/.local/libexec/paseo-rs"
+    install -m 755 "$HERE/rs-ios-sign.sh" "$HOME/.local/bin/paseo-rs-ios-sign"
+    install -m 755 "$HERE/sign-install.sh" "$HOME/.ios-xfer/sign-install.sh"
+    install -m 644 "$HERE/find-ios-profile.py" "$HOME/.local/libexec/paseo-rs/find-ios-profile.py"
+    IOS_MODE=${RS_CI_IOS_MODE:-ifirst-a}
     [[ "$IOS_MODE" = ab || "$IOS_MODE" = ifirst-a ]] || { echo "invalid RS_CI_IOS_MODE" >&2; exit 2; }
     install -m 755 "$HERE/rs-ios-m1.sh" "$HOME/.local/bin/rs-ios-m1.sh"
-    # The M1 role takes the M2's passed bundle from bakery; the template ships disabled.
+    # The M1 role takes the M2's passed bundle over LAN; the template ships disabled.
     /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1.plist" "$PLIST" "$HOME" "$P" "$REPO" <<'PY'
 import plistlib, sys
 src, dst, home, path, repo = sys.argv[1:]
@@ -71,15 +74,15 @@ d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__
 d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo}
 plistlib.dump(d, open(dst, "wb"))
 PY
-    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1-ios.plist" "$IOS_PLIST" "$HOME" "$P" "$REPO" "$STATE" "$BAKERY" "$IOS_MODE" <<'PY'
+    /usr/bin/python3 -I - "$HERE/sh.paseo.rs.ci-m1-ios.plist" "$IOS_PLIST" "$HOME" "$P" "$REPO" "$STATE" "$IOS_MODE" <<'PY'
 import plistlib, sys
-src, dst, home, path, repo, state, bakery, ios_mode = sys.argv[1:]
+src, dst, home, path, repo, state, ios_mode = sys.argv[1:]
 d = plistlib.load(open(src, "rb"))
-replace = {"__HOME__": home, "__REPO__": repo, "__STATE__": state, "__BAKERY__": bakery}
+replace = {"__HOME__": home, "__REPO__": repo, "__STATE__": state}
 d["ProgramArguments"] = [next((s.replace(k, v) for k, v in replace.items() if k in s), s)
                           for s in d["ProgramArguments"]]
 d["StandardOutPath"] = d["StandardErrorPath"] = d["StandardOutPath"].replace("__HOME__", home)
-d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo, "RS_CI_BAKERY": bakery, "RS_CI_IOS_MODE": ios_mode}
+d["EnvironmentVariables"] = {"HOME": home, "PATH": path, "RS_CI_REPO": repo, "RS_CI_IOS_MODE": ios_mode}
 plistlib.dump(d, open(dst, "wb"))
 PY
     plutil -lint "$PLIST" >/dev/null
