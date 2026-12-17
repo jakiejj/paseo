@@ -71,6 +71,7 @@ async fn select_installs_and_deselect_removes() -> anyhow::Result<()> {
     let s = call(&ctx, "skill.select", json!({"mode": "all"})).await?;
     assert_eq!(state(&s, "paseo"), "installed");
     assert_eq!(state(&s, "paseo-build"), "installed");
+    assert_eq!(state(&s, "paseo-deps"), "installed");
     assert_eq!(state(&s, "extra"), "installed");
     assert_eq!(state(&s, "paseo-advisor"), "conflict");
     assert_eq!(s["errors"].as_array().map(Vec::len), Some(1));

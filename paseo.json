@@ -2,8 +2,8 @@
   "worktree": {
     "setup": [
       "bash scripts/build-phase.sh npm ci",
-      "node ./scripts/seed-ios-native-cache.mjs",
-      "node ./scripts/seed-worktree-dev-state.mjs",
+      "node scripts/seed-ios-native-cache.mjs",
+      "node scripts/seed-worktree-dev-state.mjs",
       "bash scripts/build-phase.sh npm run build:server",
       "bash scripts/build-phase.sh npm run build --workspace=@getpaseo/expo-two-way-audio"
     ]

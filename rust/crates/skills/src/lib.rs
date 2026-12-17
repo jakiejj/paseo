@@ -60,7 +60,13 @@ pub enum Selection {
 }
 
 impl Selection {
-    fn wants(&self, name: &str) -> bool {
+    /// The session holder shares the host database but does not run the skill installer.
+    pub async fn load(ctx: &Ctx) -> anyhow::Result<Option<Self>> {
+        let raw = ctx.db.kv_get(SELECTION_KEY).await?;
+        Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+    }
+
+    pub fn wants(&self, name: &str) -> bool {
         match self {
             Selection::All => true,
             Selection::Custom { skills } => skills.iter().any(|s| s == name),
@@ -206,8 +212,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
 
 impl Skills {
     pub async fn selection(&self) -> anyhow::Result<Option<Selection>> {
-        let raw = self.ctx.db.kv_get(SELECTION_KEY).await?;
-        Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+        Selection::load(&self.ctx).await
     }
 
     async fn save_selection(&self, sel: Option<&Selection>) -> anyhow::Result<()> {

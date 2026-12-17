@@ -8053,6 +8053,25 @@ fn agents_file(repo: &Path) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn deps_guidance_follows_host_selection_once_without_build_shims() -> anyhow::Result<()> {
+    for (selection, enabled) in [
+        (json!({"mode": "all"}), true),
+        (json!({"mode": "custom", "skills": ["paseo-deps"]}), true),
+        (json!({"mode": "custom", "skills": ["paseo-build"]}), false),
+    ] {
+        let e = env().await?;
+        e.ctx.db.kv_set("skills.selection", selection.to_string()).await?;
+        let a = e.create(Some("one")).await?;
+        e.wait(&a.id).await?;
+        let prompts = prompt_nth(&e, &a.id, "two", 2).await?;
+        assert_eq!(prompts[0][0].contains("paseo-deps skill"), enabled);
+        assert_eq!(prompts[0].last().expect("user prompt"), "one");
+        assert_eq!(prompts[1], ["two"]);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn build_pool_reaches_plain_workspaces_without_a_trigger_phrase() -> anyhow::Result<()> {

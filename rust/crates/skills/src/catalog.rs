@@ -92,6 +92,7 @@ macro_rules! bundled {
 const BUNDLE: &[(&str, &str)] = bundled!(
     "paseo",
     "paseo-build",
+    "paseo-deps",
     "paseo-advisor",
     "paseo-committee",
     "paseo-handoff"

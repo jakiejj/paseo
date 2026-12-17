@@ -577,6 +577,7 @@ struct Live {
     images: bool,
     /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
+    deps_selected: bool,
     instructions_sent: Arc<AtomicBool>,
     /// The shared-working-copy addendum went out on this connection and
     /// the working copy is still shared (docs/jj.md, "Shared working copies").
@@ -2469,7 +2470,12 @@ impl AgentRt {
                 "For build, test or parallel implementation work, use the paseo-build skill when available. \
                  Check paseo-build list for project recipes. Coordinate one integrated verification of the final snapshot.".to_owned()
             });
-            let parts: Vec<String> = profile.into_iter().chain(jj).chain(build).collect();
+            let deps = live.deps_selected.then(|| {
+                "When adding or upgrading JavaScript dependencies or setting up a new app, use the paseo-deps skill when available. \
+                 Prefer existing compatible project versions and shared package storage. Keep multiple versions only when required for compatibility. \
+                 Limit changes to the task unless asked for project-wide consolidation.".to_owned()
+            });
+            let parts: Vec<String> = profile.into_iter().chain(jj).chain(build).chain(deps).collect();
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         };
         let shared = ws.as_ref().is_some_and(crate::jj::shared);
@@ -3078,6 +3084,10 @@ impl AgentRt {
             load_session,
             images,
             embedded,
+            deps_selected: paseo_skills::Selection::load(&self.ctx)
+                .await
+                .unwrap_or_default()
+                .is_some_and(|selection| selection.wants("paseo-deps")),
             instructions_sent: Arc::new(AtomicBool::new(false)),
             shared_sent: Arc::new(AtomicBool::new(false)),
             mcp,
