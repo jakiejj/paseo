@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { TopicSource } from "@/subscriptions/source";
+import { createFileMethods } from "../src/files";
+import type { FileSource } from "../src/file-target";
 import {
   createHostFileEntry,
   deleteHostFileEntry,
@@ -9,7 +10,7 @@ import {
   renameHostFileEntry,
   requestHostDownloadToken,
   writeHostFile,
-} from "./operations.rust";
+} from "../../../packages/app/src/host-files/operations";
 
 class RpcError extends Error {
   constructor(
@@ -31,10 +32,6 @@ const workspaces = [
   { id: "old", path: "/old", archived: true },
 ];
 
-function adapterOnly(): Promise<never> {
-  return Promise.reject(new Error("the adapter no longer serves files"));
-}
-
 function createHost(methods: Record<string, Handler> = {}) {
   const calls: Array<{ method: string; params: Params }> = [];
   const uploads: Array<{ params: Params; bytes: Uint8Array }> = [];
@@ -43,8 +40,7 @@ function createHost(methods: Record<string, Handler> = {}) {
     "fs.suggest": () => [{ path: "/home/me/code" }],
     ...methods,
   };
-  const source: TopicSource = {
-    subscribe: () => ({ close() {} }),
+  const source: FileSource = {
     async call(method, params) {
       const record: Params = typeof params === "object" && params !== null ? { ...params } : {};
       calls.push({ method, params: record });
@@ -53,21 +49,13 @@ function createHost(methods: Record<string, Handler> = {}) {
       return handler(record);
     },
   };
-  const client = {
+  const client = createFileMethods({
     rustTopicSource: () => source,
     rustFileUpload: async (params: Record<string, unknown>, bytes: Uint8Array) => {
       uploads.push({ params, bytes });
       return { upload: "u1", path: "big.txt", size: bytes.length };
     },
-    listDirectory: adapterOnly,
-    readFile: adapterOnly,
-    writeFile: adapterOnly,
-    requestDownloadToken: adapterOnly,
-    createFileEntry: adapterOnly,
-    renameFileEntry: adapterOnly,
-    duplicateFileEntry: adapterOnly,
-    deleteFileEntry: adapterOnly,
-  };
+  });
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
   return { client, handlers, callsTo, uploads };
@@ -119,6 +107,13 @@ describe("paths", () => {
 });
 
 describe("reading", () => {
+  it("returns fresh content even when a client supplies a revision", async () => {
+    const host = createHost({
+      "file.read": () => ({ text: "fresh", size: 5, binary: false, mtime: 1 }),
+    });
+    const result = await host.client.readFileConditional("/repo", "notes", { ifRevision: "old" });
+    expect(result).toMatchObject({ status: "modified", bytes: new TextEncoder().encode("fresh") });
+  });
   it("lists a directory and throws when it cannot", async () => {
     const host = createHost({
       "file.list": (params) => {

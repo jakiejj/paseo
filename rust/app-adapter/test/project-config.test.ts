@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { TopicSource } from "@/subscriptions/source";
-import { readHostProjectConfig, writeHostProjectConfig } from "./operations.rust";
+import type { RustTopicSource } from "../src/daemon-client";
+import { readProjectConfig, writeProjectConfig } from "../src/project-config";
 
 class RpcError extends Error {
   constructor(
@@ -15,18 +15,13 @@ class RpcError extends Error {
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
 
-function adapterOnly(): Promise<never> {
-  return Promise.reject(new Error("the adapter no longer serves project config"));
-}
-
 function createHost(methods: Record<string, Handler> = {}) {
   const calls: Array<{ method: string; params: Params }> = [];
   const handlers: Record<string, Handler> = {
     "workspace.list": () => [{ id: "w1", path: "/repo", archived: false }],
     ...methods,
   };
-  const source: TopicSource = {
-    subscribe: () => ({ close() {} }),
+  const source: Pick<RustTopicSource, "call"> = {
     async call(method, params) {
       const record: Params = typeof params === "object" && params !== null ? { ...params } : {};
       calls.push({ method, params: record });
@@ -35,14 +30,9 @@ function createHost(methods: Record<string, Handler> = {}) {
       return handler(record);
     },
   };
-  const client = {
-    rustTopicSource: () => source,
-    readProjectConfig: adapterOnly,
-    writeProjectConfig: adapterOnly,
-  };
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
-  return { client, callsTo };
+  return { source, callsTo };
 }
 
 describe("project config", () => {
@@ -63,14 +53,14 @@ describe("project config", () => {
       },
     });
 
-    expect(await readHostProjectConfig(host.client, "/repo")).toMatchObject({
+    expect(await readProjectConfig(host.source, "r", "/repo")).toMatchObject({
       ok: true,
       config: null,
       revision: null,
     });
 
     file = { text: '[mcp.db]\ncommand = "db"\n\n[scripts]\ndev = "npm run dev"\n', mtime: 1000 };
-    expect(await readHostProjectConfig(host.client, "/repo")).toMatchObject({
+    expect(await readProjectConfig(host.source, "r", "/repo")).toMatchObject({
       ok: true,
       config: {
         worktree: { setup: [], teardown: [] },
@@ -79,7 +69,7 @@ describe("project config", () => {
       revision: { mtimeMs: 1000 },
     });
 
-    const written = await writeHostProjectConfig(host.client, {
+    const written = await writeProjectConfig(host.source, "r", {
       repoRoot: "/repo",
       config: {
         worktree: { setup: ["npm ci"] },
@@ -95,7 +85,7 @@ describe("project config", () => {
     expect(host.callsTo("file.write")[0]).toMatchObject({ if_mtime: 1000 });
     expect(file!.text).toContain("[mcp.db]");
 
-    const stale = await writeHostProjectConfig(host.client, {
+    const stale = await writeProjectConfig(host.source, "r", {
       repoRoot: "/repo",
       config: {},
       expectedRevision: { mtimeMs: 1000, size: 0 },
@@ -113,7 +103,7 @@ describe("project config", () => {
       },
       "file.write": () => ({ path: ".paseo/config.toml", size: 1 }),
     });
-    await writeHostProjectConfig(host.client, {
+    await writeProjectConfig(host.source, "r", {
       repoRoot: "/repo",
       config: {},
       expectedRevision: null,
@@ -124,7 +114,7 @@ describe("project config", () => {
 
   it("reports a repo outside every workspace as project_not_found", async () => {
     const host = createHost();
-    expect(await readHostProjectConfig(host.client, "/nowhere")).toMatchObject({
+    expect(await readProjectConfig(host.source, "r", "/nowhere")).toMatchObject({
       ok: false,
       error: { code: "project_not_found" },
     });

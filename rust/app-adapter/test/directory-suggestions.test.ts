@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { TopicSource } from "@/subscriptions/source";
-import { getHostDirectorySuggestions } from "./directory-suggestions.rust";
+import { createFileMethods } from "../src/files";
+import type { FileSource } from "../src/file-target";
+import { getHostDirectorySuggestions } from "../../../packages/app/src/host-files/directory-suggestions";
 
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
-
-function adapterOnly(): Promise<never> {
-  return Promise.reject(new Error("the adapter no longer serves suggestions"));
-}
 
 function createHost(methods: Record<string, Handler> = {}) {
   const calls: Array<{ method: string; params: Params }> = [];
@@ -15,8 +12,7 @@ function createHost(methods: Record<string, Handler> = {}) {
     "workspace.list": () => [{ id: "w1", path: "/repo", archived: false }],
     ...methods,
   };
-  const source: TopicSource = {
-    subscribe: () => ({ close() {} }),
+  const source: FileSource = {
     async call(method, params) {
       const record: Params = typeof params === "object" && params !== null ? { ...params } : {};
       calls.push({ method, params: record });
@@ -25,7 +21,12 @@ function createHost(methods: Record<string, Handler> = {}) {
       return handler(record);
     },
   };
-  const client = { rustTopicSource: () => source, getDirectorySuggestions: adapterOnly };
+  const client = createFileMethods({
+    rustTopicSource: () => source,
+    async rustFileUpload() {
+      throw Error("Unexpected upload");
+    },
+  });
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
   return { client, callsTo };

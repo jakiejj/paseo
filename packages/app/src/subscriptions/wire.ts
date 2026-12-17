@@ -10,13 +10,9 @@ import { z } from "zod";
 import type {
   Agent,
   Attention,
-  Chunk,
   Choice,
   CloneProgress,
   ConfigOption,
-  DownloadToken,
-  Entry,
-  FileContent,
   HostStatus,
   OptionsList,
   OutputSnapshot,
@@ -215,44 +211,7 @@ export const wireCloneProgress = z.object({
 }) satisfies z.ZodType<CloneProgress>;
 export type WireCloneProgress = z.infer<typeof wireCloneProgress>;
 
-/** `file.read`, and the `fs.file` topic's snapshot and deltas: `text` for UTF-8, else `base64`. */
-export const wireFileContent = z.object({
-  text: z.string().optional(),
-  base64: z.string().optional(),
-  size: z.number(),
-  binary: z.boolean(),
-  /** ms since the epoch. */
-  mtime: z.number(),
-}) satisfies z.ZodType<FileContent>;
-export type WireFileContent = z.infer<typeof wireFileContent>;
-
-/** A `file.list` entry, also what `fs.entry.*` answer with. `path` is workspace-relative. */
-export const wireFileEntry = z.object({
-  name: z.string(),
-  path: z.string(),
-  /** `file`, `dir` or `symlink`. */
-  kind: z.string(),
-  size: z.number(),
-  mtime: z.number(),
-}) satisfies z.ZodType<Entry>;
-export type WireFileEntry = z.infer<typeof wireFileEntry>;
-
-/** A `file.download` chunk. */
-export const wireFileChunk = z.object({
-  base64: z.string(),
-  offset: z.number(),
-  size: z.number(),
-  eof: z.boolean(),
-}) satisfies z.ZodType<Chunk>;
-
-export const wireDownloadToken = parses<DownloadToken>()(
-  z.object({
-    token: z.string(),
-    file_name: z.string(),
-    mime_type: z.string(),
-    size: z.number(),
-  }),
-);
+export { wireFileContent, type WireFileContent } from "../../../../rust/app-adapter/src/file-wire";
 
 /**
  * One `agent.timeline` item: the generated `TimelineItem`, with `kind` left open so a newer

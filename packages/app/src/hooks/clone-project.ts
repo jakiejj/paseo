@@ -1,7 +1,5 @@
-// Clones a repository into a new project. The TypeScript daemon's builds call
-// `cloneGithubProject`; Rust builds resolve clone-project.rust.ts, which calls `project.clone` and
-// follows its `clone` topic in the subscription store.
-
+import { getTopicSource } from "@/subscriptions/source";
+import type { WireCloneProgress } from "@/subscriptions/wire";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   ProjectGithubCloneProtocol,
@@ -32,11 +30,64 @@ export interface CloneProjectResult {
   error: string | null;
 }
 
-export async function cloneProject(input: CloneProjectInput): Promise<CloneProjectResult> {
-  const payload = await input.client.cloneGithubProject({
-    repo: input.repo,
-    targetDirectory: input.targetDirectory,
-    ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
-  });
+async function startClone(
+  input: CloneProjectInput,
+  requestId?: string,
+): Promise<CloneProjectResult> {
+  const payload = await input.client.cloneGithubProject(
+    {
+      repo: input.repo,
+      targetDirectory: input.targetDirectory,
+      ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
+    },
+    requestId,
+  );
   return { project: payload.project, error: payload.error };
+}
+
+/** How long the call waits for the progress subscription before starting anyway. */
+const PROGRESS_SUBSCRIBE_WAIT_MS = 2_000;
+
+function cloneFraction(progress: WireCloneProgress): number | null {
+  if (typeof progress.percent === "number") return Math.max(0, Math.min(1, progress.percent / 100));
+  if (typeof progress.current === "number" && typeof progress.total === "number") {
+    if (progress.total > 0) return Math.max(0, Math.min(1, progress.current / progress.total));
+  }
+  return null;
+}
+
+function newCloneId(): string {
+  return `clone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export async function cloneProject(input: CloneProjectInput): Promise<CloneProjectResult> {
+  const source = getTopicSource(input.client);
+  if (!source) return startClone(input);
+  const [{ subscriptionHostKey }, { subscriptions }, { cloneTopic }] = await Promise.all([
+    import("@/subscriptions/host-key"),
+    import("@/subscriptions/store"),
+    import("@/subscriptions/topics"),
+  ]);
+  const host = subscriptionHostKey(input.serverId);
+  if (!subscriptions.getSource(host)) subscriptions.setSource(host, source);
+
+  const params = { clone_id: newCloneId() };
+  const release = subscriptions.acquire(host, cloneTopic, params);
+  let last: WireCloneProgress | null = null;
+  const unsubscribe = subscriptions.subscribe(() => {
+    const state = subscriptions.read(host, cloneTopic, params);
+    if (state.status === "loading" || state.value === last) return;
+    last = state.value;
+    input.onProgress?.({ phase: state.value.phase ?? null, fraction: cloneFraction(state.value) });
+  });
+  try {
+    await Promise.race([
+      subscriptions.whenLive(host, cloneTopic, params).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, PROGRESS_SUBSCRIBE_WAIT_MS)),
+    ]);
+    return await startClone(input, params.clone_id);
+  } finally {
+    unsubscribe();
+    release();
+  }
 }

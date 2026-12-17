@@ -183,15 +183,14 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   unarchives an archived agent and does nothing to a live one.
 - **A worktree with no upstream compares against the workspace's `base`** (the ref it branched
   from, recorded by `workspace.create`). Workspaces without one fall back to `main`.
-- **The app reads agents and attention from its subscription store** (`packages/app/src/runtime/directory-sync/agent-feed.rust.ts`), through `rustTopicSource()`. `observeAgents`, `fetchAgents` and `clearAgentAttention` are not supported, and no `agent_update` or `agent_attention_required` is sent; the Rust daemon sends its own push notifications. The app's `rust-agent-extras.ts` reads what the topics lack with calls: pending permissions, the prompt time, provider modes and session options. The adapter holds no topic subscriptions for agents; `rustTopicSource().onCalled` tells the app about each successful call, so it refetches options after `agent.set_option`.
+- **The app reads agents and attention from its subscription store** (`packages/app/src/runtime/directory-sync/agent-feed.rust.ts`), through `rustTopicSource()`. `observeAgents` and `fetchAgents` are not supported, and no `agent_update` or `agent_attention_required` is sent; the Rust daemon sends its own push notifications. The app's `rust-agent-extras.ts` reads what the topics lack with calls: pending permissions, the prompt time, provider modes and session options. The adapter holds no topic subscriptions for agents; `rustTopicSource().onCalled` tells the app about each successful call, so it refetches options after `agent.set_option`.
 - **`observeEvents` ignores its filter.** It delivers every adapter event, and the app's handlers filter by `type`.
 - **Most `server_info.features` flags are off**, so the app hides the features they gate.
   `refreshServerInfo` in `src/daemon-client.ts` lists the ones that are on, each with the RPC behind it.
 - **The provider snapshot is always expanded** (no `snapshotHash`), so the app keeps no body cache.
   `provider.list` is fetched once per client; `refreshProvidersSnapshot` fetches it again.
-- **Path suggestions are the app's** (`packages/app/src/host-files/directory-suggestions.rust.ts`).
-  With a `cwd` they are files only (`file.search`); without one, directories (`fs.suggest`).
-  `getDirectorySuggestions` is not supported.
+- **Path suggestions depend on the search root.** With a `cwd`, `getDirectorySuggestions` searches
+  workspace files. Without one, it suggests directories for adding a project.
 - **Creation progress is two snapshots.** `createWorkspace` sends `workspace_ready` then `completed`
   (or `failed`) through `onEvent`; the app navigates on the first one that carries the workspace.
   `createAgent` sends one `completed`.
@@ -200,10 +199,8 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   the pane's stream subscribes to `terminal.output` through `rustTopicSource()`
   (`packages/app/src/terminal/runtime/terminal-stream-controller.rust.ts`). `observeTerminals`,
   `listTerminals`, `observeTerminal` and `subscribeTerminal` are not supported.
-- **The app sends terminal commands itself** (`packages/app/src/terminal/commands.rust.ts`):
-  `terminal.create`, `terminal.input`, `terminal.resize` (with `intent` and one client id per app
-  run), `terminal.remove` and `terminal.rename`. `createTerminal`, `sendTerminalInput`,
-  `killTerminal`, `renameTerminal` and `captureTerminal` are not supported.
+- **Terminal commands use the shared client interface.** Keep the resize client ID stable across
+  calls so an update respects the last device to claim the terminal size. Capture is unsupported.
 - **`terminal.output` resumes by byte offset.** Its seq counts output bytes: the connection adds each
   binary payload's inflated length, so a reconnect resubscribes with `from` and gets only the missing
   bytes while the daemon still keeps them. The pane keeps the offset with its emulator and passes it
@@ -225,11 +222,11 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 - **Merge into base runs in the base's workspace.** `git.merge` merges into the workspace it is
   given, so `checkoutMerge` needs a workspace of the same project with the base checked out. Squash
   merges are refused.
-- **Workspace files are the app's** (`packages/app/src/host-files`, `fs.file` in the subscription
-  store). The adapter keeps only the upload channel, as `rustFileUpload()` for writes past 5 MiB.
-- **Attachments are staged by the daemon.** The app (`packages/app/src/attachments/upload.rust.ts`)
-  sends `file.upload` without a workspace through `rustFileUpload()`; the attachment's `path` is the
-  absolute path `file.upload.finish` returns. `uploadFile` is not supported.
+- **Workspace files use the deepest active workspace containing the requested path.** The app
+  observes `fs.file` directly. The adapter handles one-shot operations and streams writes above
+  the 5 MiB `file.write` limit through the binary upload channel.
+- **Attachments are staged by the daemon.** The shared attachment helper calls `uploadFile`.
+  Omit the workspace when staging an attachment so `file.upload.finish` returns an absolute path.
 - **Session import lists Claude Code and Codex sessions** (`agent.sessions.list`). Without a
   `cwd` the adapter lists every workspace directory; `query` and `since` filter locally.
 - **Diagnostics are `daemon.status`.** `getDaemonStatus` and `collectDiagnostics` read it;
@@ -242,11 +239,9 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   availability follows the key.
 - **Killing a terminal removes it** (`terminal.remove`). `terminal.kill` keeps the exited
   terminal listed, and the old kill dropped it.
-- **The project config is `.paseo/config.toml`, read and written by the app**
-  (`packages/app/src/project-config/operations.rust.ts`, TOML mapping in `toml.ts`). It maps worktree
-  setup/teardown and scripts to the app's `paseo.json` shape over `file.read` and `file.write`
-  (`if_mtime` = the revision); other TOML sections are kept. Script `type` and `port` are dropped.
-  `readProjectConfig` and `writeProjectConfig` are not supported.
+- **Project settings stay in `.paseo/config.toml`.** The adapter maps setup, teardown and scripts
+  to the shared settings shape. It preserves unrelated TOML sections and checks the modification
+  time before overwriting. Script `type` and `port` are dropped.
 - **Host settings are fixed.** `getDaemonConfig` builds the old config from `provider.list`: every
   listed provider is enabled, MCP tools always reach agents, and relay, browser tools, plugins,
   usage, terminal agent hooks and auto-archive are off. `resume_on_startup` and `idle_stop_secs`
@@ -264,9 +259,8 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   not supported, and no `workspace_update` is sent. One-shot status reads
   (`packages/app/src/git/checkout-status-read.rust.ts`) and the diff
   (`packages/app/src/git/checkout-diff-observation.rust.ts`, `git.diff` again on each `git.status`
-  delta) are the app's too; `getCheckoutStatus` and `observeDiff` are not supported. Cloning
-  follows the `clone` topic from the app (`packages/app/src/hooks/clone-project.rust.ts`), so
-  `cloneGithubProject` is not supported.
+  delta) are the app's too; `getCheckoutStatus` and `observeDiff` are not supported.
+- **Project cloning** uses `cloneGithubProject`. The app tracks progress on the `clone` topic.
 - **Worktree setup** is the daemon's per-command run. The app's workspace feed fills each
   workspace's `setupStatus` from `workspace.setups` (`succeeded` → `completed`); the setup panel
   holds the `workspace.setup` topic itself (`packages/app/src/panels/use-workspace-setup-snapshot.rust.ts`,
@@ -291,8 +285,8 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   `project_untrusted` attention, so the trust callout goes away.
 - **The workspace status counts terminals.** A running command is `running`, a prompt is
   `needs_input`, and `terminal_waiting` is `attention`. `project_untrusted` does not light the row.
-- **Mark as read clears finished, error and terminal-waiting attention.** Pending permissions and
-  `project_untrusted` stay.
+- **Marking an agent as read clears finished and error attention.** Marking a workspace as
+  read also clears terminal-waiting attention. Both preserve pending permissions and project trust requests.
 - **Agent options are the session's ACP select options** (`agent.options.list`, fetched by the app
   once an agent has `set_option`, and again after each set). Mode, model and thinking (`thought_level`) options are left to their
   own pickers; the rest become select `controls`, with `current` as `options`. The agent's

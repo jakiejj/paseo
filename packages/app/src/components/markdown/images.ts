@@ -12,7 +12,6 @@ import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisit
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { readHostFileConditional } from "@/host-files/operations";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
@@ -107,10 +106,8 @@ export function useMarkdownSource(
     return createAssistantImageFileAcquisition({
       port: client
         ? {
-            // FORK(rs-file-reads): reads go through host-files so the Rust build reads over its
-            // source. Upstream: context.client.readFileConditional.
             readFileConditional: (cwd, path, readOptions) =>
-              readHostFileConditional(client, { cwd, path, ifRevision: readOptions?.ifRevision }),
+              client.readFileConditional(cwd, path, readOptions),
             persist: persistAttachmentFromBytes,
           }
         : null,

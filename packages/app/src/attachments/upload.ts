@@ -1,6 +1,5 @@
 // Sends a file to a host for an agent or terminal to read; the host answers with the path it
-// stored it at. This file serves the TypeScript daemon through its client; `upload.rust.ts` serves
-// the Rust daemon.
+// stored it at.
 
 export interface HostFileUpload {
   fileName: string;

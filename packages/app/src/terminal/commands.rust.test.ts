@@ -1,3 +1,5 @@
+import { createClientCommands } from "../../../../rust/app-adapter/src/client-commands";
+import { cloneProject } from "@/hooks/clone-project";
 import { describe, expect, it, vi } from "vitest";
 import type { TopicSource } from "@/subscriptions/source";
 import {
@@ -5,18 +7,34 @@ import {
   killHostTerminal,
   renameHostTerminal,
   sendHostTerminalInput,
-} from "./commands.rust";
+} from "./commands";
 
-vi.mock("@/subscriptions/host-key", () => ({
-  subscriptionHostKey: (serverId: string) => serverId,
-}));
+vi.mock("@/subscriptions/host-key", () => {
+  throw new Error("Plain client commands should not load cluster state");
+});
+
+it("uses plain TS clients without loading the RS runtime", async () => {
+  const terminalResult = { requestId: "t", terminal: null, error: "no shell" };
+  const client = {
+    createTerminal: async () => terminalResult,
+    cloneGithubProject: async () => ({
+      requestId: "c",
+      repo: "org/repo",
+      checkoutPath: null,
+      project: null,
+      error: "already exists",
+    }),
+  };
+  expect(await createHostTerminal(client, { serverId: "plain", cwd: "/repo" })).toEqual(
+    terminalResult,
+  );
+  expect(
+    await cloneProject({ client, serverId: "plain", repo: "org/repo", targetDirectory: "/work" }),
+  ).toEqual({ project: null, error: "already exists" });
+});
 
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
-
-function adapterOnly(): Promise<never> {
-  return Promise.reject(new Error("the adapter no longer serves terminals"));
-}
 
 function createHost(methods: Record<string, Handler> = {}) {
   const calls: Array<{ method: string; params: Params }> = [];
@@ -34,13 +52,10 @@ function createHost(methods: Record<string, Handler> = {}) {
       return handler(record);
     },
   };
-  const client = {
-    rustTopicSource: () => source,
-    createTerminal: adapterOnly,
-    sendTerminalInput: adapterOnly,
-    killTerminal: adapterOnly,
-    renameTerminal: adapterOnly,
-  };
+  const client = createClientCommands(
+    () => source,
+    () => "r",
+  );
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
   return { client, callsTo };

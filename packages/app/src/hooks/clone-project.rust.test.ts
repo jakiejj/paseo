@@ -1,7 +1,8 @@
+import { createClientCommands, cloneUrl } from "../../../../rust/app-adapter/src/client-commands";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
-import { cloneProject, cloneUrl, type CloneProjectProgress } from "./clone-project.rust";
+import { cloneProject, type CloneProjectProgress } from "./clone-project";
 
 vi.mock("@/subscriptions/host-key", () => ({
   subscriptionHostKey: (serverId: string) => serverId,
@@ -30,7 +31,13 @@ function fakeHost(answer: (params: Record<string, unknown>, subs: OpenSub[]) => 
       return answer(params as Record<string, unknown>, subs);
     },
   };
-  const client = { rustTopicSource: () => source, cloneGithubProject: vi.fn() };
+  const client = {
+    rustTopicSource: () => source,
+    ...createClientCommands(
+      () => source,
+      (given) => given ?? "r",
+    ),
+  };
   return { client, subs, calls };
 }
 
@@ -89,7 +96,6 @@ describe("cloneProject (Rust)", () => {
       { phase: "Resolving deltas", fraction: 0.25 },
     ]);
     expect(fake.subs.every((s) => s.closed)).toBe(true);
-    expect(fake.client.cloneGithubProject).not.toHaveBeenCalled();
   });
 
   it("reports the call's error and releases the topic", async () => {
@@ -109,6 +115,21 @@ describe("cloneProject (Rust)", () => {
       dir: "/srv/repo",
     });
     expect(fake.subs.every((s) => s.closed)).toBe(true);
+  });
+
+  it("preserves the project root identity and trims a trailing Windows separator", async () => {
+    const fake = fakeHost(() => ({
+      project: { id: "p1", path: "C:/work/repo", root_commit: "abc", jj: { colocated: true } },
+    }));
+    hosts.push("clone-host-3");
+    const result = await cloneProject({
+      client: fake.client,
+      serverId: "clone-host-3",
+      repo: "org/repo",
+      targetDirectory: "C:/work\\",
+    });
+    expect(result.project?.projectKey).toBe("root:abc");
+    expect(fake.calls[0].params).toMatchObject({ dir: "C:/work/repo" });
   });
 
   it("turns owner/repo into a GitHub URL", () => {

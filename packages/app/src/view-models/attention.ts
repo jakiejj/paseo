@@ -19,9 +19,6 @@ export function agentAttentionReason(kind: string): AgentAttentionReason | null 
   }
 }
 
-/** Kinds that marking an agent read clears; a waiting permission stays until it is answered. */
-export const AGENT_READ_CLEARS = ["agent_finished", "agent_error"] as const;
-
 export interface AgentAttention {
   reason: AgentAttentionReason;
   at: Date;

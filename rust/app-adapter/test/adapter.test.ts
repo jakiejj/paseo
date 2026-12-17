@@ -1893,6 +1893,53 @@ describe("providers", () => {
 });
 
 describe("files", () => {
+  it("stages an attachment outside the workspace and returns its host path", async () => {
+    const path = "/home/me/.paseo-rs/uploads/u1/shot.png";
+    daemon.methods.set("file.upload", () => ({ upload: "u1", channel: 9 }));
+    daemon.methods.set("file.upload.finish", () => ({ path, size: 3 }));
+    const c = client();
+    await c.connect();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const result = await c.uploadFile({
+      requestId: "r1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      bytes,
+    });
+    expect(calls("file.upload")[0].params).toEqual({ path: "shot.png", size: 3 });
+    expect(daemon.uploads[0]).toMatchObject({ channel: 9, payload: bytes });
+    expect(daemon.uploads.at(-1)).toMatchObject({ channel: 9, flags: FRAME_END });
+    expect(calls("file.upload.finish")[0].params).toEqual({ upload: "u1" });
+    expect(result).toEqual({
+      requestId: "r1",
+      error: null,
+      file: {
+        type: "uploaded_file",
+        id: "u1",
+        fileName: "shot.png",
+        mimeType: "image/png",
+        size: 3,
+        path,
+      },
+    });
+  });
+
+  it("returns an upload error without a file when staging fails", async () => {
+    daemon.methods.set("file.upload", () => ({ upload: "u1", channel: 9 }));
+    daemon.methods.set("file.upload.finish", () => {
+      throw new FakeError("internal", "disk full");
+    });
+    const c = client();
+    await c.connect();
+    expect(
+      await c.uploadFile({ fileName: "a.txt", mimeType: "text/plain", bytes: new ArrayBuffer(0) }),
+    ).toEqual({
+      requestId: expect.any(String),
+      file: null,
+      error: expect.stringContaining("disk full"),
+    });
+  });
+
   it("sends rustFileUpload bytes on the upload channel, ending with END", async () => {
     daemon.methods.set("file.upload", () => ({ upload: "u1", channel: 9 }));
     daemon.methods.set("file.upload.finish", () => ({ path: "big.txt", size: 0 }));
@@ -1951,6 +1998,20 @@ describe("scripts", () => {
 });
 
 describe("agent actions", () => {
+  it("marks only finished and failed attention as read for each selected agent", async () => {
+    daemon.methods.set("attention.clear", () => ({ cleared: 1 }));
+    const c = client();
+    await c.connect();
+    await c.clearAgentAttention("a1");
+    await c.clearAgentAttention(["a2", "a3"]);
+    expect(calls("attention.clear").map((m) => m.params)).toEqual(
+      ["a1", "a2", "a3"].flatMap((target) => [
+        { target, kind: "agent_finished" },
+        { target, kind: "agent_error" },
+      ]),
+    );
+  });
+
   it("maps refresh, rename, delete, close and history onto agent and terminal calls", async () => {
     const archived = { ...agent("a2"), archived: true, title: "old work", updated_at: 20 };
     agents.upsert(agent("a1"), { skipSend: true });

@@ -16,26 +16,16 @@ import { getHostDirectorySuggestions } from "@/host-files/directory-suggestions"
 
 export interface AssistantFileLinkDaemonClient {
   readFileConditional?: import("@getpaseo/client/internal/daemon-client").DaemonClient["readFileConditional"];
-  // FORK(rs-file-reads): the Rust adapter client has `readFile` only; host-files reads over its
-  // source and never calls either method.
-  readFile?: import("@getpaseo/client/internal/daemon-client").DaemonClient["readFile"];
   getDirectorySuggestions: import("@getpaseo/client/internal/daemon-client").DaemonClient["getDirectorySuggestions"];
   /** Without it, a link to a folder is taken for a file. */
   listDirectory?: import("@getpaseo/client/internal/daemon-client").DaemonClient["listDirectory"];
 }
 
-/**
- * The client itself, so host-files reaches its connection, when it can read files. The Rust
- * adapter reads without `readFileConditional` (host-files/operations.rust.ts).
- */
 export function canReadFiles(
   client: AssistantFileLinkDaemonClient,
 ): client is AssistantFileLinkDaemonClient &
-  Pick<
-    import("@getpaseo/client/internal/daemon-client").DaemonClient,
-    "readFile" | "readFileConditional"
-  > {
-  return typeof client.readFileConditional === "function" || typeof client.readFile === "function";
+  Pick<import("@getpaseo/client/internal/daemon-client").DaemonClient, "readFileConditional"> {
+  return typeof client.readFileConditional === "function";
 }
 
 /** The client itself, so host-files reaches its connection, when it can list folders. */

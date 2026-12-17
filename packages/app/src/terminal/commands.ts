@@ -1,7 +1,4 @@
-// Terminal commands: create, type into, resize, kill and rename a host's terminal. This file serves
-// the TypeScript daemon through its client; `commands.rust.ts` serves the Rust daemon over the
-// subscription store's source (D10 stage 2). The list comes from `directory.ts`.
-
+import type { WireTerminal } from "@/subscriptions/wire";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 
@@ -31,18 +28,42 @@ export interface CreateHostTerminalInput {
   defaultColors?: TerminalDefaultColors;
 }
 
+/**
+ * Puts a created terminal in the host's held `terminals` topic before the create resolves. The
+ * caller refetches the list right away; a list without the terminal closes the tab just opened
+ * for it, and the topic's own delta brings it back unfocused.
+ */
+async function listCreatedTerminal(serverId: string, terminal: WireTerminal): Promise<void> {
+  const [{ subscriptionHostKey }, { subscriptions }, { terminalsTopic }] = await Promise.all([
+    import("@/subscriptions/host-key"),
+    import("@/subscriptions/store"),
+    import("@/subscriptions/topics"),
+  ]);
+  subscriptions.update(subscriptionHostKey(serverId), terminalsTopic, {}, (current) =>
+    current.has(terminal.id) ? current : new Map(current).set(terminal.id, terminal),
+  );
+}
+
 /** A failed spawn comes back as `error` with a null `terminal`, not as a rejection. */
-export function createHostTerminal(
+export async function createHostTerminal(
   client: Pick<DaemonClient, "createTerminal">,
   input: CreateHostTerminalInput,
 ): Promise<CreatedHostTerminal> {
-  return client.createTerminal(input.cwd, input.name, undefined, {
+  const result = await client.createTerminal(input.cwd, input.name, undefined, {
     ...(input.command !== undefined ? { command: input.command } : {}),
     ...(input.args !== undefined ? { args: input.args } : {}),
     ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
     ...(input.size !== undefined ? { size: input.size } : {}),
     ...(input.defaultColors !== undefined ? { defaultColors: input.defaultColors } : {}),
   });
+  if ("createdTerminal" in result && result.createdTerminal) {
+    const { wireTerminal } = await import("@/subscriptions/wire");
+    const parsed = wireTerminal.safeParse(result.createdTerminal);
+    if (!parsed.success)
+      return { requestId: result.requestId, terminal: null, error: parsed.error.message };
+    if (input.serverId) await listCreatedTerminal(input.serverId, parsed.data);
+  }
+  return result;
 }
 
 /** Fire and forget: keystrokes, pastes and resizes. A resize `claim` takes the terminal's size. */

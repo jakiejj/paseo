@@ -1,25 +1,17 @@
-// Rust builds: the project's settings live in `.paseo/config.toml` in the workspace at `repoRoot`,
-// read and written with `file.read`/`file.write`. The revision is the file's mtime and size; a write
-// sends the mtime as `if_mtime`, so a file changed since the read is `stale_project_config`. The
-// TypeScript daemon's version is `operations.ts`.
-
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { OldDaemonClient } from "./old-client";
+import type { RustTopicSource } from "./daemon-client";
 import type { ProjectConfigRpcError } from "@getpaseo/protocol/paseo-config-schema";
 import { z } from "zod";
-import { resolveRustFileTarget, type RustFileTarget } from "@/host-files/rust-target";
-import { getTopicSource, type TopicSource } from "@/subscriptions/source";
-import { wireFileContent } from "@/subscriptions/wire";
-import type { ProjectConfigRead, ProjectConfigWrite, ProjectConfigWriteInput } from "./operations";
+import { resolveRustFileTarget, type RustFileTarget } from "./file-target";
+import { wireFileContent } from "./file-wire";
 import { PROJECT_CONFIG_PATH, paseoConfigToToml, tomlToPaseoConfig } from "./toml";
 
+type ProjectConfigRead = Awaited<ReturnType<OldDaemonClient["readProjectConfig"]>>;
+type ProjectConfigWrite = Awaited<ReturnType<OldDaemonClient["writeProjectConfig"]>>;
+type ProjectConfigWriteInput = Parameters<OldDaemonClient["writeProjectConfig"]>[0];
+type TopicSource = Pick<RustTopicSource, "call">;
+
 const conflictData = z.object({ mtime: z.number(), size: z.number().optional() }).partial();
-
-let nextRequestId = 0;
-
-function requestId(): string {
-  nextRequestId += 1;
-  return `project-config-${nextRequestId}`;
-}
 
 function errorCode(error: unknown): string | null {
   if (typeof error !== "object" || error === null) return null;
@@ -33,9 +25,7 @@ interface ConfigFile {
 }
 
 /** The config file's place on the host; null when no workspace holds `repoRoot`. */
-async function locate(client: object, repoRoot: string): Promise<ConfigFile | null> {
-  const source = getTopicSource(client);
-  if (!source) return null;
+async function locate(source: TopicSource, repoRoot: string): Promise<ConfigFile | null> {
   try {
     const target = await resolveRustFileTarget(source, {
       cwd: repoRoot,
@@ -63,12 +53,12 @@ async function readFile(file: ConfigFile) {
   }
 }
 
-export async function readHostProjectConfig(
-  client: Pick<DaemonClient, "readProjectConfig">,
+export async function readProjectConfig(
+  source: TopicSource,
+  rid: string,
   repoRoot: string,
 ): Promise<ProjectConfigRead> {
-  const rid = requestId();
-  const file = await locate(client, repoRoot);
+  const file = await locate(source, repoRoot);
   if (!file) {
     return { requestId: rid, repoRoot, ok: false, error: { code: "project_not_found" } };
   }
@@ -87,19 +77,19 @@ export async function readHostProjectConfig(
   }
 }
 
-export async function writeHostProjectConfig(
-  client: Pick<DaemonClient, "writeProjectConfig">,
+export async function writeProjectConfig(
+  source: TopicSource,
+  rid: string,
   input: ProjectConfigWriteInput,
 ): Promise<ProjectConfigWrite> {
   const { repoRoot } = input;
-  const rid = requestId();
   const fail = (error: ProjectConfigRpcError): ProjectConfigWrite => ({
     requestId: rid,
     repoRoot,
     ok: false,
     error,
   });
-  const file = await locate(client, repoRoot);
+  const file = await locate(source, repoRoot);
   if (!file) return fail({ code: "project_not_found" });
   const current = await readFile(file);
   let text: string;

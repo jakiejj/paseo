@@ -1,6 +1,4 @@
-// A project's `paseo.json` settings, read and written by the project settings screen and the
-// worktree setup callout. This file serves the TypeScript daemon through its client;
-// `operations.rust.ts` serves the Rust daemon, which keeps them in `.paseo/config.toml`.
+// Project settings shared by the settings screen and the worktree setup callout.
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 

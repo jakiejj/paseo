@@ -91,6 +91,9 @@ import type {
   OldDaemonClientConfig,
 } from "./old-client";
 import { installAbsent } from "./absent";
+import { createClientCommands } from "./client-commands";
+import { createFileMethods } from "./files";
+import { readProjectConfig, writeProjectConfig } from "./project-config";
 import { createScheduleApi } from "./schedules";
 import type { CreateScheduleOptions, UpdateScheduleOptions } from "./old-client";
 import { installUnsupported } from "./unsupported";
@@ -997,7 +1000,7 @@ class AdapterDaemonClient {
         "terminal-input-mode-replay": true,
         // terminal.resize takes intent claim/update and a client id; see sendTerminalInput.
         "terminal-size-ownership": true,
-        // file.write / fs.file / fs.entry.*, served by the app's host-files (packages/app/src/host-files).
+        // file.write / fs.file / fs.entry.*, the app still observes fs.file directly.
         workspaceFileEditing: true,
         // The chat outline and find, served from the store's timeline
         // (packages/app/src/timeline/store-timeline-owner.rust.ts).
@@ -2540,6 +2543,15 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- attention
 
+  async clearAgentAttention(agentId: string | string[]): Promise<void> {
+    const targets = Array.isArray(agentId) ? agentId : [agentId];
+    await Promise.all(
+      targets.flatMap((target) =>
+        AGENT_READ_CLEARS.map((kind) => this.call("attention.clear", { target, kind })),
+      ),
+    );
+  }
+
   /** Mark as read; pending permissions and `project_untrusted` stay until answered or trusted. */
   async clearWorkspaceAttention(workspaceId: string | string[]): Promise<void> {
     const ids = new Set(Array.isArray(workspaceId) ? workspaceId : [workspaceId]);
@@ -3139,8 +3151,35 @@ class AdapterDaemonClient {
   }
 
   // ---------------------------------------------------------------- files
-  // Workspace files moved to the app (packages/app/src/host-files, D10 stage 2); this keeps the
-  // upload channel, which the subscription store's source has no way to send on.
+  private readonly fileMethods = createFileMethods(this);
+  readonly listDirectory = this.fileMethods.listDirectory;
+  readonly readFile = this.fileMethods.readFile;
+  readonly readFileConditional = this.fileMethods.readFileConditional;
+  readonly writeFile = this.fileMethods.writeFile;
+  readonly requestDownloadToken = this.fileMethods.requestDownloadToken;
+  readonly createFileEntry = this.fileMethods.createFileEntry;
+  readonly renameFileEntry = this.fileMethods.renameFileEntry;
+  readonly duplicateFileEntry = this.fileMethods.duplicateFileEntry;
+  readonly deleteFileEntry = this.fileMethods.deleteFileEntry;
+  readonly getDirectorySuggestions = this.fileMethods.getDirectorySuggestions;
+
+  private readonly clientCommands = createClientCommands(
+    () => this.rustTopicSource(),
+    (given) => this.requestId(given),
+  );
+  readonly createTerminal = this.clientCommands.createTerminal;
+  readonly sendTerminalInput = this.clientCommands.sendTerminalInput;
+  readonly killTerminal = this.clientCommands.killTerminal;
+  readonly renameTerminal = this.clientCommands.renameTerminal;
+  readonly cloneGithubProject = this.clientCommands.cloneGithubProject;
+
+  readProjectConfig(repoRoot: string, requestId?: string) {
+    return readProjectConfig(this.rustTopicSource(), this.requestId(requestId), repoRoot);
+  }
+
+  writeProjectConfig(input: Parameters<OldDaemonClient["writeProjectConfig"]>[0]) {
+    return writeProjectConfig(this.rustTopicSource(), this.requestId(input.requestId), input);
+  }
 
   /**
    * `file.upload`: bytes on the returned channel, `END` last, then `file.upload.finish`.
@@ -3161,7 +3200,28 @@ class AdapterDaemonClient {
     return { upload: started.upload, ...done };
   }
 
-  /** Rust-only, for the app's host-files writes over `file.write`'s 5 MiB cap. */
+  async uploadFile(
+    input: Parameters<OldDaemonClient["uploadFile"]>[0],
+  ): ReturnType<OldDaemonClient["uploadFile"]> {
+    const requestId = this.requestId(input.requestId);
+    try {
+      const { fileName, mimeType } = input;
+      const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
+      const { upload, path, size } = await this.upload({ path: fileName }, bytes);
+      if (typeof upload !== "string" || typeof path !== "string" || !Number.isFinite(size)) {
+        throw new Error("Invalid file upload response");
+      }
+      return {
+        requestId,
+        file: { type: "uploaded_file", id: upload, fileName, mimeType, size, path },
+        error: null,
+      };
+    } catch (error) {
+      return { requestId, file: null, error: errorMessage(error) };
+    }
+  }
+
+  /** Rust-only, for workspace writes over `file.write`'s 5 MiB cap. */
   rustFileUpload(params: Record<string, unknown>, bytes: Uint8Array) {
     return this.upload(params, bytes);
   }

@@ -1,9 +1,10 @@
+import { createClientCommands } from "../../../../rust/app-adapter/src/client-commands";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import type { WireTerminal } from "@/subscriptions/wire";
 import type { TerminalDirectoryPayload } from "./directory";
-import { createHostTerminal } from "./commands.rust";
+import { createHostTerminal } from "./commands";
 import { listTerminalDirectory, observeTerminalDirectory } from "./directory.rust";
 
 vi.mock("@/subscriptions/host-key", () => ({
@@ -156,7 +157,10 @@ describe("createHostTerminal", () => {
       { terminals: () => {}, error: () => {} },
     );
     fake.snapshotAll();
-    const client = { rustTopicSource: () => fake.source } as never;
+    const client = createClientCommands(
+      () => fake.source,
+      () => "r",
+    );
     const created = await createHostTerminal(client, {
       serverId: "dir-4",
       cwd: "/repo",

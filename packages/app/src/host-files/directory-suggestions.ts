@@ -1,6 +1,5 @@
 // Path suggestions on a host: files and directories inside a workspace (autocomplete, file search,
-// link resolution), or directories anywhere for adding a project. This file serves the TypeScript
-// daemon through its client; `directory-suggestions.rust.ts` serves the Rust daemon.
+// link resolution), or directories anywhere for adding a project.
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 
