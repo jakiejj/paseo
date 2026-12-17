@@ -8065,7 +8065,11 @@ async fn deps_guidance_follows_host_selection_once_without_build_shims() -> anyh
         let a = e.create(Some("one")).await?;
         e.wait(&a.id).await?;
         let prompts = prompt_nth(&e, &a.id, "two", 2).await?;
-        assert_eq!(prompts[0][0].contains("paseo-deps skill"), enabled);
+        let guidance = &prompts[0][0];
+        assert_eq!(guidance.contains("paseo-deps skill"), enabled);
+        if enabled {
+            assert!(guidance.contains("Rust") && guidance.contains("JavaScript"));
+        }
         assert_eq!(prompts[0].last().expect("user prompt"), "one");
         assert_eq!(prompts[1], ["two"]);
     }

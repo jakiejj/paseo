@@ -2471,8 +2471,8 @@ impl AgentRt {
                  Check paseo-build list for project recipes. Coordinate one integrated verification of the final snapshot.".to_owned()
             });
             let deps = live.deps_selected.then(|| {
-                "When adding or upgrading JavaScript dependencies or setting up a new app, use the paseo-deps skill when available. \
-                 Prefer existing compatible project versions and shared package storage. Keep multiple versions only when required for compatibility. \
+                "When adding or upgrading Rust, JavaScript or TypeScript dependencies or setting up a new crate or app, use the paseo-deps skill when available. \
+                 Reuse compatible workspace dependencies and package caches. Keep multiple versions only when required for compatibility. \
                  Limit changes to the task unless asked for project-wide consolidation.".to_owned()
             });
             let parts: Vec<String> = profile.into_iter().chain(jj).chain(build).chain(deps).collect();
