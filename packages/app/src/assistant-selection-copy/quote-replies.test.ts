@@ -421,8 +421,8 @@ describe("quoteCardEntries", () => {
   });
 });
 
-it("links the first answer to the matching sources in prompt order and skips reactions", () => {
-  const replies = deriveQuoteReplies([
+it("links the first answer to the matching sources in prompt order including reactions", () => {
+  const { replies, reactions } = scanQuoteReplies([
     assistant("one", "First passage"),
     assistant("two", "Second passage"),
     inTurn(
@@ -436,7 +436,7 @@ it("links the first answer to the matching sources in prompt order and skips rea
     inTurn(assistant("followup", "More"), "t"),
     inTurn(user("pending", "> First passage\n\nLater?"), "later"),
   ]);
-  const answers = indexAnswerQuotes(replies);
+  const answers = indexAnswerQuotes(replies, reactions);
   expect([...answers.keys()]).toEqual(["a-answer"]);
   expect(
     answers.get("a-answer")?.map(({ sourceMessageId, reply }) => [sourceMessageId, reply.text]),
@@ -444,5 +444,6 @@ it("links the first answer to the matching sources in prompt order and skips rea
     ["two", "Why?"],
     ["one", "When?"],
     ["two", "How?"],
+    ["one", "👍"],
   ]);
 });

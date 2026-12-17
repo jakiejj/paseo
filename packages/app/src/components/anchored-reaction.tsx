@@ -68,7 +68,7 @@ export function AnchoredReaction({
   const handleBlur = useCallback(() => setFocused(false), []);
 
   const original = useContext(QuoteRepliesContext)?.original;
-  const selected = original && group.replies.some((reply) => reply.id === original.replyId);
+  const selected = original && entries.some((entry) => entry.id === original.replyId);
   const highlighted = selected || hovered || focused || flashed || repliesOpen;
   let label = t("message.actions.showReactionQuote", { reactions: group.emojis.join(" ") });
   if (hasReplies) {

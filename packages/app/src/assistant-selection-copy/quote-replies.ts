@@ -414,18 +414,25 @@ export interface QuoteJumpTarget {
 
 export interface AnswerQuote {
   sourceMessageId: string;
-  reply: QuoteReply;
+  reply: Pick<QuoteReply, "id" | "quote" | "text">;
 }
 
 /** The scan groups by source. Restore the order of quotes within each prompt for its answer. */
-export function indexAnswerQuotes(replies: ReadonlyMap<string, QuoteReply[]>) {
+export function indexAnswerQuotes(
+  replies: ReadonlyMap<string, QuoteReply[]>,
+  reactions: ReadonlyMap<string, QuoteReaction[]>,
+) {
   const answers = new Map<string, AnswerQuote[]>();
-  for (const [sourceMessageId, entries] of replies) {
-    for (const reply of entries) {
-      if (!reply.responseId) continue;
-      const group = answers.get(reply.responseId) ?? [];
-      group.push({ sourceMessageId, reply });
-      answers.set(reply.responseId, group);
+  for (const sources of [replies, reactions]) {
+    for (const [sourceMessageId, entries] of sources) {
+      for (const entry of entries) {
+        if (!entry.responseId) continue;
+        const group = answers.get(entry.responseId) ?? [];
+        const reply =
+          "text" in entry ? entry : { id: entry.id, quote: entry.quote, text: entry.emoji };
+        group.push({ sourceMessageId, reply });
+        answers.set(entry.responseId, group);
+      }
     }
   }
   const position = (entry: AnswerQuote) => Number(entry.reply.id.split(":").at(-1));

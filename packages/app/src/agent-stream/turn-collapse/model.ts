@@ -35,6 +35,7 @@ export interface TurnCollapse {
 }
 
 export interface CollapseTurnsInput {
+  quoteAnswerIds?: ReadonlySet<string>;
   tail: StreamItem[];
   /** The latest turn is still producing output, so it stays unfolded. */
   isLatestTurnOpen: boolean;
@@ -173,6 +174,10 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const hostIdByHiddenRowId = new Map<string, string>();
   let liveTurn: LiveTurnInfo | null = null;
 
+  // A follow-up in the same turn can otherwise fold away both the answer
+  // and the only visible reference to its hidden prompt.
+  const keep = (item: StreamItem) =>
+    staysVisibleWhenCollapsed(item) || input.quoteAnswerIds?.has(item.id);
   let runStart = 0;
   const flushRun = (runEnd: number) => {
     const host = tail[runStart - 1];
@@ -191,7 +196,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
+    if (!hasWork(tools) && !folded.some((item) => !keep(item) && getAssistantReply(item))) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
@@ -211,15 +216,12 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
         )
       : folded;
     for (const item of revealed) {
-      if (staysVisibleWhenCollapsed(item)) continue;
+      if (keep(item)) continue;
       hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
       if (expanded) nestedItemIds.add(item.id);
       else hostIdByHiddenRowId.set(item.id, host.id);
     }
-    output.push(
-      summary,
-      ...(expanded ? revealed : folded.filter((item) => staysVisibleWhenCollapsed(item))),
-    );
+    output.push(summary, ...(expanded ? revealed : folded.filter(keep)));
     output.push(...tail.slice(replyIndex, runEnd));
   };
 

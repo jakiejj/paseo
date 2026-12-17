@@ -38,6 +38,7 @@ interface PresentationInput {
    * them. Applied after turns fold, so a hidden prompt still hosts its turn's summary row.
    */
   hiddenRowIds?: ReadonlySet<string>;
+  quoteAnswerIds?: ReadonlySet<string>;
 }
 
 const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
@@ -173,6 +174,7 @@ export function createStreamPresentation() {
   let historyGroupHosts: ReadonlyMap<string, string> = new Map();
   let collapsedSource: StreamItem[] | undefined;
   let collapsedIsLatestTurnOpen = false;
+  let collapsedQuoteAnswerIds: ReadonlySet<string> | undefined;
   let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
   let collapsedUnfoldedHostIds: ReadonlySet<string> | undefined;
   let collapsed: TurnCollapse | undefined;
@@ -242,11 +244,13 @@ export function createStreamPresentation() {
       !collapsed ||
       collapsedSource !== projection.tail ||
       collapsedIsLatestTurnOpen !== isLatestTurnOpen ||
+      collapsedQuoteAnswerIds !== input.quoteAnswerIds ||
       collapsedExpandedHostIds !== input.expandedTurnHostIds ||
       collapsedUnfoldedHostIds !== (input.unfoldedTurnHostIds ?? NO_HOSTS)
     ) {
       collapsed = collapseTurns({
         tail: projection.tail,
+        quoteAnswerIds: input.quoteAnswerIds,
         isLatestTurnOpen,
         expandedHostIds: input.expandedTurnHostIds,
         unfoldedHostIds: input.unfoldedTurnHostIds ?? NO_HOSTS,
@@ -254,6 +258,7 @@ export function createStreamPresentation() {
         previousSummaryRowsByHostId:
           collapsed?.summaryRowsByHostId ?? NO_COLLAPSED_TURNS.summaryRowsByHostId,
       });
+      collapsedQuoteAnswerIds = input.quoteAnswerIds;
       collapsedSource = projection.tail;
       collapsedIsLatestTurnOpen = isLatestTurnOpen;
       collapsedExpandedHostIds = input.expandedTurnHostIds;

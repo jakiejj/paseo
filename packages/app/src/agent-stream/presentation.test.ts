@@ -1021,6 +1021,27 @@ describe("hidden rows", () => {
     transform: undefined,
   };
 
+  it("keeps a quoted answer visible when another answer closes the same turn", () => {
+    const present = createStreamPresentation();
+    const input = {
+      ...options,
+      display: "collapseTurns" as const,
+      head: [],
+      tail: [
+        prompt("u1", "> passage\n\n❓"),
+        reply("progress", "Checking"),
+        reply("a2", "Explanation"),
+        prompt("u2", "More?"),
+        reply("a3", "More"),
+      ].map((item) => Object.assign(item, { turnId: "t" })),
+      hiddenRowIds: new Set(["u1"]),
+    };
+    expect(rows(present(input)).map((item) => item.id)).not.toContain("a2");
+    const result = present({ ...input, quoteAnswerIds: new Set(["a2"]) });
+    expect(rows(result).map((item) => item.id)).toEqual(["turn-summary:u1", "a2", "u2", "a3"]);
+    expect(result.turns.hostIdByHiddenRowId.has("a2")).toBe(false);
+  });
+
   it("leaves hidden prompts out and keeps the history rows while nothing changes", () => {
     const present = createStreamPresentation();
     const hiddenRowIds = new Set(["u1", "u3"]);

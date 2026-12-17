@@ -13,7 +13,7 @@
 - Use one quote-chip component for reactions and replies. It owns placement, the shared dotted underline, span highlighting, and mouse, keyboard, and touch interaction. Use the same positioning and fallback rules for both. When a span cannot be located reliably, place its chip below the source message.
 - Every chip on a span, emoji or 💬, highlights the source span on hover, focus, or activation, and opens the same card: the quote, then each reply and each reaction sent on it. The **reply chip** uses 💬. Distinguish them by stored type so 💬 can still be an ordinary reaction.
 - The reply chip is labeled **View quoted reply** for assistive technology. Hover or focus previews the text. Click, keyboard activation, or tap pins the popover open so the text can be selected. Escape, outside click, or **Close** dismisses it. Use a sheet on a narrow screen.
-- The first assistant message that answers a quoted reply shows a ↩ chip with the user’s question above the answer. Show one chip per quoted reply in prompt order. Emoji reactions keep their source chips only.
+- The first assistant message that answers a quoted reply shows a ↩ chip with the user’s question above the answer. Show one chip per quoted reply in prompt order. Include answered emoji reactions. Keep the chip and its answer visible when later messages in the same turn fold.
 - Hover or focus the answer chip to preview the original passage and reply. Click to jump back. On touch, tap for a sheet with **Jump to original**. Highlight the quoted span briefly. When the span has no measured position, land on its message.
 
 ### Persistence and acceptance

@@ -708,6 +708,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       effectiveTurnPresentation.turnId,
       queuedPrompts,
     ]);
+    const answers = useMemo(
+      () => indexAnswerQuotes(quoteReplyScan.replies, quoteReplyScan.reactions),
+      [quoteReplyScan.replies, quoteReplyScan.reactions],
+    );
+    const quoteAnswerIds = useMemo(() => new Set(answers.keys()), [answers]);
     const turnCollapse = useTurnCollapseControl({
       agentId,
       toolCallExpansion,
@@ -727,6 +732,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
           hiddenRowIds: quoteReplyScan.hidden,
+          quoteAnswerIds,
         }),
       [
         presentStream,
@@ -740,6 +746,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         isTurnActive,
         effectiveTurnPresentation.turnId,
         quoteReplyScan.hidden,
+        quoteAnswerIds,
       ],
     );
     turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
@@ -1443,10 +1450,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [effectiveStreamItems, effectiveStreamHead, quoteReplyScan.hidden]);
     // A reply's message may sit in a folded turn or outside the mounted history window: reveal it
     // first, then scroll once it is mounted.
-    const answers = useMemo(
-      () => indexAnswerQuotes(quoteReplyScan.replies),
-      [quoteReplyScan.replies],
-    );
     const [pendingReplyJump, setPendingReplyJump] = useState<{
       target: string;
       occurrence?: ScrollToMessageOccurrence;
