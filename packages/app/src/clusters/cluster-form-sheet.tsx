@@ -224,7 +224,7 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
           accessibilityLabel={t("rustHost.clusters.form.addresses")}
           initialValue={state.addressesText}
           onChangeText={form.setAddressesText}
-          placeholder={"laptop.local:7767\nwss://paseo.example.com"}
+          placeholder={"laptop.local:6866\nwss://paseo.example.com"}
           autoCapitalize="none"
           autoCorrect={false}
           multiline

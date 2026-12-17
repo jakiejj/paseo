@@ -83,10 +83,13 @@ export async function setupLocalRsWeb({ cli, appOrigin, daemonOrigin }) {
       "daemon",
       "status",
       "--url",
-      "ws://localhost:7767/ws",
+      "ws://localhost:6866/ws",
     ]);
     const daemon = JSON.parse(stdout);
-    if (resolve(daemon.home) !== resolve(home) || daemon.listen !== "127.0.0.1:7767") {
+    if (
+      resolve(daemon.home) !== resolve(home) ||
+      daemon.listen?.split(",")[0] !== "127.0.0.1:6866"
+    ) {
       throw new Error("The RS CLI and the browser are targeting different daemons.");
     }
   }

@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const appOrigin = "http://localhost:8091";
-const daemonOrigin = "http://localhost:7767";
+const daemonOrigin = "http://localhost:6866";
 const appRoot = await realpath(fileURLToPath(new URL("../packages/app/", import.meta.url)));
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
 const cli = process.env.PASEO_RS_BIN || "paseo-rs";
@@ -29,7 +29,7 @@ async function expoIsReady() {
 async function redeemBrowserLogin() {
   const { stdout } = await run(
     cli,
-    ["--json", "token", "issue", "--name", "local-web", "--web", "--url", "ws://localhost:7767/ws"],
+    ["--json", "token", "issue", "--name", "local-web", "--web", "--url", "ws://localhost:6866/ws"],
     { timeout: 10_000 },
   );
   const login = new URL(JSON.parse(stdout).url);

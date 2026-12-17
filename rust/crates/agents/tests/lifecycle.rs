@@ -1132,7 +1132,7 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no session/new"))?;
     let paseo = &new["params"]["mcpServers"][0];
     assert_eq!(paseo["type"], "http");
-    assert_eq!(paseo["url"], "http://127.0.0.1:7767/mcp");
+    assert_eq!(paseo["url"], "http://127.0.0.1:6866/mcp");
     let bearer = paseo["headers"][0]["value"]
         .as_str()
         .unwrap_or_default()

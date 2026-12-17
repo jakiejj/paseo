@@ -133,7 +133,7 @@ if [ -f "$WEB_CACHE/index.html" ]; then
 else
   mkdir -p "$H/upgrade/web-cache"
   rm -rf "$WEB_CACHE.tmp"
-  (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
+  (cd packages/app && APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:6866 EXPO_PUBLIC_SNAPSHOT_REVISION="$C" \
     EXPO_PUBLIC_SNAPSHOT_STAMP="$PASEO_BUILD_STAMP" \
     build_phase npx expo export --platform web --output-dir "$WEB_CACHE.tmp")
   node scripts/apply-rs-web-icons.mjs "$WEB_CACHE.tmp" # FORK(rs-icon): blue PWA icons

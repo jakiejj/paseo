@@ -19,7 +19,7 @@ SETTINGS="$HOME/Library/Application Support/Paseo RS/desktop-settings.json"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [bootstrap $C] $*" >>"$LOG"; }
 daemon_pid() { head -1 "$HOMEDIR/daemon.pid" 2>/dev/null | tr -dc 0-9; }
-healthy() { curl -fsS --max-time 2 http://127.0.0.1:7767/health >/dev/null 2>&1; }
+healthy() { curl -fsS --max-time 2 http://127.0.0.1:6866/health >/dev/null 2>&1; }
 app_running() { pgrep -x "Paseo RS" >/dev/null; }
 setting() { /usr/bin/python3 -I - "$SETTINGS" "$1" <<'PY'
 import json, os, sys
@@ -34,7 +34,7 @@ restore() { # the new bundle failed: put the previous one back and restart it
   if [ -f "$DBBACKUP" ]; then rm -f "$DB-wal" "$DB-shm"; cp "$DBBACKUP" "$DB"; fi
   launchctl kickstart -k "$JOB" >>"$LOG" 2>&1
   for _ in $(seq 60); do healthy && break; sleep 2; done
-  /usr/bin/open "$APP"; log "rolled back; health=$(curl -s --max-time 2 http://127.0.0.1:7767/health)"
+  /usr/bin/open "$APP"; log "rolled back; health=$(curl -s --max-time 2 http://127.0.0.1:6866/health)"
   exit 1
 }
 [ -d "$NEW" ] || { log "ABORT: staged bundle missing"; exit 1; }

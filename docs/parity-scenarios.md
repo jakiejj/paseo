@@ -18,7 +18,7 @@ the fix belongs to RS.
 - Scripted provider only. No real Claude, Codex, or auth. A turn is held open by a marker the
   adapter understands: the prompt text contains `hang`, and the driver releases the turn.
 - Each daemon runs isolated: its own temp home and a free port. Never the dev daemon on 6767,
-  never the RS daemon on 7767.
+  never the RS daemon on 6866.
 - Scenarios use only driver operations. A scenario that needs an operation the driver lacks is
   `pending` with the reason. It is not dropped.
 - `only: "rs"` or `only: "ts"` marks a scenario that is intentionally one-sided; say why.

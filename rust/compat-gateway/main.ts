@@ -555,7 +555,7 @@ function servePeer(
   });
 }
 
-const [portArg = "17770", upstream = "ws://127.0.0.1:7767/ws"] = process.argv.slice(2);
+const [portArg = "17770", upstream = "ws://127.0.0.1:6866/ws"] = process.argv.slice(2);
 const port = Number(portArg);
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw Error("Invalid bridge listen port");

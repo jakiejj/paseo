@@ -11,7 +11,7 @@ class OpenTunnelOptions : Record {
   @Field val privateKey: String = ""
   @Field val passphrase: String? = null
   @Field val hostKeyB64: String = ""
-  @Field val targetPort: Int = 7767
+  @Field val targetPort: Int = 6866
   @Field val timeoutMs: Int = 15000
 }
 

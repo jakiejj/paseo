@@ -55,10 +55,10 @@ describe("opening Direct connection", () => {
     try {
       const direct = await import("./direct-connection");
       const initial = direct.openDirectConnection();
-      expect(initial.port).toBe("7767");
-      expect(direct.switchMode(uri("tcp://m1.local"), "form")).toMatchObject({ port: "7767" });
+      expect(initial.port).toBe("6866");
+      expect(direct.switchMode(uri("tcp://m1.local"), "form")).toMatchObject({ port: "6866" });
       expect(direct.resolveConnection({ ...initial, host: "m1.local" }, LABELS)).toMatchObject({
-        endpoint: "m1.local:7767",
+        endpoint: "m1.local:6866",
       });
       expect(direct.pasteDirectConnection(initial, "m1.local:6767")).toMatchObject({
         port: "6767",

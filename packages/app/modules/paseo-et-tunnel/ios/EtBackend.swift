@@ -9,7 +9,7 @@ struct OpenTunnelOptions: Record {
   @Field var privateKey: String = ""
   @Field var passphrase: String? = nil
   @Field var hostKeyB64: String = ""
-  @Field var targetPort: Int = 7767
+  @Field var targetPort: Int = 6866
   @Field var timeoutMs: Int = 15000
 }
 

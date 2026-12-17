@@ -4,7 +4,7 @@
 //! `et://[user@]host[:et_port][?ssh=PORT&port=PORT]`: `et_port` is a
 //! system `etserver` (default 2022, used only by the fallback below), `ssh`
 //! the SSH port (default 22), `port` the daemon's loopback listen port on
-//! that host (default 7767). The user defaults to `$USER`.
+//! that host (default 6866). The user defaults to `$USER`.
 //!
 //! Dialing one: SSH to the host in process (`ssh2`), check its host key
 //! against `$PASEO_RS_HOME/et_known_hosts` (pinned on first use), log in with
@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 pub const SCHEME: &str = "et://";
 pub const DEFAULT_ET_PORT: u16 = 2022;
 pub const DEFAULT_SSH_PORT: u16 = 22;
-pub const DEFAULT_DAEMON_PORT: u16 = 7767;
+pub const DEFAULT_DAEMON_PORT: u16 = 6866;
 /// Pinned SSH host keys, OpenSSH `known_hosts` syntax (hashed names unsupported).
 pub const KNOWN_HOSTS_FILE: &str = "et_known_hosts";
 
@@ -843,11 +843,13 @@ mod tests {
                 host: "box.lan".into(),
                 et_port: 2022,
                 ssh_port: 22,
-                daemon_port: 7767,
+                daemon_port: 6866,
             }
         );
         assert_eq!(a.to_string(), "et://alice@box.lan");
-        assert_eq!(a.ws_url(), "ws://127.0.0.1:7767/ws");
+        assert_eq!(a.ws_url(), "ws://127.0.0.1:6866/ws");
+        let legacy = EtAddress::parse("et://alice@box.lan?port=7767")?;
+        assert_eq!(legacy.to_string(), "et://alice@box.lan?port=7767");
 
         let a = EtAddress::parse(" ET://box:2023/ws?ssh=2222&port=9000 ")?;
         assert_eq!(

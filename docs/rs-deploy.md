@@ -6,6 +6,8 @@ Builds from `fork/main` deploy automatically on a timer; see [rs-ci.md](rs-ci.md
 
 ## Deploy
 
+When moving an existing host from 7767 to 6866, set `listen = ["127.0.0.1:6866", "127.0.0.1:7767"]` under `[server]` before the upgrade. Preserve any other configured listeners. The first address is the default for new clients. Keep the old listener until saved direct connections, tunnels and agents using the old MCP URL have moved. For an older ET destination, use `?port=7767` explicitly. Check both loopback health endpoints and cluster reachability after handover.
+
 | Host           | Command                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------- |
 | Linux, systemd | `paseo-rs-deploy [commit]` (`rust/scripts/paseo-rs-deploy-linux`, installed in `~/.local/bin`) |
@@ -58,7 +60,7 @@ With `[holder] enabled`, an upgrade of a home not yet cut over also moves its ag
 
 ## Two daemons, one home
 
-Two daemons cannot run side by side on one home. The pid file, SQLite's single writer, the local socket, the pty-holder sockets and ports 7767 and 2022 all belong to one daemon. So the old daemon does not keep serving during the trial. It stays alive as a standby that serves nothing. It has released the pid file and closed its database, and it holds only the listening sockets.
+Two daemons cannot run side by side on one home. The pid file, SQLite's single writer, the local socket, the pty-holder sockets and ports 6866 and 2022 all belong to one daemon. So the old daemon does not keep serving during the trial. It stays alive as a standby that serves nothing. It has released the pid file and closed its database, and it holds only the listening sockets.
 
 **Sockets.** `daemon run` binds the TCP listeners and `paseo.sock` once per process (`src/listeners.rs`), and every run serves on clones. The standby sends them to the candidate over the control socket (`SCM_RIGHTS`) and keeps its own copies. While neither process accepts, the kernel queues connections in the backlog. Clients see their connection close and reconnect, never a refused port. After a handback the standby serves on the same sockets. The ET listener (2022) belongs to the cluster crate's ET server, so it closes and the candidate binds it again; ET clients reconnect.
 

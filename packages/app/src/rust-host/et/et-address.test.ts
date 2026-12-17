@@ -34,10 +34,10 @@ describe("parseEtAddress", () => {
       host: "box.lan",
       etPort: 2022,
       sshPort: 22,
-      daemonPort: 7767,
+      daemonPort: 6866,
     });
     expect(formatEtAddress(a)).toBe("et://alice@box.lan");
-    expect(etWebSocketUrl(a)).toBe("ws://127.0.0.1:7767/ws");
+    expect(etWebSocketUrl(a)).toBe("ws://127.0.0.1:6866/ws");
 
     const b = parse(" ET://box:2023/ws?ssh=2222&port=9000 ");
     expect([b.user, b.etPort, b.sshPort, b.daemonPort]).toEqual([null, 2023, 2222, 9000]);
@@ -74,7 +74,8 @@ describe("parseEtAddress", () => {
 
   it("normalizes and keys pins", () => {
     expect(isEtAddress(" Et://x")).toBe(true);
-    expect(normalizeEtAddress("et://me@h:2022?ssh=22&port=7767")).toBe("et://me@h");
+    expect(normalizeEtAddress("et://me@h:2022?ssh=22&port=6866")).toBe("et://me@h");
+    expect(normalizeEtAddress("et://me@h?port=7767")).toBe("et://me@h?port=7767");
     expect(normalizeEtAddress("nope")).toBeNull();
     expect(etHostKeyPinKey(parse("et://h"))).toBe("h");
     expect(etHostKeyPinKey(parse("et://h?ssh=2222"))).toBe("[h]:2222");

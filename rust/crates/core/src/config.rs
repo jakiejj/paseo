@@ -172,7 +172,7 @@ impl Default for ServerConfig {
 }
 
 fn default_listen() -> Listen {
-    "127.0.0.1:7767".into()
+    "127.0.0.1:6866".into()
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(array.server.listen.primary(), "127.0.0.1:1");
         assert_eq!(array.server.listen.to_string(), "127.0.0.1:1,127.0.0.1:2");
         assert!(parse("[server]\nlisten = []\n").is_err());
-        assert_eq!(Config::default().server.listen.addrs(), ["127.0.0.1:7767"]);
+        assert_eq!(Config::default().server.listen.addrs(), ["127.0.0.1:6866"]);
         Ok(())
     }
 

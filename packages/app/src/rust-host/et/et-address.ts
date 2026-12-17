@@ -2,13 +2,13 @@
 // CLI and cluster join codes agree on syntax and on the canonical form.
 //
 // `et://user@host[:et_port][?ssh=PORT&port=PORT]`: `et_port` is the remote etserver (2022),
-// `ssh` its SSH port (22), `port` the daemon's loopback listen port on that host (7767). The CLI
+// `ssh` its SSH port (22), `port` the daemon's loopback listen port on that host (6866). The CLI
 // falls back to `$USER`; a phone has no such default, so the app requires the user.
 
 export const ET_SCHEME = "et://";
 export const DEFAULT_ET_PORT = 2022;
 export const DEFAULT_SSH_PORT = 22;
-export const DEFAULT_DAEMON_PORT = 7767;
+export const DEFAULT_DAEMON_PORT = 6866;
 
 export interface EtAddress {
   user: string | null;

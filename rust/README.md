@@ -9,7 +9,7 @@ cargo install --path crates/daemon     # installs `paseo` into ~/.cargo/bin
 paseo daemon run                       # foreground; Ctrl-C, SIGTERM or `paseo daemon stop` stops it
 ```
 
-State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, jj workspaces, the local socket `paseo.sock` and the CLI's cached token. The daemon listens on `127.0.0.1:7767` and on `paseo.sock` by default.
+State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, jj workspaces, the local socket `paseo.sock` and the CLI's cached token. The daemon listens on `127.0.0.1:6866` and on `paseo.sock` by default.
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
@@ -107,7 +107,7 @@ paseo cluster create|invite|join|link|unlink|remove|leave|get   # see "Clusters"
 paseo debug dump [TABLE...]            # the SQLite state as JSON, {table: [rows]}; no daemon needed (see below)
 ```
 
-`--url` (env `PASEO_URL`, e.g. `ws://127.0.0.1:7767/ws`), `--token` (env `PASEO_TOKEN`), `--host <id or name>` and `--json` work on every command. Without `--json`, lists print as tables and other results as text; `call` and `cluster` print JSON either way. Output piped into a reader that quits early (`paseo methods | head`) ends quietly. `--host` routes the call to another member of the cluster; commands that take a directory (`project open`, `--cwd`) then need an absolute path on that host, since the local directory is never sent. `--url et://[user@]host` reaches a daemon on another machine over Eternal Terminal without a token (see [Remote access over Eternal Terminal](#remote-access-over-eternal-terminal)). Without `--url` and `--token`, the CLI talks to this home's daemon over `$PASEO_RS_HOME/paseo.sock` (mode `0600`, so only you can connect) and needs no token. When the socket is missing or does not answer, it uses TCP: without `--token`, the CLI gets a token named `cli` from the running daemon and caches it in `$PASEO_RS_HOME/cli-token` (mode `0600`; the home dir is kept `0700`). To get it, the CLI writes a one-use `cli-bootstrap` token to the database, calls `token.issue` with it, then revokes and deletes it. It does this only when `--url` is this home's daemon (the `listen` address, or loopback on its port); any other `--url` needs `--token`. A cached token the daemon rejects is replaced once.
+`--url` (env `PASEO_URL`, e.g. `ws://127.0.0.1:6866/ws`), `--token` (env `PASEO_TOKEN`), `--host <id or name>` and `--json` work on every command. Without `--json`, lists print as tables and other results as text; `call` and `cluster` print JSON either way. Output piped into a reader that quits early (`paseo methods | head`) ends quietly. `--host` routes the call to another member of the cluster; commands that take a directory (`project open`, `--cwd`) then need an absolute path on that host, since the local directory is never sent. `--url et://[user@]host` reaches a daemon on another machine over Eternal Terminal without a token (see [Remote access over Eternal Terminal](#remote-access-over-eternal-terminal)). Without `--url` and `--token`, the CLI talks to this home's daemon over `$PASEO_RS_HOME/paseo.sock` (mode `0600`, so only you can connect) and needs no token. When the socket is missing or does not answer, it uses TCP: without `--token`, the CLI gets a token named `cli` from the running daemon and caches it in `$PASEO_RS_HOME/cli-token` (mode `0600`; the home dir is kept `0700`). To get it, the CLI writes a one-use `cli-bootstrap` token to the database, calls `token.issue` with it, then revokes and deletes it. It does this only when `--url` is this home's daemon (the `listen` address, or loopback on its port); any other `--url` needs `--token`. A cached token the daemon rejects is replaced once.
 
 `paseo debug dump` opens `$PASEO_RS_HOME/paseo.db` read-only and prints every table (or the ones named) as an array of rows. Text holding JSON is inlined. Secrets print as `<redacted>`: token and invite hashes, any column or JSON field named `*_hash`, `*_key`, `*_token`, `*secret*` or `*password*`, and `kv` values under such keys (the cluster link secret, a stored Groq key). Transcripts are not secrets and print as stored.
 
@@ -144,8 +144,8 @@ Every section is optional. An unknown section or key is an error: the daemon ref
 host_name = "workstation"              # default: the machine hostname
 
 [server]
-listen = "127.0.0.1:7767"              # keep it on loopback; reach it over ET (below)
-# listen = ["127.0.0.1:7767", "100.64.0.5:7767"]   # several listeners (or "a,b"); local clients (CLI, pair, agents' MCP URL) use the first
+listen = "127.0.0.1:6866"              # keep it on loopback; reach it over ET (below)
+# listen = ["127.0.0.1:6866", "100.64.0.5:6866"]   # several listeners (or "a,b"); local clients (CLI, pair, agents' MCP URL) use the first
 web_root = "/path/to/web/dist"         # serve the web app at / (see "The existing Paseo app")
 allowed_origins = ["https://example.com"]  # extra Origin values besides same-host ones
 allowed_hosts = ["box.tail1234.ts.net"]    # extra Host names browsers may use (DNS-rebinding guard)
@@ -182,7 +182,7 @@ output_buffer = 4194304                # bytes queued per subscriber (4 MiB); a 
 agent_hooks = false                    # install hooks so Claude Code, Codex and OpenCode report their state
 
 [cluster]
-address = "ws://10.0.0.5:7767"         # how other members reach this host, or "none"; default [server] listen
+address = "ws://10.0.0.5:6866"         # how other members reach this host, or "none"; default [server] listen
 sync_timeout_ms = 30000                # how long a link waits for a sync reply (at least 100)
 anti_entropy_ms = 300000               # how often a live link repeats the full exchange (at least 100)
 
@@ -346,7 +346,7 @@ paseo --url et://me@workstation ls
 paseo --url et://me@workstation token issue --name phone   # runs `paseo token issue` on workstation over SSH
 ```
 
-The address is `et://[user@]host[:et_port][?ssh=PORT&port=DAEMON_PORT]`. `user` defaults to `$USER`, the ET port to 2022, the SSH port to 22, and the daemon port to 7767. The remote host needs `paseo` on the `PATH` of a login shell, or in `~/.local/bin` or `~/.cargo/bin`. It needs no `etserver`: the daemon serves ET itself on `[server] et_listen` (default `0.0.0.0:2022`, `"off"` to turn it off). If that port is taken, for example by an `etserver` you keep for interactive `et`, the daemon logs a warning and serves no ET; set `et_listen` to another port, or dialing hosts fall back to that `etserver` on `et_port`.
+The address is `et://[user@]host[:et_port][?ssh=PORT&port=DAEMON_PORT]`. `user` defaults to `$USER`, the ET port to 2022, the SSH port to 22, and the daemon port to 6866. The remote host needs `paseo` on the `PATH` of a login shell, or in `~/.local/bin` or `~/.cargo/bin`. It needs no `etserver`: the daemon serves ET itself on `[server] et_listen` (default `0.0.0.0:2022`, `"off"` to turn it off). If that port is taken, for example by an `etserver` you keep for interactive `et`, the daemon logs a warning and serves no ET; set `et_listen` to another port, or dialing hosts fall back to that `etserver` on `et_port`.
 
 How a connection is made:
 
@@ -356,15 +356,15 @@ How a connection is made:
 - **Tunnel.** The WebSocket runs through the ET tunnel to the remote `127.0.0.1:<port>`. The daemon's ET server forwards only to its own listen ports on loopback and refuses any other destination. The tunnel survives network changes: the CLI watches the local route and tells ET when the path changes. When the daemon stops, it ends every ET stream, so the other end sees the connection close at once instead of after its 30 s recovery budget. A session whose client stays away longer than the client asked for (at most 5 minutes) is dropped.
 - **Token.** The ET session carries bytes only; the daemon still checks a token. Without `--token`, the CLI runs `paseo token issue --json --name cli-<hostname>` on the host over SSH and caches the result in `$PASEO_RS_HOME/et-tokens.json` (`0600`), keyed by the canonical address. A cached token the daemon refuses is reissued once.
 
-The app follows the same flow. Over SSH it runs `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name <name>'` and reads `{"token": …}` from the output, skipping any login-shell noise before the first `{`. It then opens the ET tunnel to `127.0.0.1:7767` and sends `hello` over it.
+The app follows the same flow. Over SSH it runs `sh -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" exec paseo token issue --json --name <name>'` and reads `{"token": …}` from the output, skipping any login-shell noise before the first `{`. It then opens the ET tunnel to `127.0.0.1:6866` and sends `hello` over it.
 
 Without the `et` feature, `et://` addresses fail with an error. Any byte tunnel still works by hand:
 
 ```bash
-et --tunnel 7767:7767 me@workstation   # local 7767 -> workstation's 127.0.0.1:7767; some ET builds read -t as a pty request
+et --tunnel 6866:6866 me@workstation   # local 6866 -> workstation's 127.0.0.1:6866; some ET builds read -t as a pty request
 ```
 
-Then point the app or CLI at `ws://127.0.0.1:7767/ws` with a token from that host. `ssh -L` works the same way.
+Then point the app or CLI at `ws://127.0.0.1:6866/ws` with a token from that host. `ssh -L` works the same way.
 
 The daemon has no TLS: tokens cross the network in clear text. It logs a warning at startup when `listen` is not loopback, Tailscale (100.64.0.0/10) or a private LAN address.
 
@@ -375,17 +375,17 @@ The Paseo RS app on `rust-v1` has no ET or SSH transport of its own: it reaches 
 On the host, once:
 
 ```bash
-paseo daemon run                                   # or the systemd unit; listens on 127.0.0.1:7767
-paseo pair --name phone --address 127.0.0.1:7767   # QR code and link for the phone's loopback; ignore the loopback warning
+paseo daemon run                                   # or the systemd unit; listens on 127.0.0.1:6866
+paseo pair --name phone --address 127.0.0.1:6866   # QR code and link for the phone's loopback; ignore the loopback warning
 ```
 
 On the phone:
 
 1. Install the APK: `npm run build:apk:rs` writes `artifacts/paseo-rs-arm64.apk`.
-2. In Termux, install OpenSSH (`pkg install openssh`) and Eternal Terminal, put your SSH key on the phone, then keep this running: `et --tunnel 7767:7767 jakie@136.117.111.85`. ET logs in over SSH (port 22), then talks to `etserver` on port 2022, so both ports must be open to the phone. The stock `et` client needs a real `etserver` on the host; the daemon's embedded one serves only Paseo's own clients, so set `et_listen` on that host to a port other than 2022. Without ET, `ssh -N -L 7767:127.0.0.1:7767 jakie@136.117.111.85` gives the same forward but drops when the network changes.
-3. In Paseo RS, add a host with **Scan QR code** and scan the `pair` output, or use **Direct connection** with `127.0.0.1:7767` and the token from `pair` as the password.
+2. In Termux, install OpenSSH (`pkg install openssh`) and Eternal Terminal, put your SSH key on the phone, then keep this running: `et --tunnel 6866:6866 jakie@136.117.111.85`. ET logs in over SSH (port 22), then talks to `etserver` on port 2022, so both ports must be open to the phone. The stock `et` client needs a real `etserver` on the host; the daemon's embedded one serves only Paseo's own clients, so set `et_listen` on that host to a port other than 2022. Without ET, `ssh -N -L 6866:127.0.0.1:6866 jakie@136.117.111.85` gives the same forward but drops when the network changes.
+3. In Paseo RS, add a host with **Scan QR code** and scan the `pair` output, or use **Direct connection** with `127.0.0.1:6866` and the token from `pair` as the password.
 
-If the app cannot connect, check the forward from Termux with `curl http://127.0.0.1:7767/health`, which answers `ok`.
+If the app cannot connect, check the forward from Termux with `curl http://127.0.0.1:6866/health`, which answers `ok`.
 
 ## Clusters
 
@@ -393,14 +393,14 @@ A cluster is a set of hosts that share client tokens and route calls to each oth
 
 ```bash
 # on host A
-paseo cluster create home [--address ws://10.0.0.5:7767]
+paseo cluster create home [--address ws://10.0.0.5:6866]
 paseo cluster invite                         # -> {"code":"…"}, single use
 
 # on host B
 paseo cluster join <code> [--address URL] [--self-address URL]   # links B to A and pulls the cluster record
 
 # optional extra link, from any member to another member
-paseo cluster link ws://10.0.0.7:7767
+paseo cluster link ws://10.0.0.7:6866
 
 paseo hosts                                  # members, reachability, hops, errors
 paseo --host B ls                            # any command, run on B
@@ -420,7 +420,7 @@ paseo cluster invite
 paseo cluster join <code> --self-address et://me@hostB
 ```
 
-Or set `[cluster] address = "et://me@hostA"`. Each daemon SSHes with its own user's keys and pins host keys in its own `et_known_hosts`. Link tokens still come from the join handshake, which goes over the tunnel as well. Without the `et` feature, use one `et -t <local>:7767` forward per neighbour and advertise `ws://127.0.0.1:<local>`.
+Or set `[cluster] address = "et://me@hostA"`. Each daemon SSHes with its own user's keys and pins host keys in its own `et_known_hosts`. Link tokens still come from the join handshake, which goes over the tunnel as well. Without the `et` feature, use one `et -t <local>:6866` forward per neighbour and advertise `ws://127.0.0.1:<local>`.
 
 ## Dictation and LLM
 
@@ -531,7 +531,7 @@ To serve the web app from the daemon, export it with the adapter and point `[ser
 ```bash
 npm ci && npm run build:app-deps             # repo root, once
 cd packages/app
-APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:7767 \
+APP_VARIANT=rust EXPO_PUBLIC_LOCAL_DAEMON=localhost:6866 \
   npx expo export --platform web --output-dir /path/to/web/dist
 paseo token issue --name browser --web       # open the URL with the host in EXPO_PUBLIC_LOCAL_DAEMON
 ```

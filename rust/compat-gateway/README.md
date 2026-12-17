@@ -32,7 +32,7 @@ for the bridge identity and start the bridge on Bakery:
 
 ```bash
 export PASEO_RS_BRIDGE_RELAY_HOME="$HOME/.local/state/paseo-rs-bridge"
-node --import tsx rust/compat-gateway/main.ts 17771 ws://127.0.0.1:7767/ws
+node --import tsx rust/compat-gateway/main.ts 17771 ws://127.0.0.1:6866/ws
 ```
 
 In a second shell, set the same relay home. Point `paseo-rs` at the Rust CLI for the

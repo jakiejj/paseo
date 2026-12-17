@@ -32,7 +32,7 @@ const PID_FILE = "daemon.pid";
 /** The listen address Desktop picked because the default port was taken; see chooseRustDaemonListen. */
 const LISTEN_FILE = "desktop-listen";
 /** The daemon's built-in `[server] listen` (rust/crates/core/src/config.rs). */
-const DEFAULT_LISTEN = "127.0.0.1:7767";
+const DEFAULT_LISTEN = "127.0.0.1:6866";
 /** The renderer's origin (`paseo://app`, see main.ts). The daemon refuses unlisted origins. */
 const APP_ORIGIN = "paseo://app";
 const START_TIMEOUT_MS = 30_000;
@@ -669,8 +669,8 @@ function isLoopbackHost(host: string): boolean {
 }
 
 /**
- * Whether the app's target (`localhost:7767`; the app rewrites loopback IPs to `localhost`) is the
- * daemon's listen address (`127.0.0.1:7767`). Loopback names on the same port are one server.
+ * Whether the app's target (`localhost:6866`; the app rewrites loopback IPs to `localhost`) is the
+ * daemon's listen address (`127.0.0.1:6866`). Loopback names on the same port are one server.
  */
 export function isSameDaemonEndpoint(target: string, listen: string): boolean {
   const a = splitHostPort(target);

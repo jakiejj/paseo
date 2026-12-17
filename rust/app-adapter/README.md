@@ -72,7 +72,7 @@ anyway). `npm run typecheck` runs it first; the output is gitignored.
 ## Run against a local Rust daemon
 
 The Rust daemon keeps its state in `~/.paseo-rs` (override with `PASEO_RS_HOME`) and listens on
-`127.0.0.1:7767` (`[server] listen` in `config.toml`). It does not touch `~/.paseo` or port 6767.
+`127.0.0.1:6866` (`[server] listen` in `config.toml`). It does not touch `~/.paseo` or port 6767.
 
 ```bash
 cd rust
@@ -81,7 +81,7 @@ cargo run -p paseo-daemon -- daemon run           # or the built `paseo daemon r
 paseo token issue --name phone                    # prints a client token
 ```
 
-In the app, add a direct host `ws://127.0.0.1:7767/ws` and put the token in the password field. The
+In the app, add a direct host `ws://127.0.0.1:6866/ws` and put the token in the password field. The
 adapter sends it as `?token=` and as an `Authorization: Bearer` header.
 
 For the web app in a browser, run `paseo token issue --name browser --web`. It prints a one-time

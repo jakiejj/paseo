@@ -1,5 +1,5 @@
 // Bakery legacy bridge only. A direct peer connects on 17771. Each admitted
-// relay peer gets a dedicated local connection to RS on 7767. The relay
+// relay peer gets a dedicated local connection to RS on 6866. The relay
 // control socket stays up even with zero users and must not reset the clock.
 import { subscribe } from "node:diagnostics_channel";
 import { execFileSync } from "node:child_process";
@@ -47,10 +47,10 @@ export function observe(listenPort, upstreamPort, delay, expire) {
 }
 
 if (isMainThread && process.argv[1]?.endsWith("/rust/compat-gateway/main.ts")) {
-  if (process.argv[2] !== "17771" || process.argv[3] !== "ws://127.0.0.1:7767/ws") {
+  if (process.argv[2] !== "17771" || process.argv[3] !== "ws://127.0.0.1:6866/ws") {
     console.error("Bridge endpoints changed. Automatic expiry suspended.");
   } else {
-    observe(17771, 7767, fortnight, () => {
+    observe(17771, 6866, fortnight, () => {
       execFileSync("/usr/bin/systemctl", ["--user", "disable", "paseo-rs-bridge.service"], {
         timeout: 15000,
       });
