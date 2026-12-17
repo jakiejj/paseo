@@ -66,8 +66,15 @@ final class LanStream: EtByteStream, @unchecked Sendable {
     sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
       let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
       guard let leaf = chain?.first else { complete(false); return }
+      #if PASEO_LAN
+      let cert = SecCertificateCopyData(leaf) as Data
+      complete(cert.withUnsafeBytes { bytes in
+        paseo_lan_verify(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, name)
+      })
+      #else
       let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
       complete(hash.prefix(16).map { String(format: "%02x", $0) }.joined() == String(name.suffix(32)))
+      #endif
     }, queue)
     let parameters = NWParameters(tls: tls)
     parameters.requiredInterfaceType = .wifi
@@ -93,6 +100,38 @@ final class LanStream: EtByteStream, @unchecked Sendable {
       queue.asyncAfter(deadline: .now() + timeout) { finish(.failure(URLError(.timedOut))) }
     }
   }
+
+  #if PASEO_LAN
+  static func authenticated(_ name: String, token: String) async throws -> LanStream {
+    guard valid(name) else { throw URLError(.badURL) }
+    var request = [UInt8](repeating: 0, count: 160)
+    let count = Array(token.utf8).withUnsafeBufferPointer { bytes in
+      paseo_lan_open(bytes.baseAddress, bytes.count, &request, 160)
+    }
+    guard count > 0 else { throw URLError(.userAuthenticationRequired) }
+    let stream = try await open(name, paired: true)
+    let deadline = DispatchWorkItem { stream.close() }
+    queue.asyncAfter(deadline: .now() + 7, execute: deadline)
+    defer { deadline.cancel() }
+    do {
+      try await stream.write(Data(request.prefix(count)))
+      var reply = Data()
+      while reply.count < 3 {
+        guard let part = try await stream.read(maxBytes: 3 - reply.count), !part.isEmpty else {
+          throw URLError(.networkConnectionLost)
+        }
+        reply.append(part)
+      }
+      guard reply.withUnsafeBytes({ bytes in
+        paseo_lan_accepted(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+      }) else { throw URLError(.userAuthenticationRequired) }
+      return stream
+    } catch {
+      stream.close()
+      throw error
+    }
+  }
+  #endif
 
   func code() throws -> String {
     let label = "EXPORTER-Paseo-LAN-v1"

@@ -5,6 +5,8 @@ vendor = File.join(__dir__, 'ios', 'vendor', 'ETTunnel')
 has_et = File.exist?(File.join(vendor, 'CETTunnel.xcframework')) &&
   File.exist?(File.join(vendor, 'include', 'module.modulemap'))
 
+has_lan = File.directory?(File.join(__dir__, 'ios/vendor/PaseoLan.xcframework'))
+
 Pod::Spec.new do |s|
   s.name           = 'PaseoEtTunnel'
   s.version        = '0.1.0'
@@ -37,13 +39,14 @@ Pod::Spec.new do |s|
     'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0',
   }
 
+  frameworks = []
   if has_et
     sources += [
       'ios/vendor/ETTunnel/Sources/*.swift',
       'ios/et/paseo_ssh_exec.{c,h}',
     ]
     public_headers += ['ios/et/paseo_ssh_exec.h']
-    s.vendored_frameworks = 'ios/vendor/ETTunnel/CETTunnel.xcframework'
+    frameworks << 'ios/vendor/ETTunnel/CETTunnel.xcframework'
     s.resource_bundles = { 'PaseoEtTunnelNotices' => ['ios/vendor/ETTunnel/mobile-third-party.zip'] }
     swift_conditions = '$(inherited) PASEO_ET_TUNNEL'
     # The SDK sources `import CETTunnel`. CocoaPods copies the xcframework slice, with its
@@ -53,6 +56,13 @@ Pod::Spec.new do |s|
     xcconfig['SWIFT_INCLUDE_PATHS'] = '$(inherited) "${PODS_XCFRAMEWORKS_BUILD_DIR}/PaseoEtTunnel/Headers"'
   end
 
+  if has_lan
+    sources << 'cpp/paseo_lan.h'
+    public_headers << 'cpp/paseo_lan.h'
+    frameworks << 'ios/vendor/PaseoLan.xcframework'
+    swift_conditions += ' PASEO_LAN'
+  end
+  s.vendored_frameworks = frameworks unless frameworks.empty?
   xcconfig['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = swift_conditions
   s.pod_target_xcconfig = xcconfig
   s.source_files = sources

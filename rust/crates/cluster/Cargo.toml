@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+paseo-lan = { path = "../lan" }
 paseo-core.workspace = true
 paseo-protocol.workspace = true
 anyhow.workspace = true

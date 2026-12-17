@@ -4,7 +4,7 @@ use crate::Cluster;
 use anyhow::{Context, Result, bail, ensure};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use paseo_core::{Caller, Ctx, client::Client, fsutil};
-use sha2::{Digest, Sha256};
+use paseo_lan::{ACCEPTED, accepted, fingerprint, matches_peer, open_request};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::Path,
@@ -28,10 +28,6 @@ use tokio_rustls::{
 
 const SERVICE: &str = "_paseo-peer._tcp.local.";
 const WAIT: Duration = Duration::from_secs(8);
-fn pin(cert: &CertificateDer<'_>) -> String {
-    format!("{:x}", Sha256::digest(cert.as_ref()))
-}
-
 // Pin the complete leaf before transmitting a bearer token. rustls still
 // verifies proof of key possession over the TLS 1.3 handshake.
 #[derive(Debug)]
@@ -45,7 +41,7 @@ impl ServerCertVerifier for Pinned {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if pin(leaf) != self.0 {
+        if !matches_peer(leaf, &self.0) {
             return Err(rustls::Error::General("LAN certificate changed".into()));
         }
         Ok(ServerCertVerified::assertion())
@@ -173,10 +169,15 @@ pub(crate) async fn connect(
         TlsConnector::from(Arc::new(config)).connect(ServerName::try_from("paseo.local")?, tcp),
     )
     .await??;
-    tls.write_all(format!("OPEN {token}\n").as_bytes()).await?;
-    let mut result = [0; 3];
+    tls.write_all(
+        open_request(token)
+            .context("invalid LAN credential")?
+            .as_bytes(),
+    )
+    .await?;
+    let mut result = [0; ACCEPTED.len()];
     timeout(WAIT, tls.read_exact(&mut result)).await??;
-    ensure!(&result == b"OK\n", "LAN admission refused");
+    ensure!(accepted(&result), "LAN admission refused");
     Client::connect_stream("ws://localhost/ws", token, tls, ping, idle).await
 }
 
@@ -190,7 +191,7 @@ fn identity(dir: &Path) -> Result<(TlsAcceptor, String)> {
         fsutil::write_private(&cert, generated.cert.pem().as_bytes())?;
     }
     let leaf = CertificateDer::from_pem_file(cert)?;
-    let hash = pin(&leaf);
+    let hash = fingerprint(&leaf);
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
@@ -275,7 +276,7 @@ async fn admit(
         _ => bail!("unknown LAN credential"),
     };
     let stream = TcpStream::connect(target).await?;
-    tls.write_all(b"OK\n").await?;
+    tls.write_all(ACCEPTED).await?;
     Ok((tls, stream, device))
 }
 

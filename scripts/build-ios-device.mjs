@@ -101,6 +101,7 @@ if (process.env.IOS_WITHOUT_ET !== "1") {
   run("node", [path.join(app, "modules/paseo-et-tunnel/scripts/vendor-et-sdk.mjs"), "--ios"], root);
 }
 
+run("bash", [path.join(app, "modules/paseo-et-tunnel/scripts/build-lan.sh")], root);
 run("npm", ["run", "build:app-deps"], root);
 // ios/ is generated. Regenerate it so the bundle ID and name always match the variant.
 // expo prebuild only warns when its `pod install` fails, so install pods ourselves to fail loudly.

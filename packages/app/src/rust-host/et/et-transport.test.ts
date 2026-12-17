@@ -182,3 +182,32 @@ it("only saves the LAN token to Keychain after the phone confirms the matching c
     vi.doUnmock("../adapter-build");
   }
 });
+
+it("does not retry native LAN admission failures through the legacy gateway", async () => {
+  const name = "studio-" + "c".repeat(32);
+  const bridge = {
+    browseLan: vi.fn(),
+    openLan: vi.fn(),
+    openPairedLan: vi.fn(),
+    openAuthenticatedLan: vi.fn().mockRejectedValue(new Error("LAN admission refused")),
+    secretGet: vi.fn().mockResolvedValue("psk_" + "d".repeat(48)),
+  };
+  vi.resetModules();
+  vi.doMock("../adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+  vi.doMock("expo-modules-core", () => ({ requireOptionalNativeModule: () => bridge }));
+  try {
+    const { lanClientConfig } = await import("../lan");
+    const config = lanClientConfig(name + ".paseo.invalid:443");
+    if (!config) throw new Error("LAN transport missing");
+    const t = drive(config.transportFactory);
+    await t.waitFor(1);
+    expect(t.events[0]).toHaveProperty("close");
+    expect(bridge.openAuthenticatedLan).toHaveBeenCalledWith(name);
+    expect(bridge.openPairedLan).not.toHaveBeenCalled();
+    expect(bridge.openLan).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("expo-modules-core");
+    vi.doUnmock("../adapter-build");
+    vi.resetModules();
+  }
+});

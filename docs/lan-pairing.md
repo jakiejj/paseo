@@ -12,6 +12,12 @@ Approval grants full daemon access, including files, terminals, agents and conne
 
 LAN access starts disabled. Once enabled, it resumes when the Mac app starts. Paired phones can reconnect outside the pairing window. Use **Disable LAN** to disconnect phones while keeping trust. Use **Revoke iPhone** with the pairing time to invalidate one credential and disconnect its sessions. For a lost phone, revoke its credential even if you disabled LAN.
 
+### Building the iPhone client
+
+The RS device build compiles `paseo-lan` for arm64 iOS and the simulator before CocoaPods runs. Install both Rust targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. For a manual simulator build, run `bash packages/app/modules/paseo-et-tunnel/scripts/build-lan.sh` before installing pods. Rebuild the framework after changing the crate. A pod installation without it uses the original Swift and TypeScript path.
+
+The daemon and iPhone share certificate fingerprinting and the LAN login protocol. The phone keeps Bonjour and Wi-Fi routing in Network.framework. Its WebSocket handshake still needs the device token because the daemon authenticates it independently of the LAN listener.
+
 ### Trust and availability
 
 Bonjour advertises a stable Mac label and certificate fingerprint on a changing port. Anyone nearby can read or imitate that advertisement. The first approval compares a code derived independently from each end of the same TLS session. The phone pins the certificate fingerprint on reconnect and keeps its individual daemon token in device-only Keychain storage. A replacement certificate requires fresh pairing.

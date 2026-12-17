@@ -63,6 +63,15 @@ public class PaseoEtTunnelModule: Module, @unchecked Sendable {
       return ["id": self.streams.add(stream), "code": code]
     }
 
+    #if PASEO_LAN
+    AsyncFunction("openAuthenticatedLan") { (name: String) async throws -> Int in
+      guard let token = try EtSecrets.get("lan." + name.suffix(32)) else {
+        throw URLError(.userAuthenticationRequired)
+      }
+      let stream = try await LanStream.authenticated(name, token: token)
+      return self.streams.add(stream)
+    }
+    #endif
     AsyncFunction("openPairedLan") { (name: String) async throws -> Int in
       let stream = try await LanStream.open(name, paired: true)
       return self.streams.add(stream)

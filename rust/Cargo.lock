@@ -2323,6 +2323,7 @@ dependencies = [
  "mdns-sd",
  "paseo-agents",
  "paseo-core",
+ "paseo-lan",
  "paseo-protocol",
  "prost",
  "rand 0.9.5",
@@ -2495,6 +2496,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "paseo-lan"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
