@@ -16,7 +16,21 @@
 //! A conflict with more than two sides, or a file whose markers don't parse,
 //! gives no usable sides, and the app sends the user to the editor.
 
+use paseo_core::{ApiError, ApiResult};
+use paseo_jj::Workspace;
 use serde::{Deserialize, Serialize};
+
+/// Filter before limiting. A clean tip can hide a conflict below the status page.
+pub(super) async fn require_clean(ws: &Workspace, revisions: &str, outcome: &str) -> ApiResult<()> {
+    let roots = format!("roots(({revisions}) & conflicts())");
+    if let Some(change) = ws.log(&roots, 1, false).await?.first() {
+        let id = &change.change_id[..change.short_change_id.len().max(8)];
+        return Err(ApiError::conflict(format!(
+            "{outcome}. Resolve conflicts in change {id} before pushing."
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConflictSide {

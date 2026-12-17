@@ -540,6 +540,19 @@ describe("changes", () => {
     );
   });
 
+  it("does not offer Push for a clean tip over a conflicted ancestor", () => {
+    const status = jjStatus({
+      working_copy: change("o", { empty: true, parents: ["u"] }),
+      stack: [
+        change("u", { parents: ["r"] }),
+        change("r", { parents: [trunk.change_id], conflict: true }),
+      ],
+      conflicts: [{ change_id: "r", paths: ["a.txt"] }],
+    });
+    expect(hasPushableWork(status)).toBe(false);
+    expect(primaryWorkspaceAction(status)).not.toBe("push");
+  });
+
   it("has something to push once any change holds work", () => {
     const idle = change("o", { empty: true });
     expect(hasPushableWork(jjStatus({ working_copy: idle }))).toBe(false);

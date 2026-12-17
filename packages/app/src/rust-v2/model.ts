@@ -444,8 +444,9 @@ export function primaryWorkspaceAction(status: WorkspaceJj): "commit" | "rebase"
   return hasPushableWork(status) ? "push" : "commit";
 }
 
-/** The top change `jj.git.push` would publish: the newest non-empty one of `@` and the stack. */
+/** Keep Push disabled while the changes panel shows unresolved conflicts. */
 export function hasPushableWork(status: WorkspaceJj): boolean {
+  if (status.conflicts.length > 0) return false;
   return workingCopyHoldsWork(status.working_copy) || status.stack.some((change) => !change.empty);
 }
 

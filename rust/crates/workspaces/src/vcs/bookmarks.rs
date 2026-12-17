@@ -230,6 +230,9 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                         let top = stack.into_iter().find(|c| !c.empty).ok_or_else(|| {
                             ApiError::bad_request("nothing to push: every committed change in the stack is empty")
                         })?;
+                        super::conflict::require_clean(
+                            ws, &format!("trunk()..{}", top.commit_id), "Push blocked",
+                        ).await?;
                         (default_bookmark(w), Some(top.change_id))
                     }
                 };

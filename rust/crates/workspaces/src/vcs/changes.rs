@@ -510,7 +510,17 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                     }
                 }
                 args.push(format!("--onto={onto}"));
+                // An explicit target can be on a different branch. Check the rewritten
+                // commits in that case, without blaming pre-existing conflicts elsewhere.
+                let scope = if p.source.is_some() || p.branch.is_some() || p.revision.is_some() {
+                    let before = ws.op_log(1).await?.into_iter().next()
+                        .ok_or_else(|| paseo_core::internal("jj op log printed no operation"))?;
+                    format!("all() ~ at_operation({}, all())", before.id)
+                } else {
+                    "trunk()..@".to_owned()
+                };
                 write(ws, &args).await?;
+                super::conflict::require_clean(ws, &scope, "Rebase completed with conflicts").await?;
                 jw.change("@").await
             }
         },

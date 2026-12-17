@@ -292,6 +292,38 @@ async fn stale_workspace_after_a_rebase_from_main() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn rebase_reports_a_conflicted_ancestor_even_when_the_tip_is_clean() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    commit_file(&e.repo, "a.txt", "upstream\n", "upstream");
+    let onto = change_id(&e.repo, "@-");
+    jj(&e.repo, &["new", "@--"]);
+    commit_file(&e.repo, "a.txt", "local\n", "local");
+    let local = change_id(&e.repo, "@-");
+    // The second patch agrees with upstream, so only the first patch conflicts.
+    commit_file(&e.repo, "a.txt", "upstream\n", "converge");
+    let main = change_id(&e.repo, "main");
+    let result = e
+        .call(
+            "jj.change.rebase",
+            json!({"workspace_id": wid, "onto": onto}),
+        )
+        .await;
+    let st = e.call("jj.status", json!({"workspace_id": wid})).await?;
+    assert_eq!(st["working_copy"]["conflict"], false, "{st}");
+    assert_eq!(st["conflicts"][0]["change_id"], local, "{st}");
+    let err = result.unwrap_err();
+    assert_eq!(err.code, "conflict");
+    assert!(err.message.contains(&local[..8]), "{err:?}");
+    let push = e
+        .call("jj.git.push", json!({"workspace_id": wid}))
+        .await
+        .unwrap_err();
+    assert_eq!(push.code, "conflict", "{push:?}");
+    assert_eq!(change_id(&e.repo, "main"), main);
+    Ok(())
+}
+
+#[tokio::test]
 async fn conflicted_change_shows_in_status_and_its_diff_has_two_sides() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     commit_file(&e.repo, "f.txt", "l1\nl2\nl3\n", "base");
@@ -302,19 +334,17 @@ async fn conflicted_change_shows_in_status_and_its_diff_has_two_sides() -> anyho
     );
     write(&e.repo.join("f.txt"), "l1\nRIGHT\nl3\n");
     jj(&e.repo, &["new"]);
-    // `-s` moves `right` and the working copy on top of it, so the conflict
-    // is in the stack.
-    jj(
-        &e.repo,
-        &[
-            "rebase",
-            "-s",
-            "description(exact:\"right\n\")",
-            "-o",
-            "description(exact:\"left\n\")",
-        ],
-    );
     let right = change_id(&e.repo, "description(exact:\"right\n\")");
+    let left = change_id(&e.repo, "description(exact:\"left\n\")");
+    let err = e
+        .call(
+            "jj.change.rebase",
+            json!({"workspace_id": wid, "source": right, "onto": left}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "conflict", "{err:?}");
+    assert!(err.message.contains(&right[..8]), "{err:?}");
 
     let st = e.call("jj.status", json!({"workspace_id": wid})).await?;
     // The empty `@` on top of `right` inherits its conflict: `@` first, then the stack.

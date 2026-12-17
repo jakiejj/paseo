@@ -277,7 +277,7 @@ Replaces the diff panel and the commits section, in the same right-panel slot. I
 
 An explicit workspace bookmark takes precedence. Otherwise Main pushes to `main` and an added workspace uses its directory name. Use a separate bookmark for pull requests.
 
-The workspace header’s Push action names the default bookmark from `jj.status`, even before the first push. Keep the request implicit so the daemon advances that bookmark to the top non-empty committed change.
+The workspace header’s Push action names the default bookmark from `jj.status`, even before the first push. Keep the request implicit so the daemon advances that bookmark to the top non-empty committed change. A rebase can leave conflicts below a clean working copy. If `jj.change.rebase` reports a conflict after applying the rebase, resolve the named change before pushing. The implicit push checks the full ancestry above trunk before moving the bookmark.
 
 Header line above both sections: the workspace bookmark (or "Not pushed"), and "3 changes". With the remote ahead, it reads "trunk moved" plus an outline **Rebase** button. Changing state must not move the layout: reserve the badge and stat slots.
 
